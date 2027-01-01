@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import time
 from datetime import datetime
@@ -157,8 +158,8 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return rows if params.get("ls_t0") == "mem-home" and "arrayExists" in sql else []
 
-    async def linked(*_args: Any) -> dict[str, list[dict[str, Any]]]:
-        return links
+    async def linked(*_args: Any) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        return {("mem-home", mid): held for mid, held in links.items()}
 
     async def all_links(_org: str, ids: list[str]) -> list[dict[str, Any]]:
         assert ids == ["mem-home/other", "mem-home/pending"]
@@ -166,6 +167,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
             {
                 **link,
                 "code_namespace": "code-repo",
+                "namespace": "mem-home",
                 "memory_id": mid,
                 "path": "a.py",
                 "start_line": 20,
@@ -178,6 +180,7 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         ] + [
             {
                 "code_namespace": "code-repo",
+                "namespace": "mem-home",
                 "memory_id": "mem-home/pending",
                 "path": "",
                 "state": "pending",
@@ -619,6 +622,20 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
     )
     assert [(r["path"], r["memory_key"]) for r in found.rows] == [("x.py", "note/shared")]
     assert found.left_out == 1  # the big row; the shared one was served
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_row_and_a_target_row_of_one_key_serve_one_lesson(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lessons key a row of a namespace's derived shadow, which the listing
+    answers under the shadow's name, apart from the namespace's own row of the same key:
+    both would be served, where a reader sees one namespace and one key."""
+    from server.core.naming import shadow_of
+
+    rows = [_hit("note/shared"), _hit("note/shared", shadow_of("mem-home"))]
+    found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"])
+    assert [r["memory_key"] for r in found] == ["note/shared"]
 
 
 @pytest.mark.asyncio
@@ -1091,10 +1108,10 @@ def test_every_code_result_op_is_wrapped_with_its_files() -> None:
     }
     for name, (inner, paths_of) in wanted.items():
         op = OPERATIONS_BY_NAME[name]
-        # A receipted op's read-receipt wrapper holds it (code.search's), outside the lessons.
-        held = op.handler
-        if not isinstance(held, result_lessons.WithLessons):
-            held = held.__wrapped__
+        # The wrappers that count what the read leaves out and that write its read receipts
+        # (code.search's) hold it, outside the lessons.
+        held = inspect.unwrap(op.handler, stop=lambda f: isinstance(f, result_lessons.WithLessons))
+        assert isinstance(held, result_lessons.WithLessons), name
         assert held.handler is inner, name
         assert held.paths_of is paths_of, name
         assert {"include_lessons", "lesson_namespaces"} <= set(op.input_model.model_fields)
@@ -1505,9 +1522,11 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
     async def namespaces(*_args: Any) -> list[str]:
         return ["code-repo"]
 
-    async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
+    async def linked(
+        _input: Any, _path: str, nss: list[str]
+    ) -> dict[tuple[str, str], list[dict[str, Any]]]:
         link = LINK_COLS | {"qualified_name": "a::run", "namespace": "code-repo"}
-        return {"code-repo/rule": [link]} if "code-repo" in nss else {}
+        return {("code-repo", "code-repo/rule"): [link]} if "code-repo" in nss else {}
 
     monkeypatch.setattr(for_file, "_linked", linked)
     monkeypatch.setattr(for_file, "get_client", _Files)
@@ -1740,6 +1759,7 @@ async def test_a_comparison_that_outlasts_the_lessons_read_leaves_the_lessons_se
     has left, and the lesson reads `unknown`."""
     from server.observability import degradations
 
+    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 1.0)
     a, b = mark_tests.A, mark_tests.B
     mark_tests._put(definitions, (a, THIRTY), (b, NINETY))
     _definition_reads(monkeypatch, definitions, a)

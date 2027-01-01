@@ -30,6 +30,8 @@ Delivery = Literal["thread", "asker"]
 MarkKey = Literal["start", "status", "progress", "end", "replayed"]
 # The states a turn ends in, whose open signals the settle sweep clears.
 ENDED: tuple[State, ...] = ("posted", "failed", "dead")
+# A label a vote records: the thumbs' and the feedback dialog's.
+FeedbackValue = Literal["correct", "unsure", "wrong", "partly_correct"]
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
@@ -110,9 +112,24 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
-def posted_item(conversation: str, key: str, kind: str, part: str) -> dict[str, str]:
-    """One entry of `marks.posted`: what a turn left in chat."""
-    return {"conversation": conversation, "key": key, "kind": kind, "part": part}
+class LeaseLost(Exception):
+    """The fence found another replica's live lease on the turn."""
+
+
+def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
+    """One entry of `marks.posted`: what a turn left in chat, and for a message of an
+    answer posted as several its place in the set, `k/n`."""
+    item = {"conversation": conversation, "key": key, "kind": kind, "part": part}
+    return item | {"seq": seq} if seq else item
+
+
+def posted_items(turn: Turn) -> list[Mapping[str, object]]:
+    """The entries the turn's `marks.posted` holds (`posted_item`), skipping any that is
+    no object."""
+    posted = turn.marks.get("posted")
+    return (
+        [item for item in posted if isinstance(item, Mapping)] if isinstance(posted, list) else []
+    )
 
 
 class Store(Protocol):
@@ -151,6 +168,17 @@ class Store(Protocol):
 
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
+
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        """Forget the posts of `keys` in `marks.posted`: they were deleted. A post recorded
+        since they were read stays recorded."""
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        """Keep a vote Loom could not record, as Loom does one per (run, voter): a later
+        vote of the voter on the run replaces it. `voter` is the platform user id; no
+        note is ever kept."""
 
     async def turn(self, turn_id: str) -> Turn | None: ...
 
@@ -366,6 +394,18 @@ class Store(Protocol):
         within `interval`. True for exactly one of any claims made at once, so a line goes
         once per interval however many replicas send it."""
 
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        """Delete the claim of the line made at `sent_at`, so the line may go again: one
+        whose post failed for now. A claim made at another time stands."""
+
     async def prompt_live(
         self,
         platform: str,
@@ -382,3 +422,8 @@ class Store(Protocol):
 
     async def due(self) -> DueTurns:
         """The open turns due for a pass, read over the open turns only."""
+
+    async def slot_wait(self) -> float:
+        """How long, in seconds, the open turn that has waited longest for a slot has
+        waited, of the turns `expire_queued` would take: one held back by its requester's
+        earlier open turn in its thread is not waiting for a slot. 0 when none waits."""

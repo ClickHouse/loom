@@ -519,7 +519,7 @@ def resubmits(
     return full and now - latest["updated_at"] >= RESUBMIT_AFTER
 
 
-def terminal_reason(reason: str) -> bool:
+def is_terminal_reason(reason: str) -> bool:
     """Whether a source item given up with `reason` (`transcription_failed`) failed with a
     code never submitted again at its revision (TERMINAL_CODES)."""
     code = reason.removeprefix(TRANSCRIPTION_FAILED_PREFIX)

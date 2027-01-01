@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from server.auth.reader_identity import ReaderIdentity
-from server.core import request_tail
+from server.core import request_tail, usage_counters
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput, _SearchHit
 from server.knowledge.app import source_access, source_publication
 from server.knowledge.app.knowledge_search import CheckedSearch
@@ -370,10 +370,12 @@ async def test_stack_excludes_mirror_rows_without_matching_postgres_heads(monkey
     }
 
     class Mirror:
-        async def query_all(self, sql, **kwargs):
-            return [row]
+        """Answers a section's read with the stored row; the row has no usage credits."""
 
-    async def heads(keys):
+        async def query_all(self, sql, **kwargs):
+            return [] if sql == usage_counters.TOTALS_BY_NAME else [row]
+
+    async def heads(keys, **_):
         assert keys == [("o", "n", "a", "-", "-", "k")]
         return {keys[0]: {"version": 11}}
 

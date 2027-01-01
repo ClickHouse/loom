@@ -5,17 +5,36 @@ across passes, and stores an upgrade record for each attestation no record expla
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
-from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
+from server.memory.store import decision_reviews as store
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_decision_review import (
+    ANA,
+    BEN,
+    CARL,
+    HIDDEN,
+    MID,
+    SHA,
+    T0,
+    _decision,
+    _hidden_world,
+    _record_on,
+    _World,
+    past_the_limit,
+    shadow_decision,
+)
 
 OTHER = "33333333-3333-4333-8333-333333333333"
 
@@ -165,6 +184,14 @@ def _mid(n: int) -> str:
     return f"{n:08d}-0000-4000-8000-000000000000"
 
 
+def _fresh_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each `LogOnce` of the leg starts empty, so a line an earlier case of the process
+    logged that day silences none of the case's."""
+    for name, held in list(vars(dr).items()):
+        if isinstance(held, LogOnce):
+            monkeypatch.setattr(dr, name, LogOnce())
+
+
 async def test_a_decision_whose_columns_disagree_is_rewritten(leg: _Leg) -> None:
     leg.world.add("confirm", "human:alice", 1)
     leg.heads[("ns", MID)] = _decision()
@@ -276,6 +303,73 @@ async def test_a_decision_past_the_record_limit_is_neither_repaired_nor_pending(
     assert leg.writes == [] and leg.state["pending"] == []
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", HIDDEN)
+async def test_the_leg_projects_no_confirm_the_head_s_readers_do_not_read(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+) -> None:
+    """Ben confirmed the content of a shadow-stored decision where no reader of its head
+    reads that confirm (`_hidden_world`), and Ana confirmed version 200 later, which the
+    head's attestation names. The leg finds the head agreeing with its records and writes
+    nothing, as with no record of Ben's. Fails when the leg folds every record of the id,
+    which projects Ben, the earlier confirmer, and writes him into the head's
+    `verified_by`."""
+    later = T0 + timedelta(hours=1)
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden, (200, ANA, "confirm", later))
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": later}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_leg_projects_a_confirm_of_another_version_under_the_head_s_label_set(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana confirmed version 150 of a shadow-stored decision, under the label set of version
+    200, its head, and carrying no removal entry the head does not: every reader of the
+    head reads that confirm, and the head's attestation names her. The leg finds the head
+    agreeing with its records and writes nothing. Fails when the projection folds only the
+    records made on the version served, which projects nobody and empties the head's
+    `verified_by`."""
+    head, kept = await shadow_decision(monkeypatch, tmp_path)
+    await _record_on(kept, head, 150, ANA, "confirm")
+    attested = {"verified_by": ANA, "verified_sha256": SHA, "verified_at": T0}
+    leg.heads[(head.namespace, MID)] = head.model_copy(update=attested)
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 0
+    assert leg.writes == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("hidden", [False, True], ids=["none", "past_the_limit"])
+async def test_the_leg_converges_a_shadow_decision_past_the_limit_over_its_head_s_records(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: bool
+) -> None:
+    """A shadow-stored decision holds Carl's confirm of version 200, which its empty
+    attestation columns do not name yet (a projection a review left behind), and, past the
+    record limit (2 here), records of version 100, under another label set. The leg
+    projects Carl onto the head from the records every reader of it reads, as a review of
+    it folds them, and as with no record of version 100. Fails when the leg skips a
+    decision past the limit among every record of its id, which leaves the projection
+    behind for good."""
+    monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
+    unread = (
+        [(100, BEN, "confirm", T0), (100, BEN, "withdraw", T0, {"withdraws": "confirm-100"})]
+        if hidden
+        else []
+    )
+    later = T0 + timedelta(hours=1)
+    head, _kept = await shadow_decision(
+        monkeypatch, tmp_path, *unread, (200, CARL, "confirm", later)
+    )
+    leg.heads[(head.namespace, MID)] = head
+    leg.reviewed = [(head.namespace, MID)]
+    assert (await leg.run()).reconciled == 1
+    assert [w["actor"] for w in leg.writes] == [CARL]
+
+
 async def test_the_reconcile_pages_by_keyset_across_passes(
     leg: _Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,6 +421,120 @@ async def test_a_busy_backfill_candidate_is_left_for_the_next_run(leg: _Leg) -> 
     leg.attested = {"ns": [MID]}
     leg.world.busy = True
     assert (await leg.run()).backfilled == 0 and leg.world.records == []
+
+
+async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the backfill leaves upgrade records unstored for a confirmer past the
+    spellings read and logs nothing, logs it at every pass, or names a decision or a
+    person: the decisions stay candidates, the run stores no completion time, and one
+    warning a day holds the org and their count. A skip for a running namespace erasure,
+    which ends, logs none."""
+    _fresh_logs(monkeypatch)
+    at = T0.replace(tzinfo=None)
+    for mid in (MID, OTHER):
+        leg.heads[("ns", mid)] = _decision(
+            memory_id=mid, verified_by="human:carol", verified_sha256=SHA, verified_at=at
+        )
+    leg.attested = {"ns": [MID, OTHER]}
+
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        leg.world.erasure = "namespace"
+        assert (await leg.run()).backfilled == 0 and _stuck_warnings(caplog) == []
+        leg.world.erasure = "past_bound"
+        assert (await leg.run()).backfilled == 0
+        assert (await leg.run()).backfilled == 0
+    (line,) = _stuck_warnings(caplog)
+    assert line.startswith("decision review leg: 2 upgrade records of org 'o' are not stored")
+    assert "`loom claim-release`" in line
+    assert not any(named in line for named in (MID, OTHER, "carol", "ns"))
+    assert leg.world.records == [] and "backfill_completed_at" not in leg.state
+
+
+def _stuck(leg: _Leg) -> None:
+    """An attested decision whose upgrade record the backfill leaves unstored at each pass,
+    for a confirmer past the spellings read."""
+    leg.heads[("ns", MID)] = _decision(
+        verified_by="human:carol", verified_sha256=SHA, verified_at=T0.replace(tzinfo=None)
+    )
+    leg.attested = {"ns": [MID]}
+    leg.world.erasure = "past_bound"
+
+
+def _stuck_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    lines = (r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    return [line for line in lines if "upgrade records" in line]
+
+
+async def test_a_stuck_backfill_warns_once_more_on_each_later_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the warning of a backfill stuck past the spellings read is logged once
+    for good, at every pass of a later day, or by a date the leg's clock does not read: each
+    day the clock reads logs it once, so a backfill stuck for days stays in the log."""
+    _fresh_logs(monkeypatch)
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        await leg.run()
+        assert len(_stuck_warnings(caplog)) == 1
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 2
+
+
+async def test_a_day_that_fills_the_logged_keys_does_not_silence_the_next_days_warning(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the keys a process logged on earlier days count against a later day: a
+    process that had logged a thousand keys then logs no stuck backfill until it restarts.
+    The orgs past a day's thousandth are not logged that day, and the next day's are."""
+    _fresh_logs(monkeypatch)
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        for n in range(1000):
+            dr._warn_past_bound(f"org-{n}", 1)
+        await leg.run()
+        assert len(_stuck_warnings(caplog)) == 1000  # the day's room is used
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1001
+
+
+async def test_a_day_full_of_decision_warnings_still_logs_the_stuck_backfill_once(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the stuck backfill's warning shares its keys with the warnings logged for
+    each decision: the leg repairs before it backfills, so a day in which a thousand
+    decisions are warned of then logs no stuck backfill. The org's warning keeps keys of
+    its own, and is logged once that same day."""
+    _fresh_logs(monkeypatch)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the decisions' room is used
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1
+
+
+def test_a_day_that_fills_the_decisions_keys_does_not_silence_the_next_days_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keys of the warnings logged for each decision hold their date (a
+    process that had warned of a thousand decisions then warns of no further one until it
+    restarts), or when their day is read past the leg's clock. A decision past a day's
+    thousandth is not warned of that day; the next day's room starts empty."""
+    _fresh_logs(monkeypatch)
+    monkeypatch.setattr(dr, "_now", lambda: T0)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the day's room is used
+    monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+    assert dr._once_a_day("pending", _mid(1000))
+    assert not dr._once_a_day("pending", _mid(1000))
 
 
 async def test_a_refused_org_and_a_fleet_behind_read_nothing(leg: _Leg) -> None:
@@ -381,6 +589,42 @@ def _reconciles(leg: _Leg) -> list[dict[str, Any]]:
 
 def _states(leg: _Leg) -> dict[str, tuple[str, str]]:
     return {e.source_uri: (e.state, e.cause) for e in leg.edges[KEY]}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("status", ["rejected", "active"])
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_the_leg_reopens_nothing_past_the_limit_where_a_hidden_mark_may_stand(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str, past: bool
+) -> None:
+    """Ana marked version 200 of a shadow-stored decision wrong and withdrew that mark after
+    its status write, and Ben marked version 100 wrong, under another label set than the
+    head's. The decision is rejected, or active with a refused edge (a reopen whose edge
+    write was cut short). Ben's mark stands among every record of the id: the leg leaves
+    the rejected decision and rejects the active one. Past the record limit among every
+    record (`past_the_limit`), no mark stands in the records every reader of the head
+    reads, and the leg reopens nothing and moves no edge back to live, since Ben's may
+    stand. Fails when past the limit the leg reopens the rejected decision or moves the
+    active one's edge to live over those records."""
+    t1, t2 = T0 + timedelta(minutes=10), T0 + timedelta(minutes=20)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (200, ANA, "withdraw", t1, {"withdraws": "reject-200"}),
+        (100, BEN, "reject", t2),
+    )
+    if past:
+        await past_the_limit(kept, head)
+    updated = T0 + timedelta(minutes=5) if status == "rejected" else t2 + timedelta(minutes=5)
+    leg.heads[(head.namespace, MID)] = head.model_copy(
+        update={"status": status, "updated_at": updated}
+    )
+    leg.edges[KEY] = [_edge("refused", "zoom://a")]
+    leg.reviewed = [(head.namespace, MID)]
+    await leg.run()
+    rejects = [] if past or status == "rejected" else [(MID, "rejected")]
+    assert (leg.status_writes, leg.edge_writes) == (rejects, [])
 
 
 async def test_a_standing_mark_on_an_active_decision_is_applied_with_its_edges(leg: _Leg) -> None:

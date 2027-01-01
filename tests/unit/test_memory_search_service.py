@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.memory.app.retrieval import (
     SearchHit,
     SearchQuery,
@@ -15,7 +17,10 @@ from server.memory.app.retrieval import (
     vector_search,
     vector_search_trace,
 )
+from server.memory.app.retrieval.lexical import bm25_lexical_expr
+from server.memory.app.search_bm25 import _bm25_sigmoid_params
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 
 @pytest.fixture(autouse=True)
@@ -338,10 +343,12 @@ def test_chunk_date_sql_switch() -> None:
     assert "AND session_id IN {all_sess:Array(String)}" in join
     for clause in (join, join_p):
         assert "AND tombstoned_at IS NULL\n              AND memory_key IN {pd_keys:" in clause
-    # The parents' dates are read under the search's label condition, bound in `params`.
+    # The parents' dates are read under the search's label condition and, for a private
+    # read that names an agent, among that agent's rows; both are bound in `params`.
     for clause, bound in ((join, params), (join_p, params_p)):
         assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause
-        assert bound == {"ls_t0": _q().namespace}
+        assert "{pd_keys:Array(String)} AND agent = {agent:String}" in clause
+        assert bound == {"ls_t0": _q().namespace, "agent": _q().agent}
 
 
 @pytest.mark.asyncio
@@ -676,9 +683,45 @@ async def test_bm25_hybrid_uses_aligned_bm25_tokens() -> None:
         ch=ch,
     )
 
-    _, params = ch.query_all_calls[0]
+    sql, params = ch.query_all_calls[0]
     assert params["query_tokens"] == ["deploy", "deploys"]
     assert params["bm25_idfs"] == [1.0, 2.0]
+
+    words = f"arrayMap(t -> lowerUTF8(t), {bm25.words_sql('e.content_excerpt')})"
+    assert bm25.token_counts_sql(words, "{query_tokens:Array(String)}") in sql
+    assert "countSubstringsCaseInsensitive(e.content_excerpt, tok)" not in sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_bm25_hybrid_counts_whole_words_not_substrings() -> None:
+    tokens = ["art", "log", "row", "key", "set", "run", "café"]
+    examples = {
+        "partition catalog arrow monkey reset pruning": [0, 0, 0, 0, 0, 0, 0],
+        "ART; art": [2, 0, 0, 0, 0, 0, 0],
+        "artful art ART": [2, 0, 0, 0, 0, 0, 0],
+        "CAFÉ café": [0, 0, 0, 0, 0, 0, 2],
+        "caféteria artful": [0, 0, 0, 0, 0, 0, 0],
+    }
+    idfs = [1.0] * len(tokens)
+    avgdl = 40.0
+    params: dict[str, Any] = {"rows": list(examples)}
+    expr = bm25_lexical_expr(_q(bm25_idfs=idfs, bm25_avgdl=avgdl), params, tokens)
+    rows = run(
+        [],
+        f"SELECT e.content_excerpt, {expr} AS score "
+        "FROM (SELECT arrayJoin({rows:Array(String)}) AS content_excerpt) AS e",
+        params,
+    )
+    mid, steep = _bm25_sigmoid_params(len(tokens), sum(idfs) * (bm25.K1 + 1))
+    assert {row["content_excerpt"] for row in rows} == set(examples)
+    for row in rows:
+        text = row["content_excerpt"]
+        raw = sum(
+            bm25.term(tf, idf, dl=len(text.encode()), avgdl=avgdl)
+            for tf, idf in zip(examples[text], idfs, strict=True)
+        )
+        expected = 1.0 / (1.0 + math.exp(-steep * (raw - mid)))
+        assert row["score"] == pytest.approx(expected, abs=1e-6)
 
 
 @pytest.mark.asyncio

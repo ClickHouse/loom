@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom_source_worker import service_backend
 from loom_source_worker._mcp_transport import resolve_public_address
+from loom_source_worker._syntax import put_link
 from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
@@ -112,6 +113,8 @@ class _Held(Loom):
     def __init__(self, item: str = "*") -> None:
         super().__init__(reader="table", due=10**6)
         self.item, self.full = item, True
+        # The claim's `item_floor`; '' names none.
+        self.item_floor = ""
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
@@ -130,6 +133,8 @@ class _Held(Loom):
             changed_since=True,
             items=[{"id": self.item}],
         )
+        if self.item_floor:
+            answer["source"]["item_floor"] = self.item_floor
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -280,22 +285,26 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
 async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
     password: Path,
 ) -> None:
-    """Fails when a turn's last commit leaves out the contract its profile declares or
-    what the turn's checks found, when a turn reads past a failed check, or when a
-    failure does not end the turn with the check's code and name the check."""
+    """Fails when a turn's commit leaves out the contract its profile declares, what it
+    does with the table's access columns or what the turn's checks found, when a turn
+    reads past a failed check, or when a failure does not end the turn with the check's
+    code and name the check."""
     table, loom = Table(_rows(2)), _Held()
     report = await _turn(loom, table, profile(password), http=True)
     assert (report.error, report.counts["uploaded"]) == ("", 2)
-    *earlier, last = loom.sent("commit")
-    assert last["table_contract"] == {
+    contract = {
         "contract": 1,
         "kind": "table",
         "access": "namespace",
         "deletion_mode": "snapshot",
         "permission_lag_s": None,
+        "acl_columns": "use",
         "kit": {"passed": True, "check": "", "detail": ""},
     }
-    assert all("table_contract" not in commit for commit in earlier)
+    *earlier, last = loom.sent("commit")
+    assert earlier
+    assert last["table_contract"] == contract
+    assert all(commit["table_contract"] == contract for commit in earlier)
 
     written = "GRANT INSERT ON feed.documents TO reader"
     for change, code, check, detail in (
@@ -751,6 +760,34 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "marks"]
 
 
+async def test_a_partition_column_names_each_listed_and_fetched_row_partition(
+    password: Path,
+) -> None:
+    """Fails when a profile that maps `partition` does not list and fetch each row with
+    its value, as text cut to the put's bound, or when a NULL is not read as none."""
+    table = Table(
+        [
+            Row("1", START_MS, partition="eu-west"),
+            Row("2", START_MS + 1, partition="r" * 200),
+            Row("3", START_MS + 2, partition=None),
+        ]
+    )
+    reader = table.reader(profile(password, "partition"))
+    listed = {item.id: item.partition for page in await _pages(reader) for item in page.items}
+    fetched = {key: (await reader.fetch(key, deadline=_soon())).partition for key in "123"}
+    assert (
+        listed == fetched == {"1": "eu-west", "2": "r" * table_reader.MAX_PARTITION_CHARS, "3": ""}
+    )
+    assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "body"]
+    for kind, statement, _ in table.sent:
+        if kind in ("walk", "listing", "body"):
+            assert "toString(`feed`.`documents`.`region`) AS partition" in statement, kind
+    unmapped = Table([Row("1", START_MS, partition="eu-west")])
+    reader = unmapped.reader(profile(password))
+    assert [item.partition for page in await _pages(reader) for item in page.items] == [""]
+    assert all(" AS partition" not in statement for _, statement, _ in unmapped.sent)
+
+
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     password: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1127,6 +1164,26 @@ async def test_a_row_with_an_unusable_value_costs_that_row_and_not_the_turn(
     assert puts["row-4"]["modified_at"] == ""
 
 
+async def test_a_listed_row_is_judged_against_the_item_floor_by_the_date_it_uploads(
+    password: Path,
+) -> None:
+    """Fails when the listing gives a row the time it was written (`updated_at`) rather
+    than the date its upload carries: a row dated on the claim's floor but written before
+    it is never fetched until it is written again, and one dated before the floor but
+    written after it is fetched though the server stores nothing of it."""
+    floor = START_MS + 86_400_000
+    rows = _rows(2)
+    rows[0].date = floor  # written before the floor, dated on it
+    rows[1].at = floor + 1000  # written after the floor, dated before it
+    table, loom = Table(rows), _Held()
+    loom.item_floor = "2026-01-06T00:00:00.000Z"
+    report = await _turn(loom, table, profile(password, "date"))
+    assert (report.error, report.listing) == ("", "complete")
+    assert [values["id"] for values in table.of("body")] == ["row-1"]
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-1"]
+    assert report.kept_out == 1
+
+
 async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     password: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,7 +1219,7 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     # The document's date is the mapped `date` column, not the row's write time.
     assert puts["row-3"]["modified_at"] == "2026-01-06T00:00:00+00:00"
     # A link the put stores is uploaded as the row has it.
-    assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
+    assert put_link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
 _CONTACT = {"email": "Pat@Example.com", "phone": "+1 555 0100"}

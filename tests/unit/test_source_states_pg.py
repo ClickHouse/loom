@@ -46,7 +46,7 @@ class Cursors:
         self.written = 0  # member rows a put inserted, updated or deleted
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY,)
+        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY, "", "")
         self.statements.append("record")
         return pg_cursors.DONE if self.done else None
 
@@ -404,16 +404,15 @@ _HANDED = {
     ("app.slack_sources", "write_own"),
     # A revision turn's commit, on the state `_commit` read through `current`.
     ("app.source_worker_turns", "_revision_commit"),
+    # A turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_write_commit_state"),
 }
 # Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
 # callers must read it too.
 _HANDING = {("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
     ("app.assigned_sources", "_approve"),
-    ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
-    ("app.source_sync", "_write_mined"),
-    ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
     # An identity claim, budget hold or put, on the state read under the sources lease.
@@ -430,13 +429,8 @@ _MAPS_HELPERS = {
     ("app.source_sync", "mirror_state"),
     ("app.sources", "_read_state"),
     ("app.source_worker_turns", "current"),
+    ("app.source_worker_turns", "turn_at"),
     ("app.slack_sources", "state_of"),
-}
-# Reads that write nothing but mine by the maps: without them every pass in Postgres mode
-# mines each document again and drops the waits.
-_MAPS_READERS = {
-    ("app.source_sync", "_extract_pending"),
-    ("app.source_sync", "_extract_source"),
 }
 # The state reads; `source_sync._states` and `source_revocation._running` pass their
 # caller's `maps` on.
@@ -526,13 +520,13 @@ def test_every_write_of_a_sync_state_is_classed() -> None:
 
 
 def test_every_read_a_write_starts_from_reads_the_maps() -> None:
-    """Each read-modify-write, each caller of a writer handed its state, each helper they
-    read through and each read that mines by the maps reads the state with its maps."""
+    """Each read-modify-write, each caller of a writer handed its state and each helper
+    they read through reads the state with its maps."""
     calls = _calls()
     handed = {name for _, name in _HANDED | _HANDING}
     callers = {where for where, found in calls.items() if _calls_named(found, handed)}
     callers -= _HANDING
-    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
+    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS:
         assert _reads_maps(calls[where]), where
 
 

@@ -1,15 +1,13 @@
 """The shared attach owner finishes before errors reach the command boundary."""
 
-import subprocess
-import sys
 import textwrap
 
 import pytest
 
+from tests._inner_run import run_inner_cases
 
-@pytest.mark.parametrize("owner", ["lock", "mode"])
-@pytest.mark.parametrize("secondary", ["RuntimeError", "SystemExit", "KeyboardInterrupt"])
-def test_actual_attach_owner_keeps_first_failure(owner, secondary):
+
+def test_actual_attach_owner_keeps_first_failure():
     program = textwrap.dedent(
         """
         import argparse
@@ -19,67 +17,84 @@ def test_actual_attach_owner_keeps_first_failure(owner, secondary):
         from server.cli.cell_attach import Run
         from server.cli import cell_attach_pg as apg
         from server.cli import cell_control
+        from server.core import pg
+        from tests._inner_run import run_each
+        from tests.unit.clock_fake import ManualClock, idle_time
         from tests.unit.test_cell_control import snapshot
 
-        owner, kind = sys.argv[1:]
-        original = ValueError('operation failed')
-        secondary = {'RuntimeError': RuntimeError, 'SystemExit': SystemExit,
-                     'KeyboardInterrupt': KeyboardInterrupt}[kind]('exit failed')
-        events = []
-        class Conn:
-            def __init__(self):
-                self.closed = False
-                self.closes = 0
-            def is_closed(self):
-                return self.closed
-            async def close(self, **kwargs):
-                self.closes += 1
-                events.append('close')
-                self.closed = True
-                raise secondary
-            def terminate(self):
-                self.closed = True
-                events.append('abort')
+        def one(owner, kind):
+            original = ValueError('operation failed')
+            secondary = {'RuntimeError': RuntimeError, 'SystemExit': SystemExit,
+                         'KeyboardInterrupt': KeyboardInterrupt}[kind]('exit failed')
+            events = []
+            class Conn:
+                def __init__(self):
+                    self.closed = False
+                    self.closes = 0
+                def is_closed(self):
+                    return self.closed
+                async def close(self, **kwargs):
+                    self.closes += 1
+                    events.append('close')
+                    self.closed = True
+                    raise secondary
+                def terminate(self):
+                    self.closed = True
+                    events.append('abort')
 
-        async def main():
-            conn = Conn()
-            async def opening(owned, what): owned.conn = conn
-            async def fail(*args): raise original
-            cell_control.Owner._open = opening
-            router = AsyncMock()
-            router.call.return_value = {**snapshot(), 'state': 'attaching'}
-            run = Run(None, argparse.Namespace(cell='test', wait=0), router, lambda _: None)
-            run.row = {'deployment_id': 'test'}
-            run.mode = 'recording'
-            run.confirm_lock = AsyncMock()
-            run.ready_for_commit = AsyncMock(return_value=[])
-            run.mutate = AsyncMock()
-            run.read_own_row = AsyncMock(side_effect=original)
-            apg._mode_transaction = fail
-            async def mode(owned):
-                run.owner, run.lock_conn = owned, owned.conn
-                return await run.commit_mode()
-            try:
-                await (run.run() if owner == 'lock' else cell_control.run('attach', mode))
-            except BaseException as error:
-                assert error is original, (type(error).__name__, events)
-                assert events.count('close') == 1, events
-                await asyncio.sleep(0)
-                print('original-after-owned-exit')
-                return
-            raise AssertionError('operation failure was swallowed')
-        asyncio.run(main())
+            # The loop and the owner's deadlines on a manual clock that moves only while
+            # every task waits: the interpreter's start and the imports spend none of it,
+            # and a wait for the exit allowance (1 s) or for the end of the mode try's
+            # phase (7 s and more) moves it there at once.
+            clock = ManualClock(t=1000.0)
+            pg.time = cell_control.time = clock
+
+            async def main():
+                conn = Conn()
+                async def opening(owned, what): owned.conn = conn
+                async def fail(*args): raise original
+                cell_control.Owner._open = opening
+                router = AsyncMock()
+                router.call.return_value = {**snapshot(), 'state': 'attaching'}
+                run = Run(None, argparse.Namespace(cell='test', wait=0), router, lambda _: None)
+                # The run's wait reads the same clock: what the mode try charges to it is
+                # exact.
+                run.wait = apg.Wait(0, clock)
+                run.row = {'deployment_id': 'test'}
+                run.mode = 'recording'
+                run.confirm_lock = AsyncMock()
+                run.ready_for_commit = AsyncMock(return_value=[])
+                run.mutate = AsyncMock()
+                run.read_own_row = AsyncMock(side_effect=original)
+                apg._mode_transaction = fail
+                async def mode(owned):
+                    run.owner, run.lock_conn = owned, owned.conn
+                    return await run.commit_mode()
+                started = clock()
+                try:
+                    await (run.run() if owner == 'lock' else cell_control.run('attach', mode))
+                except BaseException as error:
+                    assert error is original, (type(error).__name__, events)
+                    assert events.count('close') == 1, events
+                    assert clock() - started < 0.5, (clock() - started, events)
+                    assert run.wait.used() == 0, (run.wait.used(), events)
+                    await asyncio.sleep(0)
+                    return
+                raise AssertionError('operation failure was swallowed')
+
+            async def on_clock():
+                with idle_time(asyncio.get_running_loop(), clock):
+                    await main()
+
+            asyncio.run(on_clock())
+
+        run_each(one, sys.argv[1:])
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", program, owner, secondary],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
+    secondaries = ["RuntimeError", "SystemExit", "KeyboardInterrupt"]
+    run_inner_cases(
+        program, [f"{owner}-{kind}" for owner in ("lock", "mode") for kind in secondaries]
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "original-after-owned-exit" in result.stdout
 
 
 @pytest.mark.asyncio

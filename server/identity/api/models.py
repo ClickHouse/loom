@@ -15,7 +15,9 @@ from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
 from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.numbers import WireFloat
+from server.core.per_item_scope import StoredLimit
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
     AttributionPreviewField,
     DryRunField,
@@ -45,10 +47,15 @@ from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
+from server.memory.domain.decision_categories import (
+    CATEGORIES_MAX,
+    CATEGORY_CHARS,
+    CATEGORY_PATTERN,
+)
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -83,10 +90,51 @@ ArchivedOnField = Annotated[
 ]
 PreferredNamespacesField = Annotated[
     list[Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]] | None,
+    LEDGER_HIDDEN,
     Field(
         max_length=PREFERRED_MAX,
         description="The namespaces that replace this one, at most 8; [] clears them and "
         "null keeps them. Readers see only those they can reach.",
+    ),
+]
+# The categories decisions mined from the namespace's conversations take, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored list.
+DecisionCategoriesField = Annotated[
+    list[
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=CATEGORY_CHARS, pattern=CATEGORY_PATTERN),
+        ]
+    ]
+    | None,
+    Field(
+        max_length=CATEGORIES_MAX,
+        description="The categories decisions mined from this namespace's conversations "
+        "take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and "
+        "null keeps the stored list.",
+    ),
+]
+# Whether the decision mining worker mines the namespace's uploads, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored switch.
+MineUploadsField = Annotated[
+    bool | None,
+    Field(
+        description="Whether decisions are mined from this namespace's uploads (the "
+        "documents no source wrote), within the deployment's daily mining budget; null "
+        "keeps the stored switch.",
+    ),
+]
+# The host of the org's embedding route a collection, a restricted namespace, a repository
+# or a namespace with a default label consents to, set by namespace.register and
+# collection.settings_set; a field left out keeps the stored host.
+EmbeddingRouteHostField = Annotated[
+    str | None,
+    Field(
+        max_length=253,
+        description="The host of the org's embedding route that may embed this namespace's "
+        "text, given by an admin of the namespace without an org admin's reach, for a "
+        "collection, a restricted namespace, a repository or a namespace with a default "
+        "label; '' withdraws it, null keeps the stored host.",
     ),
 ]
 DownRankFactorField = Annotated[
@@ -103,6 +151,7 @@ DownRankFactorField = Annotated[
 # a field left out keeps the stored value.
 AnswerDefaultsField = Annotated[
     NamedNamespaces | None,
+    LEDGER_HIDDEN,
     Field(
         description="Namespaces an answer here also reads when its request names none, at "
         "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
@@ -118,6 +167,38 @@ FacetPersonGroupingField = Annotated[
         description="`deny` refuses facet counts and facets group_by over person-typed "
         "fields in this namespace, while a filter on one person still works; a new "
         "namespace allows them, and null keeps the stored value."
+    ),
+]
+
+# A collection's limits on the per-item content (documents read through their own access
+# lists) an agent, a bot, a token or a CLI login is served when it asks for it, set by
+# collection.settings_set: a person's decision, refused on MCP, since they bind agents.
+# Neither binds a caller's own rows read by key or listed, a question or keyed read an
+# agent calls deliberately, a person's dashboard reads or a person's data export.
+RecallPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the recall reads (context.pack, memory.for_file, "
+            "session.brief_get) and the reads a client makes on its own serve from this "
+            "collection to an agent, bot, token or CLI login that asks for it: `any`, "
+            "`people` (a person's own calls) or `off`; '' takes the deployment's "
+            "knowledge_recall_per_item_default. Null keeps the stored value."
+        ),
+    ),
+]
+BulkPerItemField = Annotated[
+    StoredLimit | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Per-item content the bulk reads (memory.list, memory.keys, memory.bulk_get, "
+            "memory.export_evidence, namespace.snapshot) serve from this collection to an "
+            "agent, bot, token or CLI login that asks for it: `any`, `people` or `off`; '' "
+            "takes the deployment's knowledge_bulk_per_item_default. Null keeps the stored "
+            "value."
+        ),
     ),
 ]
 
@@ -212,9 +293,9 @@ class NamespaceRegisterInput(BaseModel):
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # "restricted" makes this registered namespace restricted: a read or write then needs a
-    # token that names it and a live direct grant of the caller's own. Only a person who
-    # would pass those checks at admin may send it. Narrowing only: no value returns a
-    # namespace to standard.
+    # live direct grant of the caller's own, and a token that names it or the caller's own
+    # sign-in. Only a person who would pass those checks at admin may send it. Narrowing
+    # only: no value returns a namespace to standard.
     classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
@@ -341,9 +422,9 @@ class NamespaceRegisterInput(BaseModel):
 
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
-    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
-    # one. A human administrator accepts a proposal with
-    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # graded runs reach `reject_after_fails` (0 = never). An explicit promotion
+    # rule also permits publication of tagged team copies.
+    # None keeps the stored policy; the default
     # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
@@ -364,7 +445,8 @@ class NamespaceRegisterInput(BaseModel):
             "`off`, `findings` or `assist`, which calls a model: "
             f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
             "The mode says whether the curator's scheduled pass reads this namespace: "
-            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "none does under `off`. A shared memory namespace starts in `findings` "
+            "when registered here. A pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
             "and to draft an answer to a question people keep asking, or to an open "
@@ -431,6 +513,12 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    decision_categories: DecisionCategoriesField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    mine_uploads: MineUploadsField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    embedding_route_host: EmbeddingRouteHostField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -657,7 +745,7 @@ class NamespaceGetOutput(AudienceEcho):
     captured_conflict_confidence: float | None = None
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
-    # (0 = never), and no policy accepts one; the manual default when unset.
+    # (0 = never). Publication of team copies needs its own rule.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
@@ -711,6 +799,14 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] | None = None
+    # Whether decisions are mined from its uploads; None when not found.
+    mine_uploads: bool | None = None
+    # The host of the org's embedding route its admin consented to; '' for none, None when
+    # not found.
+    embedding_route_host: str | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.
@@ -727,6 +823,13 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
+    # A collection's limit on the per-item content a clamped recall read serves
+    # (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default
+    # (a stored value this build does not know reads as off); None when not found.
+    recall_per_item: StoredLimit | None = None
+    # A collection's limit on the per-item content a clamped bulk read serves, as
+    # `recall_per_item`; None when not found.
+    bulk_per_item: StoredLimit | None = None
     label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
@@ -1033,7 +1136,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_key: str
     memory_type: str
     value: str  # already-serialized JSON
-    confidence: float
+    confidence: WireFloat
     source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
@@ -1042,6 +1145,10 @@ class _SnapshotMemoryRow(BaseModel):
     # Kept so a restore is faithful. `version` and
     # `content_sha256` also make the payload a manifest of the namespace.
     version: int = 0
+    # The same version as decimal text, exact for a JavaScript caller (the number is above
+    # 2^53, which JSON.parse rounds): a restore matches the stored version by it, and by
+    # `version` in a payload without it.
+    version_text: str = Field(default="", pattern=r"^[0-9]{0,20}$")
     content_sha256: str = ""
     actor: str = ""
     source_class: str = ""
@@ -1079,7 +1186,7 @@ class _SnapshotMemoryRow(BaseModel):
     superseded_by: str = ""
     rejection_reason: Annotated[str, CONTENT] = ""
     temporal_anchor: datetime | None = None
-    temporal_confidence: float = 0.0
+    temporal_confidence: WireFloat = 0.0
     invalid_at: datetime | None = None
     char_limit: UInt32 | None = None
     reinforcement_count: UInt32 = 1
@@ -1104,6 +1211,11 @@ class _SnapshotMemoryRow(BaseModel):
     # long as they make it, and the payload's size bounds both.
     input_namespaces: list[_LabelEntry] = Field(default_factory=list, fail_fast=True)
     reach_removed: list[_RemovalEntry] = Field(default_factory=list, fail_fast=True)
+    # The deployment's tag over the row as the snapshot served it, '' where the deployment
+    # holds no sealing root: a restore here reinstates a row whose tag verifies with the
+    # entries it carries, after the source namespace is gone too. Any edit of the row
+    # breaks it.
+    seal: str = Field(default="", max_length=128)
 
     @field_validator("memory_id")
     @classmethod
@@ -1127,6 +1239,22 @@ class _SnapshotMemoryRow(BaseModel):
         if isinstance(v, bytes):
             return v.decode("utf-8", errors="replace")
         return v
+
+
+class _SnapshotItem(BaseModel):
+    """One item a labelled row carries: the mirror that holds the copy and its source
+    URI."""
+
+    mirror: str
+    source_uri: str
+
+
+class _SnapshotLabelledRow(_SnapshotMemoryRow):
+    """A row whose label carries items or the kept entry of a person: its entries and the
+    items they are checked through. A restore of an earlier release never reads this list,
+    so it never writes such a row without its entries."""
+
+    items: list[_SnapshotItem] = Field(default_factory=list, fail_fast=True)
 
 
 class _SnapshotTypeRow(BaseModel):
@@ -1194,8 +1322,21 @@ class NamespaceSnapshotOutput(AudienceEcho):
     audit_tail_count: int
     # Echoes the request; the payload carries no vectors either way.
     include_embeddings: bool
-    # Every non-tombstoned memory row, oldest first, whatever its status.
+    # Every non-tombstoned memory row the caller reads, oldest first, whatever its status,
+    # but those in `labelled_memories`.
     memories: list[_SnapshotMemoryRow] = Field(fail_fast=True)
+    # The rows whose label carries items or a person's kept entry, oldest first: by
+    # default the caller's own (`include_per_item`), with `true` every one the caller's
+    # per-item check admits, within the collections' `bulk_per_item`.
+    labelled_memories: list[_SnapshotLabelledRow] = Field(default_factory=list, fail_fast=True)
+    # Number of rows in `labelled_memories`.
+    labelled_memory_count: int = 0
+    # The rows of the namespace kept for a person that the payload does not hold. They stay
+    # in the namespace: no restore of this payload brings them back.
+    kept_left_out: int = 0
+    # The `include_per_item` entry: the rows the scope served, and how many the caller's
+    # per-item check admits that the payload leaves out.
+    applied: list[Applied] = Field(default_factory=list, fail_fast=True)
     # The namespace's per-tag configuration rows.
     types: list[_SnapshotTypeRow] = Field(fail_fast=True)
     # Active grants only; pending requests and revoked grants are left out.
@@ -1243,10 +1384,19 @@ class NamespaceRestoreOutput(BaseModel):
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
-    # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
-    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
-    # first restore recorded.
+    # because only a person may change the one the target holds (`memory_protection`),
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out,
+    # `grants_expired`, its grants past their expiry left out, and `grants_platform_dropped`,
+    # its platform grants left out. Each row is reinstated with the entries of the stored
+    # version its id, version and text match in a namespace the caller administers, else
+    # with those its seal covers; any other row is written as the caller's content
+    # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
+    # and `labelled` counting those of them kept in the caller's own scope or labelled, and
+    # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
+    # because a person entry names another person, and `skipped_kind_row_apart` the
+    # decision's or another kind's rows not written because their label would store them
+    # apart from the namespace, beside no typed record, or because the caller is not served
+    # the stored version they match. On a replay, the counts its first restore recorded.
     counts: dict[str, int]
 
 
@@ -1283,11 +1433,14 @@ class NamespaceRollbackOutput(BaseModel):
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
-    # Keys created after as_of that were (or would be) tombstoned.
+    # Keys created after as_of that were (or would be) tombstoned, and keys whose head the
+    # caller reads over a version at as_of it does not read, which are tombstoned the same way.
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned.
+    # Keys created after as_of that are already tombstoned; where the caller may not read
+    # every row, also a key whose readable head deletes a version at as_of hidden from the
+    # caller, or whose head was written after the call read it.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

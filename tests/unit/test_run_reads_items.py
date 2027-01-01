@@ -155,6 +155,25 @@ async def test_without_a_run_an_answers_shadow_rows_record_their_items(
     assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("wid:tok:jti-2", "item")]
 
 
+async def test_a_served_lines_items_are_recorded_and_kept_for_a_replay(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task or run line served with its text records its item set's items as reads, as
+    a served shadow row's are, the retired marker left out, and they join the noted
+    documents a stored answer keeps for its replay."""
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {i: (DOC, label_scope.RETIRED_ITEM) for i in ids if i == 42}
+
+    monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
+    served = Served({"team"}, item_sets={42})
+    await _record(_person(), served)
+    assert [(r["run_key"], r["item"]) for r in _item_rows(store)] == [
+        ("wid:tok:jti-2", DOC.source_uri)
+    ]
+    assert served.items == {DOC}
+
+
 async def test_without_a_run_an_answer_too_large_to_name_marks_the_writer_identity(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,7 +191,11 @@ async def test_two_items_of_one_mirror_are_two_rows_with_the_reader_and_audience
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bound = SimpleNamespace(
-        mode="delegated", person="ana@example.com", audience=SimpleNamespace(wire=lambda: "")
+        org=ORG,
+        mode="delegated",
+        person="ana@example.com",
+        audience=SimpleNamespace(wire=lambda: ""),
+        bot_for_group=False,
     )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
 
@@ -229,7 +252,13 @@ async def test_a_new_context_records_the_item_again(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _record(_bot(), _served(DOC))
-    bound = SimpleNamespace(mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1"))
+    bound = SimpleNamespace(
+        org=ORG,
+        mode="own",
+        person="",
+        audience=SimpleNamespace(wire=lambda: "g1"),
+        bot_for_group=False,
+    )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served(DOC))
     assert [r["audience"] for r in _item_rows(store)] == ["", "g1"]

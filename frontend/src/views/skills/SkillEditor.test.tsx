@@ -924,6 +924,7 @@ describe("The skill editor", () => {
     await live();
     await userEvent.click(saveButton());
     expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open draft" })).toBeEnabled();
     expect(screen.queryByText(/did not record its evidence/)).toBeNull();
   });
 

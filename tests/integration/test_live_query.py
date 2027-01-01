@@ -21,6 +21,8 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+from loom import WITHHELD_FOR_AUDIENCE
+from loom.audience import asker_note
 
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
@@ -268,15 +270,24 @@ async def test_a_source_error_answers_fixed_words(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:
     org, viewer, user = await _source(served, mint_test_token, live_targets)
-    live_targets.ch.command(f"ALTER TABLE {live_targets.database}.errors DROP COLUMN level")
+    table = f"{live_targets.database}.errors"
+    live_targets.ch.command(f"ALTER TABLE {table} DROP COLUMN level")
     out = await _query(served, viewer, org, {"op": "analytics/events/event", "params": {"id": 1}})
     [dropped] = out["calls"]
     assert (dropped["status"], dropped["rewrite"]["class"]) == ("unavailable", "unknown_identifier")
     assert dropped["rewrite"]["identifier"] == "level"
+    # The table held the column at the source's last check: the words name its schema
+    # card, whose address is the table's name.
+    card = f"live-card:events:{table}"
+    assert dropped["rewrite"]["card"] == card
     assert dropped["rewrite"]["text"] == (
-        "Live source events answered an error: unknown_identifier on level."
+        f"level is not known to the source any more; the schema card {card} lists "
+        f"{table} as of the last check."
     )
     assert out["request_id"]
+    # The card and its sentence, checked above, name the table; nothing else of the answer
+    # names the target.
+    dropped["rewrite"].update(card="", text="")
     text = json.dumps(out)
     for secret in (user["login"], "DB::Exception", host(), live_targets.database):
         assert secret not in text
@@ -354,17 +365,21 @@ async def test_live_query_out_of_reach_answers_as_missing(
     assert "events answered" not in json.dumps(out)
 
 
-async def test_live_query_for_an_audience_answers_a_namespace_it_does_not_read_as_missing(
+async def test_live_query_for_an_audience_skips_a_namespace_only_the_caller_reads(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:
     """A call runs only in a namespace the audience reads too. `everyone` reads no
-    collection or repository of this org, so a call to the source's operation answers
-    exactly as one to an operation that does not exist, the answer echoes the audience,
-    and the target runs no statement for it."""
+    collection or repository of this org, so a call to the source's operation, and one to
+    an operation that does not exist there, answer `skipped` with reason `audience`,
+    naming no source and listing no close match, and their coverage legs tell the asker
+    that the audience withheld live evidence; a call in a namespace the caller cannot read
+    still answers `not_found`. The answer echoes the audience, and the target runs no
+    statement for it."""
     org, viewer, user = await _source(served, mint_test_token, live_targets)
     calls = [
         {"op": "analytics/events/event", "params": {"id": 1}, "id": "a"},
-        {"op": "analytics/nothing/event", "params": {"id": 1}, "id": "a"},
+        {"op": "analytics/nothing/event", "params": {"id": 1}, "id": "b"},
+        {"op": "elsewhere/events/event", "params": {"id": 1}, "id": "c"},
     ]
     answered = await post(
         served, viewer, "live.query", {"org": org, "calls": calls, "audience": "everyone"}
@@ -372,11 +387,17 @@ async def test_live_query_for_an_audience_answers_a_namespace_it_does_not_read_a
     assert answered.status_code == 200, answered.text[:400]
     out = answered.json()
     assert out["audience"] == "everyone"
-    cut, missing = out["calls"]
-    assert cut["status"] == missing["status"] == "not_found"
-    assert cut.get("source") is None and missing.get("source") is None
-    assert cut["rewrite"]["operations"] == missing["rewrite"]["operations"] == []
-    assert cut["rewrite"]["text"] == "No operation analytics/events/event that you can read."
+    cut, unknown, closed = out["calls"]
+    for call in (cut, unknown):
+        assert (call["status"], call["reason"]) == ("skipped", "audience")
+        assert call.get("source") is None and call.get("rewrite") is None
+    assert closed["status"] == "not_found" and closed.get("source") is None
+    assert closed["rewrite"]["operations"] == []
+    assert closed["rewrite"]["text"] == "No operation elsewhere/events/event that you can read."
+    legs = {leg["leg"]: (leg["state"], leg.get("reason")) for leg in out["coverage"]["legs"]}
+    assert legs["live:analytics/events/event"] == ("skipped", "audience")
+    assert out["coverage"]["complete"] is False
+    assert asker_note(out) == WITHHELD_FOR_AUDIENCE
     assert "events answered" not in json.dumps(out)
     assert _logged(live_targets, user["login"]) == []
 
@@ -446,6 +467,7 @@ async def test_hanging_legs_leave_loom_reads_answering(
 ) -> None:
     """Forty calls on a target that never answers wait on the event loop, each holding
     only its own task: Loom's own ClickHouse reads keep answering while they hang."""
+    from server.clients import upstream_draw
     from server.live.app import broker, registrations
     from server.settings import settings
 
@@ -459,21 +481,27 @@ async def test_hanging_legs_leave_loom_reads_answering(
         reg = await head_of(org, namespace, name, **kw)
         return None if reg is None else replace(reg, limits=replace(reg.limits, max_in_flight=64))
 
+    async def free(*_: Any, **__: Any) -> None:
+        """A draw that takes nothing from the source's budget."""
+
     monkeypatch.setattr(registrations, "leg_row", leg_row)
     monkeypatch.setattr(registrations, "head", head)
     monkeypatch.setattr(settings, "live_query_max_calls", 40)
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 64)
-    # A source with no declared rate draws at a few calls a second: enough for all 40.
-    monkeypatch.setattr(settings, "upstream_budget_unknown_rps", 1000.0)
+    # Forty draws at once are compare-and-set writes of the source's one budget row,
+    # which land one at a time and can outlast the legs: the legs draw nothing.
+    monkeypatch.setattr(upstream_draw, "draw", free)
     assert broker.org_cap() >= 40
     # clickhouse-connect opens at most 20 connections to one host; the other calls wait
     # for one on the event loop too.
     stalling.want = 20
     calls = [{"op": "analytics/events/event", "params": {"id": i}} for i in range(40)]
+    # A leg's statement stops two seconds before the request's cut: the legs have under
+    # six seconds to open the source's client and reach the target.
     asked = asyncio.ensure_future(
-        post(served, viewer, "live.query", {"org": org, "calls": calls, "deadline_ms": 5000})
+        post(served, viewer, "live.query", {"org": org, "calls": calls, "deadline_ms": 8000})
     )
-    async with asyncio.timeout(4):
+    async with asyncio.timeout(5):
         await stalling.reached.wait()
     began = time.monotonic()
     assert await store.query_one("SELECT 1 AS one") == {"one": 1}

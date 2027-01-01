@@ -18,6 +18,7 @@ from server.auth.oauth_store import ClickHouseStore
 from server.auth.personal_namespace import PersonalNamespaceBusy, ensure_personal_namespace
 from server.core import idempotency, leases, request_tail
 from tests.unit.cross_replica_fake import FakeCluster, in_request, install
+from tests.unit.oauth_store_fake import password_sessions
 
 
 class _Req:
@@ -39,6 +40,7 @@ def cluster(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> FakeCluster:
 
     monkeypatch.setattr(ss, "hash_password_off_loop", _hash)
     monkeypatch.setattr(ss, "mint_token", lambda **k: "tok:" + k["subject"])
+    password_sessions(monkeypatch)
     c = FakeCluster(lag_s=3.6)
     install(monkeypatch, c, ss, idempotency)
     return c
@@ -278,6 +280,7 @@ def test_a_key_running_on_one_replica_is_in_progress_on_the_next(cluster: FakeCl
                 subject="s",
                 row_namespace="",
                 handler_checks={},
+                touched_labelled=False,
             )
             await request_tail.settle(tail_a)  # the answer starts: the claim is released
         replay = await on_b()

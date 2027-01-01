@@ -13,12 +13,15 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from server.assistant.store import feedback as answer_feedback
 from server.auth import (
     namespace_labels,
     pg_machines,
@@ -28,13 +31,14 @@ from server.auth import (
     pg_sso_links,
 )
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.cli.instance_bundle import BundleWriter, DestinationErasure, TransferRefused
 from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
-from server.core.naming import SHADOW_SUFFIX, shadow_of
+from server.core.naming import SHADOW_SUFFIX, is_reserved_name, shadow_of, validate_namespace_name
 from server.core.shielded import in_thread
+from server.erasure.domain import scopes
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.store import outside_rows
 from server.identity.domain.deployment_shapes import shape_of
@@ -58,23 +62,12 @@ from server.memory.domain.trust import subject_of
 from server.memory.store import change_requests, pg_record_schemas, stewardship
 from server.settings import settings
 
-# SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
-_SCIM = SCIM_PREFIX.replace("\x00", "\\0")
-# The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
-# case (grants fold case), read through `revoked_among`.
+# Every unexpired outright revocation, each key as stored, as each replica holds them
+# (`revocation.refresh`): `revoked_among` and `org_revoked` fold the keys in Python, as the
+# server's check does, since lowerUTF8 may know other letters than `str.lower`.
 REVOKED = (
-    f"SELECT lowerUTF8(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
-    "FROM loom.revoked_tokens FINAL "
-    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
-    "AND issued_before IS NULL AND expires_at > now()"
-)
-# The revocations in one org whose key lower-cased is among {keys} (`revocation.in_org_key`
-# of an org and a subject, lower-cased), revoked outright, each with its key as stored, for
-# `org_revoked`.
-_REVOKED_IN_ORG = (
-    "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
-    "WHERE lowerUTF8(jti) IN {keys:Array(String)} "
-    "AND issued_before IS NULL AND expires_at > now()"
+    "SELECT jti, reason FROM loom.revoked_tokens FINAL "
+    "WHERE issued_before IS NULL AND expires_at > now()"
 )
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
 # and any state (a deleted row keeps it), each with its org, for `revocations`.
@@ -142,11 +135,13 @@ async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
     saga's for 6 days (`LIVE_SESSION_ROWS`: an older checkpoint its TTL left is not one)."""
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
-        SELECT toString(id) AS id, org, scope_type, toString(status) AS state
+        SELECT toString(id) AS id, org, scope_type, toString(status) AS state,
+            if(scope_type IN ('namespace', 'namespace_list', 'session'), scope_value, '') AS scope
         FROM loom.erasure_requests FINAL
         WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
+        settings=decision_settings(),
     )
     return rows
 
@@ -155,24 +150,83 @@ def _listed(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
 
 
-async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> set[str]:
-    """An export reads rows an unfinished erasure may still delete, and the target would
-    keep them: finish or settle every erasure of the selected orgs first. Returns the ids
-    of all their erasures, for `refuse_new_erasures`."""
+async def target_erasures(ch: Any, orgs: Sequence[str]) -> set[tuple[str, str]]:
+    """Accounts, grants and labels can reach beyond the landing namespace."""
     rows = await _erasures(ch, orgs)
     if unfinished := [r for r in rows if r["state"] != "completed"]:
+        raise DestinationErasure(
+            f"erasures have not completed on the destination: {_listed(unfinished)}. "
+            "After they complete, export again and review a fresh import plan"
+        )
+    return {(r["org"], r["id"]) for r in rows}
+
+
+def _reaches_export(row: dict[str, Any], selected: Mapping[str, Collection[str]] | None) -> bool:
+    """Only an explicitly disjoint namespace scope can be set aside. Reserved
+    names can be mirrors or shadows that belong to a selected namespace."""
+    kind = row["scope_type"]
+    if not selected or kind not in {"namespace", "namespace_list", "session"}:
+        return True
+    value = row.get("scope")
+    if not isinstance(value, str):
+        return True
+    try:
+        names = scopes.scope_namespaces(kind, value)
+        if not names or any(is_reserved_name(n) or validate_namespace_name(n) != n for n in names):
+            return True
+    except (ValueError, RecursionError):
+        return True
+    included = selected.get(row["org"])
+    return not included or not set(names).isdisjoint(included)
+
+
+class _DependentErasure(TransferRefused):
+    """A pending request reaches an account or label discovered while copying."""
+
+
+async def refuse_unfinished_erasures(
+    ch: Any,
+    orgs: Sequence[str],
+    *,
+    wait: float = 0,
+    selected: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, dict[str, Any] | None]:
+    """An export reads rows an unfinished erasure may still delete, and the target would
+    keep them. Remember pending scopes even if their rows expire or complete
+    before we learn which accounts and labels the export carries."""
+    until = time.monotonic() + wait
+    while True:
+        rows = await _erasures(ch, orgs)
+        unfinished = [r for r in rows if r["state"] != "completed" and _reaches_export(r, selected)]
+        if not unfinished:
+            return {r["id"]: None if r["state"] == "completed" else r for r in rows}
+        if (left := until - time.monotonic()) > 0:
+            await asyncio.sleep(min(1.0, left))
+            continue
         raise TransferRefused(
             f"erasures that have not completed reach the selected orgs: {_listed(unfinished)}. "
             "Export once each completes "
             "(loom erasure-re-verify lists the failed ones; --resume runs them again)."
         )
-    return {r["id"] for r in rows}
 
 
-async def refuse_new_erasures(ch: Any, orgs: Sequence[str], seen: set[str]) -> None:
+async def refuse_new_erasures(
+    ch: Any,
+    orgs: Sequence[str],
+    seen: Mapping[str, dict[str, Any] | None],
+    *,
+    selected: Mapping[str, Collection[str]] | None = None,
+) -> None:
     """An erasure of the selected orgs that is not in `seen`, whatever its status and
     whenever it was stamped, may have deleted rows the export read after the first check."""
-    if new := [r for r in await _erasures(ch, orgs) if r["id"] not in seen]:
+    if prior := [r for r in seen.values() if r is not None and _reaches_export(r, selected)]:
+        raise _DependentErasure(
+            f"erasures reach additional accounts or label dependencies: {_listed(prior)}. "
+            "Retry after they finish or use --wait-for-erasures"
+        )
+    if new := [
+        r for r in await _erasures(ch, orgs) if r["id"] not in seen and _reaches_export(r, selected)
+    ]:
         raise TransferRefused(
             f"erasures requested while the export read reach the selected orgs: {_listed(new)}. "
             "The bundle may hold what they delete: export again once each completes."
@@ -361,12 +415,13 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
     a revocation there of the key in any case or by the org's own SCIM token
     (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
     least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
-    else `_REVOKED_IN_ORG`, in parts one form field carries."""
-    from server.auth.revocation import in_org_key, in_org_parts
-    from server.core.ch_params import chunks
+    else from `REVOKED`."""
+    from server.auth.revocation import IN_ORG_PREFIX, in_org_parts
 
     wanted = set(named)
     pairs = sorted(wanted)
+    if not pairs:
+        return {}
     if pg.enabled():
         rows = [
             r
@@ -374,14 +429,15 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
         rows = []
-        for part in chunks(keys):
-            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
-                org, subject = in_org_parts(str(r["key"]))
+        for r in await ch.query_all(REVOKED):
+            key = str(r["jti"])
+            if key.startswith(IN_ORG_PREFIX):
+                org, subject = in_org_parts(key)
                 rows.append({"org": org, "subject": subject.lower(), "reason": r["reason"]})
-    # Both stores match the key lower-cased whole, so a row may be of another org spelt with
-    # other capitals: each row names its org as stored, and only an asked pair is kept.
+    # Postgres matches the key lower-cased whole and ClickHouse returns every revocation, so
+    # a row may be of another org, or of one spelt with other capitals: each row names its
+    # org as stored, and only an asked pair is kept.
     found: dict[tuple[str, str], str] = {}
     for r in rows:
         pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])
@@ -411,19 +467,24 @@ async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
-    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`); from
-    Postgres under the Postgres authority, `PG_PAGE` subjects a statement."""
-    from server.core.ch_params import chunks
-
+    """The subjects among `lowered` (lower-cased by Python) revoked outright, on their own
+    key or SCIM's and under any case, each with its reason: from Postgres under the Postgres
+    authority, `PG_PAGE` subjects a statement; else from `REVOKED`."""
+    if not lowered:
+        return []
     if pg.enabled():
         return [
             r
             for start in range(0, len(lowered), PG_PAGE)
             for r in await pg_revocation.outright_among(lowered[start : start + PG_PAGE])
         ]
-    return [
-        r for part in chunks(lowered) for r in await ch.query_all(REVOKED, params={"lowered": part})
-    ]
+    asked = set(lowered)
+    found: list[dict[str, Any]] = []
+    for r in await ch.query_all(REVOKED):
+        subject = str(r["jti"]).removeprefix(SCIM_PREFIX).lower()
+        if subject in asked:
+            found.append({"subject": subject, "reason": r["reason"]})
+    return found
 
 
 async def _identity_sections(
@@ -568,7 +629,7 @@ def _revocation_keys(
     actors: Iterable[tuple[str, str]],
 ) -> list[tuple[str, str]]:
     """The (org, key) pairs the source may have revoked a subject the bundle brings under in
-    its org, keys lower-cased as `REVOKED` compares them: each namespace's name (an
+    its org, keys lower-cased as `revoked_among` compares them: each namespace's name (an
     account's) and owner, each grant's subject and each end user of the rows, an end user's
     under its org (`end_user_revocation_subject`), as no token's is revoked bare."""
     from server.core.principals import USER, end_user_revocation_subject
@@ -692,7 +753,11 @@ async def _holds_refusal(ch: Any, org: str, namespace: str) -> bool:
 
 
 async def _memories(
-    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
+    w: BundleWriter,
+    ch: Any,
+    selected: dict[str, list[str]],
+    counts: Counts,
+    fenced: dict[str, set[str]] | None = None,
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]], list[dict[str, Any]]]:
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
@@ -716,23 +781,37 @@ async def _memories(
             for ns, stored in ((n, s) for n in names for s in (n, shadow_of(n))):
                 plain = await _plain_label_sets(ch, org, stored) if stored != ns else None
                 behind = 0
-                async for r in memory_heads(ch, org, stored):
+                history = w.with_memory_history and ns == stored
+                async for r in memory_heads(ch, org, stored, history=history):
                     if plain is not None and int(r.get("label_set_id") or 0) not in plain:
                         behind += 1
                         continue
-                    sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
+                    record = {"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)}
+                    revisions = []
+                    if w.with_memory_history:
+                        if history and r["revised"]:
+                            revisions = await _revisions(ch, org, ns, r)
+                        record["revisions"] = revisions
+                    sink.write(record)
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
                         users.add((org, user))
-                    for col in ("verified_by", "locked_by"):
-                        if who := subject_of(str(r.get(col) or "")):
-                            actors.add((org, who))
+                    for entry in [r, *revisions]:
+                        for col in ("verified_by", "locked_by"):
+                            if who := subject_of(str(entry.get(col) or "")):
+                                actors.add((org, who))
+                    for _ in revisions:
+                        _count(counts, org, ns, "revisions")
                     for name in _named(r):
                         named.setdefault(org, {}).setdefault(name, set()).add(ns)
                 if behind:
                     left_out.append(
                         {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
                     )
+    if fenced is not None:
+        # A shadow can depend on a namespace the operator did not select.
+        for org, by_name in named.items():
+            fenced[org].update(by_name)
     await _labels(w, named)
     return users, actors, left_out
 
@@ -789,7 +868,9 @@ async def _labels(w: BundleWriter, named: Mapping[str, Mapping[str, set[str]]]) 
                 )
 
 
-async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+async def memory_heads(
+    ch: Any, org: str, ns: str, *, history: bool = False
+) -> AsyncIterator[dict[str, Any]]:
     """A namespace's live heads: from the authority under Postgres (ClickHouse may lag a
     committed delete), one streamed read of ClickHouse otherwise."""
     from server.core import pg
@@ -807,14 +888,85 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
             if len(page) < PG_PAGE:
                 return
             after = identity_key(page[-1])
+    # A namespace scan identifies revised keys once. A key written just once needs
+    # neither a history read nor a refusal probe.
+    revised = ""
+    if history:
+        revised = (
+            "(agent, user_id, session_id, memory_key) IN ("
+            "SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "GROUP BY agent, user_id, session_id, memory_key HAVING count() > 1) AS revised, "
+        )
     async for r in stream_rows(
         ch,
-        f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
+        f"SELECT {revised}toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} "
+        "FROM loom.memory FINAL "
         f"{usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):
         yield r
+
+
+async def _revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[dict[str, Any]]:
+    """The readable revisions of the current life of one unlabelled key, newest first.
+    Stop at a gap so a read at a withheld version cannot fall through to an older value."""
+    from server.core.datetimes import as_aware_utc
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import past_time, snapshot_rows
+    from server.memory.store.history import HistoryVersion
+    from server.memory.store.rows import key_in_namespace
+
+    if label_scope.is_labelled(head) or head.get("redacted_at"):
+        return []
+    started = int(time.time())
+    fields = ("agent", "user_id", "session_id", "memory_key")
+    rows = await ch.query_all(
+        "SELECT * REPLACE (toString(value_json) AS value_json) FROM loom.memory_versions FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {user_id:String} AND session_id = {session_id:String} "
+        "AND memory_key = {memory_key:String} ORDER BY version DESC LIMIT {limit:UInt32}",
+        {
+            "org": org,
+            "ns": ns,
+            **{c: head[c] for c in fields},
+            "limit": settings.ch_restore_batch_rows + 1,
+        },
+        settings=decision_settings(),
+    )
+    versions = [HistoryVersion.from_row(r) for r in rows]
+    if not versions or (versions[0].memory_id, versions[0].version) != (
+        str(head["memory_id"]),
+        int(head["version"]),
+    ):
+        raise TransferRefused(
+            f"{org}/{ns}: a memory changed during export. Stop writes and export again"
+        )
+    guard = await past_time.history_guard(org, ns, head["memory_key"], versions, started)
+    kept: list[dict[str, Any]] = []
+    began = guard.life_began.get((ns, key_in_namespace(head)))
+    for i, (version, row) in enumerate(zip(versions, rows, strict=True)):
+        if (
+            version.memory_id != versions[0].memory_id
+            or version.created_at != versions[0].created_at
+            or began != as_aware_utc(version.created_at)
+            or version.tombstoned_at is not None
+            or version.redacted_at is not None
+            or label_scope.is_labelled(row)
+            or guard.hides(version)
+            or guard.withholds(version)
+        ):
+            break
+        if i == 0:
+            continue
+        if len(kept) + 1 >= settings.ch_restore_batch_rows:
+            raise TransferRefused(
+                f"{org}/{ns}: a memory's history exceeds one restore batch. "
+                "Use a whole-org absorb or export without --with-memory-history"
+            )
+        kept.append(snapshot_rows.snapshot_fields(row, _SnapshotMemoryRow.model_fields))
+    return kept
 
 
 async def _documents(
@@ -1105,8 +1257,9 @@ _LEFT_BEHIND = (
     # Each regression suite, its drafts and results with it; skills are counted apart
     # (`_SKILL_ACTS`).
     ("suites", _SUITES, "true"),
-    # A model gave them, so nothing rebuilds them; those of live values.
-    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
+    # A writer or a model gave them, so nothing rebuilds them; those of live values. A clear
+    # row (type '') gives no type.
+    ("entity_types", "loom.entity_type_rows FINAL", f"entity_type != '' AND {_TYPED_LIVE_VALUE}"),
     # The entity summaries search reads, which no module writes: the only copy.
     ("entity_summaries", "loom.entity_summaries FINAL", "tombstoned_at IS NULL"),
     # The relations a write stated beside its value or its extraction gave, each by its
@@ -1165,10 +1318,27 @@ _LEFT_BEHIND = (
         "loom.item_links FINAL",
         "removed = 0 AND (startsWith(asserter, 'person:') OR startsWith(asserter, 'agent:'))",
     ),
+    # The labels a person or automation gave an assistant answer, each the latest of its
+    # labeler, not retracted, within the rows every read keeps (`retention` binds the live
+    # setting): each names a run the source answered, which no import writes. An answer's
+    # record and the online judge's rows are the source's own log. A label row is told by
+    # its labeler's kind: the count's `kind` alias would stand for the column of that name.
+    (
+        "answer_labels",
+        f"{answer_feedback.TABLE} FINAL",
+        "labeler_kind IN ('person', 'automation') AND label != 'retracted' "
+        f"AND {answer_feedback.LIVE_ROWS_SQL}",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
-    ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    # The org layer's terms (namespace '_org') are the org's own settings (namespace '').
+    (
+        "namespace_ontology",
+        "(SELECT org, if(namespace = '_org', '', namespace) AS namespace FROM "
+        "loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     ("ontology_code_refs", "loom.ontology_code_refs FINAL", "tombstoned_at IS NULL"),
     ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
     ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),
@@ -1189,7 +1359,8 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "active",
     ),
-    # The org's own governance: its model-call switch while off, and its default retention.
+    # The org's own governance: its model-call switch while off, its public grants switch
+    # while on (no grant to `public` travels either), and its default retention.
     (
         "model_calls_off",
         "(SELECT org, '' AS namespace, enabled FROM loom.org_model_calls FINAL "
@@ -1197,10 +1368,24 @@ _LEFT_BEHIND = (
         "enabled = 0",
     ),
     (
+        "public_grants_on",
+        "(SELECT org, '' AS namespace, enabled FROM loom.org_public_grants FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "enabled = 1",
+    ),
+    (
         "org_retention",
         "(SELECT org, '' AS namespace, retention_days FROM loom.org_retention FINAL "
         "WHERE org IN {orgs:Array(String)})",
         "retention_days > 0",
+    ),
+    # The org's outbound screen terms and detector actions, which its admins set again:
+    # counted together, as what its outbound screen leaves behind.
+    (
+        "outbound_screen",
+        "(SELECT org, '' AS namespace, removed FROM loom.content_screen_terms FINAL "
+        "WHERE org IN {orgs:Array(String)})",
+        "removed = 0",
     ),
     # The addresses a user erasure keeps out of the org's directory, hashed under the org's
     # name; the identity source's turns load its other rows again.
@@ -1305,9 +1490,13 @@ async def _left_behind(
         synced = _RESYNCED
     # Under the Postgres authority these kinds are counted in Postgres.
     moved = _PG_LEFT_BEHIND if heads else {}
+    # A labelled turn lives under the derived shadow. A namespace selection
+    # must report these turns too, even though another mirror cannot read them.
+    turns = f"({scope} OR ({_shadow_scope(only)}))" if only is not None and not heads else scope
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live.replace(_RESYNCED, synced)} "
+        f"WHERE {turns if kind == 'conversations' else scope} "
+        f"AND {live.replace(_RESYNCED, synced)} "
         "GROUP BY org, namespace"
         for kind, table, live in _left_behind_legs(scope, _shadow_scope(only), heads=heads)
         if kind not in moved
@@ -1315,7 +1504,15 @@ async def _left_behind(
     # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
     joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
     shadows = [(o, shadow_of(n)) for o, names in (only or {}).items() for n in names]
-    rows = await ch.query_all(legs, params={**p, "shadows": shadows}, **joined)
+    # `retention`: the answer labels' live bound, as every read of them binds it.
+    retention = settings.answer_feedback_retention_days
+    rows = await ch.query_all(
+        legs, params={**p, "shadows": shadows, "retention": retention}, **joined
+    )
+    for row in rows:
+        if row["kind"] == "conversations" and row["namespace"].endswith(SHADOW_SUFFIX):
+            row["kind"] = "conversations_with_items"
+            row["namespace"] = row["namespace"].removesuffix(SHADOW_SUFFIX)
     rows += await _skills(ch, scope, p)
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)
@@ -1391,23 +1588,67 @@ async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> lis
 
 
 async def export(
-    ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
+    ch: Any,
+    *,
+    orgs: list[str],
+    namespaces: list[str] | None,
+    out: Path,
+    with_memory_history: bool = False,
+    with_activity: bool = False,
+    with_mirrored_turns: bool = False,
+    wait_for_erasures: int = 0,
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
     for org in orgs:  # a bundle naming one is refused by every import
         if reason := org_refusal(org):
             raise TransferRefused(f"{quoted(org)}: {reason}")
+    if with_memory_history and (pg.enabled() or settings.storage != "clickhouse"):
+        raise TransferRefused("--with-memory-history requires ClickHouse alone")
+    if (with_activity or with_mirrored_turns) and (
+        pg.enabled() or settings.storage != "clickhouse"
+    ):
+        raise TransferRefused("--with-activity requires ClickHouse alone")
+    fenced = {org: set(namespaces) for org in orgs} if namespaces else None
+    until = time.monotonic() + wait_for_erasures
     with sequential_reads():
-        return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
+        while True:
+            erasures = await refuse_unfinished_erasures(
+                ch, orgs, wait=max(0.0, until - time.monotonic()), selected=fenced
+            )
+            try:
+                return await _export(
+                    ch,
+                    orgs=orgs,
+                    namespaces=namespaces,
+                    out=out,
+                    with_memory_history=with_memory_history,
+                    with_activity=with_activity or with_mirrored_turns,
+                    with_mirrored_turns=with_mirrored_turns,
+                    fenced=fenced,
+                    erasures=erasures,
+                )
+            except _DependentErasure:
+                # The writer discarded the partial bundle. Wait for the expanded
+                # selection, then reread even the grants from the beginning.
+                if time.monotonic() >= until:
+                    raise
 
 
 async def _export(
-    ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
+    ch: Any,
+    *,
+    orgs: list[str],
+    namespaces: list[str] | None,
+    out: Path,
+    with_memory_history: bool = False,
+    with_activity: bool = False,
+    with_mirrored_turns: bool = False,
+    fenced: dict[str, set[str]] | None,
+    erasures: Mapping[str, dict[str, Any] | None],
 ) -> dict[str, Any]:
     from server.core import pg
 
-    erasures = await refuse_unfinished_erasures(ch, orgs)
     source = await _deployment_id(ch)
     p = {"orgs": orgs}
     in_orgs = "WHERE org IN {orgs:Array(String)}"
@@ -1442,32 +1683,47 @@ async def _export(
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
+    # Grants can bring in accounts outside the operator's selection. Check
+    # those as well, before opening the bundle and again after the last read.
+    if fenced:
+        for org, names in selected.items():
+            fenced[org].update(names)
+        await refuse_new_erasures(ch, orgs, erasures, selected=fenced)
     await refuse_label_settings(selected, content, rows, grants)
     await refuse_shadow_refusals(ch, content)
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
-    async with BundleWriter(out) as w:
+    async with BundleWriter(
+        out,
+        with_memory_history=with_memory_history,
+        with_activity=with_activity,
+        with_mirrored_turns=with_mirrored_turns,
+    ) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
         _write(w, "namespaces", rows)
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        users, actors, with_items = await _memories(w, ch, content, counts)
+        users, actors, with_items = await _memories(w, ch, content, counts, fenced)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
+        left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        if with_activity:
+            from server.cli import instance_activity
+
+            await instance_activity.export_activity(w, ch, content, left, users, actors)
         # No grant of a subject the source revoked lands, and an account it revoked lands with
         # no password (`instance_import._grants`, `_land`).
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
-        left = await _left_behind(ch, orgs, None if namespaces is None else content)
         if with_items:
             left["rows"] = sorted(
                 [*left["rows"], *with_items], key=lambda r: (r["kind"], r["org"], r["namespace"])
             )
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds, and a deletion a legal hold kept back meanwhile owes one.
-        await refuse_new_erasures(ch, orgs, erasures)
+        await refuse_new_erasures(ch, orgs, erasures, selected=fenced)
         await _refuse_owed_deletions(ch, content)
         # It hashes every section the export wrote: off the event loop.
         return await in_thread(

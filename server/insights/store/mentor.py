@@ -22,6 +22,7 @@ from server.erasure.domain.scopes import ERASED
 from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL as _TRANSCRIPT_ROW
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -117,7 +118,7 @@ def _resolved(scope: LabelScope | None) -> LabelScope:
     the statement is sent, for none."""
     if scope is None:
         raise LabelScopeUnresolved()
-    return scope
+    return label_scope.without_requested(scope)
 
 
 class ProfileReads:
@@ -309,14 +310,16 @@ class ProfileReads:
 
     async def late_duplicates(self) -> int:
         """The agent's writes in the window answered `pending` whose rows their check then
-        marked a duplicate, matched by session and key. A key a write answered `duplicate`
-        on the request is left to the ledger's `duplicate_of` count. The rows take the
-        condition of the caller's label scope (`scope`)."""
+        marked a duplicate, matched by session and key. A row is in the window by its
+        `updated_at`, which a key's next value sets and the mark keeps, since a revision
+        keeps its key's `created_at`. A key a write answered `duplicate` on the request is
+        left to the ledger's `duplicate_of` count. The rows take the condition of the
+        caller's label scope (`scope`)."""
         # The rows take the whole condition after FINAL; the ledger beside them holds no
         # label column, so its calls take the names alone.
         scope = self._label()
-        names = label_scope.namespaces_sql(scope, self.params)
-        key = label_scope.key_sql(scope, self.params)
+        names = label_scope.namespaces_sql(scope, self.params, table="loom.memory")
+        key = label_scope.key_sql(scope, self.params, table="loom.memory")
         sets = f"{_ledger_agent(key)} AND operation = 'memory.set'"
         r = await self._one(
             f"""
@@ -324,7 +327,7 @@ class ProfileReads:
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
               AND status = 'duplicate' AND tombstoned_at IS NULL
-              AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
+              AND updated_at >= now() - INTERVAL {{win:UInt32}} SECOND
               AND (session_id, memory_key) IN (SELECT session_id, memory_key {sets}
                                                AND args['out_conflict_verdict'] = 'pending')
               AND memory_key NOT IN (SELECT memory_key {sets} AND args['out_duplicate_of'] != '')
@@ -337,8 +340,8 @@ class ProfileReads:
         how many, how many chunk ids, how many no live row the caller's label scope reads
         answers."""
         scope = self._label()
-        names = label_scope.namespaces_sql(scope, self.params)
-        key = label_scope.key_sql(scope, self.params)
+        names = label_scope.namespaces_sql(scope, self.params, table="loom.memory")
+        key = label_scope.key_sql(scope, self.params, table="loom.memory")
         r = await self._one(
             f"""
             WITH credited AS ({_credited_keys(key)})
@@ -404,9 +407,9 @@ class ProfileReads:
     async def live_value_chars(self, key: str) -> int | None:
         """The length of the value a live row of the namespace holds under `key`; None
         when no live row the caller's label scope reads holds it."""
-        names = label_scope.namespaces_sql(self._label(), self.params)
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         row = await self._one(
-            f"SELECT length(value) AS hot_key_chars FROM loom.memory FINAL "
+            f"SELECT value_len AS hot_key_chars FROM loom.memory FINAL "
             f"WHERE org = {{org:String}} AND {names} AND memory_key = {{hot_key:String}} "
             "AND tombstoned_at IS NULL LIMIT 1",
             hot_key=key,
@@ -437,7 +440,7 @@ class ProfileReads:
         counted under a prefix by the patterns `top_id_prefix` counts by. The prefix the
         pattern extracts starts the key, so `startsWith` answers nothing else; it is the
         predicate the sort key and the key's ngram index skip granules by."""
-        names = label_scope.namespaces_sql(self._label(), self.params)
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         row = await self._one(
             f"SELECT 1 AS live_prefix FROM loom.memory FINAL "
             f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL "
@@ -464,7 +467,7 @@ class ProfileReads:
     async def namespace_rows(self) -> dict[str, int]:
         # A transcript row's entities (its files) are no graph worth walking,
         # and transcripts can be most of a namespace's entity-bearing rows.
-        names = label_scope.namespaces_sql(self._label(), self.params)
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         r = await self._one(
             f"""
             SELECT count() AS live_rows,
@@ -493,11 +496,18 @@ class ProfileReads:
         return int(r.get("n") or 0)
 
     async def active_records(self) -> int:
-        names = label_scope.namespaces_sql(self._label(), self.params)
-        # FINAL: the condition applies to each record's newest version.
+        """The namespace's active records the caller's label scope reads: after FINAL, so the
+        condition applies to each record's newest version, and each judged by its writer's
+        memory row at the key too (`writer_hidden`, every row under the scope's names, read
+        only while the scope leaves rows of the namespace out), as the reads that serve a
+        record judge it."""
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params)
+        hidden = writer_hidden(scope, self.params, keyed=False)
         r = await self._one(
             "SELECT count() AS n FROM loom.memory_records FINAL "
             f"WHERE org = {{org:String}} AND {names} AND status = 'active'"
+            + (f" AND {hidden}" if hidden else "")
         )
         return int(r.get("n") or 0)
 
@@ -505,7 +515,7 @@ class ProfileReads:
         """This agent's live rows that are documents or checkpoints stored as
         memory (the audit's thresholds), never the types that are structured
         by design (a procedure is a graph)."""
-        names = label_scope.namespaces_sql(self._label(), self.params)
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         r = await self._one(
             f"""
             SELECT countIf({_SEARCHABLE_ROW} AND length(value) > {{advisory:UInt32}}) AS oversized,
@@ -715,8 +725,8 @@ async def indexed_writes(
     # The vectors take the whole condition after FINAL; the memory rows read for when each
     # key was first created are every version of it, by the names alone.
     label = _resolved(scope)
-    names = label_scope.namespaces_sql(label, params)
-    key = label_scope.key_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")
+    key = label_scope.key_sql(label, params, table="loom.memory_embeddings")
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(user_id, session_id, memory_key) AS n
@@ -765,8 +775,8 @@ async def reported_keys(
         "inspectors": list(INSPECTOR_CONSUMERS),
     }
     label = _resolved(scope)
-    names = label_scope.namespaces_sql(label, params)
-    key = label_scope.key_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(k) AS n FROM (

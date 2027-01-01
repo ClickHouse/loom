@@ -402,7 +402,7 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
 @pytest.mark.asyncio
 async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_status() -> None:
     """`SPEAKER_SCOPE_HELD` and `SPEAKER_SCOPE_HELD_BY_PATH`, which the list's view terms
-    read, and `held_speaker_namespaces`, which status hands `saga_visible` for a scope the
+    read, and `held_speaker_namespaces`, which status hands `saga_view` for a scope the
     parser refuses, read the same namespaces from every value: those of a scope the parser
     accepts, those a refused scope's `namespaces` key holds, and none where that key is
     no non-empty array of strings, none empty or `*`."""

@@ -28,8 +28,8 @@ from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.ch_fake import server_error
 
-# The content key the deliveries below are sealed under.
-KEY = bytes(32)
+# The content key the deliveries below are sealed under, and the one a rotation made.
+KEY, ROTATED = bytes(32), bytes([2]) * 32
 
 
 # When the `purged` records of the cases below entered the state, a whole second, and
@@ -124,6 +124,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def _probe() -> bool:
         return False
 
+    # The addresses whose key a case rotated to `ROTATED`, and each address whose
+    # delivery read its key again (`pg_documents.content_key`), which reads the one its
+    # claim read unless the case rotated it.
+    seen |= {"rotated": [], "keys_read": []}
+
+    async def _content_key(d: pg_documents.Delivery) -> bytes | None:
+        seen["keys_read"].append(d.source_uri)
+        return ROTATED if d.source_uri in seen["rotated"] else d.content_key
+
     monkeypatch.setattr(pg_documents, "claim_due", _claim)
     monkeypatch.setattr(document_removals, "purges", _purges)
     monkeypatch.setattr(pg_documents, "release", _release)
@@ -131,6 +140,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(pg_documents, "complete", _complete)
     monkeypatch.setattr(pg_documents, "failed", _failed)
     monkeypatch.setattr(documents_repo, "publish", _publish)
+    monkeypatch.setattr(pg_documents, "content_key", _content_key)
     return seen
 
 
@@ -216,6 +226,27 @@ def test_a_sealed_delivery_is_opened_in_its_own_publish(store: Any) -> None:
     assert store["failed"] == [("keyless", False), ("other", False)]
     assert store["published"] == [("a", set())] and store["completed"] == [("a", 7, 2)]
     assert store["due"][2].document()["content"] == "text of a"
+
+
+def test_a_claim_that_read_the_key_before_a_rotation_opens_its_row_under_the_key_read_again(
+    store: Any,
+) -> None:
+    """A claim whose statement began before a purge rotated the source's key, and that
+    locked the row once the rotation committed, holds the row sealed under the new key
+    beside the old one (`pg_documents.rotate_keys`): the key read again opens it, and no
+    attempt is counted. A row the key read again does not open either fails alone."""
+
+    def rotated(uri: str) -> pg_documents.Delivery:
+        row = {"org": "o", "namespace": "n", "source_uri": uri, "version": 7}
+        stored = seal_document({**row, "content": f"text of {uri}"}, ROTATED)
+        return _delivery(uri)._replace(row=stored)
+
+    store["due"] += [rotated("a"), rotated("b")]
+    store["rotated"].append("a")
+    assert asyncio.run(pg_delivery.publish_due(10)) == (2, 1, 1)
+    assert store["keys_read"] == ["a", "b"]
+    assert store["published"] == [("a", set())] and store["completed"] == [("a", 7, 2)]
+    assert store["failed"] == [("b", False)] and store["released"] == []
 
 
 def test_clickhouse_unavailable_counts_no_attempt_and_releases_the_rest(store: Any) -> None:

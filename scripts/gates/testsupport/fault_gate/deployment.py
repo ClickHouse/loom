@@ -15,7 +15,9 @@ content     The postgres deployment with its content shards: two pooled shards a
             apart from the cell's replicated ClickHouse as a self-managed cell keeps it. A
             shard keeps its data on a local object store behind a filesystem cache
             (dev/clickhouse-shard/), the layout ClickHouse Cloud uses, so the oracle reads
-            each search's reads from the object store (cold_reads.py, I4).
+            each search's reads from the object store (cold_reads.py, I4). The workers back
+            the shards up to an S3 store of the run's own, where the oracle reads each
+            shard's backups (shard_backups.py, I5).
 
 Each has the stub embedder, the reference extractor and the test end-user issuer. Every
 container, network and process carries the run id and is removed by exact name when the run
@@ -36,24 +38,29 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx
 
-from scripts.gates.testsupport.fault_gate import cold_reads, schedule
+from scripts.gates.testsupport.fault_gate import cold_reads, schedule, shard_backups
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
+from scripts.gates.testsupport.fault_gate.object_store import S3_ENV, S3_IMAGE
+from scripts.gates.testsupport.fault_gate.oracle import Report
 from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._replicated_database import BOOT_S, CREATE_DATABASE
+from tests.integration._tls_pair import tls_pair
 
 T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[4]
@@ -65,12 +72,25 @@ CH_PASSWORD = PG_PASSWORD = "loomdev"
 CELL = "fg"
 # An ubuntu-latest runner has 16 GB: the run fails past this, sampled throughout.
 PEAK_GB = 12.0
-# The tables of `loom` a replica has not caught up on: not yet serving, entries left to
-# fetch or mutate (merges change no row), or log entries it has not copied to its queue.
-_BEHIND = (
-    "SELECT count() FROM system.replicas WHERE database = 'loom' AND (is_readonly"
-    " OR inserts_in_queue + part_mutations_in_queue > 0"
-    " OR (log_max_index > 0 AND log_pointer <= log_max_index))"
+# Each table of `loom` on a replica: whether it is not yet serving or has entries left to
+# fetch or mutate (merges change no row), the next entry of the table's log it copies to its
+# queue, and the log's newest entry (`behind`).
+_LOGS = (
+    "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
+    " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
+)
+# What `CatchUp` reads of a replica. Each table: whether its log cannot be read (its columns
+# then read 0), the next entry of the log it copies to its queue, the log's newest entry.
+_POSITIONS = (
+    "SELECT table, is_readonly OR is_session_expired OR zookeeper_exception != '',"
+    " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
+)
+# The clock the queue's create_time is on.
+_CLOCK = "SELECT toUnixTimestamp(now())"
+# Each queued entry other than a merge, which changes no row, and when it was logged.
+_QUEUED = (
+    "SELECT table, toUnixTimestamp(create_time), type, left(last_exception, 200)"
+    " FROM system.replication_queue WHERE database = 'loom' AND type != 'MERGE_PARTS'"
 )
 # The tables whose rows for an org are work the Postgres authority still owes ClickHouse
 # once the writers stop.
@@ -85,9 +105,97 @@ _OWED = (
 )
 
 
+def owed_sql(orgs: str, stopped: float | None) -> str:
+    """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
+    published, and stays until no earlier insert of it can still land. The settled ones
+    committed after `stopped` (Unix time) are left out, whoever wrote them: the workers go on
+    rewriting memories (the entity extractor each minute), so some are always there. Nothing
+    is missed: their rows are in ClickHouse, one not settled still counts, and a late copy has
+    the version of the first, which it collapses into."""
+    late = (
+        "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
+    )
+    counts = (
+        f"(SELECT count(*) FROM {t} WHERE org {orgs}"
+        f"{late if t == 'loom.memory_deliveries' else ''})"
+        for t in _OWED
+    )
+    return "SELECT " + " + ".join(counts)
+
+
 class GateError(RuntimeError):
     """Setup or a step could not do what the schedule says: the run fails, apart from the
     oracle's violations."""
+
+
+def _uncopied(pointer: int, newest: int, passed: int) -> bool:
+    """Whether a replica whose log pointer is `pointer` has not copied the log's entry
+    `newest`. A log numbers its entries from 0, so 0 is an empty log, or one entry once
+    another replica's pointer (`passed`) moved past 0."""
+    return (newest > 0 or passed > 0) and pointer <= newest
+
+
+def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
+    """The tables `replica` has not caught up on, from each replica's `_LOGS` rows: not
+    serving, entries left to fetch or mutate, or log entries not yet copied."""
+    passed: dict[str, int] = defaultdict(int)
+    for other, rows in logs.items():
+        if other != replica:
+            for table, _, pointer, _ in rows:
+                passed[table] = max(passed[table], pointer)
+    return sum(
+        1
+        for table, busy, pointer, newest in logs[replica]
+        if busy or _uncopied(pointer, newest, passed[table])
+    )
+
+
+class CatchUp:
+    """Whether a replica holds what its tables' logs held when the wait began. Under load
+    some table always has an entry a moment old, so `behind` never reads empty: here each
+    table is held to its log's newest entry at the first reading in which its log can be
+    read, and to the queue entries logged by then. Later entries are the workload's own."""
+
+    def __init__(self) -> None:
+        self._marks: dict[str, tuple[int, int]] = {}  # table -> (newest entry, clock)
+
+    def left(
+        self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
+    ) -> list[str]:
+        """The tables still short of their mark, each with what it waits for. `passed` is the
+        other replica's log pointers, which tell an empty log from one entry (`_uncopied`) and
+        name the tables a replica that is starting does not list yet; a table those pointers
+        leave out waits until the other replica lists it."""
+        # An entry the log held at the first statement was logged by the clock, and is in the
+        # queue by the last one unless it is done or the pointer is still short of it.
+        positions = query(_POSITIONS)
+        [(now,)] = query(_CLOCK)
+        queued: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        for table, *entry in query(_QUEUED):
+            queued[table].append(tuple(entry))
+        listed = {row[0] for row in positions}
+        out = [f"{table} (not listed)" for table in sorted(passed.keys() - listed)]
+        if not listed and not passed:
+            out.append("neither replica lists a table")
+        for table, unread, pointer, newest in positions:
+            if unread:
+                out.append(f"{table} (its log cannot be read)")
+                continue
+            mark, by = self._marks.setdefault(table, (newest, now))
+            if newest < mark:  # a refreshable view put a new table, with a log of its own, here
+                mark, by = self._marks[table] = (newest, now)
+            if table not in passed:
+                out.append(f"{table} (the other replica does not list it)")
+                continue
+            old = [e for e in queued[table] if e[0] <= by]
+            if old or _uncopied(pointer, mark, passed[table]):
+                kinds = Counter(kind for _, kind, _ in old)
+                said = next((e for _, _, e in old if e), "")
+                out.append(
+                    f"{table} (next log entry {pointer}, waits for {mark}, queued {dict(kinds)}"
+                    f"{', ' + said if said else ''})"
+                )
+        return out
 
 
 def free_port() -> int:
@@ -96,9 +204,13 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def answers(port: int, path: str = "/ping") -> bool:
+def answers(port: int, path: str = "/ping", ca: Path | None = None) -> bool:
+    """Whether the listener at `port` answers `path`: over HTTPS trusting `ca`, when given."""
+    scheme = "https" if ca else "http"
+    verify = ssl.create_default_context(cafile=str(ca)) if ca else True
     try:
-        return httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2.0).is_success
+        url = f"{scheme}://127.0.0.1:{port}{path}"
+        return httpx.get(url, timeout=2.0, verify=verify).is_success
     except httpx.HTTPError:
         return False
 
@@ -320,9 +432,15 @@ class Deployment:
     # -- commands ---------------------------------------------------------------------------
 
     def run(
-        self, argv: list[str], *, env: dict[str, str] | None = None, timeout: float = 300
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
     ) -> subprocess.CompletedProcess[str]:
-        """A command to its end; GateError naming it on a failure (its output in the log)."""
+        """A command to its end; GateError naming it when its exit code is not among
+        `passes` (its output in the log)."""
         name = re.sub(r"[^a-z0-9]+", "-", " ".join(argv[:4]).lower()).strip("-")[:60]
         result = subprocess.run(
             argv,
@@ -335,14 +453,19 @@ class Deployment:
         with (self.logs / "commands.log").open("a") as log:
             log.write(f"$ {' '.join(argv[:6])} -> {result.returncode}\n{result.stdout[-4000:]}")
             log.write(result.stderr[-4000:] + "\n")
-        if result.returncode:
+        if result.returncode not in passes:
             raise GateError(f"{name} exited {result.returncode}: {result.stderr[-600:]}")
         return result
 
-    def loom(self, *args: str, env: dict[str, str] | None = None, timeout: float = 300) -> str:
-        return self.run(
-            [sys.executable, "-m", "server.cli", *args], env=env or self.cli_env(), timeout=timeout
-        ).stdout
+    def loom(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        timeout: float = 300,
+        passes: Collection[int] = (0,),
+    ) -> str:
+        argv = [sys.executable, "-m", "server.cli", *args]
+        return self.run(argv, env=env or self.cli_env(), timeout=timeout, passes=passes).stdout
 
     def child(self, command: str, payload: dict[str, Any], timeout: float = 1800) -> Any:
         """The gate's own work run inside the deployment's configuration (child.py); its
@@ -455,8 +578,9 @@ class Deployment:
         """`org`'s deletion record's D and stop_from, for the report."""
         return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        """What the stores still owe each other for `orgs` once the writers stopped."""
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        """What the stores still owe each other for `orgs`; `stopped`, for a quiesce, as
+        `owed_sql` takes it."""
         return 0
 
     def retirements_owed(self) -> int:
@@ -476,6 +600,14 @@ class Deployment:
     def plant_cold_read(self) -> str:
         """The self-check's I4 plant on a content shard: the query id of a search statement
         that read a scanned table from the object store; '' without shards."""
+        return ""
+
+    def judge_backups(self, report: Report) -> None:
+        """I5 over the content shards' backups, read now; nothing without shards."""
+
+    def plant_failed_backup(self) -> str:
+        """The self-check's I5 plant: the content shard one of whose backups failed; ''
+        without shards."""
         return ""
 
     # -- memory -----------------------------------------------------------------------------
@@ -589,13 +721,37 @@ class ReplicatedDeployment(Deployment):
     def start_replica(self, replica: int) -> None:
         self.compose("start", f"ch-{replica}")
 
-    def caught_up(self, replica: int) -> bool:
-        """Whether `replica` serves and holds every entry of its tables' logs."""
+    def catch_up(self, replica: int, timeout: float) -> None:
+        """Wait until `replica` serves and holds what its tables' logs held when they could
+        first be read (`CatchUp`); GateError past `timeout` names what is left. It does not
+        pass until both replicas answer: without the other's pointers a table this one does not
+        list yet, or the only entry of a log, would pass unseen."""
+        waiting = CatchUp()
+        peer = 3 - replica
+        left: list[str] = []
+
+        def done() -> bool:
+            nonlocal left
+            try:
+                rows = self.ch_query(peer, _POSITIONS)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {peer} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            passed = {table: at for table, _, at, _ in rows}
+            try:
+                left = waiting.left(functools.partial(self.ch_query, replica), passed)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            if unread := [table for table, blocked, *_ in rows if blocked]:
+                left.insert(0, f"replica {peer} cannot read the logs of {unread[:12]}")
+            return not left
+
         try:
-            [(behind,)] = self.ch_query(replica, _BEHIND)
-        except Exception:  # noqa: BLE001 — a replica not answering yet has not caught up
-            return False
-        return int(behind) == 0
+            wait_for(done, timeout, f"replica {replica} catching up")
+        except GateError as e:
+            shown = "; ".join(left[:12])
+            raise GateError(f"{e}; {len(left)} left: {shown}") from None
 
     def leakage_env(self) -> dict[str, str]:
         """The leakage file's environment: server A's, with its stores reached straight."""
@@ -657,10 +813,11 @@ class ClickHouseDeployment(ReplicatedDeployment):
         )
         return "|".join(str(v) for v in rows[0]) if rows else ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
-        return sum(int(self.ch_query(replica, _BEHIND)[0][0]) for replica in (1, 2))
+        logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
+        return sum(behind(logs, replica) for replica in (1, 2))
 
     # -- setup ------------------------------------------------------------------------------
 
@@ -704,6 +861,9 @@ class PostgresDeployment(ReplicatedDeployment):
         self.pg_ip = ""
         self.router_port = free_port()
         self.router_host = f"127.0.0.1:{self.router_port}"
+        # `loom cell attach` reads the cell's host over HTTPS only.
+        self.tls = Path(tempfile.mkdtemp(prefix=f"loom-fault-{run_id}-tls-"))
+        self.router_cert, self.router_key = tls_pair(self.tls, "router")
         self.router: Proc | None = None
         self.router_pg: FaultProxy | None = None
         self.cell_token = self.cell_sha = ""
@@ -716,10 +876,14 @@ class PostgresDeployment(ReplicatedDeployment):
         return {
             **super().base_env(),
             "LOOM_CELL": CELL,
-            "LOOM_CELL_ROUTER_URL": f"http://{self.router_host}",
+            "LOOM_CELL_ROUTER_URL": f"https://{self.router_host}",
             # The address the cell hands out: its fingerprint must name the host the cell is
             # prepared at (`--host`), the router's.
-            "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",
+            "LOOM_PUBLIC_BASE_URL": f"https://{self.router_host}",
+            # The one certificate every process trusts: nothing else here is HTTPS.
+            "SSL_CERT_FILE": str(self.router_cert),
+            # The cell's own number: a cell issues no content id under 0.
+            "LOOM_CELL_NUMBER": "1",
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:
@@ -861,12 +1025,11 @@ class PostgresDeployment(ReplicatedDeployment):
             self.primary, f"SELECT d_s, stop_from FROM loom.org_deletions WHERE org = '{org}'"
         )
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """The rows of `orgs` still owed ClickHouse: deliveries, markers and staged
         vectors."""
         listed = ", ".join(f"'{o}'" for o in orgs)
-        counts = " + ".join(f"(SELECT count(*) FROM {t} WHERE org IN ({listed}))" for t in _OWED)
-        return int(self.psql(self.primary, f"SELECT {counts}") or 0)
+        return int(self.psql(self.primary, owed_sql(f"IN ({listed})", stopped)) or 0)
 
     def retirements_owed(self) -> int:
         sql = "SELECT count(*) FROM loom.content_key_retirements WHERE owed_since IS NOT NULL"
@@ -928,10 +1091,11 @@ class PostgresDeployment(ReplicatedDeployment):
         )
         argv = [sys.executable, "-m", "uvicorn", "server.router.app:build_app", "--factory"]
         argv += ["--host", "127.0.0.1", "--port", str(self.router_port), "--log-level", "warning"]
+        argv += ["--ssl-certfile", str(self.router_cert), "--ssl-keyfile", str(self.router_key)]
         self.router = Proc("router", argv, env, self.logs)
         self.router.start()
         self.extras.append(self.router)
-        wait_for(lambda: answers(self.router_port, "/livez"), 120, "the router")
+        wait_for(lambda: answers(self.router_port, "/livez", self.router_cert), 120, "the router")
 
     def operator_env(self) -> dict[str, str]:
         return self.cli_env(LOOM_ROUTER_OPERATOR_TOKEN=self.operator_token)
@@ -987,6 +1151,7 @@ class PostgresDeployment(ReplicatedDeployment):
             subprocess.run(["docker", "rm", "-f", "-v", c], capture_output=True)
         for net in (self.sql_net, self.pg_net):
             subprocess.run(["docker", "network", "rm", net], capture_output=True)
+        shutil.rmtree(self.tls, ignore_errors=True)
 
 
 class LiteDeployment(Deployment):
@@ -1055,31 +1220,62 @@ class LiteDeployment(Deployment):
 
 
 SHARD_CONFIG = ROOT / "dev" / "clickhouse-shard"
+SYSTEM_LOGS = ROOT / "deploy" / "clickhouse-config" / "system_logs.xml"
 SHARDS = ("pooled-1", "pooled-2", "dedicated")
+BACKUP_BUCKET = "content-backups"
 
 
 class ContentDeployment(PostgresDeployment):
     """The Postgres deployment beside its content shards, each a ClickHouse container
-    reached straight at a port of its own."""
+    reached straight at a port of its own, and the S3 store their backups go to."""
 
     profile = "content"
 
     def __init__(self, run_id: str, out: Path) -> None:
         super().__init__(run_id, out)
         self.shard_ports: dict[str, int] = {}
+        self.backup_destination = ""
+        # Each shard's newest complete backup at the last oracle: the next one needs another.
+        self._backed_up: dict[str, str] = {}
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
+
+    def base_env(self) -> dict[str, str]:
+        return {
+            **super().base_env(),
+            # A server refuses to start once shards are registered and this is unset.
+            "LOOM_CONTENT_BACKUP_DESTINATION": self.backup_destination,
+            **S3_ENV,
+        }
 
     def shard_container(self, shard: str) -> str:
         return f"loom-fault-{self.run_id}-shard-{shard}"
 
     def setup(self) -> dict[str, float]:
         start = time.monotonic()
+        self.start_backup_store()
         self.start_shards()
         took = time.monotonic() - start
         times = super().setup()
         return {**times, "shards": took, "setup": times["setup"] + took}
+
+    def start_backup_store(self) -> None:
+        """The S3 store and its bucket, at the container's own address, which the servers on
+        the host and the shards' containers both reach."""
+        name = f"loom-fault-{self.run_id}-s3"
+        self.containers.append(name)
+        self.run(["docker", "run", "-d", "--name", name, "--memory", "1g", S3_IMAGE])
+        store = f"http://{self._ip(name, 'bridge')}:5000"
+
+        def made() -> bool:
+            try:
+                return httpx.put(f"{store}/{BACKUP_BUCKET}", timeout=5).is_success
+            except httpx.HTTPError:
+                return False
+
+        wait_for(made, 60, "the backup store")
+        self.backup_destination = f"{store}/{BACKUP_BUCKET}"
 
     def start_shards(self) -> None:
         image = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:latest")
@@ -1089,6 +1285,9 @@ class ContentDeployment(PostgresDeployment):
             argv = ["docker", "run", "-d", "--name", name, "--memory", "1536m"]
             argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
             argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
+            argv += ["-v", f"{SYSTEM_LOGS}:{config}/config.d/system_logs.xml:ro"]
+            argv += ["-e", f"LOOM_CONTENT_BACKUP_DESTINATION={self.backup_destination}"]
+            argv += ["-v", f"{SHARD_CONFIG / 'backups.xml'}:{config}/config.d/shard-backups.xml:ro"]
             argv += ["-v", f"{SHARD_CONFIG / 'profile.xml'}:{config}/users.d/shard-profile.xml:ro"]
             self.containers.append(name)
             self.run([*argv, "-p", "127.0.0.1::8123", image])
@@ -1152,6 +1351,20 @@ class ContentDeployment(PostgresDeployment):
         sql = "SELECT count() FROM fg_plant.vector_codes WHERE NOT ignore(b)"
         self.shard_query(shard, sql, settings)
         return query_id
+
+    def judge_backups(self, report: Report) -> None:
+        payload = {"shards": self.shard_ports, "over": self._backed_up}
+        found = shard_backups.loaded(self.child("backups", payload))
+        self._backed_up |= {f.shard: f.newest for f in found if f.newest}
+        shard_backups.judge(SHARDS, found, report)
+
+    def plant_failed_backup(self) -> str:
+        shard = SHARDS[1]
+        target = f"S3('{self.backup_destination}/fg-plant-{self.run_id}/')"
+        # Sent async, as the worker sends one: the statement answers, and the failure is
+        # left in `system.backups` alone.
+        self.shard_query(shard, f"BACKUP DATABASE fg_missing TO {target} ASYNC")
+        return shard
 
 
 PROFILES: dict[str, type[Deployment]] = {

@@ -412,7 +412,6 @@ def test_the_entry_life_bound_is_the_longest_ttl_of_a_cache_in_server() -> None:
 UNTIMED_CACHES: dict[str, str] = {
     "auth.attempts_over": "none: a time per attempt kind and key digest",
     "auth.personal_namespace": "none: the (org, subject) pairs resolved",
-    "auth.tenancy_elsewhere": "none: the cell an org is placed in",
     "code.blame_wide_locks": "none: a lock per mirror and base",
     "code.commits_since": "none: a count between two commits",
     "code.covered": "none: whether a commit is an ancestor",
@@ -424,16 +423,19 @@ UNTIMED_CACHES: dict[str, str] = {
     "code.registered": "none: the branches registered",
     "code.unknown_indexer_logged": "none: a registry row read as external, logged once",
     "code.unsandboxed_logged": "none: a skip logged once",
+    "content.directory": "none: the ids, shards and states of an org's namespaces",
+    "content.registry": "none: the shards and warehouses the deployment registers",
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",
     "insights.incident_locks": "none: a lock per incident read",
+    "knowledge.content_quota_usage": "none: an org's usage counts and when they were read",
     "knowledge.mirror_owners": "none: the namespace a mirror belongs to, fixed when it is made",
     "knowledge.query_history_breakers": "none: a circuit per source",
     "live.breakers": "none: a circuit per source",
     "live.spec_tables": "none: the names of the tables each operation of an approved spec reads",
     "llm.identity": "none: a trust's claims and a namespace's owner, read again past a minute",
     "memory.key_axis_shares": "none: a share and a probe's error",
-    "memory.list_counts": "none: counts keyed by the namespace version they were read at",
+    "memory.list_counts": "none: counts keyed by the versions and the UTC day they were read at",
     "memory.scan_counts": "none: a vector row count per namespace",
     "memory.webhook_health": "none: a webhook's failure count and cooldown",
     "slack.config_lost": "none: a source whose lost config was logged",
@@ -503,12 +505,17 @@ def test_a_memo_answers_from_no_entry_past_the_entry_life_bound(clock: list[floa
 # code tokens are the code index's stamp (`stamped:`), where a change re-runs extraction
 # in every repository; the erasure docs name it.
 UNTIMED_MEMOS: dict[str, str] = {
+    "server/assistant/app/answer_judge.py::_snapshot": "none: the calibration a setting holds",
     "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",
+    "server/cli/_client.py::_opener": "none: whether a request skips the proxy",
     "server/clients/bedrock.py::_connection": "none: a region a setting names",
     "server/clients/github_issues.py::_exist_query": (
         "none: a count of issues, at most `EXIST_BATCH`"
+    ),
+    "server/clients/github_issues.py::_sso_query": (
+        "none: a count of a person's emails; the query text holds no email"
     ),
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
@@ -521,6 +528,7 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a grammar and a query pattern the code names"
     ),
     "server/code/domain/index/repos.py::_credential_in_remote": "none: a setting's value",
+    "server/core/ch_names.py::table_pattern": "none: database names and schema table names",
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
@@ -528,20 +536,52 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/governance_journal.py::_ch_target": "none: a statement, values bound apart",
     "server/core/governance_journal.py::_pg_targets": "none: a statement, values bound apart",
     "server/core/object_store.py::_client_for": "none: an endpoint and timeouts the settings give",
-    "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
+    "server/core/secrets_at_rest.py::_mac_key": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/class_store.py::_statements": (
+        "none: a vector class the code declares"
+    ),
+    "server/core/vectors/index/class_store.py::batch_end_sql": (
+        "none: a base table the code declares and a flag"
+    ),
+    "server/core/vectors/index/class_store.py::counts_sql": (
+        "none: two tables the code declares and two flags"
+    ),
+    "server/core/vectors/index/class_store.py::fill_sql": (
+        "none: two tables the code declares and two flags"
+    ),
+    "server/core/vectors/index/class_store.py::graph_rows_sql": (
+        "none: a vector class the code declares"
+    ),
+    "server/core/vectors/index/class_store.py::missing_sql": (
+        "none: two tables the code declares and two flags"
+    ),
     "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_scope_reset_sql": (
+        "none: an index spec the code declares, one of its scopes and that scope's followers"
+    ),
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/index/state.py::unit_fill_wait_sql": (
+        "none: an index spec the code declares and one of its scopes"
+    ),
+    "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
     "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
+    "server/identity/domain/ontology_starters.py::document": (
+        "none: a starter vocabulary this build ships"
+    ),
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
     ),
+    "server/identity/domain/vocabulary_fold.py::stored_key": (
+        "none: a term spelling an admin's ontology register names"
+    ),
+    "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
     "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (
@@ -567,6 +607,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     ),
     "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/observability/event_args.py::_ledger_withheld": "none: a model class",
+    "server/observability/event_args.py::_unplaced_fields": "none: a model class",
     "server/observability/event_args.py::_vocabulary_fields": "none: a model class, or None",
     "server/operations/arguments.py::_nested_fields": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",

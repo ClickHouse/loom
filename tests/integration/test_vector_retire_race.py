@@ -330,6 +330,8 @@ async def _orphan_and_reconcile(ch: Any, ns: str, key: str, monkeypatch: Any) ->
         ch=ch,
     )
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
+    # A pass takes keys in org order: other tests' orphans must not fill it before this one.
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_max_keys_per_pass", 100_000)
     await asyncio.sleep(1.1)  # the scan takes vectors created before now()
     res = await orphan_vector_reconcile.run_pass(ch=ch)
     assert res.errors == [] and res.embeddings_healed >= 1
@@ -404,6 +406,64 @@ async def test_a_metadata_reemit_paused_across_a_retire_does_not_restore_the_vec
                     f"DELETE FROM loom.{table} WHERE org = {{o:String}} AND namespace = {{n:String}}",
                     params={"o": ORG, "n": ns},
                 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deletion", ["memory.delete", "blacklist.add"])
+async def test_a_deletion_retires_a_vector_copied_above_its_version(
+    ch: Any, control_plane_url: str, deletion: str
+) -> None:
+    """A copy of the memory's vector, as a verdict or a metadata change writes one, holds a
+    version above the deletion's. Fails when the deleted memory keeps it as a search
+    candidate."""
+    import httpx
+
+    from server.auth.jwt import mint_token
+    from server.memory import store as M
+
+    ns, key = f"itest-{uuid.uuid4().hex[:12]}", f"above_{uuid.uuid4().hex[:6]}"
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    token = mint_token(
+        subject="retire-above", org=ORG, namespaces=[ns], roles=["admin"], ttl_seconds=600
+    )
+    ident = {"org": ORG, "namespace": ns, "agent": AGENT}
+
+    async def live() -> list[int]:
+        rows = await ch.query_all(
+            "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
+            " AND namespace = {n:String} AND memory_key = {k:String} AND tombstoned_at IS NULL"
+            " AND embedding_dim > 0 SETTINGS select_sequential_consistency = 1",
+            params={"o": ORG, "n": ns, "k": key},
+        )
+        return [int(r["version"]) for r in rows]
+
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=30
+    ) as http:
+
+        async def call(op: str, **body: Any) -> dict[str, Any]:
+            r = await http.post(f"/v1/{op}", json={**ident, **body})
+            assert r.status_code == 200, (op, r.text)
+            return dict(r.json())
+
+        value = f"the {word} vault rotates on fridays"
+        await call("memory.set", memory_key=key, value=value, wait_for_verdict=True, labels=[])
+        # Under Postgres the write answers at its commit; a publication lane sends the vector.
+        await eventually(live, max_wait=30.0, description="the memory's vector")
+        above = M.next_version() + 60_000_000_000
+        copied = await M.reemit_embedding_rows_for_key(
+            ORG, ns, AGENT, "-", "-", key, ch=ch, version=above, verified=1
+        )
+        assert copied == 1 and await live() == [above]
+        if deletion == "memory.delete":
+            assert (await call("memory.delete", memory_key=key))["tombstoned"]
+        else:
+            body = {k: v for k, v in ident.items() if k != "agent"}
+            r = await http.post(
+                "/v1/blacklist.add", json={**body, "pattern": word, "sweep": True, "reason": "no"}
+            )
+            assert r.status_code == 200 and r.json()["swept"] == 1, r.text
+        assert await live() == []
 
 
 async def _memory_only_row(ch: Any, ns: str, key: str, value: str) -> dict[str, Any]:
@@ -616,7 +676,8 @@ async def test_a_rollback_off_a_later_version_is_embedded_again(ch: Any, later: 
         else:
             moved = f"the {key} vault moved to the basement archive"
             await write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=moved))
-            assert [moved in e for e in await live_excerpts()] == [True]
+            # The vector follows the write's answer.
+            assert [moved in e for e in await eventually(live_excerpts)] == [True]
         from server.auth.context import set_current_auth
         from server.auth.jwt import AuthInfo
         from server.operations.base import Role
@@ -836,10 +897,12 @@ async def test_chunks_finishing_after_a_newer_high_write_are_not_served(
     entered, gate = asyncio.Event(), asyncio.Event()
     real_embed_chunks = set_chunks._embed_chunks
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         entered.set()
         await gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     monkeypatch.setattr(set_chunks, "_embed_chunks", paused_embed_chunks)
 
@@ -1021,10 +1084,12 @@ async def test_chunks_landing_between_the_sweeps_fence_and_its_relabel_are_retir
     real_embed_chunks = set_chunks._embed_chunks
     real_insert = memory_repo.insert_versions_over_heads
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         c_entered.set()
         await c_gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     async def paused_insert(*a: Any, **kw: Any) -> int:
         s_entered.set()

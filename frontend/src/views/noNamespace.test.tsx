@@ -262,8 +262,10 @@ describe("with no namespace picked", () => {
     // An org admin opens on Is it working, where the projection failures are.
     render(<Health />);
     // The org is the scope: badged, each row's namespace named, and Retry says how far it reaches.
+    // The decision mining spend beside it badges its own org scope, so the badge is read in the section.
     const table = await screen.findByRole("table", { name: "Projection failures" });
-    expect(screen.getByText("organization")).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "Writes not fully indexed" });
+    expect(within(section).getByText("organization")).toBeInTheDocument();
     expect(within(table).getAllByText("Namespace").length).toBeGreaterThan(0);
     expect(within(table).getAllByText("team").length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: "Retry failures across the org" }));
@@ -292,7 +294,16 @@ describe("with no namespace picked", () => {
 
   it("Usage badges an org admin's usage as the org's, and its empty state names the org", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+      // An org admin's own token: whoami answers its reach.
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "acme",
+        roles: ["org_admin"],
+        namespaces: [],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     answers = { "cost.summary": { rows: [] } };
     render(<Spending />);
@@ -308,12 +319,22 @@ describe("with no namespace picked", () => {
     answers = { "ops.projection_failures.list": { rows: [] } };
     render(<Health />);
     expect(await screen.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
-    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
+    const section = screen.getByRole("region", { name: "Writes not fully indexed" });
+    expect(within(section).getByText("organization")).toHaveTextContent("organization acme");
   });
 
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["org_admin"], namespaces: [] },
+      // An org admin's own token: whoami answers its reach.
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "acme",
+        roles: ["org_admin"],
+        namespaces: [],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     const row = { day: "2000-01-01", namespace: "team", operation: "", ops: 3, errors: 0, tokens: 10 };
     answers = {

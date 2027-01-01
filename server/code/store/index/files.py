@@ -1,17 +1,19 @@
 """Reads over loom.code_files and loom.code_chunks: live file and chunk rows
 for ingest diffs, path lookups, chunk spans and texts, and the chunk pages
-the read path assembles.
+the read path assembles. The paths whose facet, contract or registration rows
+outlived their file row, and the rows a file past the size cap kept, are read
+here too.
 """
 
 from __future__ import annotations
 
 from itertools import batched
-from typing import Any
+from typing import Any, Literal
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.repair_evidence import RetiredRow
-from server.code.store.index.sql import SYMBOL_KEY, _batched, _gather_batched, _hex
+from server.code.store.index.sql import EXACT_OFF, SYMBOL_KEY, _batched, _gather_batched, _hex
 from server.core import ch_params
 from server.core.final_reads import keyed_by_index
 
@@ -28,6 +30,9 @@ REPAIR_DONE_COLUMNS: tuple[str, ...] = (
     "row_id",
     "version",
 )
+
+# The tables whose rows `orphan_paths` finds outliving their file row
+OrphanTable = Literal["code_test_facets", "code_contract_facets", "code_registrations"]
 
 # not a setting: the prefixes one glob_hits statement reads; its text grows with each
 GLOB_PREFIXES_MAX = 32
@@ -67,7 +72,7 @@ class FilesMixin(CodeRepoBase):
         cols = "*" if with_embedding else "* EXCEPT (embedding)"
         return await self._ch.query_all(
             f"""
-            SELECT {cols} FROM loom.code_chunks FINAL
+            SELECT {cols} FROM {_chunk_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path = {{path:String}}
               AND embedding_model = {{model:String}}
@@ -133,17 +138,18 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version) of
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version) of
         one path's live chunks — what the content-addressed reconcile in ingest compares
         on (`indexed_commit` only the apply of a shipped index). The full rows for the
         chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
-            """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND embedding_model = {model:String}
+            f"""
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                   indexed_commit, version
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND path = {{path:String}}
+              AND embedding_model = {{model:String}}
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
@@ -158,13 +164,13 @@ class FilesMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
-                """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit,
-                       version, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND embedding_model = {model:String}
+                f"""
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                       indexed_commit, version, path
+                FROM {_chunk_table(embedding_model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND embedding_model = {{model:String}}
                   AND tombstoned_at IS NULL
                 """,
                 {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
@@ -390,10 +396,10 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(set(chunk_ids)), 500):
             out.extend(
                 await self._ch.query_all(
-                    """
-                SELECT * FROM loom.code_chunks FINAL
+                    f"""
+                SELECT * FROM {_chunk_table(embedding_model)} FINAL
                 WHERE (org, namespace, embedding_model, path, chunk_id)
-                      IN {keys:Array(Tuple(String, String, String, String, String))}
+                      IN {{keys:Array(Tuple(String, String, String, String, String))}}
                   AND tombstoned_at IS NULL
                 """,
                     {"keys": [(org, ns, embedding_model, path, cid) for cid in batch]},
@@ -409,8 +415,7 @@ class FilesMixin(CodeRepoBase):
         body read of a continuation page: the pool row names the ids and
         paths, this returns what the page serves. The column list is the
         legs' own — no vector and no `lexemes` (`* EXCEPT (embedding)` reads
-        56 ms median for five keys, this list 31 ms). Plain WHERE — no
-        PREWHERE in the code plane."""
+        56 ms median for five keys, this list 31 ms)."""
         out: list[dict[str, Any]] = []
         uniq = sorted({(str(p), str(c)) for p, c in keys})
 
@@ -559,25 +564,6 @@ class FilesMixin(CodeRepoBase):
         )
         return str(rows[0]["content"]) if rows else None
 
-    async def chunk_line_span(
-        self, org: str, ns: str, path: str, start: int, end: int
-    ) -> tuple[int, int] | None:
-        """(lowest start_line, highest end_line) of the live chunks of `path` that
-        overlap `start..end`; None when none does."""
-        row = await self._ch.query_one(
-            """
-            SELECT min(start_line) AS lo, max(end_line) AS hi
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
-              AND tombstoned_at IS NULL
-              AND start_line <= {end:UInt32} AND end_line >= {start:UInt32}
-            """,
-            {"org": org, "ns": ns, "path": path, "start": start, "end": end},
-        )
-        if not row or row.get("lo") is None:
-            return None
-        return int(row["lo"]), int(row["hi"])
-
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._ch.query_all(
             """
@@ -619,6 +605,81 @@ class FilesMixin(CodeRepoBase):
             ORDER BY path LIMIT {limit:UInt32}
             """,
             {"org": org, "ns": ns, "after": after, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def orphan_paths(
+        self, org: str, ns: str, table: OrphanTable, grace_s: int, limit: int
+    ) -> list[str]:
+        """The first `limit` paths, in path order, with live rows in `table` and no live
+        `code_files` row, whose newest row is older than `grace_s` seconds: the rows of a file
+        deleted or renamed while a build that did not retire them served. One statement; the
+        live paths are one key range of `code_files`. Exact mode is off: `path` is a sort-key
+        column of each table."""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path
+            FROM loom.{table} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL
+              AND path NOT IN (
+                  SELECT path FROM loom.code_files FINAL
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND tombstoned_at IS NULL
+              )
+            GROUP BY path
+            HAVING max(version) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            {EXACT_OFF}
+            """,
+            {"org": org, "ns": ns, "grace_s": grace_s, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
+    ) -> list[str]:
+        """The first `limit` paths, in path order, whose live file row records no chunk and an
+        `index_error` that starts with `prefix` (the size cap's stage), and that still hold a
+        live chunk row of `model` or a live treesitter symbol row, the newest of those rows
+        older than `grace_s` seconds. One statement: the error rows are a key range of
+        `code_files` and the chunks are read by key. The symbols are read through their `path`
+        skip index, in exact mode, since `path` is not in their sort key and a key's newest
+        version can live at another path; past a few dozen error rows that index skips little,
+        so the statement reads the namespace's treesitter symbols."""
+        oversize = """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND chunk_count = 0 AND startsWith(index_error, {prefix:String})
+        """
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path FROM (
+                SELECT path, max(version) AS newest FROM {_chunk_table(model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN ({oversize}) AND tombstoned_at IS NULL
+                GROUP BY path
+                UNION ALL
+                SELECT path, max(version) AS newest FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'treesitter'
+                  AND path IN ({oversize}) AND tombstoned_at IS NULL
+                GROUP BY path
+            )
+            GROUP BY path
+            HAVING max(newest) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "prefix": prefix,
+                "grace_s": grace_s,
+                "limit": limit,
+            },
         )
         return [str(r["path"]) for r in rows]
 
@@ -794,6 +855,49 @@ class FilesMixin(CodeRepoBase):
                 return True
         return False
 
+    async def chunk_tag_owners(
+        self,
+        org: str,
+        ns: str,
+        ids: list[str],
+        embedding_model: str,
+        *,
+        with_function: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Check path and revision witnesses, including paths outside a listing.
+
+        The symbol table can collapse two owners with the same qualified name
+        and signature. The chunk key contains the path. One extra witness
+        suffices to reject a batch of direct owners. With optional parents,
+        two witnesses prove a conflict for one id without crowding out others.
+        """
+        if not ids:
+            return []
+        # A split function can have a gap between its first and last chunk.
+        # Only one whole function can witness an untagged nested caller.
+        function = (
+            """, if(count() = 1 AND any(kind = 'function' AND length(symbol_ids) = 1),
+                    any((scope, start_line, end_line)), ('', 0, 0)) AS function_chunk"""
+            if with_function
+            else ""
+        )
+        per_id = "LIMIT 2 BY symbol_id" if with_function else ""
+        limit = 2 * len(ids) if with_function else len(ids) + 1
+        return await self._ch.query_all(
+            f"""
+            SELECT arrayJoin(arrayIntersect(symbol_ids, {{ids:Array(String)}})) AS symbol_id,
+                   path, indexed_commit{function}
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND hasAny(symbol_ids, {{ids:Array(String)}})
+            GROUP BY symbol_id, path, indexed_commit
+            {per_id}
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": limit},
+        )
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:
@@ -904,10 +1008,11 @@ class FilesMixin(CodeRepoBase):
         return digests, origins
 
     async def file_rows_for_paths(
-        self, org: str, ns: str, paths: list[str]
+        self, org: str, ns: str, paths: list[str], *, with_declarations: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Path to language, indexed revision, blob hash, line count, source chunk count
-        and the index error its ingest recorded ('' for none).
+        and the index error its ingest recorded ('' for none). A declaration listing
+        also reads the parser digest to check any retained metadata against the blob.
 
         A result requires a live file record. A cited line beyond `loc` is outside that
         file. One read on the (org, namespace, path) key, the list bound by
@@ -917,9 +1022,10 @@ class FilesMixin(CodeRepoBase):
         if not wanted:
             return {}
         in_paths, params = ch_params.one_of("path", wanted, "paths")
+        proof = ", declaration_digest" if with_declarations else ""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
+            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error{proof}
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {in_paths} AND tombstoned_at IS NULL
@@ -934,6 +1040,7 @@ class FilesMixin(CodeRepoBase):
                 "blob_sha": _hex(r.get("blob_sha")),
                 "chunk_count": int(r.get("chunk_count") or 0),
                 "index_error": str(r.get("index_error") or ""),
+                **({"declaration_digest": r["declaration_digest"]} if with_declarations else {}),
             }
             for r in rows
         }
@@ -1086,11 +1193,10 @@ class FilesMixin(CodeRepoBase):
         lexical leg scores it (tokens + positional idfs; the writer stores each token once)
         and with the same cosine the vector leg uses. The predicate walks the ORDER BY
         prefix (org, namespace, embedding_model, path), so only those files' granules are
-        read; plain WHERE like every read in this plane. `distance` is -1 for a chunk with
-        no vector or when no query vector was given (arrayResize pads the empty vector so
-        cosineDistance never throws on it; the `if` masks the NaN). On 26.8 with 3072-dim
-        bf16 vectors: one indexed file 8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
-        without — the vector column's granule is the bytes."""
+        read. `distance` is -1 for a chunk with no vector or when no query vector was given
+        (arrayResize pads the empty vector so cosineDistance never throws on it; the `if`
+        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file 8.4 MB / ~20 ms
+        with the vector, 1.1 MB / 12 ms without — the vector column's granule is the bytes."""
         if not paths:
             return []
         vec_expr = (
@@ -1180,12 +1286,14 @@ class FilesMixin(CodeRepoBase):
         paths: list[str],
         *,
         per_path: int = 2,
+        source_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Up to `per_path` live chunk rows per path in the shape the fusion
         consumes (unit_from_chunk), skeleton-level units first — the file
         header / class skeleton is the unit a file-level vote stands for,
         then by line; the chunk id decides between chunks that start on one
-        line. No vector column."""
+        line. Source reads skip skeletons before the limit so long lists
+        of declarations cannot crowd out every body. No vector column."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -1196,6 +1304,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
               AND path IN {paths:Array(String)}
+              AND (NOT {source_only:Bool} OR kind != 'class_skeleton')
             ORDER BY path, kind = 'class_skeleton' DESC, start_line, chunk_id
             LIMIT {per_path:UInt32} BY path
             """,
@@ -1204,6 +1313,7 @@ class FilesMixin(CodeRepoBase):
                 "ns": ns,
                 "model": model,
                 "paths": paths[:50],
+                "source_only": source_only,
                 "per_path": max(1, int(per_path)),
             },
         )

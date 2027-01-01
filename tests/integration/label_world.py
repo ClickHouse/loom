@@ -19,7 +19,10 @@ a token id of its own (`World.jti`):
 
 A bot's subject carries the world's tag (`World.subject`): a bot's name is unique across
 orgs. `read_as` and `write_as` send one op as a caller, under a run when one is named
-(`X-Loom-Run-Id`), and `run_begin` begins one. Skips without LOOM_CH_HOST.
+(`X-Loom-Run-Id`), and `run_begin` begins one. `assert_derivation_required` checks the
+answer to a write that declares nothing after reading nothing. `boot_label_loader`
+installs the label scope loader as boot does, for a world a module serves itself, and
+`labelled_reads` is the fixture of it. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -42,6 +45,18 @@ NAMESPACES = ("c", "r1", "r2", "k", "w")
 EVERYONE_COLLECTION = "col-all"
 P1 = "p1@example.com"
 BASE_URL = "http://loom.test"
+
+
+def assert_derivation_required(r: httpx.Response) -> None:
+    """`r` refuses a bot's write that declares nothing after reading nothing: 422
+    `VALIDATION_FAILED` with reason `derivation_required`, naming no namespace."""
+    assert r.status_code == 422, r.text[:400]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["namespaces"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        [],
+    ), detail
 
 
 @dataclass
@@ -217,8 +232,7 @@ class World:
         await account_admin.create_bot(bot, by="label-world", replace=False)
 
 
-@pytest.fixture
-def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+def boot_label_loader(monkeypatch: pytest.MonkeyPatch) -> None:
     """The label scope loader boot installs, with the memory plane's writer rules; put
     back after."""
     from server.auth import namespace_labels
@@ -230,14 +244,19 @@ def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     namespace_labels.install(bot_of=run_reads.bot_family)
 
 
+@pytest.fixture
+def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`boot_label_loader`, for a case or a fixture that asks for it by name."""
+    boot_label_loader(monkeypatch)
+
+
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh world, served in this process, every replica at this build."""
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.core import instances
     from server.memory.app import run_reads
-    from server.memory.store import run_reads as run_reads_store
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport.request_scope import HTTPApplication
@@ -245,22 +264,11 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     async def at_this_build(*_: Any) -> bool:
         return True
 
-    # The gate opens on that fleet, but its deployment-wide key reads absent and takes no write:
-    # a stored key makes a later process with no heartbeat refuse a bot 503 `fleet_unread`.
-    async def key_absent() -> bool:
-        return False
-
-    async def no_key_write() -> None:
-        return None
-
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(instances, "live_replicas_at", at_this_build)
-    monkeypatch.setattr(machines, "fleet_at_cached", at_this_build)
-    monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
-    monkeypatch.setattr(run_reads_store, "gate_opened", key_absent)
-    monkeypatch.setattr(run_reads_store, "note_gate_opened", no_key_write)
+    monkeypatch.setattr(instances, "fleet_at_cached", at_this_build)
     run_reads._seen.clear()
     run_reads._families.clear()
     async with _in_process.stores() as ch:

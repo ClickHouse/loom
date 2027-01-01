@@ -34,7 +34,15 @@ late writer left that stay in the table. Of the staged build: a killed graph mut
 sent again, a finished one ClickHouse no longer lists read as killed, a mutation that
 ended between the build's reads sent again, an old graph served past an audit period
 from the build's start or by figures its parts left behind, and a ready index left
-without its stamp behind the fleet gate. The statements run on a real ClickHouse in
+without its stamp behind the fleet gate. Of the moves to a scan or to clusters: a
+move's graph dropped before its check passed, or served after a process below the
+migration beat past its kept stamp, a move a graph turn wrote over turned off
+or taken by an `ivf` build, a memory namespace set to a scan left queued for a check
+no pass runs, and the rows of a graph an earlier release's `ivf` build left behind
+kept. Of the warm-ups: a graph whose warm-up read
+fails on the index itself still called warm on any replica, one whose read met a busy
+or unreachable ClickHouse called cold, and search counts read for an index no search
+reads. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
@@ -50,22 +58,32 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import governance_journal
+from server.core import governance_journal, org_registry, table_settings
 from server.core.ch import statement_timeout_var
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
-from server.core.vectors.index import budget, methods, staging
+from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
+from server.knowledge.app import (
+    shadow_clusters,
+    vector_index_discovery,
+    vector_index_upgrade,
+    vector_method_move,
+)
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit.ch_fake import RecordingCH
@@ -75,13 +93,60 @@ from tests.unit.clock_fake import ManualClock
 S = index_state.sql(DOCUMENT_INDEX)
 # The deployment-wide read of the slots the clusters' upkeep reads each pass after the
 # `hnsw` turns (`vector_index_build._after_pass`) when a namespace holds a state row: its
-# `maintenance` and `generation` rows.
+# `maintenance`, `generation` and `clusters` rows. The same statement reads the `clusters`
+# rows of the builds in flight (`build.pass_flights`) and the rows the `ivf` pass reads
+# when a namespace's method is `hnsw` (`vector_ivf_build._PASS_SLOTS`), which then reads
+# the copy rows of those namespaces alone, none of which has a clusters build here, and
+# the targets' rows of their derived shadows' clusters (`shadow_clusters.SLOTS`).
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
-_UPKEEP_SLOT_NAMES = {"generation", "maintenance"}
-# The staging statements every plane shares, as the document index sends them.
+_UPKEEP_SLOT_NAMES = {"generation", "maintenance", "clusters"}
+_READ_SLOT_NAMES = _UPKEEP_SLOT_NAMES | {methods.TABLE_SLOT}
+_PAIRED_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace(
+    "<of>", index_state.OF_PAIRS
+)
+# The deployment-wide read of the memory derived shadows' builds every pass counts among
+# the builds in flight (`IndexSpec.side_builds`).
+_MEMORY_SIDE_BUILDS = index_state.read_slots_sql(MEMORY_INDEX.state_table).replace("<of>", "")
+# The times, as ages in seconds, of a ready index whose parts the build moved in twice
+# the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
+_MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
+# The graph tables a namespace's index can be placed in, the first one first.
+GRAPHS = DOCUMENT_INDEX.tables
+# The fills, the reads of missing rows and the counts the build sends: the table a fill
+# or a read of missing rows is of, a graph table or the staging table, whether a count's
+# range has no end, and whether the namespace's rows expire.
+WALKS = {
+    (table, expiring): repo.WALK_READS.of(table, int(expiring))
+    for table in (*GRAPHS, DOCUMENT_INDEX.staging_table)
+    for expiring in (False, True)
+}
+FILLS = {reads.fill: key for key, reads in WALKS.items()}
+MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
+SAMPLES = {reads.sample_one: table for (table, _), reads in WALKS.items()}
+COUNTS = {sql: key for key, sql in repo.COUNTS.items()}
+# The class indexes' state reads a pass makes for the budget: no class has a graph here.
+_CLASS_BUILD_STATES = {index_state.sql(spec).build_states for spec in CLASS_INDEXES.values()}
+# The staging statements every plane shares, as the document index sends them: the swap
+# into each graph table, the first one's under its own name.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
-REPLACE = staging.replace_sql(DOCUMENT_INDEX)
+REPLACES = {staging.replace_sql(DOCUMENT_INDEX, table): table for table in GRAPHS}
+REPLACE = staging.replace_sql(DOCUMENT_INDEX, DOCUMENT_INDEX.index_table)
 STAGED = staging.staged_sql(DOCUMENT_INDEX)
+# The partition drop of each graph table.
+DROPS = {
+    steps_index_vectors.DROP_PARTITION: GRAPHS[0],
+    steps_index_vectors.DROP_PARTITION_2: GRAPHS[1],
+    steps_index_vectors.DROP_PARTITION_3: GRAPHS[2],
+    steps_index_vectors.DROP_PARTITION_4: GRAPHS[3],
+}
+# The warm-up's statements as they read with no cluster set: each replica's part is a
+# subquery on the connected server; by graph table.
+WARMS = {
+    warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH[table]})"): table for table in GRAPHS
+}
+WARM = warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH[DOCUMENT_INDEX.index_table]})")
+REPLICAS = warm.REPLICAS_SQL.replace("{replicas}", f"({warm._STARTS})")
+EVICTED = warm.EVICTED_SQL.replace("{replicas}", f"({warm._MISSES})")
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -130,6 +195,20 @@ class _CH:
         self.builds: list[tuple[str, dict[str, Any], list[str]]] = []
         self.below: tuple[int, bool] | Exception = (EPOCH_MS, False)
         self.below_staging = False  # a process below the staging tables' migration is live
+        # A process below the migration from which index rows carry their chunk's time.
+        self.below_stamped = False
+        # A process below the migration that creates the other graph tables.
+        self.below_tables = False
+        # A process below the migration from which a graph of the class default is built
+        # is live, and the age of the newest beat of one, a stopped one included, where
+        # it is newer than `below`'s.
+        self.below_default = False
+        self.default_beat_ms: int | None = None
+        # The days after `created_at` the namespace's rows expire (0: never), the index
+        # table's TTL merge period, and the keys of chunks and index rows past both.
+        self.days = 0
+        self.ttl_timeout = 14_400
+        self.overdue: set[Key] = set()
         self.width = WIDTH
         self.cache_bytes = 5 << 30
         # Each namespace's graph bytes: the rows of its one part, which the fake's model
@@ -148,8 +227,27 @@ class _CH:
         # Called inside each read of a partition's graph mutations and parts, between
         # the two: ClickHouse runs the mutations' scalar subquery first.
         self.after_mutations: Any = None
+        self.after_warm: Any = None  # called after each warm-up read
         # The client's deadline scope when each statement last arrived; 0.0 with none.
         self.scoped: dict[str, float] = {}
+        # The replicas and their starts, by ClickHouse's clock (`now_s`), or the error
+        # their read raises; the replicas a warm-up reaches (None: every one), or the
+        # error it raises; the replicas whose searches missed the cache; and the
+        # searches of each namespace in the last hour.
+        self.now_s = 1_000.0
+        self.replica_starts: list[dict[str, Any]] | Exception = [{"replica": "ch-1", "started": 0}]
+        self.warm_reaches: list[str] | Exception | None = None
+        self.evicted: list[str] = []
+        self.searches: dict[tuple[str, str], int] = {}
+        # Each namespace's graph slot, the graph table its index was placed in; the rows
+        # of a graph table other than a namespace's own, by (table, namespace); each
+        # graph table's active parts and the org's of them, and the max_parts_in_total
+        # its own settings name ('' for none: the server's 100,000), by table.
+        self.slots: dict[tuple[str, str], str] = {}
+        self.strays: dict[tuple[str, tuple[str, str]], list[Key]] = {}
+        self.table_parts: dict[str, int] = {}
+        self.org_parts: dict[str, int] = {}
+        self.part_limits: dict[str, str] = {}
 
     # -- what a test sets up --
     def method(self, value: str, *, age_s: float = 3600, scope: tuple[str, str] = SCOPE) -> None:
@@ -166,7 +264,7 @@ class _CH:
         self.index[scope] = [k for k, live in self.chunks.get(scope, {}).items() if live]
         times = {vi.STARTED_AT: 700, vi.DROPPED_AT: 690, vi.READY_AT: 600, vi.AUDITED_AT: 600}
         named = {"reset": 0, "model": MODEL, "width": WIDTH, **times, **detail}
-        self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in engine._TIMES}
+        self.times[scope] = {k: int(named.pop(k) * 1000) for k in list(named) if k in vi.ROW_TIMES}
         self._row(scope).update(
             build=vi.READY, build_detail=json.dumps(named), build_age_ms=int(age_s * 1000)
         )
@@ -220,6 +318,7 @@ class _CH:
             self.chunks.setdefault(scope, {}).update(dict.fromkeys(_doc(n), live))
 
     def elapse(self, seconds: float) -> None:
+        self.now_s += seconds
         ms = int(seconds * 1000)
         for row in self.rows.values():
             row["method_age_ms"] += ms
@@ -255,6 +354,18 @@ class _CH:
         known = {*self.index, *self.staging, *self.chunks, *self.rows}
         return next(s for s in known if pid in self.pids(s))
 
+    def placed(self, scope: tuple[str, str] = SCOPE) -> str:
+        """The graph table the namespace's index is in, as its slot names it."""
+        return DOCUMENT_INDEX.table_of(self.slots.get(scope, ""))
+
+    def rows_of(self, table: str, scope: tuple[str, str]) -> list[Key]:
+        """The namespace's rows of a graph table or the staging table, kept in place."""
+        if table == DOCUMENT_INDEX.staging_table:
+            return self.staging.setdefault(scope, [])
+        if table == self.placed(scope):
+            return self.index.setdefault(scope, [])
+        return self.strays.setdefault((table, scope), [])
+
     def _row(self, scope: tuple[str, str]) -> dict[str, Any]:
         blank = {"method": "", "method_age_ms": 0, "reset": 0, "reset_pending": 0}
         blank.update(build="", build_detail="", build_age_ms=0)
@@ -262,8 +373,8 @@ class _CH:
 
     def _shown(self, scope: tuple[str, str]) -> dict[str, Any]:
         """The row as the state read gives it: each time's age beside the detail, which
-        holds the time itself, as ClickHouse stamped it."""
-        row = dict(self.rows[scope])
+        holds the time itself, as ClickHouse stamped it, and the graph slot's table."""
+        row = {**self.rows[scope], "placed": self.slots.get(scope, "")}
         times = self.times.get(scope, {})
         for key, age in times.items():
             row[f"{key}_age_ms"] = age
@@ -274,13 +385,21 @@ class _CH:
         return row
 
     def _lacking(
-        self, scope: tuple[str, str], p: dict[str, Any], staging: bool = False
+        self, scope: tuple[str, str], p: dict[str, Any], table: str, expiring: bool
     ) -> list[Key]:
-        have = set((self.staging if staging else self.index).get(scope, []))
+        """The live chunks of the range with no row in the table; of a namespace whose
+        rows expire, those not past their expiry. A walk reads the staging table or the
+        namespace's own graph table."""
+        assert expiring == bool(self.days) and p.get("days", 0) == self.days
+        assert table in (DOCUMENT_INDEX.staging_table, self.placed(scope))
+        have = set(self.rows_of(table, scope))
         return [
             key
             for key, live in sorted(self.chunks.get(scope, {}).items())
-            if live and p["after"] < key[0] <= p["upto"] and key not in have
+            if live
+            and p["after"] < key[0] <= p["upto"]
+            and key not in have
+            and not (expiring and key in self.overdue)
         ]
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
@@ -292,13 +411,27 @@ class _CH:
             return [self._shown(s) for s in sorted(self.rows)]
         if sql == index_state.sql(MEMORY_INDEX).build_states:
             return list(self.memory_states)
+        if sql in _CLASS_BUILD_STATES:
+            return []
+        if sql == index_state.sql(MEMORY_CHUNK_INDEX).build_states:
+            return []  # the memory chunk index holds no build here
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
-        if sql == repo.ORPHANS:
+        if sql == repo.INDEXED:
+            held = [(self.placed(s), s) for s, keys in self.index.items() if keys]
+            held += [(t, s) for (t, s), keys in self.strays.items() if keys]
             return [
-                {"org": o, "namespace": n}
-                for (o, n), keys in sorted(self.index.items())
-                if keys and not self.rows.get((o, n), {}).get("method")
+                {
+                    "graph": t,
+                    "org": o,
+                    "namespace": n,
+                    "method": bool(self.rows.get((o, n), {}).get("method")),
+                }
+                for t, (o, n) in sorted(held, key=lambda h: (h[1], h[0]))
+            ]
+        if sql == S.graph_slots:
+            return [
+                {"org": o, "namespace": n, "value": t} for (o, n), t in sorted(self.slots.items())
             ]
         if sql == STAGED:
             return [
@@ -324,32 +457,69 @@ class _CH:
                 out[-1] |= {"graphs": graphs, "part_rows": [figure]}
             return out
         if "_partition_id" in sql:  # the erasure step's read, and the parts read's
-            table = self.staging if "chunk_vectors_staging" in sql else self.index
+            (table,) = re.findall(r"FROM (loom\.chunk_vectors\w*)", sql)
             names = p["ns"] if isinstance(p.get("ns"), list) else [p.get("ns", "")]
+            known = {*self.index, *self.staging, *(s for _, s in self.strays)}
             return [
-                {"partition_id": pid, "n": len(table[s])}
-                for s in sorted(table)
-                if s[0] == p.get("org") and s[1] in names and table[s]
+                {"partition_id": pid, "n": len(self.rows_of(table, s))}
+                for s in sorted(known)
+                if s[0] == p.get("org") and s[1] in names and self.rows_of(table, s)
                 for pid in self.pids(s)
             ]
-        if sql in (repo.COUNTS, repo.COUNTS_TAIL):
-            assert ("upto" in p) == (sql == repo.COUNTS)
+        if sql in COUNTS:
+            table, tail, expiring = COUNTS[sql]
+            assert table == self.placed(scope), "a count of the namespace's own table"
+            assert ("upto" in p) == (not tail)
+            assert (p.get("days"), p.get("grace")) == (
+                (self.days, 2 * self.ttl_timeout) if expiring else (None, None)
+            )
             keys = [
                 k
                 for k in self.index.get(scope, [])
                 if p["after"] < k[0] and ("upto" not in p or k[0] <= p["upto"])
             ]
             live = {k for k, alive in self.chunks.get(scope, {}).items() if alive}
-            dead = sum(k not in live for k in keys)
-            return [{"n": len(keys), "keys": len(set(keys)), "dead": dead}]
+            # A row past its expiry is no dead row: a TTL merge or the build removes it.
+            expired = [k for k in keys if expiring and k in self.overdue]
+            dead = sum(k not in live and k not in expired for k in keys)
+            n = {"n": len(keys), "keys": len(set(keys))}
+            return [n | {"dead": dead, "expired": len(expired)}]
         if sql == repo.SAMPLE_STAGING:
             # A row per staging row, as the statement returns: a key held twice, twice.
             keys = sorted(self.staging.get(scope, []))[: p["n"]]
             return [{"source_uri": u, "chunk_idx": i, "doc_version": v} for u, i, v in keys]
-        if sql in (repo.CANDIDATES_OF_STORED, repo.NEAREST_KEYS_STAGING):
+        if sql == REPLICAS:
+            if isinstance(self.replica_starts, Exception):
+                raise self.replica_starts
+            return list(self.replica_starts)
+        if sql == EVICTED:
+            assert p["tables"] == list(GRAPHS) and p["s"] == engine.EVICTED_SECONDS
+            return [{"replica": r} for r in self.evicted]
+        if sql == warm.READ_SHARE_SQL:
+            return [
+                {"org": o, "namespace": n, "n": count}
+                for (o, n), count in sorted(self.searches.items())
+                if o in p["orgs"]
+            ]
+        if sql in WARMS:
+            # One candidate read on each replica the read reaches, each answering at
+            # its own clock's time, on the namespace's own graph table.
+            assert p["idx"] == [p["ns"]] and WARMS[sql] == self.placed(scope)
+            own = (p["of_uri"], p["of_idx"], p["of_v"])
+            assert own in self.index.get(scope, []), "the reference vector is a stored one"
+            if isinstance(self.warm_reaches, Exception):
+                raise self.warm_reaches
+            starts = [] if isinstance(self.replica_starts, Exception) else self.replica_starts
+            reached = self.warm_reaches
+            if reached is None:
+                reached = [str(r["replica"]) for r in starts]
+            if self.after_warm:
+                self.after_warm()
+            return [{"replica": r, "at": self.now_s} for r in reached]
+        if sql == repo.NEAREST_KEYS_STAGING:
             assert p["idx"] == [p["ns"]]
             own = (p["of_uri"], p["of_idx"], p["of_v"])
-            table = self.staging if sql == repo.NEAREST_KEYS_STAGING else self.index
+            table = self.staging
             assert own in table.get(scope, []), "the reference vector is a stored one"
             keys = [] if self.blind_index else sorted(table.get(scope, []))
             live = self.chunks.get(scope, {})
@@ -358,8 +528,6 @@ class _CH:
                 | {"retired": int(not live.get(k, False))}
                 for k in keys[: p["c"]]
             ]
-            if sql == repo.CANDIDATES_OF_STORED:
-                return rows
             # What the statement keeps of its candidates: the live keys, each once,
             # without the vector's own chunk, up to `k` of them.
             kept = dict.fromkeys(
@@ -372,9 +540,18 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
-        if sql == _UPKEEP_SLOTS and "maintenance" in p["slots"]:
-            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
-            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
+        if sql == _UPKEEP_SLOTS and set(p["slots"]) == set(shadow_clusters.SLOTS):
+            return []  # no shadow is clustered
+        if sql == _UPKEEP_SLOTS and p["slots"] == list(DOCUMENT_INDEX.side_builds):
+            return []  # the builds in flight: no shadow's build is under way
+        if sql == _UPKEEP_SLOTS:
+            assert set(p["slots"]) <= _READ_SLOT_NAMES
+            return []  # an `hnsw` build holds none of the clusters' slots
+        if sql == _PAIRED_SLOTS:
+            assert p["slots"] == [methods.COPY_SLOT]
+            return []  # no copy counted yet: its graph serves, and no clusters build begins
+        if sql == _MEMORY_SIDE_BUILDS and p["slots"] == list(MEMORY_INDEX.side_builds):
+            return []  # nor is a memory shadow's
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])
@@ -407,10 +584,23 @@ class _CH:
         if "FROM loom.instances" in sql:
             if isinstance(self.below, Exception):
                 raise self.below
-            # A process below the index's migration is below every later one too.
+            # Each flag is a live process just below its migration, so below every later
+            # one too; the read keeps those below `later`.
             age_ms, live = self.below
-            later = live or (p["later"] == DOCUMENT_INDEX.staging_migration and self.below_staging)
-            return {"newest_age_ms": age_ms, "live": int(live), "later_live": int(later)}
+            versions = (
+                (DOCUMENT_INDEX.migration, live),
+                (DOCUMENT_INDEX.staging_migration, self.below_staging),
+                (DOCUMENT_INDEX.stamped_migration, self.below_stamped),
+                (vi.DEFAULT_GRAPH_MIGRATION, self.below_default),
+                (DOCUMENT_INDEX.tables_migration, self.below_tables),
+            )
+            lowest = min((m - 1 for m, on in versions if on and m <= p["later"]), default=None)
+            later = age_ms if self.default_beat_ms is None else min(age_ms, self.default_beat_ms)
+            return {"newest_age_ms": age_ms, "later_age_ms": later, "lowest_live": lowest}
+        if sql == table_settings.ENGINE_SQL:
+            assert p == table_settings.engine_params(DOCUMENT_INDEX.index_table)
+            engine_full = f"MergeTree SETTINGS merge_with_ttl_timeout = {self.ttl_timeout}"
+            return {"engine_full": engine_full}
         if sql == vector_index_ddl.DECLARED:
             return {"type_full": vector_index_ddl.index_type(self.width)} if self.width else None
         if sql == staging.CLOCK:
@@ -423,8 +613,19 @@ class _CH:
         if sql == repo.BATCH_END:
             uris = sorted(k[0] for k in self.chunks.get(scope, {}) if k[0] > p["after"])
             return {"upto": uris[: p["n"]][-1] if uris else "", "n": len(uris[: p["n"]])}
-        if sql in (repo.MISSING, repo.MISSING_STAGING):
-            return {"n": len(self._lacking(scope, p, sql == repo.MISSING_STAGING))}
+        if sql in MISSINGS:
+            table, expiring = MISSINGS[sql]
+            return {"n": len(self._lacking(scope, p, table, expiring))}
+        if sql == budget.PARTS:
+            assert f"loom.{p['table']}" in GRAPHS, "a part count of a graph table"
+            return {"parts": self.table_parts.get(f"loom.{p['table']}", 0)}
+        if sql == budget.MAX_PARTS:
+            assert f"loom.{p['table']}" in GRAPHS, "the part limit of a graph table"
+            own = self.part_limits.get(f"loom.{p['table']}", "")
+            return {"engine": "MergeTree", "own": own, "plain": 100_000}
+        if sql == budget.ORG_PARTS:
+            assert p["org"] == ORG
+            return {"parts": self.org_parts.get(f"loom.{p['table']}", 0)}
         if sql == staging.MATERIALIZE_STATE:
             # The reason of a failed attempt counts once it was made `persist` seconds
             # or more after its mutation was created.
@@ -438,6 +639,7 @@ class _CH:
             return {**held, "killed": held.get("killed", 0), "failure": failure, "lacking": lacking}
         if sql == repo.PARTS:
             scopes = [self._scope_of(i) for i in p["ids"]]
+            assert all(f"loom.{p['table']}" == self.placed(s) for s in scopes)
             held = sum(len(self.index[s]) for s in scopes)
             estimate = held if self.estimate is None else self.estimate
             part_rows = [self.graph_bytes.get(s, len(self.index[s])) for s in scopes]
@@ -452,9 +654,8 @@ class _CH:
             return {"bytes": self.cache_bytes}
         if sql == repo.HELD_KEYS_STAGING:
             return {"n": len(set(p["keys"]) & set(self.staging.get(scope, [])))}
-        if sql in (repo.SAMPLE_ONE, repo.SAMPLE_ONE_STAGING):
-            table = self.staging if sql == repo.SAMPLE_ONE_STAGING else self.index
-            keys = sorted(table.get(scope, []))[:1]
+        if sql in SAMPLES:
+            keys = sorted(self.rows_of(SAMPLES[sql], scope))[:1]
             return (
                 {"source_uri": keys[0][0], "chunk_idx": keys[0][1], "doc_version": keys[0][2]}
                 if keys
@@ -473,11 +674,10 @@ class _CH:
             self.times[scope] = {**kept, **dict.fromkeys(p["stamp"], 0)}
             self._row(scope).update(build=p["value"], build_detail=p["detail"], build_age_ms=0)
             self.builds.append((p["value"], json.loads(p["detail"]), list(p["stamp"])))
-        elif sql in (repo.FILL, repo.FILL_STAGING):
-            staging = sql == repo.FILL_STAGING
-            rows = self._lacking(scope, p, staging)[: p["rows"]]
-            table = self.staging if staging else self.index
-            table.setdefault(scope, []).extend(rows * (2 if self.twice else 1))
+        elif sql in FILLS:
+            table, expiring = FILLS[sql]
+            rows = self._lacking(scope, p, table, expiring)[: p["rows"]]
+            self.rows_of(table, scope).extend(rows * (2 if self.twice else 1))
             self.twice = False
             if self.after_fill:
                 self.after_fill()
@@ -493,11 +693,15 @@ class _CH:
                 self.mutations[p["pid"]]["failing_s"] = self.failing_s
             if done:
                 self.staged_graphs.add(p["pid"])
-        elif sql == REPLACE:
+        elif sql in REPLACES:
             scope = self._scope_of(p["pid"])
+            assert REPLACES[sql] == self.placed(scope), "a swap into the namespace's table"
             self.index[scope] = list(self.staging.get(scope, []))
-        elif sql == steps_index_vectors.DROP_PARTITION:
-            self.index[self._scope_of(p["partition_id"])] = []
+        elif sql in DROPS:
+            self.rows_of(DROPS[sql], self._scope_of(p["partition_id"])).clear()
+        elif sql == S.write_graph_slot:
+            assert self.slots.get(scope) is None, "a slot is written once"
+            self.slots[scope] = p["value"]
         elif sql == steps_index_vectors.STAGING_DROP_PARTITION:
             self.staging[self._scope_of(p["partition_id"])] = []
             self.staged_graphs.discard(p["partition_id"])
@@ -511,7 +715,16 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
 
-    async def delete_build_row(org: str, namespace: str) -> None:
+    # Upgrade and discovery have their own test files. Their fleet read takes the unpatched
+    # process client, whose schema guard would record a ledger read on this fake once a minute.
+    async def not_due() -> None:
+        return None
+
+    monkeypatch.setattr(vector_index_upgrade, "due", not_due)
+    monkeypatch.setattr(vector_index_discovery, "due", not_due)
+
+    async def delete_build_row(org: str, namespace: str, slot: str) -> None:
+        assert slot == vi.BUILD  # the document index builds each namespace whole
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
         client.rows.pop((org, namespace), None)
 
@@ -519,13 +732,25 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
         assert actor == DOCUMENT_INDEX.actor
         client.audits.append((event, (org, namespace), dict(subject)))
 
-    hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit)
+    async def expiry_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
+        return dict.fromkeys(scopes, client.days)
+
+    hooks = replace(
+        build.HOOKS, delete_build_row=delete_build_row, audit=audit, expiry_days=expiry_days
+    )
+    # The check of a move to a scan or to clusters audits through the audit log itself.
+    monkeypatch.setattr(vector_method_move.audit, "emit", audit)
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(
+        budget, "graph_model_bytes", lambda part_rows, dim, quantization: sum(part_rows)
+    )
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(settings, "ch_cluster", "")
     budget.reset_levels()
+    warm.reset()
     return client
 
 
@@ -545,9 +770,9 @@ def _drops(ch: _CH) -> int:
 
 
 def _build_statements(ch: _CH, held: int = 0) -> list[str]:
-    """The statements since call `held` of the `hnsw` build: every one but the upkeep's
-    read of its slots (`_UPKEEP_SLOTS`)."""
-    return [sql for _, sql, _, _ in ch.calls[held:] if sql != _UPKEEP_SLOTS]
+    """The statements since call `held` of the `hnsw` build: every one but the reads of
+    the slots of the upkeep and the `ivf` pass (`_UPKEEP_SLOTS`, `_PAIRED_SLOTS`)."""
+    return [sql for _, sql, _, _ in ch.calls[held:] if sql not in (_UPKEEP_SLOTS, _PAIRED_SLOTS)]
 
 
 async def _until(
@@ -620,9 +845,12 @@ def _during(ch: _CH, monkeypatch: pytest.MonkeyPatch, sql: str, write: Any) -> N
 # that write: the count of a build's catch-up after its swap, the count of a stale
 # index's catch-up, and the candidate read of the pass that vouches.
 _READY_WRITES = {
-    "check": (lambda ch: ch.swapped(), repo.COUNTS_TAIL),
-    "count": (lambda ch: ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1), repo.COUNTS_TAIL),
-    "stamp": (lambda ch: ch.ready(), repo.CANDIDATES_OF_STORED),
+    "check": (lambda ch: ch.swapped(), repo.COUNTS[DOCUMENT_INDEX.index_table, True, False]),
+    "count": (
+        lambda ch: ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1),
+        repo.COUNTS[DOCUMENT_INDEX.index_table, True, False],
+    ),
+    "stamp": (lambda ch: ch.ready(), WARM),
 }
 
 
@@ -682,7 +910,12 @@ async def test_a_method_turned_off_beside_a_ready_write_ends_in_a_new_build(
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.swapped()
-    _during(ch, monkeypatch, repo.COUNTS_TAIL, lambda: ch.method(vi.BRUTE_FORCE, age_s=0))
+    _during(
+        ch,
+        monkeypatch,
+        repo.COUNTS[DOCUMENT_INDEX.index_table, True, False],
+        lambda: ch.method(vi.BRUTE_FORCE, age_s=0),
+    )
 
     await build.run_once()
 
@@ -734,7 +967,10 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
     assert [d.get("phase") for _, d, _ in ch.builds[4:]] == [vi.PHASE_REPLACE, vi.PHASE_CATCH_UP]
     assert ch.builds[-2][2] == [vi.FILL_STARTED_AT]  # the swap is stamped as a fill
     assert ch.builds[-1][2] == [vi.DROPPED_AT]
-    assert ch.statements(repo.FILL) == [] and len(ch.statements(repo.FILL_STAGING)) == 1
+    assert (
+        ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill) == []
+        and len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == 1
+    )
     assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2) + _doc(3))
     assert ch.staging[SCOPE] == []  # dropped once the row said the swap was done
     assert [p["pid"] for p in ch.statements(MATERIALIZE)] == [ch.pid(SCOPE)]
@@ -764,10 +1000,10 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
         (
             engine.METHOD_SERVING_EVENT,
             SCOPE,
-            {"index": "chunk_vectors", "method": "hnsw", "recall": 1.0},
+            {"index": "chunk_vectors", "method": "hnsw", "reason": vi.RESET_SET, "recall": 1.0},
         )
     ]
-    assert ch.statements(repo.FILL_STAGING)[0] == {
+    assert ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)[0] == {
         "org": ORG,
         "ns": NS,
         "model": MODEL,
@@ -780,9 +1016,9 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
 
 async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     """A search keeps the state it read for a cache period, and its candidate read
-    runs a second: one that read the `ready` row just before the pass wrote `building`
-    still reads the index. The partitions stay until that time has passed since the
-    build began, and a turn that waits writes nothing."""
+    runs up to the longest limit the setting allows: one that read the `ready` row just
+    before the pass wrote `building` still reads the index. The partitions stay until
+    that time has passed since the build began, and a turn that waits writes nothing."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.ready(reset=5)
@@ -798,7 +1034,6 @@ async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds[1][2][0] == vi.DROPPED_AT
-    assert vi.SEARCH_HOLD_SECONDS == vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_SECONDS
 
 
 async def test_no_drop_inside_the_fill_time_limit(ch: _CH) -> None:
@@ -833,7 +1068,7 @@ async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
 
     await build.run_once()
 
-    fills = ch.statements(repo.FILL_STAGING)
+    fills = ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
     assert [(f["after"], f["upto"]) for f in fills] == [("", "doc://001")]
     assert ch.written() == [vi.BUILDING]  # before the one batch
     assert ch.builds[-1][2] == [vi.DROPPED_AT, vi.FILL_STARTED_AT]
@@ -841,7 +1076,10 @@ async def test_a_newer_reset_ends_the_walk_before_the_next_batch(
     # is the one a build starts from.
     ch.after_fill = None
     await build.run_once()
-    assert len(ch.builds) == 1 and len(ch.statements(repo.FILL_STAGING)) == 1
+    assert (
+        len(ch.builds) == 1
+        and len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == 1
+    )
     ch.reset(8)
     await build.run_once()
     assert ch.builds[1][1]["reset"] == 8 and ch.builds[1][1]["phase"] == vi.PHASE_DROP
@@ -857,7 +1095,7 @@ async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
 
     await build.run_once()
 
-    fills = ch.statements(repo.FILL_STAGING)
+    fills = ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
     assert [(f["after"], f["upto"]) for f in fills] == [
         ("", "doc://002"),
         ("doc://002", "doc://004"),
@@ -869,8 +1107,12 @@ async def test_the_walk_writes_the_cursor_and_the_fill_start_before_each_batch(
         ("doc://002", [vi.FILL_STARTED_AT]),
         ("doc://004", [vi.FILL_STARTED_AT]),
     ]
-    order = [sql for _, sql, _, _ in ch.calls if sql in (S.write_build, repo.FILL_STAGING)]
-    assert order[:6] == [S.write_build, repo.FILL_STAGING] * 3
+    order = [
+        sql
+        for _, sql, _, _ in ch.calls
+        if sql in (S.write_build, repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
+    ]
+    assert order[:6] == [S.write_build, repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill] * 3
 
 
 async def test_a_pass_out_of_budget_resumes_from_the_cursor(
@@ -908,7 +1150,7 @@ async def test_an_address_with_more_chunks_than_a_batch_is_copied_in_several_sta
 
     await build.run_once()
 
-    fills = ch.statements(repo.FILL_STAGING)
+    fills = ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
     assert [(f["after"], f["upto"], f["rows"]) for f in fills] == [
         ("", "doc://001", 2),
         ("", "doc://001", 2),
@@ -936,13 +1178,22 @@ async def test_no_fill_starts_once_the_method_row_is_gone(
 
     await build.run_once()
 
-    assert len(ch.statements(repo.FILL_STAGING)) == 1 and ch.staging[SCOPE] == _doc(1)
+    assert len(
+        ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
+    ) == 1 and ch.staging[SCOPE] == _doc(1)
     ch.after_fill = None
     await build.run_once()
-    assert len(ch.statements(repo.FILL_STAGING)) == 1
-    assert SCOPE not in ch.rows
+    assert len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == 1
     # The sweep drops the staging rows of a namespace whose build no longer runs.
     assert ch.staging[SCOPE] == [] and ch.statements(steps_index_vectors.STAGING_DROP_PARTITION)
+    # The row the walk left asks for no graph: the pass takes it to `off` through a drop,
+    # and the sweep deletes the `off` row.
+    assert ch.state().detail["phase"] == vi.PHASE_DROP
+    for _ in range(3):
+        ch.elapse(vi.FILL_TIME_LIMIT_SECONDS)
+        await build.run_once()
+    assert len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == 1
+    assert SCOPE not in ch.rows
 
 
 async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None:
@@ -966,7 +1217,10 @@ async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None
     assert set(_doc(3)) <= set(ch.index[SCOPE])
     await build.run_once()
     assert ch.state().build == vi.READY and ch.state().detail["missing"] == 2
-    assert len(ch.statements(repo.FILL_STAGING)) == 1 and len(ch.statements(repo.FILL)) == 1
+    assert (
+        len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == 1
+        and len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill)) == 1
+    )
 
 
 async def test_the_build_waits_for_the_staging_merges_until_they_settle(ch: _CH) -> None:
@@ -1046,7 +1300,11 @@ async def test_a_graph_mutation_under_way_is_waited_for_and_one_that_ended_short
     # the state.
     since = {p["since"] for p in ch.statements(staging.MATERIALIZE_STATE)}
     assert len(ch.clock_reads) == 1 and since == set(ch.clock_reads)
-    order = [sql for _, sql, _, _ in ch.calls if sql in (staging.CLOCK, repo.FILL_STAGING)]
+    order = [
+        sql
+        for _, sql, _, _ in ch.calls
+        if sql in (staging.CLOCK, repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
+    ]
     assert order[0] == staging.CLOCK
     ch.mutations[pid]["done"] = 1  # it ended, and a merge since left a part without one
     ch.elapse(60)
@@ -1526,7 +1784,7 @@ async def test_a_pass_that_read_the_build_before_another_swapped_it_moves_nothin
     assert swapped == sorted(_doc(3) + _doc(4) + _doc(5))
     written, drops = len(ch.builds), _drops(ch)
 
-    env = await engine.read_pass(build.DOCUMENTS, [stale], [])
+    env = await engine.read_pass(build.DOCUMENTS, [stale], [stale], [])
     assert await engine.advance(stale, env) == "waiting"
 
     assert len(ch.builds) == written and _drops(ch) == drops
@@ -1621,44 +1879,66 @@ async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
     assert outcome.get(engine.WAITING_FLEET) == 2
     assert ch.written() == [vi.READY, vi.READY] and ch.state().build == ""
     assert ch.state(checking).detail["phase"] == vi.PHASE_VERIFY
-    assert ch.statements(repo.FILL_STAGING) == ch.statements(repo.NEAREST_KEYS_STAGING) == []
+    assert (
+        ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)
+        == ch.statements(repo.NEAREST_KEYS_STAGING)
+        == []
+    )
     ch.below_staging = False
     await _until(ch, vi.READY, step_s=120)
     assert ch.state(checking).build == vi.READY
 
 
-async def test_one_read_of_the_processes_answers_both_gates_of_a_pass(ch: _CH) -> None:
+@pytest.mark.parametrize("method", [vi.HNSW, vi.DEFAULT])
+async def test_a_pass_reads_the_processes_once_for_its_build_gates_and_once_for_its_tables(
+    ch: _CH, method: str
+) -> None:
     """The pass reads the processes below the index's migration and those below the
-    staging tables' in one statement."""
+    staging tables', the migration that stamps the index rows and the one below which a
+    graph with no override is none in one statement, whether a `method` row or the class
+    default asks for the graph, and those below the graph tables' migration in one more:
+    a process at the default graph's gate writes that graph's index rows, so the beat a
+    build of it waits out stays the one below that gate."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
+    ch.reset(1)
+    await _until(ch, vi.READY, step_s=120)
+    ch.method(method)
+    ch.calls.clear()
 
     await build.run_once()
 
-    (read,) = [p for _, sql, p, _ in ch.calls if "FROM loom.instances" in sql]
-    assert (read["migration"], read["later"]) == (
-        DOCUMENT_INDEX.migration,
-        DOCUMENT_INDEX.staging_migration,
-    )
+    reads = [
+        (p["migration"], p["later"]) for _, sql, p, _ in ch.calls if "FROM loom.instances" in sql
+    ]
+    assert reads == [
+        (DOCUMENT_INDEX.migration, vi.DEFAULT_GRAPH_MIGRATION),
+        (DOCUMENT_INDEX.tables_migration, DOCUMENT_INDEX.tables_migration),
+    ]
+    assert ch.state().build == vi.READY and ch.state().asks_graph()
 
 
-@pytest.mark.parametrize("due", ["purge", "worn"])
+@pytest.mark.parametrize("due", ["purge", "worn", "expired"])
 async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_the_gate(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, due: str
 ) -> None:
     """While a process below the staging tables is live no build begins, and a ready
     index stays vouched for whatever its audit finds. A purge request waits, found again
-    by each pass, and begins the build at the first pass after the gate; a worn index
-    serves until its next audit, which begins the build."""
+    by each pass, and begins the build at the first pass after the gate; a worn index,
+    or one that holds rows past their expiry, serves until its next audit, which begins
+    the build."""
     reasons = _counted(monkeypatch)
     ch.below_staging = True
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
-    ch.ready(audited_at=3601)
+    ch.ready(audited_at=3601, stamped=True, **(_MERGED if due == "expired" else {}))
     if due == "purge":
         ch._row(SCOPE)["purge_age_ms"] = 100_000  # after the build began
-    else:
+    elif due == "worn":
         ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    else:
+        ch.days = 30
+        ch.overdue.update(_doc(1))
 
     for _ in range(12):  # past a stamp's freshness
         await build.run_once()
@@ -1669,11 +1949,12 @@ async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_t
     audited_s = ch.state().ages_ms[vi.AUDITED_AT] / 1000
     assert audited_s > vi.AUDIT_SECONDS if due == "purge" else audited_s < vi.AUDIT_SECONDS
     ch.below_staging = False
-    if due == "worn":
+    if due != "purge":
         ch.audit_due()
     await build.run_once()
     assert ch.state().build == vi.BUILDING
-    assert reasons == [vi.BEGAN_PURGE if due == "purge" else vi.BEGAN_WORN]
+    began = {"purge": vi.BEGAN_PURGE, "worn": vi.BEGAN_WORN, "expired": vi.BEGAN_EXPIRED}
+    assert reasons == [began[due]]
 
 
 async def test_the_sweep_drops_staging_rows_no_build_fills(ch: _CH) -> None:
@@ -2143,9 +2424,12 @@ async def test_a_build_row_of_the_release_before_the_staging_table_begins_again(
         "reset": 0,
         "model": MODEL,
         "width": WIDTH,
+        "method": vi.HNSW,
         "phase": vi.PHASE_DROP,
+        "began": vi.BEGAN_STAGING,
         vi.STAGING: True,
         vi.SERVING: vi.BRUTE_FORCE,
+        vi.STAMPED: True,
     }
     assert _drops(ch) == 0  # a search may still read the index under the row it read
     await _until(ch, vi.READY, step_s=120)
@@ -2367,6 +2651,7 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(
         "hnsw_candidate_list_size_for_search": settings.vector_hnsw_ef_search,
         "max_limit_for_vector_search_queries": vi.CANDIDATE_COUNT,
         "max_execution_time": vi.VERIFY_READ_SECONDS,
+        "timeout_overflow_mode": "throw",
     }
     # Each asks for the candidates of a search's default page and keeps its page and
     # the spare keys of them, without the vector's own chunk.
@@ -2401,7 +2686,7 @@ async def test_a_stale_index_is_not_sent_through_the_checks_again(ch: _CH) -> No
     checks = (repo.NEAREST_KEYS_STAGING, repo.EXACT_NEIGHBOURS_STAGING, repo.LOAD_PROBE_STAGING)
     assert [c for c in ch.calls if c[1] in checks] == []
     # The parts and the one candidate read, as every pass that vouches runs them.
-    assert len([c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]) == 1
+    assert len([c for c in ch.calls if c[1] == WARM]) == 1
     assert state.detail["graph_bytes"] == 900
 
 
@@ -2574,14 +2859,26 @@ async def test_each_long_statement_runs_under_its_own_time_limit(ch: _CH) -> Non
     await _until(ch, vi.READY)
     await build.run_once()  # the pass that vouches: one candidate read
 
-    assert ch.scoped[repo.FILL_STAGING] == repo.FILL_SETTINGS["max_execution_time"] == 100
+    assert (
+        ch.scoped[repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill]
+        == repo.FILL_SETTINGS["max_execution_time"]
+        == 100
+    )
     # The swap is stamped as a fill, and stops as a fill statement does.
     assert ch.scoped[REPLACE] == vi.FILL_SECONDS == repo.FILL_SECONDS
-    assert ch.scoped[repo.COUNTS_TAIL] == repo.COUNTS_SETTINGS["max_execution_time"] == 120
-    assert ch.scoped[repo.CANDIDATES_OF_STORED] == vi.VERIFY_READ_SECONDS
+    assert (
+        ch.scoped[repo.COUNTS[DOCUMENT_INDEX.index_table, True, False]]
+        == repo.COUNTS_SETTINGS["max_execution_time"]
+        == 120
+    )
+    assert ch.scoped[WARM] == vi.VERIFY_READ_SECONDS
     assert ch.scoped[repo.NEAREST_KEYS_STAGING] == vi.VERIFY_READ_SECONDS
     # A statement with no limit of its own runs under the class deadline.
-    assert ch.scoped[S.write_build] == ch.scoped[repo.MISSING_STAGING] == 0.0
+    assert (
+        ch.scoped[S.write_build]
+        == ch.scoped[repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).missing]
+        == 0.0
+    )
     assert ch.scoped[MATERIALIZE] == 0.0
     assert statement_timeout_var.get() == 0.0
 
@@ -2655,12 +2952,16 @@ async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
 
     assert ch.written() == [vi.READY] and ch.state().build_age_ms == 0
     assert ch.builds[0][2] == [] and ch.state().detail["graph_bytes"] == 77
-    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(engine._TIMES)
-    (read,) = [c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]
+    assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(vi.ROW_TIMES)
+    (read,) = [c for c in ch.calls if c[1] == WARM]
     assert (read[2]["of_uri"], read[2]["of_idx"], read[2]["of_v"]) == _doc(1)[0]
     assert read[3]["max_execution_time"] == vi.VERIFY_READ_SECONDS
     assert ch.statements("INSERT INTO loom.chunk_vectors") == [] and _drops(ch) == 0
-    audit = (repo.MISSING, repo.COUNTS, repo.COUNTS_TAIL)
+    audit = (
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing,
+        repo.COUNTS[DOCUMENT_INDEX.index_table, False, False],
+        repo.COUNTS[DOCUMENT_INDEX.index_table, True, False],
+    )
     assert [c for c in ch.calls if c[1] in audit] == []  # no audit yet
 
 
@@ -2752,16 +3053,23 @@ async def test_a_stale_catch_up_cut_by_the_budget_counts_every_row_it_copied(
     assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_CATCH_UP)
     assert (state.detail["cursor"], state.detail["inserted"]) == ("", 6)
     assert sorted(ch.index[SCOPE]) == sorted(key for n in range(1, 6) for key in _doc(n))
-    counts = (repo.COUNTS, repo.COUNTS_TAIL)
+    counts = (
+        repo.COUNTS[DOCUMENT_INDEX.index_table, False, False],
+        repo.COUNTS[DOCUMENT_INDEX.index_table, True, False],
+    )
     held = len(ch.calls)
     await build.run_once()
 
     state = ch.state()
     assert state.build == vi.READY and state.detail["missing"] == 6
     # The walk that ends the catch-up starts at the first address and copies nothing.
-    after = [(sql, p) for _, sql, p, _ in ch.calls[held:] if sql in (repo.FILL, *counts)]
+    after = [
+        (sql, p)
+        for _, sql, p, _ in ch.calls[held:]
+        if sql in (repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill, *counts)
+    ]
     assert after[0][0] in counts and after[0][1]["after"] == ""
-    assert repo.FILL not in [sql for sql, _ in after]
+    assert repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill not in [sql for sql, _ in after]
     assert _drops(ch) == 0
 
 
@@ -2802,7 +3110,10 @@ async def test_a_catch_up_walk_that_ended_after_its_second_fill_is_walked_again(
     state = ch.state()
     assert state.build == vi.READY and len(fills) == 2
     assert "walk_from" not in state.detail and "inserted" not in state.detail
-    counts = (repo.COUNTS, repo.COUNTS_TAIL)
+    counts = (
+        repo.COUNTS[DOCUMENT_INDEX.index_table, False, False],
+        repo.COUNTS[DOCUMENT_INDEX.index_table, True, False],
+    )
     walked = [p["after"] for _, sql, p, _ in ch.calls[held:] if sql in counts]
     assert walked == ["", "doc://001", "doc://002", "doc://003", "doc://004"]
 
@@ -2848,8 +3159,8 @@ async def test_the_audit_counts_the_index_one_batch_of_addresses_at_a_time(
 
     await build.run_once()
 
-    counted = [(sql == repo.COUNTS_TAIL, p["after"], p.get("upto")) for _, sql, p, _ in ch.calls
-               if sql in (repo.COUNTS, repo.COUNTS_TAIL)]  # fmt: skip
+    counted = [(sql == repo.COUNTS[DOCUMENT_INDEX.index_table, True, False], p["after"], p.get("upto")) for _, sql, p, _ in ch.calls
+               if sql in (repo.COUNTS[DOCUMENT_INDEX.index_table, False, False], repo.COUNTS[DOCUMENT_INDEX.index_table, True, False])]  # fmt: skip
     assert counted == [
         (False, "", "doc://002"),
         (False, "doc://002", "doc://004"),
@@ -2900,6 +3211,159 @@ async def test_a_dead_row_in_a_build_older_than_seven_days_rebuilds(ch: _CH) -> 
     await build.run_once()
 
     assert ch.written()[1] == vi.BUILDING and ch.builds[1][1]["phase"] == vi.PHASE_DROP
+
+
+@pytest.mark.parametrize("days", [30, 0])
+async def test_a_pass_reads_the_ttl_merge_period_only_where_rows_expire(ch: _CH, days: int) -> None:
+    """A pass reads the index table's `merge_with_ttl_timeout` only when a namespace it
+    builds has rows that expire, and its audit counts the rows past their expiry by twice
+    that: a period until ClickHouse picks the TTL merge and one for the merge to run,
+    which builds the merged part's graph (the fake checks the count's `grace`)."""
+    ch.days = days
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, stamped=True, **_MERGED)
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY]
+    counted = [sql for _, sql, _, _ in ch.calls if sql in COUNTS]
+    read = [sql for _, sql, _, _ in ch.calls if sql == table_settings.ENGINE_SQL]
+    assert counted and len(read) == (1 if days else 0)
+
+
+async def test_rows_a_ttl_merge_left_past_their_expiry_rebuild(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a namespace whose rows expire, the audit counts the index rows a TTL merge was
+    due to remove, which are no dead rows. With none the index stays ready; with any it
+    is built again, its graph serving meanwhile, and the build copies no chunk past its
+    expiry."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, stamped=True, **_MERGED)
+
+    await build.run_once()
+    assert ch.written() == [vi.READY] and reasons == []
+    ch.overdue.update(_doc(1))  # no TTL merge removed their chunks either
+    ch.audit_due()
+    await build.run_once()
+
+    assert reasons == [vi.BEGAN_EXPIRED] and ch.written()[1:] == [vi.BUILDING]
+    # The graph serves until the build moves its own parts in: the keyed read drops a
+    # candidate whose chunk a TTL merge removed.
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
+    await _until(ch, vi.READY, passes=12)
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(2) + _doc(3) + _doc(4) + _doc(5))
+    assert ch.state().detail["dead"] == 0 and reasons == [vi.BEGAN_EXPIRED]
+
+
+@pytest.mark.parametrize("walk", ["audit", "catch_up"])
+async def test_a_walk_goes_on_from_counts_a_release_before_expiry_wrote(ch: _CH, walk: str) -> None:
+    """A row the release before `expired` wrote in the middle of a counting walk, of a
+    ready index's audit or of a catch-up, holds the counts it knew of: the walk goes on
+    from its cursor and adds its own counts to them."""
+    ch.add(1, 2, 3)
+    ch.method(vi.HNSW)
+    if walk == "audit":
+        ch.ready(audited_at=3601)
+    else:
+        ch.swapped()
+    detail = json.loads(ch.rows[SCOPE]["build_detail"])
+    old = {"cursor": "doc://001", "counted": {"n": 2, "keys": 2, "dead": 1}}
+    ch.rows[SCOPE]["build_detail"] = json.dumps(detail | old)
+
+    await _until(ch, vi.READY)
+
+    counted = [p["after"] for _, sql, p, _ in ch.calls if sql in COUNTS]
+    assert counted[0] == "doc://001" and ch.state().detail["dead"] == 1
+
+
+async def test_rows_that_expire_while_the_build_runs_wait_for_their_parts_ttl_merge(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catch-up right after the swap, and every audit until the parts it moved in are
+    twice the TTL merge period and an audit period old, call the index ready whatever
+    expired while the build ran: ClickHouse may pick the partition's next TTL merge a
+    period after the one before the swap, then run it, and a build begun at once would
+    begin again after each long one. An audit after that builds again for any row
+    left."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.swapped()
+    detail = json.loads(ch.rows[SCOPE]["build_detail"])
+    ch.rows[SCOPE]["build_detail"] = json.dumps({**detail, vi.STAMPED: True})
+    ch.overdue.update(_doc(1))
+
+    await _until(ch, vi.READY)
+    assert reasons == [] and ch.state().detail[vi.SERVING] == vi.HNSW
+    ch.times[SCOPE][vi.READY_AT] = (2 * ch.ttl_timeout + vi.AUDIT_SECONDS - 1) * 1000
+    ch.audit_due()
+    await build.run_once()
+    assert reasons == [] and ch.written()[-1] == vi.READY
+    assert ch.state().ages_ms[vi.AUDITED_AT] == 0  # audited: the count waits for the period
+    ch.times[SCOPE][vi.READY_AT] = (2 * ch.ttl_timeout + vi.AUDIT_SECONDS) * 1000
+    ch.audit_due()
+    await build.run_once()
+    assert reasons == [vi.BEGAN_EXPIRED] and ch.state().serving_graph() is not None
+
+
+@pytest.mark.parametrize("days", [30, 0])
+async def test_a_build_begun_before_index_rows_carried_their_chunks_time_is_built_again(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
+    """A build begun while a process below the migration from which index rows carry
+    their chunk's time is live writes no `stamped`: such a process wrote rows that hold
+    the time of their insert. In a namespace whose rows expire it is built again once no
+    such process is live, once, and its graph serves meanwhile; in one whose rows never
+    expire it stays ready."""
+    reasons = _counted(monkeypatch)
+    ch.below_stamped = True
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    await _until(ch, vi.READY)
+    assert vi.STAMPED not in ch.state().detail and reasons == [vi.RESET_SET]
+    ch.days = days
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.READY  # a process below the migration is still live
+
+    ch.below_stamped = False
+    ch.elapse(60)
+    await build.run_once()
+    if not days:
+        assert ch.state().build == vi.READY and reasons == [vi.RESET_SET]
+        return
+    assert reasons == [vi.RESET_SET, vi.BEGAN_UNSTAMPED] and ch.state().build == vi.BUILDING
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
+    await _until(ch, vi.READY, passes=12)
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.READY and reasons == [vi.RESET_SET, vi.BEGAN_UNSTAMPED]
+
+
+async def test_a_stale_index_begun_before_rows_carried_their_chunks_time_catches_up_first(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An index with no `stamped` mark that nobody vouched for in ten minutes catches up
+    before it is built again: the build then keeps its graph serving, where one begun at
+    once would turn the namespace's searches to the scan until it ends."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1)
+
+    await build.run_once()  # the catch-up walk finds nothing missing
+    assert ch.written() == [vi.READY] and reasons == []
+    ch.elapse(60)
+    await build.run_once()
+    assert reasons == [vi.BEGAN_UNSTAMPED] and ch.state().build == vi.BUILDING
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
 
 
 def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -3057,7 +3521,7 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     # Off is where it stays: the next pass reads the state and nothing else.
     held = len(ch.calls)
     await build.run_once()
-    assert _build_statements(ch, held) == [S.build_states, repo.ORPHANS, STAGED]
+    assert _build_statements(ch, held) == [S.build_states, repo.INDEXED, STAGED]
 
 
 async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
@@ -3076,6 +3540,500 @@ async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
+
+
+def _switched(ch: _CH, target: str, value: str = vi.QUEUED, *, age_s: float = 0) -> None:
+    """The namespace's graph moved to `target` `age_s` ago, as `methods.switch` writes
+    the move: its `build` row first, which names the target and keeps the graph serving,
+    with the graph's figures, reset, model and width, vouched for when the move began;
+    then the `method` row."""
+    graph = {"rows": len(ch.index[SCOPE]), "estimate": 5}
+    detail = {"method": target, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+    detail |= {"reset": 0, "model": MODEL, "width": WIDTH}
+    ms = int(age_s * 1000)
+    ch.times[SCOPE] = dict.fromkeys((vi.QUEUED_AT, vi.STARTED_AT, vi.GRAPH_VERIFIED_AT), ms)
+    ch._row(SCOPE).update(build=value, build_detail=json.dumps(detail), build_age_ms=ms)
+    ch.method(target, age_s=age_s)
+
+
+def _moved(ch: _CH, target: str, value: str = vi.QUEUED, *, age_s: float = 60) -> None:
+    """The namespace's ready graph moved to `target` `age_s` ago (`_switched`)."""
+    ch.ready()
+    _switched(ch, target, value, age_s=age_s)
+
+
+async def test_a_move_keeps_its_graph_serving_until_its_check_passes_then_drops_it(
+    ch: _CH,
+) -> None:
+    """A move of a ready graph to `exact` keeps the graph serving: its turn vouches for
+    it as for a build's graph, the check in the same pass finds recall 1 and writes the
+    move `ready` with `exact` serving, audited. The graph's partitions stay until no
+    search that read it serving can still read it, and the row then says `off`."""
+    ch.add(1, 2, 3)
+    _moved(ch, vi.EXACT)
+    assert _readable(ch.state())
+
+    await build.run_once()
+
+    assert ch.written() == [vi.QUEUED, vi.READY]
+    (_, vouched, stamps), (_, passed, ready_stamps) = ch.builds
+    assert stamps == [vi.GRAPH_VERIFIED_AT] and vouched[vi.SERVING] == vi.HNSW
+    assert vouched[vi.GRAPH]["rows"] == 6 and vi.WARM in vouched
+    assert (passed["method"], passed[vi.SERVING], passed["recall"]) == ("exact", "exact", 1.0)
+    assert ready_stamps == [vi.READY_AT]
+    assert ch.audits == [
+        (
+            engine.METHOD_SERVING_EVENT,
+            SCOPE,
+            {"index": "chunk_vectors", "method": "exact", "recall": 1.0, "moved_from": "hnsw"},
+        )
+    ]
+    assert not _readable(ch.state()) and _drops(ch) == 0
+
+    await build.run_once()
+    assert _drops(ch) == 0 and ch.written()[-1] == vi.READY  # a search may still read it
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+async def test_a_failed_move_turns_from_its_graph_an_audit_period_on_and_drops_it(
+    ch: _CH,
+) -> None:
+    """A move whose check failed keeps the graph it moved from serving for an audit
+    period from the move's start, as a failed build does: no pass audits that graph
+    meanwhile. Searches then scan, and once none can still read the graph its
+    partitions are dropped; the row stays `failed`, saying so, and nothing more is
+    done."""
+    ch.add(1, 2)
+    _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS - 60)
+
+    await build.run_once()
+    assert ch.written() == [vi.FAILED] and ch.builds[-1][2] == [vi.GRAPH_VERIFIED_AT]
+    assert _readable(ch.state())
+    ch.elapse(60)
+    await build.run_once()
+
+    value, unserved, stamps = ch.builds[-1]
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.FAILED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert vi.GRAPH not in unserved and not _readable(ch.state()) and _drops(ch) == 0
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    value, dropped, stamps = ch.builds[-1]
+    assert (value, dropped["method"], stamps) == (vi.FAILED, vi.CODES_FIRST, [vi.DROPPED_AT])
+    held = len(ch.builds)
+    await build.run_once()
+    assert len(ch.builds) == held and _drops(ch) == 1
+
+
+@pytest.mark.parametrize("why", ["switched_off", "reset", "beat"])
+async def test_a_move_turns_from_its_graph_at_once_where_no_search_may_read_it(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """With every index switched off, a reset newer than the graph's, or a process below
+    the migration that beat after the graph's kept stamp, though before the move began,
+    the graph a move keeps stops serving in the next pass; the move is still checked."""
+    ch.add(1)
+    _moved(ch, vi.EXACT)
+    if why == "reset":
+        ch.reset(1)
+    elif why == "beat":
+        # The move kept a ready row vouched for 300 s ago; the process beat 120 s ago.
+        ch.times[SCOPE][vi.GRAPH_VERIFIED_AT] = 300_000
+        ch.below = (120_000, False)
+    else:
+        monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+
+    await build.run_once()
+
+    (value, unserved, stamps), (passed, *_rest) = ch.builds
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.QUEUED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert passed == vi.READY
+
+
+@pytest.mark.parametrize("target", [vi.EXACT, vi.IVF])
+async def test_a_move_a_graph_pass_wrote_over_is_queued_again_with_the_scan_serving(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A set that lands between a pass's state read and its `ready` write loses the
+    move's row to that write: the `method` row names the target, the `build` row is the
+    graph's. The next pass queues the move again, the scan serving, where a method
+    turned off would drop the graph, and no `ivf` build begins over the graph's row.
+    The move is then checked, and the graph dropped once it passed, from that row."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()
+    _during(ch, monkeypatch, WARM, lambda: _switched(ch, target))
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and ch.state().method == target
+    assert ch.state().move() is None
+    ch.builds.clear()
+    ch.elapse(3600)
+    outcome = await build.run_once()
+
+    assert outcome[engine.REQUEUED] == 1 and not any(k.startswith("ivf.") for k in outcome)
+    assert ch.builds == [
+        (vi.QUEUED, {"method": target, vi.SERVING: vi.BRUTE_FORCE}, [vi.QUEUED_AT, vi.STARTED_AT])
+    ]
+    assert _drops(ch) == 0 and not _readable(ch.state())
+    if target == vi.IVF:
+        return  # the check of clusters reads the copy, which tests/unit/test_vector_method_move.py fakes
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().detail[vi.SERVING] == vi.EXACT
+    assert _drops(ch) == 0
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+def _queued_move(ch: _CH, target: str, serving: str) -> None:
+    """A set of `target` just now, `serving` serving until its check passes, as
+    `methods.switch` writes it: its queued `build` row, then its `method` row."""
+    moved = {"method": target, vi.SERVING: serving}
+    ch._row(SCOPE).update(build=vi.QUEUED, build_detail=json.dumps(moved), build_age_ms=0)
+    ch.times[SCOPE] = {vi.QUEUED_AT: 0, vi.STARTED_AT: 0}
+    ch.method(target, age_s=0)
+
+
+@pytest.mark.parametrize("ended", [vi.READY, vi.FAILED])
+async def test_a_set_made_while_a_pass_ends_a_move_stands(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
+    """A set that lands while a pass ends a move, between its state read and its write,
+    is not written over: the pass drops the partitions no search reads, and the set's
+    move to another method, after a passed or a failed move, is left `queued` for the
+    next pass to check. After the failed move the scan serves, so the set moves from
+    it."""
+    ch.add(1, 2)
+    if ended == vi.READY:
+        _moved(ch, vi.EXACT, vi.READY, age_s=3600)
+        target, serving = vi.CODES_FIRST, vi.EXACT
+    else:
+        _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS + 3600)
+        moved = json.loads(ch._row(SCOPE)["build_detail"])
+        failed = {k: v for k, v in moved.items() if k not in (vi.GRAPH, vi.WARM)}
+        failed.update({"recall": 0.5, vi.SERVING: vi.BRUTE_FORCE})
+        ch._row(SCOPE)["build_detail"] = json.dumps(failed)
+        ch.times[SCOPE][vi.GRAPH_UNSERVED_AT] = 3_600_000
+        target, serving = vi.EXACT, methods.class_scan("documents")
+    wait = index_state.fill_wait_seconds
+    landed = False
+
+    async def fill_wait_seconds(*args: Any, **kw: Any) -> float:
+        """The drop's wait, read just before the set lands."""
+        nonlocal landed
+        found = await wait(*args, **kw)
+        if not landed:
+            _queued_move(ch, target, serving)
+            landed = True
+        return found
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+
+    assert (await build.run_once())[engine.DROPPED] == 1
+    assert _drops(ch) == 1 and ch.written() == []
+    assert (ch.state().build, ch.state().move()) == (vi.QUEUED, vi.Move(target, serving))
+
+
+@pytest.mark.parametrize("route", ["turned off", "disabled"])
+async def test_a_set_made_while_a_pass_turns_a_namespace_off_stands(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """A set that lands while a pass turns a namespace off, between its state read and
+    its `off` write, is not written over: the pass drops the partitions no search reads
+    and leaves the set's move `queued` for the next pass to check. Fails when the pass
+    writes `off` over it: no pass checks a move under an `off` row (`lost_move`), so the
+    target would serve unchecked."""
+    ch.add(1, 2)
+    if route == "turned off":
+        ch.ready()
+        ch.method(vi.BRUTE_FORCE)
+    else:
+        ch.index[SCOPE] = [*_doc(1), *_doc(2)]
+        ch.method(vi.HNSW)
+        ch.begun()
+        ch.elapse(60)
+        monkeypatch.setattr(settings, BUDGET, 0)
+    wait = index_state.fill_wait_seconds
+    landed = False
+
+    async def fill_wait_seconds(*args: Any, **kw: Any) -> float:
+        """The drop's wait, read just before the set lands."""
+        nonlocal landed
+        found = await wait(*args, **kw)
+        if not landed:
+            _queued_move(ch, vi.CODES_FIRST, vi.BRUTE_FORCE)
+            landed = True
+        return found
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+
+    assert (await build.run_once())[engine.DROPPED] == 1
+    assert _drops(ch) == 1 and ch.written() == []
+    move = vi.Move(vi.CODES_FIRST, vi.BRUTE_FORCE)
+    assert (ch.state().build, ch.state().move()) == (vi.QUEUED, move)
+
+
+@pytest.mark.parametrize("refused", [[ORG], None])
+async def test_a_lost_move_of_an_org_that_takes_no_work_waits_for_it(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, refused: list[str] | None
+) -> None:
+    """A suspended or deleting org's lost move, or any while the registry gate is shut, is
+    not queued again: its check would skip the org. It is once the org takes work."""
+    ch.add(1, 2)
+    ch.ready()
+    ch.method(vi.EXACT)
+
+    async def work_refused() -> list[str] | None:
+        return refused
+
+    async def none_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    outcome = await build.run_once()
+
+    assert engine.REQUEUED not in outcome and ch.written() == [] and _drops(ch) == 0
+    monkeypatch.setattr(org_registry, "work_refused", none_refused)
+    assert (await build.run_once())[engine.REQUEUED] == 1
+    assert ch.state().move() == vi.Move(vi.EXACT, vi.BRUTE_FORCE)
+
+
+async def test_a_set_whose_method_row_is_still_to_come_is_left_to_it(ch: _CH) -> None:
+    """A set writes the move's row before the `method` row: a pass that reads the two
+    between those writes, the row a move to another method than the `method` row still
+    names, leaves the row to the set. A set whose `method` row never came is queued
+    again from the `method` row once no set can still be writing."""
+    ch.add(1)
+    ch.method(vi.EXACT)
+    moved = {"method": vi.IVF, vi.SERVING: vi.EXACT}
+    ch._row(SCOPE).update(build=vi.QUEUED, build_detail=json.dumps(moved), build_age_ms=0)
+    ch.times[SCOPE] = {vi.QUEUED_AT: 0, vi.STARTED_AT: 0}
+
+    outcome = await build.run_once()
+
+    assert engine.REQUEUED not in outcome and ch.written() == []
+    ch.elapse(3600)
+    await build.run_once()
+    assert ch.builds == [
+        (vi.QUEUED, {"method": vi.EXACT, vi.SERVING: vi.BRUTE_FORCE}, [vi.QUEUED_AT, vi.STARTED_AT])
+    ]
+
+
+@pytest.mark.parametrize("serving", [vi.HNSW, vi.CODES_FIRST])
+async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build_row_names(
+    monkeypatch: pytest.MonkeyPatch, serving: str
+) -> None:
+    """The memory build checks no move. A memory scope set to `exact`, from its graph or
+    from the coded scan, holds a `build` row that names `exact` with what served beside
+    it, which reads as a move (`vi.move_of`): once every writer and search read the
+    method, no process that builds a namespace whole is live and no fill of the scope's
+    own build can still commit, the pass drops the scope's partitions and writes `off`,
+    as for any method turned off."""
+    held = vi.IndexState(
+        ORG,
+        NS,
+        vi.EXACT,
+        3_600_000,
+        0,
+        False,
+        vi.QUEUED,
+        3_600_000,
+        {"method": vi.EXACT, vi.SERVING: serving},
+        {vi.QUEUED_AT: 3_600_000},
+        scope="private",
+    )
+    assert held.move() == vi.Move(vi.EXACT, serving)
+    dropped: list[tuple[str, str, str, str]] = []
+    written: list[tuple[str, str]] = []
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == MEMORY_INDEX
+        return [held]
+
+    waits: list[tuple[Any, ...]] = []
+
+    async def fill_wait_seconds(*args: Any) -> int:
+        waits.append(args)
+        return 0
+
+    async def fresh_build_state(
+        spec: vi.IndexSpec, org: str, ns: str, scope: str = ""
+    ) -> vi.IndexState:
+        assert (spec, org, ns, scope) == (MEMORY_INDEX, ORG, NS, "private")
+        return held
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop_partitions(org: str, ns: str, table: str, _keep: Any, scope: str) -> int:
+        dropped.append((org, ns, table, scope))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    async def none_below(_ch: Any, migration: int) -> tuple[int, bool]:
+        assert migration == MEMORY_INDEX.scopes_migration
+        return 0, False
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "fresh_build_state", fresh_build_state)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    monkeypatch.setattr(engine.instances, "read_below", none_below)
+    monkeypatch.setattr(engine, "get_client", lambda: None)
+    hooks = replace(
+        memory_build.MEMORY.hooks, drop_partitions=drop_partitions, check_stop=lambda: None
+    )
+    # The plane's own turns alone: the `ivf` turns after them read the fleet and the copy.
+    plane = replace(
+        memory_build.MEMORY, hooks=replace(hooks, resume_cursor=lambda: "9e99"), after_pass=None
+    )
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    tables = [MEMORY_INDEX.staging_table, MEMORY_INDEX.index_table]
+    assert dropped == [(ORG, NS, table, "private") for table in tables]
+    assert written == [(vi.OFF, "{}")]
+    # The scope's own fills: the other scope's build stamps its own (`unit_fill_wait_sql`).
+    assert waits == [(MEMORY_INDEX, ORG, [NS], "private")]
+
+
+async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_ivf_build(
+    ch: _CH,
+) -> None:
+    """The release before this one took a queued move to `ivf` for its own build and left
+    the graph's rows in the index table. The hourly sweep drops them once the `ivf`
+    build's row is old enough that no writer or search still reads the graph under the
+    move's; a row written just now, or a move's, keeps them. A namespace whose index
+    holds no row costs no partition read: the sweep's one read of the graph tables'
+    namespaces, which finds the orphans, finds those that hold rows."""
+    ch.add(1, 2)
+    ch.ready()
+    ch.method(vi.IVF)
+    clustering = {"method": vi.IVF, "reset": 0, "model": MODEL, "rows": 4, "phase": "fill"}
+    ch._row(SCOPE).update(build=vi.CLUSTERING, build_detail=json.dumps(clustering))
+    ch._row(SCOPE)["build_age_ms"] = 0
+
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    _moved(ch, vi.IVF, age_s=3600)
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    assert _drops(ch) == 0 and ch.index[SCOPE]
+
+    ch._row(SCOPE).update(build=vi.CLUSTERING, build_detail=json.dumps(clustering))
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 1
+    assert ch.index[SCOPE] == []
+    held = len(ch.calls)
+    assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
+    assert [sql for _, sql, _, _ in ch.calls[held:] if "_partition_id" in sql] == []
+    assert len(ch.statements(repo.INDEXED)) == 4
+
+
+async def test_the_sweep_drops_the_chunk_graph_rows_a_move_to_ivf_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chunk plane checks no move: once the chunk index's `build` row is the `ivf`
+    build's own and old enough that no writer or search still reads the graph under an
+    earlier row, the hourly sweep drops the namespace's partitions of each graph table
+    its one read of the graph tables finds holding its rows. A row written just now keeps
+    them."""
+    old_enough = max(engine.whole_after_ms(), engine.unread_after_ms())
+    clustering = {"method": vi.IVF, "reset": 0, "model": MODEL, "rows": 4, "phase": "fill"}
+    dropped: list[tuple[str, str, str, str]] = []
+
+    def chunk_state(age_ms: int) -> vi.IndexState:
+        return vi.IndexState(
+            ORG, NS, vi.IVF, age_ms, 0, False, vi.CLUSTERING, age_ms, clustering, {}
+        )
+
+    async def indexed() -> list[tuple[str, str, str, bool]]:
+        return [(MEMORY_CHUNK_INDEX.index_table, ORG, NS, True)]
+
+    async def drop_partitions(org: str, ns: str, table: str, _keep: Any, scope: str) -> int:
+        dropped.append((org, ns, table, scope))
+        return 1
+
+    async def none_staged(spec: vi.IndexSpec, **_: Any) -> list[tuple[str, str]]:
+        assert spec == MEMORY_CHUNK_INDEX
+        return []
+
+    monkeypatch.setattr(staging, "staged", none_staged)
+    hooks = replace(
+        memory_build.MEMORY_CHUNKS.hooks, drop_partitions=drop_partitions, check_stop=lambda: None
+    )
+    plane = replace(memory_build.MEMORY_CHUNKS, hooks=hooks, indexed=indexed)
+
+    assert await engine.sweep(plane, [chunk_state(0)]) == 0 and dropped == []
+    assert await engine.sweep(plane, [chunk_state(old_enough)]) == 1
+    assert dropped == [(ORG, NS, MEMORY_CHUNK_INDEX.index_table, "")]
+
+
+@pytest.mark.parametrize("method", [vi.EXACT, vi.CODES_FIRST])
+async def test_a_class_scan_word_turns_the_index_off(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A class's scan words take its namespace off the graph as `brute_force` does: the
+    class build checks no move, so once every writer and search read the method, the
+    pass drops the ready graph's partitions and writes `off`."""
+    plane = class_index_build.PLANES["code"]
+    held = vi.IndexState(
+        ORG, NS, method, 3_600_000, 0, False, vi.READY, 3_600_000, {}, {vi.READY_AT: 3_600_000}
+    )
+    dropped: list[tuple[str, str]] = []
+    written: list[tuple[str, str]] = []
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == plane.spec
+        return [held]
+
+    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def fresh_build_state(
+        spec: vi.IndexSpec, org: str, ns: str, scope: str = ""
+    ) -> vi.IndexState:
+        assert (spec, org, ns, scope) == (plane.spec, ORG, NS, "")
+        return held
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop(org: str, ns: str) -> int:
+        dropped.append((org, ns))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "fresh_build_state", fresh_build_state)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    hooks = replace(plane.hooks, drop=drop, check_stop=lambda: None)
+    plane = replace(plane, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
@@ -3107,34 +4065,437 @@ async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_i
 
 
 async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
-    """Hourly: index rows of a namespace with no `method` row are dropped, and a
-    `build` row with no `method` row beside it is deleted."""
+    """Hourly: index rows of a namespace with no state row are dropped. A `build` row
+    with no `method` row or reset beside it, which a build wrote after an erasure deleted
+    the state, asks for no graph: the pass takes it to `off` through a drop once no
+    search reads it, and the sweep then deletes the `off` row."""
     ch.add(1)
     ch.index[SCOPE] = _doc(1)  # what a build wrote after an erasure deleted the state
-    ch.rows[(ORG, "gone")] = {**ch._row((ORG, "gone")), "build": vi.BUILDING}
+    gone = (ORG, "gone")
+    ch.rows[gone] = {**ch._row(gone), "build": vi.BUILDING}
+    ch.index[gone] = _doc(3)
     ch.index[(ORG, "kept")] = _doc(2)
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "kept"))
     ch.rows[(ORG, "kept")]["build"] = vi.OFF
 
-    assert await build.run_once() == {"swept": 2}
+    assert await build.run_once() == {"building": 1, "swept": 1}
 
-    assert ch.index == {SCOPE: [], (ORG, "kept"): _doc(2)}
-    assert (ORG, "gone") not in ch.rows
+    assert ch.index == {SCOPE: [], gone: _doc(3), (ORG, "kept"): _doc(2)}
+    left = ch.state(gone).detail
+    assert left["phase"] == vi.PHASE_DROP and "method" not in left
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    assert await build.run_once() == {"off": 1, "swept": 0}
+    assert ch.index == {SCOPE: [], gone: [], (ORG, "kept"): _doc(2)}
+    assert await build.run_once() == {"swept": 1}
+    assert gone not in ch.rows
     assert [c[2] for c in ch.calls if c[0] == "delete"] == [{"org": ORG, "ns": "gone"}]
+
+
+async def test_the_build_logs_a_table_it_counts_near_the_part_budget(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A table the build counts at 80% of the part budget or more to place an index is
+    logged, by name, and one under it is not."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = {GRAPHS[0]: 850, GRAPHS[1]: 10}
+    with caplog.at_level(logging.WARNING, logger=budget.__name__):
+        await _until(ch, vi.READY)
+    near = [r for r in caplog.records if "near its part budget" in r.getMessage()]
+    assert [r.args for r in near] == [(GRAPHS[0], 850, 1_000)]
+
+
+async def test_a_first_build_is_placed_in_the_table_with_the_most_room(ch: _CH) -> None:
+    """A namespace's first build places its index in the graph table with the fewest
+    active parts, the first of those on a tie, and records it in the namespace's slot
+    once: the fill, the swap, the counts and the warm-up all name that table, and a
+    rebuild keeps it however the counts move."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.table_parts = {GRAPHS[0]: 900, GRAPHS[1]: 40, GRAPHS[2]: 40, GRAPHS[3]: 300}
+
+    await _until(ch, vi.READY)
+
+    assert ch.slots == {SCOPE: GRAPHS[1]} and ch.placed() == GRAPHS[1]
+    assert [p["value"] for p in ch.statements(S.write_graph_slot)] == [GRAPHS[1]]
+    assert sorted(ch.index[SCOPE]) == _doc(1) + _doc(2)
+    assert [p["pid"] for p in ch.statements(REPLACE)] == []
+    swap = staging.replace_sql(DOCUMENT_INDEX, GRAPHS[1])
+    assert [p["pid"] for p in ch.statements(swap)] == [ch.pid(SCOPE)]
+    # A rebuild drops and swaps in the same table, and reads no part count again.
+    ch.table_parts = {GRAPHS[0]: 0, GRAPHS[1]: 2_400}
+    counted = len(ch.statements(budget.PARTS))
+    ch.reset(3)
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[1]} and len(ch.statements(budget.PARTS)) == counted
+    assert len(ch.statements(swap)) == 2
+
+
+async def test_every_table_at_the_part_budget_holds_a_first_build_before_its_placement(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every graph table at vector_index_part_budget a first build is held before
+    it is placed: no slot, no drop, no fill. The row names the setting and the parts it
+    read, once; the next pass with room places it and builds it."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = dict.fromkeys(GRAPHS, 100)
+
+    assert (await build.run_once())[vi.HELD] == 1
+    await build.run_once()
+
+    (written,) = ch.builds
+    assert written[0] == vi.HELD and ch.state().unplaced()
+    assert (written[1]["reason"], written[1][vi.LIMIT]) == (
+        vi.REASON_PARTS,
+        "vector_index_part_budget",
+    )
+    assert written[1][vi.PARTS] == dict.fromkeys(GRAPHS, 100)
+    assert (
+        ch.slots == {}
+        and _drops(ch) == 0
+        and ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill) == []
+    )
+    ch.table_parts[GRAPHS[2]] = 99
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[2]} and sorted(ch.index[SCOPE]) == _doc(1)
+
+
+async def test_a_first_build_is_held_at_half_each_tables_own_part_limit(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A graph table ClickHouse holds to fewer than twice vector_index_part_budget's
+    parts is at its budget at half its limit, so its inserts keep room under it: with
+    every table there a first build is held, and the table that falls under takes it."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.part_limits = dict.fromkeys(GRAPHS, "120")
+    ch.table_parts = dict.fromkeys(GRAPHS, 60)
+
+    assert (await build.run_once())[vi.HELD] == 1
+    held = ch.state().detail
+    assert (held[vi.LIMIT], held[vi.PARTS]) == ("vector_index_part_budget", ch.table_parts)
+    assert ch.slots == {}
+    ch.table_parts[GRAPHS[3]] = 59
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[3]}
+
+
+async def test_a_held_row_that_names_the_service_parts_reads_as_held_for_the_part_budget(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build the release before this one held with its service's parts in the row
+    is held for the part budget as any other: the key is not read, the row is not
+    written again while every table is at its budget, and a table with room takes the
+    build."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = dict.fromkeys(GRAPHS, 100)
+    detail = {"reason": vi.REASON_PARTS, vi.LIMIT: "vector_index_part_budget", "reset": 0}
+    detail |= {vi.PARTS: dict.fromkeys(GRAPHS, 10), "service_parts": 400}
+    ch._row(SCOPE).update(build=vi.HELD, build_detail=json.dumps(detail), build_age_ms=60_000)
+
+    assert (await build.run_once())[vi.HELD] == 1
+    assert ch.builds == [] and ch.state().unplaced()
+    ch.table_parts[GRAPHS[1]] = 99
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[1]} and sorted(ch.index[SCOPE]) == _doc(1)
+
+
+async def test_an_org_at_its_share_of_the_parts_is_held_and_another_is_placed(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below 1, vector_index_parts_per_org_max holds a first build of an org whose
+    partitions hold that share of the budget in every table with room, under its own
+    name; a table where the org holds less takes the build."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.org_parts = dict.fromkeys(GRAPHS, 50)
+
+    assert (await build.run_once())[vi.HELD] == 1
+    assert ch.state().detail[vi.LIMIT] == "vector_index_parts_per_org_max"
+    ch.org_parts[GRAPHS[3]] = 49
+    await _until(ch, vi.READY)
+    assert ch.slots == {SCOPE: GRAPHS[3]}
+
+
+async def test_the_tables_offered_are_the_first_ones_per_the_setting(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """vector_index_tables_per_class offers the first tables alone: with 2 the emptier
+    third and fourth tables are never read nor chosen."""
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 2)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = {GRAPHS[0]: 30, GRAPHS[1]: 20, GRAPHS[2]: 0, GRAPHS[3]: 0}
+
+    await _until(ch, vi.READY)
+
+    assert ch.slots == {SCOPE: GRAPHS[1]}
+    assert {p["table"] for p in ch.statements(budget.PARTS)} == {"chunk_vectors", "chunk_vectors_2"}
+
+
+async def test_below_the_tables_migration_a_build_is_placed_first_and_never_held(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a process below the migration that creates the other graph tables is live,
+    a first build goes to the first table, at the part budget too, writes no slot and
+    reads no part count: such a process reads, writes and erases that table alone, and
+    would begin a build held before it was placed at once, past the bound in flight."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    ch.below_tables = True
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.table_parts = {GRAPHS[0]: 2_000, GRAPHS[1]: 0}
+
+    await _until(ch, vi.READY)
+
+    assert vi.HELD not in ch.written() and ch.statements(budget.PARTS) == []
+    assert ch.slots == {} and ch.statements(S.write_graph_slot) == []
+    assert [p["pid"] for p in ch.statements(REPLACE)] == [ch.pid(SCOPE)]
+    assert sorted(ch.index[SCOPE]) == _doc(1)
+
+
+async def test_an_index_with_rows_and_no_slot_stays_in_the_first_table(ch: _CH) -> None:
+    """An index with rows and no slot is in the first table: it is vouched for, audited
+    and built again there, and no part count is read for it."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready()
+    ch.table_parts = {GRAPHS[0]: 2_000, GRAPHS[1]: 0}
+    ch.reset(4)
+
+    await _until(ch, vi.READY)
+
+    assert ch.slots == {} and ch.statements(budget.PARTS) == []
+    assert len(ch.statements(REPLACE)) == 1
+
+
+async def test_a_namespace_turned_off_and_on_keeps_its_table(ch: _CH) -> None:
+    """A table change after `off` is impossible: the slot stays, and the next build
+    goes to the same table without reading a part count."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.slots[SCOPE] = GRAPHS[3]
+    ch.table_parts = {GRAPHS[3]: 2_000}
+
+    await _until(ch, vi.READY)
+
+    assert ch.statements(budget.PARTS) == [] and ch.statements(S.write_graph_slot) == []
+    assert len(ch.statements(staging.replace_sql(DOCUMENT_INDEX, GRAPHS[3]))) == 1
+
+
+async def test_the_placements_of_one_pass_spread_over_the_tables_with_room(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two first builds of one pass: the second weighs the partition the first adds, so
+    the two take the two tables with the fewest active parts, the counts read once."""
+    monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 4)
+    second = (ORG, "notes")
+    ch.add(1)
+    ch.add(1, scope=second)
+    ch.method(vi.HNSW)
+    ch.method(vi.HNSW, scope=second)
+    ch.table_parts = {GRAPHS[0]: 5, GRAPHS[1]: 5, GRAPHS[2]: 7, GRAPHS[3]: 8}
+
+    assert (await build.run_once())[vi.BUILDING] == 2
+
+    assert ch.slots == {SCOPE: GRAPHS[0], second: GRAPHS[1]}
+    assert len(ch.statements(budget.PARTS)) == len(GRAPHS)
+
+
+async def test_rows_in_a_table_other_than_the_namespaces_own_are_swept(ch: _CH) -> None:
+    """Hourly the sweep drops a namespace's partitions in every graph table but the
+    one its slot names: rows a write that read an older state of the namespace copied
+    there. Its own table keeps its rows."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.slots[SCOPE] = GRAPHS[1]
+    ch.ready()
+    ch.strays[GRAPHS[0], SCOPE] = _doc(1)
+
+    assert (await build.run_once())["swept"] == 1
+
+    assert ch.strays[GRAPHS[0], SCOPE] == [] and ch.index[SCOPE] == _doc(1)
+    assert _drops(ch) == 1
+
+
+def _asked(ch: _CH, *, method: str = "") -> None:
+    """What the build's discovery writes for a namespace with no `method` override
+    (`method` '' or `default`): a reset with the reason `auto`, then a `queued` row that
+    names `hnsw`."""
+    detail = json.dumps({"method": vi.HNSW, vi.SERVING: vi.BRUTE_FORCE})
+    ch._row(SCOPE).update(
+        method=method, reset=1, reset_reason=vi.RESET_AUTO, build=vi.QUEUED, build_detail=detail
+    )
+
+
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
+async def test_a_graph_of_the_class_default_is_built_once_it_is_asked_for(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A namespace with no override whose graph a reset and a `queued` row naming `hnsw`
+    ask for is built as one set to `hnsw` is while the documents default is `hnsw`: every
+    row the build writes names `hnsw`, so its graph stays asked for, and its count and
+    its audit row name the reset's reason."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    _asked(ch, method=method)
+
+    await _until(ch, vi.READY, step_s=120)
+
+    assert reasons == [vi.RESET_AUTO]
+    assert {d.get("method") for _, d, _ in ch.builds} == {vi.HNSW}
+    assert ch.audits[-1][2]["reason"] == vi.RESET_AUTO
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().asks_graph()
+
+
+async def test_the_audit_row_names_why_the_build_began(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build begun with no reset of its own, here over a graph of another model, is
+    counted and audited with the reason it began for, not that of the namespace's
+    newest reset, which the discovery wrote long before."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    _asked(ch)
+    other = {"reset": 1, "model": "another-model", "width": WIDTH, "method": vi.HNSW}
+    ch._row(SCOPE).update(build=vi.READY, build_detail=json.dumps(other))
+
+    await _until(ch, vi.READY, step_s=120)
+
+    assert reasons == [vi.BEGAN_STALE]
+    assert ch.audits[-1][2]["reason"] == vi.BEGAN_STALE
+    assert "began" not in ch.state().detail
+
+
+async def test_a_graph_of_the_class_default_is_turned_off_once_the_default_moves(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the documents default is no longer `hnsw`, the build drops the graph of a
+    namespace with no override as it drops one whose method was turned off: a row that
+    names no method, so no search or write reads the graph, then the drop and `off`."""
+    ch.add(1, 2)
+    _asked(ch)
+    await _until(ch, vi.READY, step_s=120)
+    monkeypatch.setattr(settings, "vector_method_default_documents", "codes_first")
+
+    await build.run_once()
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_DROP)
+    assert not state.asks_graph() and ch.index[SCOPE]
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    await build.run_once()
+    assert ch.state().build == vi.OFF and ch.index[SCOPE] == []
+
+
+async def test_a_graph_of_the_class_default_is_turned_off_below_its_gate(ch: _CH) -> None:
+    """A cleared `hnsw` override whose ready graph its build row names stays asked for
+    and built, but while a process below `vi.DEFAULT_GRAPH_MIGRATION` is live, which
+    reads that graph as none and copies no index row into it, the pass turns it off as
+    that process does: a row that names no method, so no search or write reads the graph,
+    then the drop and `off`. Nothing asks for the graph again once none is live."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.reset(1)
+    await _until(ch, vi.READY, step_s=120)
+    ch.method(vi.DEFAULT)
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().asks_graph()
+
+    ch.below_default = True
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_DROP)
+    assert not state.asks_graph() and ch.index[SCOPE]
+    gates = [p["later"] for _, sql, p, _ in ch.calls if "FROM loom.instances" in sql]
+    assert gates[-1] == vi.DEFAULT_GRAPH_MIGRATION
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    await build.run_once()
+    assert ch.state().build == vi.OFF and ch.index[SCOPE] == []
+    fills = len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill))
+    ch.below_default = False
+    ch.elapse(60)
+    await build.run_once()
+    assert (
+        ch.state().build == vi.OFF
+        and len(ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill)) == fills
+    )
+
+
+@pytest.mark.parametrize("method", ["", vi.HNSW])
+async def test_a_beat_below_the_default_graph_gate_since_its_stamp_rebuilds_its_graph(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A process below `vi.DEFAULT_GRAPH_MIGRATION` that came and went between two passes
+    leaves none live, so the pass builds a graph of the class default, but that process
+    read the graph as none and copied no index row into it: once it beat after the ready
+    row, the pass begins the build again, as a search stops reading the graph. A graph
+    a `method` row of `hnsw` asks for takes index rows from such a process, and stays
+    ready."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    _asked(ch, method=method)
+    await _until(ch, vi.READY, step_s=120)
+    reasons.clear()
+    ch.elapse(60)
+    ch.default_beat_ms = 30_000  # the row is 60 s old
+
+    await build.run_once()
+
+    if method:
+        assert ch.written()[-1] == vi.READY and reasons == []
+    else:
+        assert ch.written()[-1] == vi.BUILDING and reasons == [vi.BEGAN_STALE]
+        assert ch.state().detail["phase"] == vi.PHASE_DROP
+    assert ch.state().asks_graph()
+
+
+async def test_a_graph_build_row_with_no_reset_asks_for_nothing(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `queued` row naming `hnsw` with no reset beside it, as a pass leaves behind an
+    erasure that deleted the namespace's state, begins no build: the pass drops what it
+    may hold."""
+    reasons = _counted(monkeypatch)
+    ch.add(1)
+    _asked(ch)
+    ch._row(SCOPE).update(reset=0, reset_reason="")
+
+    await build.run_once()
+
+    assert ch.written() == [vi.BUILDING] and reasons == []
+    assert (
+        ch.state().detail["phase"] == vi.PHASE_DROP
+        and ch.statements(repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill) == []
+    )
 
 
 async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
     """No namespace's method is `hnsw`: the pass is one read of the state table, and
-    once an hour a read of the index table's and the staging table's partitions, beside
-    the upkeep's read of its own rows."""
+    once an hour a read of the graph tables' and the staging table's partitions, beside
+    the shadows' clusters' read of their targets' rows and the upkeep's of its own."""
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "plain"))
     ch.rows[(ORG, "plain")]["build"] = vi.OFF
     now = 1_000_000.0
 
     for last_sweep, expected in (
         (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS, STAGED]),
-        ("", [S.build_states, repo.ORPHANS, STAGED]),
+        (now - 3600, [S.build_states, repo.INDEXED, STAGED]),
+        ("", [S.build_states, repo.INDEXED, STAGED]),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -3146,7 +4507,7 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
             pass_context.clear()
         assert _build_statements(ch) == expected
         slots = [set(p["slots"]) for _, sql, p, _ in ch.calls if sql == _UPKEEP_SLOTS]
-        assert slots == [_UPKEEP_SLOT_NAMES]
+        assert slots == [set(shadow_clusters.SLOTS), _UPKEEP_SLOT_NAMES]
         # The cursor names the last sweep: a pass that does not sweep sets none, and
         # the supervisor keeps the one it holds.
         assert ctx.cursor == ("" if len(expected) == 1 else str(int(now)))
@@ -3186,15 +4547,19 @@ async def test_the_worker_issues_only_inserts_and_partition_drops_on_the_index_t
         if kind == "execute" and "loom.chunk_vectors" in sql and changing.search(sql)
     }
     assert issued == {
-        repo.FILL,
-        repo.FILL_STAGING,
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
         MATERIALIZE,
         REPLACE,
         steps_index_vectors.DROP_PARTITION,
         steps_index_vectors.STAGING_DROP_PARTITION,
     }
-    assert repo.FILL.startswith("INSERT INTO loom.chunk_vectors ")
-    assert repo.FILL_STAGING.startswith("INSERT INTO loom.chunk_vectors_staging ")
+    assert repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill.startswith(
+        "INSERT INTO loom.chunk_vectors "
+    )
+    assert repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill.startswith(
+        "INSERT INTO loom.chunk_vectors_staging "
+    )
     assert " MATERIALIZE INDEX embedding_hnsw IN PARTITION ID " in MATERIALIZE
     assert MATERIALIZE.startswith("ALTER TABLE loom.chunk_vectors_staging ")
     assert " REPLACE PARTITION ID {pid:String} FROM " in REPLACE
@@ -3224,9 +4589,11 @@ def test_the_fill_statement_carries_its_time_limit_and_builds_no_graph() -> None
     assert vi.FILL_TIME_LIMIT_SECONDS == 120
     assert repo.FILL_SETTINGS["max_execution_time"] == 100 < vi.FILL_TIME_LIMIT_SECONDS
     # the pick of the chunks to fill, whose vectors are read from their copy rows
-    assert "LIMIT {rows:UInt32}) AS k ON " in repo.FILL
+    assert "LIMIT {rows:UInt32}) AS k ON " in repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill
     assert repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"] == 0
-    assert "SETTINGS" not in repo.CANDIDATES  # 26.4 refuses a bound parameter there
+    assert (
+        "SETTINGS" not in repo.CANDIDATES[DOCUMENT_INDEX.index_table]
+    )  # 26.4 refuses a bound parameter there
 
 
 # --- the statements, on clickhouse-local ---
@@ -3290,15 +4657,48 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     chunk("doc://k-new-version", v=2)
     chunk("doc://z-past-the-range")
     span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072}
-    ch.run(repo.FILL, **span, after="doc://i", upto="doc://j-indexed", rows=9)  # one indexed row
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        **span,
+        after="doc://i",
+        upto="doc://j-indexed",
+        rows=9,
+    )  # one indexed row
     assert [r["source_uri"] for r in ch.run(_INDEXED)] == ["doc://j-indexed"]
 
-    lacking = ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")
+    lacking = ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing,
+        **span,
+        after="doc://a",
+        upto="doc://y",
+    )
     # A statement copies at most `rows` of them; the next one copies the rest.
-    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=2)
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        **span,
+        after="doc://a",
+        upto="doc://y",
+        rows=2,
+    )
     assert len(ch.run(_INDEXED)) == 3
-    assert int(ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")[0]["n"]) == 1
-    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=2)
+    assert (
+        int(
+            ch.run(
+                repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing,
+                **span,
+                after="doc://a",
+                upto="doc://y",
+            )[0]["n"]
+        )
+        == 1
+    )
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        **span,
+        after="doc://a",
+        upto="doc://y",
+        rows=2,
+    )
 
     assert int(lacking[0]["n"]) == 3
     indexed = [
@@ -3316,20 +4716,43 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
         )
     ]
     # Run again, it copies nothing.
-    assert int(ch.run(repo.MISSING, **span, after="doc://a", upto="doc://y")[0]["n"]) == 0
-    ch.run(repo.FILL, **span, after="doc://a", upto="doc://y", rows=9)
+    assert (
+        int(
+            ch.run(
+                repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing,
+                **span,
+                after="doc://a",
+                upto="doc://y",
+            )[0]["n"]
+        )
+        == 0
+    )
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill,
+        **span,
+        after="doc://a",
+        upto="doc://y",
+        rows=9,
+    )
     assert len(ch.run(_INDEXED)) == 4
     # The retired document's row would be a dead row; the counts say so.
     ch.run(_RETIRE, uri="doc://b-live")
     scope = {"org": "o", "ns": "docs", "model": "m"}
-    counts = ch.run(repo.COUNTS, **scope, after="doc://a", upto="doc://j")[0]
-    assert {k: int(v) for k, v in counts.items()} == {"n": 2, "keys": 2, "dead": 1}
+    counts = ch.run(
+        repo.COUNTS[DOCUMENT_INDEX.index_table, False, False],
+        **scope,
+        after="doc://a",
+        upto="doc://j",
+    )[0]
+    assert {k: int(v) for k, v in counts.items()} == {"n": 2, "keys": 2, "dead": 1, "expired": 0}
     # The range with no end holds what follows; a row of the key a second time, and a
     # row whose chunk is gone, are counted there.
     ch.run(_TURNED, ns="docs", model="m", uri="doc://k-new-version", v=2, turn=0.0)
     ch.run(_TURNED, ns="docs", model="m", uri="doc://zz-no-chunk", v=1, turn=0.0)
-    counts = ch.run(repo.COUNTS_TAIL, **scope, after="doc://j")[0]
-    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 3, "dead": 1}
+    counts = ch.run(repo.COUNTS[DOCUMENT_INDEX.index_table, True, False], **scope, after="doc://j")[
+        0
+    ]
+    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 3, "dead": 1, "expired": 0}
     (end,) = ch.run(repo.BATCH_END, org="o", ns="docs", model="m", after="doc://d", n=3)
     assert (end["upto"], int(end["n"])) == ("doc://g-other-width", 3)
 
@@ -3392,12 +4815,14 @@ def test_the_nearest_keys_are_the_live_candidates_each_once_without_the_own_chun
     assert nearest(160, 2) == [("doc://a", 1), ("doc://c", 1)]
     # Four candidates are the two versions of the own chunk and the key held twice.
     assert nearest(4, 20) == [("doc://a", 1)]
-    flagged = ch.run(repo.CANDIDATES_OF_STORED, **asked, **own, c=160)
+    flagged = ch.run(repo.candidates_of_stored(DOCUMENT_INDEX.index_table), **asked, **own, c=160)
     assert len(flagged) == 7 and sum(int(r["retired"]) for r in flagged) == 2
     assert flagged[0]["source_uri"] == "doc://own" and float(flagged[0]["distance"]) < 1e-6
     # The same rows as the candidate statement returns for that vector sent to it, from
     # the index table.
-    sent = ch.run(repo.CANDIDATES, **asked, q=[1.0] + [0.0] * 3071, c=160)
+    sent = ch.run(
+        repo.CANDIDATES[DOCUMENT_INDEX.index_table], **asked, q=[1.0] + [0.0] * 3071, c=160
+    )
     assert [(r["source_uri"], r["doc_version"], r["retired"]) for r in sent] == [
         (r["source_uri"], r["doc_version"], r["retired"]) for r in flagged
     ]
@@ -3437,7 +4862,14 @@ def test_chunks_of_one_vector_order_by_key_in_the_index_and_in_the_exact_scan(
         "FROM numbers(30)"
     )
     scope = {"org": "o", "ns": "docs", "model": "m"}
-    ch.run(repo.FILL_STAGING, **scope, dim=3072, after="", upto="doc://z", rows=100)
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
+        **scope,
+        dim=3072,
+        after="",
+        upto="doc://z",
+        rows=100,
+    )
     uris = [f"doc://copy/{n:02d}" for n in range(30)]
 
     for own in (uris[0], uris[17], uris[29]):
@@ -3480,7 +4912,14 @@ def test_more_copies_of_one_vector_than_candidates_still_find_every_neighbour(
             f"'text', 'm', 3072, {VECTOR}, 1 FROM numbers(15)",
             first=first,
         )
-        ch.run(repo.FILL_STAGING, **scope, dim=3072, after="", upto="doc://z", rows=100)
+        ch.run(
+            repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
+            **scope,
+            dim=3072,
+            after="",
+            upto="doc://z",
+            rows=100,
+        )
     uris = [f"doc://copy/{n:02d}" for n in range(30)]
 
     def keyed(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
@@ -3520,7 +4959,13 @@ def test_the_exact_scan_names_a_key_once_at_its_nearest_row(tmp_path: Path) -> N
         f"FROM (SELECT arrayJoin({held!r}) AS r)"
     )
     asked = {"org": "o", "ns": "docs", "model": "m", "dim": 3072}
-    ch.run(repo.FILL_STAGING, **asked, after="", upto="doc://zz", rows=100)
+    ch.run(
+        repo.WALK_READS.of(DOCUMENT_INDEX.staging_table).fill,
+        **asked,
+        after="",
+        upto="doc://zz",
+        rows=100,
+    )
     own = {"of_uri": "doc://own", "of_idx": 0, "of_v": 1}
 
     rows = ch.run(repo.EXACT_NEIGHBOURS_STAGING, **asked, **own, k=4)
@@ -3538,17 +4983,23 @@ def test_the_recall_check_filters_the_rows_the_candidate_statement_returned() ->
     """The candidate statement is the subquery, as it is: its `WHERE` holds
     partition-key columns only, and the retired rows leave after its `LIMIT`. A filter
     inside it would be applied after the graph and return a short page."""
-    staged = repo.CANDIDATES_OF_STORED.replace("loom.chunk_vectors ", "loom.chunk_vectors_staging ")
+    staged = repo.candidates_of_stored(DOCUMENT_INDEX.index_table).replace(
+        "loom.chunk_vectors ", "loom.chunk_vectors_staging "
+    )
     assert staged.count("loom.chunk_vectors_staging ") == 2
     assert f" FROM ({staged}) WHERE NOT retired " in repo.NEAREST_KEYS_STAGING
-    after_scope = repo.CANDIDATES.split("AND embedding_model = {model:String} ")[1]
+    after_scope = repo.CANDIDATES[DOCUMENT_INDEX.index_table].split(
+        "AND embedding_model = {model:String} "
+    )[1]
     assert after_scope == "ORDER BY distance ASC LIMIT {c:UInt32}"
     # The build's read is that statement with a stored vector as its reference, taken
     # by a scalar subquery: the text after the reference is the candidate statement's.
     # The subquery is an aggregate, which has a value where no row holds the key.
     head, reference = "WITH (SELECT any(CAST(embedding AS Array(Float32))) ", "{q:Array(Float32)}"
-    assert repo.CANDIDATES_OF_STORED.startswith(head)
-    assert repo.CANDIDATES_OF_STORED.endswith(") AS q " + repo.CANDIDATES.replace(reference, "q"))
+    assert repo.candidates_of_stored(DOCUMENT_INDEX.index_table).startswith(head)
+    assert repo.candidates_of_stored(DOCUMENT_INDEX.index_table).endswith(
+        ") AS q " + repo.CANDIDATES[DOCUMENT_INDEX.index_table].replace(reference, "q")
+    )
     for read in (repo.NEAREST_KEYS_STAGING, repo.EXACT_NEIGHBOURS_STAGING):
         assert reference not in read
     assert "embedding" not in repo.SAMPLE_STAGING.split(" FROM ")[0]
@@ -3570,7 +5021,15 @@ def test_the_rescoring_estimate_counts_a_part_without_a_graph_at_its_full_size(
     ch = _Local(tmp_path, "chunk_vectors")
     ch.run(_INDEX_ROWS, n=5, graph=1)
     ch.run(_INDEX_ROWS, n=4, graph=0)
-    ids = [r["partition_id"] for r in ch.run(repo.PARTITION_IDS, org="o", ns="docs", model="m")]
+    ids = [
+        r["partition_id"]
+        for r in ch.run(
+            repo.WALK_READS.of(DOCUMENT_INDEX.index_table).partition_ids,
+            org="o",
+            ns="docs",
+            model="m",
+        )
+    ]
     assert len(ids) == 1
 
     parts = ch.run(repo.PARTS, table="chunk_vectors", ids=ids, graph_rows=2)[0]
@@ -3619,7 +5078,7 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
     assert (held.method, held.build, held.reset_pending) == (vi.HNSW, vi.BUILDING, False)
     assert 99_000 <= held.method_age_ms < 160_000 and 0 <= held.build_age_ms < 60_000
     assert held.reset > 0
-    assert {k: v for k, v in held.detail.items() if k not in engine._TIMES} == {"phase": "fill"}
+    assert {k: v for k, v in held.detail.items() if k not in vi.ROW_TIMES} == {"phase": "fill"}
     assert set(held.ages_ms) == {vi.STARTED_AT, vi.DROPPED_AT}
     assert 0 <= held.ages_ms[vi.DROPPED_AT] <= held.ages_ms[vi.STARTED_AT] < 60_000
     assert vi.FILL_STARTED_AT in held.detail  # carried: the drop of an erasure waits on it
@@ -3638,25 +5097,48 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
 
 
 @needs_clickhouse
-def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
+def test_the_indexed_namespaces_name_each_graph_table_and_whether_a_method_row_is_held(
     tmp_path: Path,
 ) -> None:
-    ch = _Local(tmp_path, "chunk_vector_state", "chunk_vectors")
+    """One row per graph table that holds a namespace's rows, flagged when the namespace
+    holds a `method` row of any value: the sweep drops the unflagged ones and checks the
+    flagged ones against their table slots."""
+    first, second = DOCUMENT_INDEX.tables[:2]
+    ch = _Local(
+        tmp_path, "chunk_vector_state", *(t.removeprefix("loom.") for t in DOCUMENT_INDEX.tables)
+    )
     rows = (
-        "INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, "
+        "INSERT INTO {table} (org, namespace, embedding_model, source_uri, chunk_idx, "
         f"doc_version, embedding) SELECT {{org:String}}, {{ns:String}}, 'm', 'u', 0, 1, {VECTOR} "
         "SETTINGS materialize_skip_indexes_on_insert = 0"
     )
-    for org, ns in (("o", "indexed"), ("o", "off"), ("o", "orphan"), ("o2", "indexed")):
-        ch.run(rows, org=org, ns=ns)
+    held = (
+        (first, "o", "indexed"),
+        (second, "o", "indexed"),
+        (first, "o", "off"),
+        (first, "o", "orphan"),
+        (second, "o", "orphan"),
+        (first, "o2", "indexed"),
+    )
+    for table, org, ns in held:
+        ch.run(rows.replace("{table}", table), org=org, ns=ns)
     ch.run(_STATE_ROW, ns="indexed", slot="method", value="hnsw", detail="{}", ago=1)
     ch.run(_STATE_ROW, ns="off", slot="method", value="brute_force", detail="{}", ago=1)
     ch.run(_STATE_ROW, ns="orphan", slot="build", value="building", detail="{}", ago=1)
 
-    assert ch.run(repo.ORPHANS) == [
-        {"org": "o", "namespace": "orphan"},
-        {"org": "o2", "namespace": "indexed"},
+    flagged = [
+        (r["graph"], r["org"], r["namespace"], bool(r["method"])) for r in ch.run(repo.INDEXED)
     ]
+    assert flagged == [
+        (first, "o", "indexed", True),
+        (second, "o", "indexed", True),
+        (first, "o", "off", True),
+        (first, "o", "orphan", False),
+        (second, "o", "orphan", False),
+        (first, "o2", "indexed", False),
+    ]
+    graphs = [(r["graph"], r["org"], r["namespace"]) for r in ch.run(repo.INDEXED_GRAPHS)]
+    assert graphs == [row[:3] for row in flagged]
 
 
 async def test_the_budget_at_zero_drops_a_ready_index_after_the_wait(
@@ -3690,8 +5172,12 @@ async def test_the_budget_at_zero_drops_a_ready_index_after_the_wait(
     held = len(ch.calls)
     await build.run_once()
     issued = [sql for _, sql, _, _ in ch.calls[held:]]
-    assert issued[:2] == [S.build_states, repo.ORPHANS] and _drops(ch) == 1
-    assert not any("loom.instances" in sql or sql in (S.write_build, repo.FILL) for sql in issued)
+    assert issued[:2] == [S.build_states, repo.INDEXED] and _drops(ch) == 1
+    assert not any(
+        "loom.instances" in sql
+        or sql in (S.write_build, repo.WALK_READS.of(DOCUMENT_INDEX.index_table).fill)
+        for sql in issued
+    )
 
 
 async def test_the_budget_at_zero_waits_from_the_row_a_build_began_with(
@@ -3779,7 +5265,8 @@ async def test_a_namespace_that_holds_only_postings_rows_changes_no_pass(
     assert await _life(padded) == outcomes
     assert [c[:3] for c in padded.calls] == [c[:3] for c in without.calls]
     assert padded.builds == without.builds and padded.index == without.index
-    assert without.state().build == vi.READY and outcomes[0]["swept"] == 2
+    assert without.state().build == vi.READY and outcomes[0]["swept"] == 1
+    assert (ORG, "gone") not in without.rows
     assert padded.state((ORG, "off")).build == vi.OFF
 
 
@@ -3830,14 +5317,16 @@ async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_build_drops_either_index_table_inside_its_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
 ) -> None:
-    """The document index and the memory index are dropped by the same build, each
-    through its plane's erasure step, the staging table's partition first: every table
-    is the build's path's."""
+    """The document index and the memory indexes are dropped by the same build, each
+    through its plane's erasure step, the staging table's partition first and then each
+    graph table's: every table is the build's path's."""
     drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
     drops.install(monkeypatch)
     census_guard(drops)
@@ -3846,43 +5335,405 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
 
     sent = drops.statements("DROP PARTITION ID", kind="execute")
     assert [s.sql.split(" DROP PARTITION ID ")[0] for s in sent] == [
-        f"ALTER TABLE {plane.spec.staging_table}",
-        f"ALTER TABLE {plane.spec.index_table}",
+        f"ALTER TABLE {table}" for table in (plane.spec.staging_table, *plane.spec.tables)
     ]
     assert all(s.params == {"partition_id": "0af3"} for s in sent)
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for p in (build.DOCUMENTS, memory_build.MEMORY)
-        for table in (p.spec.index_table, p.spec.staging_table, p.spec.state_table)
+        for spec in (
+            build.DOCUMENTS.spec,
+            memory_build.MEMORY.spec,
+            memory_build.MEMORY_CHUNKS.spec,
+            *CLASS_INDEXES.values(),
+        )
+        for table in (*spec.tables, spec.staging_table, spec.state_table)
     }
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+    ("plane", "scope", "slots"),
+    [
+        (build.DOCUMENTS, "", ["build"]),
+        (memory_build.MEMORY, "private", ["build/memory/private", "build"]),
+        (memory_build.MEMORY_CHUNKS, "", ["build/memory/chunks"]),
+    ],
+    ids=["documents", "memory-scope", "memory-chunks"],
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
-    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    plane: engine.Plane,
+    scope: str,
+    slots: list[str],
 ) -> None:
-    """A `build` row with no `method` row beside it, which a build wrote behind an
-    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
-    statement while the guard refuses a delete outside a journal path that holds the
-    state table. Fails when the delete runs outside the build's path: the sweep raises,
-    and a server counts a governance bypass."""
+    """A build unit's `off` build row with no `method` row it reads, which the build left
+    of a row a build wrote behind an erasure of the namespace's state, is deleted by the
+    sweep with the erasure step's own statement, by its slot (a memory scope's or the
+    chunk index's own), and so is the memory index's namespace-wide `build` row a build
+    below its migration wrote, while the guard refuses a delete outside a journal path
+    that holds the state table. Fails when a delete runs outside the build's path: the
+    sweep raises, and a server counts a governance bypass."""
     sent = RecordingCH()
-    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
+    # The namespace-wide `build` row, found by a read of its slot alone.
+    whole = {"org": ORG, "namespace": NS, "slot": vi.BUILD, "value": vi.READY, "detail": "{}"}
+    read = index_state.read_slots_sql(plane.spec.state_table).replace("<of>", "")
+    sent.on(read, [{**whole, "age_ms": 0}])
     sent.install(monkeypatch)
     census_guard(sent)
-    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.OFF, 0, {}, {}, scope=scope)
 
-    assert await engine.sweep(plane, [left]) == 1
+    assert await engine.sweep(plane, [left]) == len(slots)
 
-    [delete] = sent.statements("DELETE FROM", kind="execute")
-    assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
-    assert "slot = 'build'" in delete.sql
+    deletes = sent.statements("DELETE FROM", kind="execute")
+    assert [delete.params["slot"] for delete in deletes] == slots
+    for delete in deletes:
+        assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
+        assert "slot = {slot:String}" in delete.sql
     assert governance_journal.bypasses() == []
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
-        await plane.hooks.delete_build_row(ORG, NS)
+        await plane.hooks.delete_build_row(ORG, NS, slots[0])
+
+
+# -- the warm-ups: every replica loads a ready index's graphs before searches read it --
+
+
+def _warm(ch: _CH, scope: tuple[str, str] = SCOPE) -> dict[str, Any]:
+    """The replicas' entries the namespace's `build` row holds."""
+    return dict(ch.state(scope).detail.get(vi.WARM) or {})
+
+
+def _two_replicas(ch: _CH, *, second_started: float = 0) -> None:
+    ch.replica_starts = [
+        {"replica": "ch-1", "started": 0},
+        {"replica": "ch-2", "started": second_started},
+    ]
+
+
+async def test_a_ready_index_is_warmed_on_every_replica_each_pass(ch: _CH) -> None:
+    """The pass that vouches sends one candidate read to every replica, records each
+    that answered at its own clock's time, and counts none cold."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY]
+    assert _warm(ch) == {
+        "ch-1": {"at": 1000.0, "cold": False},
+        "ch-2": {"at": 1000.0, "cold": False},
+    }
+    (read,) = [c for c in ch.calls if c[1] == WARM]
+    assert read[3]["skip_unavailable_shards"] == 1
+    assert ch.scoped[WARM] == vi.VERIFY_READ_SECONDS
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 0}}
+
+    # A replica still warm since its start keeps its entry.
+    ch.elapse(60)
+    await build.run_once()
+    assert _warm(ch)["ch-1"] == {"at": 1000.0, "cold": False}
+
+
+async def test_the_first_ready_row_holds_the_warm_up_of_every_replica(ch: _CH) -> None:
+    """The parts a swap moved in are loaded nowhere: the pass that first writes `ready`
+    warms them on every replica, so searches read the graph from that row on."""
+    _two_replicas(ch)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    entries = _warm(ch)
+    assert set(entries) == {"ch-1", "ch-2"} and not any(e["cold"] for e in entries.values())
+    reps = (warm.ReplicaStart("ch-1", 0), warm.ReplicaStart("ch-2", 0))
+    assert warm.is_warm(ch.state().detail, reps)
+
+
+async def test_the_first_ready_row_warms_once_and_counts_a_silent_replica_once(ch: _CH) -> None:
+    """The pass that first writes `ready` sends one warm-up read, the build's only one:
+    no graph served before it. A replica that did not answer is counted cold once."""
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    assert len(ch.statements(WARM)) == 1 and set(_warm(ch)) == {"ch-1"}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 1}}
+
+
+async def test_a_replica_that_does_not_answer_stays_cold_and_is_counted(ch: _CH) -> None:
+    """A replica the warm-up did not reach has no entry, so searches scan, and the
+    pass's gauge counts the index cold on it. The index is vouched for all the same."""
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert set(_warm(ch)) == {"ch-1"}
+    reps = (warm.ReplicaStart("ch-1", 0), warm.ReplicaStart("ch-2", 0))
+    assert not warm.is_warm(ch.state().detail, reps)
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 1}}
+
+
+async def test_a_restarted_replica_is_warmed_again_with_its_load_time(ch: _CH) -> None:
+    """A replica that started after its entry reads cold; the next warm-up records it
+    again with the time from its start, which a later re-warm after a miss keeps."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+
+    ch.replica_starts = [{"replica": "ch-1", "started": 1500}]
+    warm.reset()  # the replicas' starts are kept for 5 s
+    ch.elapse(600)
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1600.0, "cold": False, "ms": 100_000}}
+
+    # Its searches then missed the cache: the pass marks it cold and warms it again.
+    ch.evicted = ["ch-1"]
+    ch.elapse(60)
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1660.0, "cold": False, "ms": 100_000}}
+
+
+async def test_a_miss_on_a_replica_the_warm_up_does_not_reach_leaves_it_cold(ch: _CH) -> None:
+    """A replica whose searches missed the cache is cold until a warm-up answers on it."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+
+    ch.evicted, ch.warm_reaches = ["ch-1"], []
+    ch.elapse(60)
+    await build.run_once()
+
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": True}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
+
+
+async def test_a_worn_index_rebuilt_while_it_serves_keeps_this_passs_cold_marks(
+    ch: _CH,
+) -> None:
+    """The row a worn index's rebuild begins with carries the replicas as this pass's
+    warm-up left them, not as the row before it held them: a replica the pass found
+    missing the cache stays cold while the old graph serves."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    ch.evicted, ch.warm_reaches = ["ch-1"], []
+
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.serving_graph() is not None
+    assert _warm(ch) == {"ch-1": {"at": 500.0, "cold": True}}
+
+
+async def test_a_pass_past_its_budget_stamps_the_indexes_left_with_no_warm_up(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm-up waits for its slowest replica: once the pass's budget is spent the turns
+    after it send none and still write their stamps, and a replica the pass found missing
+    the cache stays cold on their graphs until a later pass warms them."""
+    clock = ManualClock()
+    monkeypatch.setattr(engine.time, "monotonic", clock.monotonic)
+    for name in ("a", "b"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.evicted, ch.searches = ["ch-1"], {(ORG, "a"): 5}
+    ch.after_warm = lambda: clock.advance(engine.PASS_BUDGET_SECONDS + 1)
+
+    await build.run_once()
+
+    assert len([c for c in ch.calls if c[1] == WARM]) == 1
+    assert ch.written() == [vi.READY, vi.READY]
+    assert _warm(ch, (ORG, "a")) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == {"ch-1": {"at": 500.0, "cold": True}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
+
+
+async def test_a_warm_up_past_its_time_limit_or_an_unread_replica_list_still_vouches(
+    ch: _CH, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A warm-up read that passes its time limit changes no entry, and an unread replica
+    list counts the index cold under `unread`, as every search reads it then: neither
+    costs the index its stamp."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = RuntimeError("Code: 159. TIMEOUT_EXCEEDED")
+    ch.elapse(60)
+    ch.builds.clear()
+    with caplog.at_level(logging.WARNING):
+        await build.run_once()
+    assert ch.written() == [vi.READY] and _warm(ch) == held
+    assert "warm-up o/docs failed" in caplog.text
+
+    ch.warm_reaches, ch.replica_starts = (
+        None,
+        RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED"),
+    )
+    warm.reset()
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+    assert ch.written() == [vi.READY] and _warm(ch) == held
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 1}}
+
+
+async def test_a_warm_up_that_fails_but_by_its_time_limit_marks_every_replica_cold(
+    ch: _CH,
+) -> None:
+    """A graph whose warm-up read fails other than by its time limit, as on index files
+    that cannot be read, would fail every search's read too: each replica's entry goes
+    cold, so searches take the scan and the alert on cold indexes fires, and the index
+    keeps its stamp. A later warm-up that answers warms it again."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = RuntimeError("Code: 33. DB::Exception: Cannot read all data")
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert _warm(ch) == {replica: {**e, "cold": True} for replica, e in held.items()}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1, "ch-2": 1}}
+
+    ch.warm_reaches = None
+    ch.elapse(60)
+    await build.run_once()
+    assert set(_warm(ch)) == {"ch-1", "ch-2"}
+    assert not any(e["cold"] for e in _warm(ch).values())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DatabaseError("Code: 202. DB::Exception: Too many simultaneous queries"),
+        OverloadedError("every pooled connection was busy"),
+        BackendUnavailableError("ClickHouse is unavailable"),
+        ConnectionError("connection reset"),
+        RuntimeError("Code: 210. DB::NetException: Connection refused"),
+    ],
+    ids=["too_many_queries", "busy_pool", "unavailable", "reset", "not_reached"],
+)
+async def test_a_warm_up_clickhouse_cannot_answer_now_leaves_every_entry(
+    ch: _CH, error: Exception
+) -> None:
+    """A warm-up read that meets a busy ClickHouse, a busy pool or a server it does not
+    reach says nothing of the index's files: every replica keeps its entry, so searches
+    go on reading the graphs, the index keeps its stamp, and the next pass warms it."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = error
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert _warm(ch) == held and not any(e["cold"] for e in held.values())
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 0}}
+
+
+async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: _CH) -> None:
+    """A warm-up answered on a server the replica list does not name: statements reach
+    servers the list does not cover (a cluster the connected server does not know,
+    behind a balancer), so the pass drops no entry by that list and counts every index
+    it warms cold under `unread`."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+
+    for name in ("b", "c"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope)
+    ch.replica_starts = [{"replica": "ch-2", "started": 0}]
+    ch.warm_reaches = ["ch-1"]
+    warm.reset()
+    ch.elapse(60)
+    await build.run_once()
+
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == _warm(ch, (ORG, "c")) == {"ch-1": {"at": 1060.0, "cold": False}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 3}}
+
+
+async def test_only_an_index_searches_read_reports_its_cold_graphs_or_reads_its_searches(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The alert on cold indexes counts the graphs a search waits for: the memory index's
+    are warmed, and no search reads them, so its pass neither counts them cold nor reads
+    their searches to order its turns."""
+    from server.memory.app import vector_index_build as memory_build
+
+    assert build.DOCUMENTS.searched and not memory_build.MEMORY.searched
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, searched=False))
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert set(_warm(ch)) == {"ch-1"} and warm.cold_scopes() == {}
+    assert ch.statements("FROM loom.agent_events") == []
+
+
+async def test_cold_indexes_take_their_turn_first_the_most_searched_first(ch: _CH) -> None:
+    """Among the indexes a search trusts, the ones some replica has not loaded go
+    first, by their searches in the last hour, so the most read are warm soonest."""
+    loaded = {vi.WARM: {"ch-1": {"at": 500, "cold": False}}}
+    for name in ("a", "b", "c"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope, **(loaded if name == "a" else {}))
+    ch.searches = {(ORG, "b"): 5, (ORG, "c"): 10}
+
+    await build.run_once()
+
+    assert [p["ns"] for p in ch.statements("INSERT INTO loom.chunk_vector_state")] == [
+        "c",
+        "b",
+        "a",
+    ]
+    assert all(_warm(ch, (ORG, name)) for name in ("a", "b", "c"))
+    # Once every index is warm on every replica the searches are not read.
+    ch.calls.clear()
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.statements("FROM loom.agent_events") == []

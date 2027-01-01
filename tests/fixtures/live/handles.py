@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.clients import upstream_draw
+from server.core import instances
 from server.core.datetimes import utc_now
 from server.live.app import broker, query, registrations
 from server.live.domain import jsonrows
@@ -142,7 +142,7 @@ class MemoryHandles:
         async def fleet_at_cached(migration: int) -> bool:
             return self.fleet
 
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         return self
 
     async def insert_pages(self, rows: Sequence[Mapping[str, Any]], token: str) -> None:

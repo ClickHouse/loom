@@ -214,6 +214,27 @@ def build_image(
     return image
 
 
+def solver_agent(plan, *, disable_prompt_caching, workspace_ids):
+    """Harbor's native Claude Code agent with the plan's frozen options, the same for
+    every live attempt."""
+    solver = plan["solver"]
+    return {
+        "name": solver["name"],
+        "model_name": plan["model_id"],
+        "kwargs": claude_code_options(solver, plan["attempt_budget_usd"]),
+        "override_setup_timeout_sec": float("inf"),
+        "env": {
+            **PROXY_ENV,
+            **({"DISABLE_PROMPT_CACHING": "1"} if disable_prompt_caching else {}),
+            **(
+                {API_KEY: "${" + API_KEY + "}", CUSTOM_HEADERS: "${" + CUSTOM_HEADERS + "}"}
+                if workspace_ids
+                else {}
+            ),
+        },
+    }
+
+
 def prepare(
     previous: Path,
     output: Path,
@@ -272,7 +293,7 @@ def prepare(
             "schedule",
             "schedule_sha256",
             "tasks",
-            "attempt_budget",
+            "attempt_budget_usd",
             "visible_test_call_limit",
         ],
         "timing": (
@@ -333,23 +354,10 @@ def prepare(
         )
         tasks.append({"path": str(task_dir)})
     protocol_path = output / "protocol.json"
-    solver = read(HERE / "agent.json")
-    plan["solver"] = solver
-    agent = {
-        "name": solver["name"],
-        "model_name": plan["model_id"],
-        "kwargs": claude_code_options(solver),
-        "override_setup_timeout_sec": float("inf"),
-        "env": {
-            **PROXY_ENV,
-            **({"DISABLE_PROMPT_CACHING": "1"} if disable_prompt_caching else {}),
-            **(
-                {API_KEY: "${" + API_KEY + "}", CUSTOM_HEADERS: "${" + CUSTOM_HEADERS + "}"}
-                if workspace_ids
-                else {}
-            ),
-        },
-    }
+    plan["solver"] = read(HERE / "agent.json")
+    agent = solver_agent(
+        plan, disable_prompt_caching=disable_prompt_caching, workspace_ids=workspace_ids
+    )
     controls = {}
     for name in ("base", "reference"):
         controls[name] = []
@@ -536,6 +544,97 @@ def enrich_evaluations(protocol, entries, job_name):
             result["judge_fixed"] = judged["judge_fixed"]
 
 
+def arm_summary(records: list[dict]) -> dict:
+    """Total one arm's observed attempts for summary.json."""
+    costs = [r.get("generation_cost_usd") for r in records]
+    return {
+        "attempts": len(records),
+        "resolved": sum(r["resolved"] for r in records),
+        "infrastructure_errors": sum(not r["harbor_reward_valid"] for r in records),
+        "budget_stopped": sum(r.get("budget_stopped") is True for r in records),
+        "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
+        "generation_cost_usd": sum(costs) if records and None not in costs else None,
+        "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),
+        **{
+            key: known_total(records, key)
+            for key in (
+                "agent_time_s",
+                "agent_test_requests",
+                "agent_test_runs",
+                "tool_total_requests",
+                "loom_tool_calls",
+                "memory_rows_written",
+                "full_suite_regressions",
+                "judge_fixed",
+                "loom_provider_cost_usd",
+                "total_provider_cost_usd",
+                "model_input_tokens",
+                "model_uncached_input_tokens",
+                "model_output_tokens",
+                "model_total_tokens",
+                "model_cache_read_tokens",
+                "model_cache_write_tokens",
+            )
+        },
+        "unknown_loom_counts": sum(r.get("loom_physical_requests") is None for r in records),
+    }
+
+
+def write_attempts(path: Path, protocol: dict, entries: list[dict]) -> None:
+    """Write one CSV row per observed attempt, with its schedule slot's fields."""
+    columns = (
+        "order",
+        "task_id",
+        "arm",
+        "repeat",
+        "resolved",
+        "status",
+        "budget_stopped",
+        "end_to_end_s",
+        "duration_s",
+        "generation_cost_usd",
+        "generation_cost_source",
+        "solver_token_source",
+        "anthropic_workspace_preflight_id",
+        "loom_provider_cost_usd",
+        "total_provider_cost_usd",
+        "total_cost_usd",
+        "agent_time_s",
+        "agent_test_requests",
+        "agent_test_runs",
+        "tool_total_requests",
+        "loom_tool_calls",
+        "memory_rows_written",
+        "full_suite_regressions",
+        "judge_fixed",
+        "model_input_tokens",
+        "model_uncached_input_tokens",
+        "model_output_tokens",
+        "model_total_tokens",
+        "model_cache_read_tokens",
+        "model_cache_write_tokens",
+        "model_cache_write_5m_tokens",
+        "model_cache_write_1h_tokens",
+        "first_prompt_input_tokens",
+        "first_uncached_input_tokens",
+        "first_cache_read_tokens",
+        "first_cache_write_tokens",
+        *STARTUP_COUNTS,
+        "loom_provider_input_tokens",
+        "loom_provider_output_tokens",
+        "loom_embedding_tokens",
+        "model_selected_loom_requests",
+        "loom_physical_requests",
+        "provider_physical_requests",
+    )
+    with path.open("w") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        for entry in entries:
+            merged = {**entry["result"], **protocol["schedule"][entry["order"]]}
+            writer.writerow({k: merged.get(k) for k in columns})
+
+
 def export(protocol: dict, job_name="live") -> dict:
     output = Path(protocol["output_root"])
     entries = []
@@ -611,95 +710,17 @@ def export(protocol: dict, job_name="live") -> dict:
         "observed": len(entries),
         "scheduled": len(protocol["schedule"]),
         cache_field: cache_verified,
+        "attempt_budget_usd": protocol["attempt_budget_usd"],
         "arms": {},
     }
     if protocol.get("anthropic_workspace_ids"):
         summary["workspace_preflight_source"] = "Anthropic Models API response headers"
     for arm in ARMS:
         records = [e["result"] for e in entries if protocol["schedule"][e["order"]]["arm"] == arm]
-        costs = [r.get("generation_cost_usd") for r in records]
-        summary["arms"][arm] = {
-            "attempts": len(records),
-            "resolved": sum(r["resolved"] for r in records),
-            "infrastructure_errors": sum(not r["harbor_reward_valid"] for r in records),
-            "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
-            "generation_cost_usd": sum(costs) if records and None not in costs else None,
-            "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),
-            **{
-                key: known_total(records, key)
-                for key in (
-                    "agent_time_s",
-                    "agent_test_requests",
-                    "agent_test_runs",
-                    "tool_total_requests",
-                    "loom_tool_calls",
-                    "memory_rows_written",
-                    "full_suite_regressions",
-                    "judge_fixed",
-                    "loom_provider_cost_usd",
-                    "total_provider_cost_usd",
-                    "model_input_tokens",
-                    "model_uncached_input_tokens",
-                    "model_output_tokens",
-                    "model_total_tokens",
-                    "model_cache_read_tokens",
-                    "model_cache_write_tokens",
-                )
-            },
-            "unknown_loom_counts": sum(r.get("loom_physical_requests") is None for r in records),
-        }
+        summary["arms"][arm] = arm_summary(records)
     write(output / "summary.json", summary)
     if entries:
-        columns = (
-            "order",
-            "task_id",
-            "arm",
-            "repeat",
-            "resolved",
-            "status",
-            "end_to_end_s",
-            "duration_s",
-            "generation_cost_usd",
-            "generation_cost_source",
-            "solver_token_source",
-            "anthropic_workspace_preflight_id",
-            "loom_provider_cost_usd",
-            "total_provider_cost_usd",
-            "total_cost_usd",
-            "agent_time_s",
-            "agent_test_requests",
-            "agent_test_runs",
-            "tool_total_requests",
-            "loom_tool_calls",
-            "memory_rows_written",
-            "full_suite_regressions",
-            "judge_fixed",
-            "model_input_tokens",
-            "model_uncached_input_tokens",
-            "model_output_tokens",
-            "model_total_tokens",
-            "model_cache_read_tokens",
-            "model_cache_write_tokens",
-            "model_cache_write_5m_tokens",
-            "model_cache_write_1h_tokens",
-            "first_prompt_input_tokens",
-            "first_uncached_input_tokens",
-            "first_cache_read_tokens",
-            "first_cache_write_tokens",
-            *STARTUP_COUNTS,
-            "loom_provider_input_tokens",
-            "loom_provider_output_tokens",
-            "loom_embedding_tokens",
-            "model_selected_loom_requests",
-            "loom_physical_requests",
-            "provider_physical_requests",
-        )
-        with (output / "attempts.csv").open("w") as stream:
-            writer = csv.DictWriter(stream, fieldnames=columns)
-            writer.writeheader()
-            for entry in entries:
-                merged = {**entry["result"], **protocol["schedule"][entry["order"]]}
-                writer.writerow({k: merged.get(k) for k in columns})
+        write_attempts(output / "attempts.csv", protocol, entries)
     summary["reporting"] = generate_reports(
         protocol,
         entries,
@@ -715,7 +736,18 @@ def export(protocol: dict, job_name="live") -> dict:
     return summary
 
 
-async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=None, workspaces=()):
+async def run(
+    protocol_path: Path,
+    kind: str,
+    *,
+    meter=None,
+    cache_quiet_since=None,
+    workspaces=(),
+    spend_check=None,
+    publish=None,
+):
+    """Run one job's trials. In the live job, `spend_check` runs before each attempt and
+    blind judgment and may stop the run; `publish` runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -725,6 +757,9 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         )
     if kind == "live":
         verify_qualifications(protocol)
+    else:
+        # Only the live job spends: base and reference run the oracle.
+        spend_check = publish = None
     config = JobConfig.model_validate(read(output / (kind + "-job.json")))
     if kind == "live":
         load_credentials(protocol)
@@ -748,6 +783,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             if meter.blocked:
                 raise PermissionError("Unsettled provider billing stops the cohort")
             meter.set_phase(f"{kind}:{order}")
+        if spend_check:
+            spend_check()
         if not next_orders or order != next_orders.pop(0):
             raise PermissionError("Harbor changed the frozen trial order")
         scopes = selected_scopes(protocol, protocol["schedule"][order]) if kind == "live" else []
@@ -812,6 +849,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             )
             await asyncio.to_thread(capture_or_report, protocol, order)
             summary = export(protocol, kind)
+            if publish:
+                publish()
         print(
             json.dumps(
                 {
@@ -830,6 +869,9 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         if workspaces and next_orders:
             workspaces[next_orders[0]].activate()
         if wait_for_cache and next_orders:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             entry = next(
                 row for row in read(output / "live-attempts.json") if row["order"] == order
             )
@@ -843,7 +885,12 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         job.on_trial_started(start).on_trial_ended(end)
         if kind == "live":
             export(protocol, kind)
+            if publish:
+                publish()
         if wait_for_cache:
+            if spend_check:
+                # Stop before waiting out the cache for an attempt the cap refuses.
+                spend_check()
             elapsed = time.monotonic() - cache_quiet_since if cache_quiet_since is not None else 0
             await wait_for_expiry(DEFAULT_CACHE_TTL_S - elapsed, next_orders[0])
         await job.run()
@@ -860,12 +907,19 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             raise PermissionError(
                 "A trial failed the configuration audit. See fairness-audit.json."
             )
+
+        def judged():
+            export(protocol)
+            if publish:
+                publish()
+
         await asyncio.to_thread(
             run_judging,
             protocol,
             read(output / "live-attempts.json"),
             meter=meter,
-            on_update=lambda: export(protocol),
+            on_update=judged,
+            before_pair=spend_check,
         )
         summary = export(protocol)
     if kind != "live":
@@ -907,7 +961,19 @@ def main():
                     native_model=native_model(Path(launch["source_root"])),
                 )
             ) as meter:
-                run_judging(protocol, entries, meter=meter, on_update=lambda: export(protocol))
+                from .one_shot import check_spend_cap, publish_spending, spending_summary
+
+                def judged():
+                    export(protocol)
+                    publish_spending(root / "spending-summary.json", spending_summary(meter, root))
+
+                run_judging(
+                    protocol,
+                    entries,
+                    meter=meter,
+                    on_update=judged,
+                    before_pair=lambda: check_spend_cap(meter, root, launch["max_spend_usd"]),
+                )
         print(json.dumps(export(protocol), indent=2))
     else:
         print(json.dumps(asyncio.run(run(args.protocol.resolve(), args.command)), indent=2))

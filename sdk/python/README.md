@@ -55,10 +55,11 @@ services.
 
 The `Agent` exposes 33 client modules: `client`, `account`, `deployment`, `assistant`, `memory`, `working_memory`, `knowledge`, `live`, `conversations`, `profile`, `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`, `erasure`, `cost`, `audit`, `compliance`, `namespaces`, `procedure`, `run`, `tasks`, `questions`, `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`, `delegation`. Each of the named ones is the hand-written layer over a wire-op group on the Loom server (`account`, `deployment` and `assistant` cover the routes outside the op registry: service accounts, MCP setup, model settings, worker health, the assistant's streamed chat, and `delegation` the token endpoint's grants that read as a person); `client` holds every served op as a generated method (below).
 
-Framework adapters live under `loom.integrations`: LangChain retrievers (`pip install 'clickhouse-loom[langchain]'`), a LlamaIndex retriever and memory block (`[llamaindex]`), a Haystack document store and retriever (`pip install "clickhouse-loom[haystack]"`), OpenAI Agents SDK tools and sessions (`[openai-agents]`), CrewAI crew memory (`[crewai]`), an AutoGen memory (`[autogen]`), an AG2 recall policy and tools (`[ag2]`), a Microsoft Agent Framework context provider (`[agent-framework]`), a Claude API memory tool backend (`[claude-memory]`), a Google ADK memory service (`[google-adk]`), an Agno user-memory database (`[agno]`), a Pydantic AI toolset (`[pydantic-ai]`), a Pipecat memory service (`[pipecat]`), DSPy retrievers (`[dspy]`), a LangGraph store and a Strands Agents memory store ([frameworks](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md)).
+Framework adapters live under `loom.integrations`: LangChain retrievers (`pip install 'clickhouse-loom[langchain]'`), a LlamaIndex retriever and memory block (`[llamaindex]`), a Haystack document store and retriever (`pip install "clickhouse-loom[haystack]"`), OpenAI Agents SDK tools and sessions (`[openai-agents]`), CrewAI crew memory, document search and code search (`[crewai]`), an AutoGen memory (`[autogen]`), an AG2 recall policy and tools (`[ag2]`), a Microsoft Agent Framework context provider (`[agent-framework]`), a Claude API memory tool backend (`[claude-memory]`), a Google ADK memory service (`[google-adk]`), an Agno user-memory database (`[agno]`), a Pydantic AI toolset (`[pydantic-ai]`), a Pipecat memory service (`[pipecat]`), DSPy retrievers and a lesson tool (`[dspy]`), a Semantic Kernel plugin (`[semantic-kernel]`), a LangGraph store and a Strands Agents memory store ([frameworks](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md)).
 
 For Pipecat installation, pipeline placement, the single-file text example and its
 checked scope, see the [Pipecat integration README](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat/README.md).
+The same adapter is published as [`pipecat-clickhouse-loom`](https://github.com/ClickHouse/loom/blob/main/integrations/pipecat-clickhouse-loom/README.md).
 
 Full guide: [docs/reference/python-sdk.md](https://github.com/ClickHouse/loom/blob/main/docs/reference/python-sdk.md). Deployment paths (how an operator stands up the server): [docs/operations/deployment.md](https://github.com/ClickHouse/loom/blob/main/docs/operations/deployment.md).
 
@@ -127,15 +128,22 @@ other anonymous caller to the ledger, the mentor and the cost views.
 The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `stream` yields the text as it is written, then one `AssistantAnswer`
-whose citations the server checked against Loom:
+whose citations the server checked against Loom. `citation_retry=True` gives a
+citation or name that fails its check one correction turn, which voids the text
+so far: the pieces yielded before it stay yielded, `stream(progress=True)` yields
+an `AssistantTextRetry` where it starts, and the answer's `text` holds only what
+follows.
 
 ```python
-from loom import AssistantText
+from loom import AssistantAnswer, AssistantText, AssistantTextRetry
 
-async for event in bot.assistant.stream("When are production deploys frozen?"):
+question = "When are production deploys frozen?"
+async for event in bot.assistant.stream(question, citation_retry=True, progress=True):
     if isinstance(event, AssistantText):
         print(event.text, end="")
-    elif not event.verified:
+    elif isinstance(event, AssistantTextRetry):  # the text so far is void
+        print("\n(the answer is written again)")
+    elif isinstance(event, AssistantAnswer) and not event.verified:
         print("\n(no verified citation: treat the answer as unsupported)")
 ```
 
@@ -220,15 +228,17 @@ does not confirm a resolved link. Read the link state before relying on the clai
 ## Push documents from your own service
 
 A push source is a document source your own service sends to Loom; a namespace admin
-assigns it to the service account your service runs as, with reader `push` and
-`PUSH_PROFILE_DIGEST`. `PushSession` runs one turn: it skips each document already
-stored at its revision, sends the rest in batches and records the progress. A full
-session (`full=True`) replaces the source's set: `finish()` retires every copy it did not
-name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a large
-set with incremental sessions, then run one full session that names the unchanged
-documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
-stored access list is older than half the source's `permission_lag_bound_s`: send those
-again with `put()`, with their current `access`.
+assigns it to the service account your service runs as, with reader `push`,
+`PUSH_PROFILE_DIGEST` and a `max_documents` that holds the whole set: past it, 2,000 by
+default, a new document is counted `over_cap` and not stored. `PushSession` runs one
+turn: it skips each document already stored at its revision, sends the rest in batches
+and records the progress. A full session (`full=True`) replaces the source's set:
+`finish()` retires every copy it did not name. A turn lasts the server's
+`knowledge_source_sync_max_pass_seconds`, so load a large set with incremental sessions,
+then run one full session that names the unchanged documents with `keep()`. On a source
+assigned `mirrored`, `keep()` returns the ids whose stored access list is older than half
+the source's `permission_lag_bound_s`: send those again with `put()`, with their current
+`access`.
 
 ```python
 from loom import PushSession

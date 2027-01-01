@@ -7,16 +7,20 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, naming, org_registry
+from server.core import label_scope, naming, org_registry, request_work
+from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
+from server.memory.store import entity_type_rows
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.key_slices import slice_where
@@ -36,6 +40,8 @@ from server.memory.store.rows import (
 )
 from server.memory.store.sql import _IDENTITY_KEY_TUPLE
 from server.settings import settings
+
+_log = logging.getLogger(__name__)
 
 
 async def find_unentitied_keys(
@@ -111,17 +117,17 @@ async def read_unentitied_rows(
     keys: list[dict[str, Any]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Phase two: type, value, label columns, writer (`actor`, whom the extraction's model
-    call is for) and run (which the call's spend books to) for the keys phase one found,
-    under FINAL with the sort key in PREWHERE, the emptiness and liveness re-checked after
-    the merge so a row entitied or tombstoned since the keys were read is not extracted
-    again."""
+    call is for), run (which the call's spend books to) and row id (which a type row the
+    extraction writes names) for the keys phase one found, under FINAL with the sort key in
+    PREWHERE, the emptiness and liveness re-checked after the merge so a row entitied or
+    tombstoned since the keys were read is not extracted again."""
     if not keys:
         return []
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
-               memory_type, value, actor, run_id, version,
+               memory_type, value, actor, run_id, version, toString(memory_id) AS memory_id,
                toStringCutToZero(content_sha256) AS content_sha256,
                redacted_at, created_at, label_set_id, reach_removed
         FROM loom.memory FINAL
@@ -238,7 +244,11 @@ def _still_extracted(row: MemoryRow, read: Extracted) -> bool:
 
 
 async def apply_entities_batch(
-    items: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+    items: Sequence[Mapping[str, Any]],
+    *,
+    type_rows: Sequence[Mapping[str, Any]] = (),
+    types_failed: Callable[[Exception], None] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Set `entities` on both tables by re-emitting version rows, never a mutation (a
     two-table mutation loop is non-atomic). Each item carries the identity columns and
@@ -246,7 +256,10 @@ async def apply_entities_batch(
 
     Each head that still holds that text takes them (`_still_extracted`), at the version
     drawn before the read or above the head when that is newer, and its search documents
-    follow under the commit's lease (`_copy_mirrors`). Under Postgres a head written or
+    and the `type_rows` (`loom.entity_type_rows`) of its id and value follow under the
+    commit's lease (`_after_versions`), so a type goes only to a head that still holds the
+    value it was read from. A failed write of the type rows is logged and handed to
+    `types_failed`, never raised: the entities stand. Under Postgres a head written or
     erased since the read refuses the commit, which is read again without it. Returns the
     rows written per table."""
     wanted = {
@@ -254,7 +267,8 @@ async def apply_entities_batch(
         for it in items
     }
     ch = ch or _default_client()
-    # Only a Postgres commit refuses a moved head; on ClickHouse this runs once.
+    # A Postgres commit refuses a moved head. ClickHouse refuses one deleted since, or moved
+    # while it has a capture timer.
     for attempt in range(1, settings.pg_admission_rounds + 1):
         # Drawn before the read, then lifted above the head read (`version_over`).
         version = next_version()
@@ -268,19 +282,56 @@ async def apply_entities_batch(
             )
             for k, row in existing.items()
         ]
+        typed = [t for t in type_rows if _holds(existing.get(identity_key(t)), t)]
+        written = {"memory": len(rows)}
         try:
-            copied = await insert_versions_over_heads(
+            written["memory_embeddings"] = await insert_versions_over_heads(
                 rows,
                 list(existing.values()),
                 ch=ch,
-                then=functools.partial(_copy_mirrors, wanted, existing, ch),
+                then=functools.partial(
+                    _after_versions, wanted, existing, typed, written, types_failed, ch
+                ),
             )
-            return {"memory": len(rows), "memory_embeddings": copied}
+            return written
         except (AdmissionContendedError, MemoryErased):
             # The next read leaves out the heads written or erased since this one.
             if attempt == settings.pg_admission_rounds:
                 raise
     return {"memory": 0, "memory_embeddings": 0}
+
+
+def _holds(head: MemoryRow | None, type_row: Mapping[str, Any]) -> bool:
+    """Whether the head written holds the row id and value a type row names."""
+    return head is not None and (head.memory_id, head.content_sha256) == (
+        type_row["memory_id"],
+        type_row["content_sha256"],
+    )
+
+
+async def _after_versions(
+    wanted: Mapping[IdentityKey, Extracted],
+    existing: Mapping[IdentityKey, MemoryRow],
+    type_rows: Sequence[Mapping[str, Any]],
+    written: dict[str, int],
+    types_failed: Callable[[Exception], None] | None,
+    ch: _CHClient,
+) -> int:
+    """What follows the heads' new versions: their search documents (`_copy_mirrors`),
+    whose count it returns, then the type rows of their values, counted on `written` once
+    they are in. A failed write of those goes to `types_failed`: raised, it would fail the
+    commit's caller for versions and documents that landed, and the heads, which now hold
+    entities, are not extracted again to retry it."""
+    copied = await _copy_mirrors(wanted, existing, ch)
+    if type_rows:
+        try:
+            await entity_type_rows.insert_rows(ch, [dict(t) for t in type_rows])
+            written["entity_type_rows"] = len(type_rows)
+        except Exception as e:  # noqa: BLE001 — a type only labels; the entities stand
+            _log.warning("%d entity type rows unwritten: %s", len(type_rows), error_summary(e))
+            if types_failed is not None:
+                types_failed(e)
+    return copied
 
 
 async def _copy_mirrors(
@@ -389,28 +440,36 @@ async def heal_divergent_entities(*, limit: int = 200, ch: _CHClient | None = No
 async def held_entity_spellings(
     ch: _CHClient, *, org: str, namespaces: Sequence[str], spellings: Sequence[str]
 ) -> set[str]:
-    """Which of `spellings` a searchable row of the namespaces names in `entities`.
+    """Which of `spellings` a searchable row of the namespaces that the request reads
+    names in `entities`. A held spelling joins the names a search's legs bind, and its
+    `identity` entries list it, so a spelling only a row the request may not read holds
+    is not held.
 
-    Reads every version, not only the latest: a spelling only a replaced version holds
-    joins the entity filter and matches no row, which costs a share of the entity boost
-    and never a result, and the read stays on the `entities` skip index without a merge.
-    For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves."""
+    Reads every version, not only the latest, each judged by its own label columns under
+    the request's label condition: a spelling only a replaced version holds joins the
+    entity filter and matches no row, which costs a share of the entity boost and never a
+    result, and the read stays on the `entities` skip index without a merge. It prunes by
+    the names and applies the condition after, so the rows and bytes it reads grow with a
+    row the condition leaves out, and a label scope that can leave one out holds the
+    request's store figures back (`request_work.withhold_store_parts_under`)."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
         WHERE org = {org:String}
           AND /*key*/
+          AND /*label*/
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
+        label,
         params,
-        org=org,
-        targets=namespaces,
+        table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
@@ -430,12 +489,21 @@ async def row_entities(
     scope: ReadFilters,
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
-    writer, in one keyed statement, so a narrowed token never reads another user's row,
-    and only of the rows the request's label condition admits."""
+    writer, so a narrowed token never reads another user's row, and only of the rows the
+    request's label condition admits on this table (the reader's own rows of a shadow whose
+    sets it reads on its own rows alone included, as the fact leg reads them). One keyed
+    statement per form field's worth of keys, up to four at once (`query_all_sliced`): a
+    search's pool of long keys passes one field. A key without its writer is no prefix of
+    the sort key past the namespace, so the read scans the namespaces by their names and
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=namespaces)
-    rows = await ch.query_all(
+    label = await label_scope.scope(org, namespaces)
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table=EMBEDDINGS)
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
         FROM loom.memory_embeddings FINAL
@@ -444,6 +512,8 @@ async def row_entities(
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
         params,
+        "keys",
+        concurrency=4,
     )
     found: RowEntities = {}
     for r in rows:

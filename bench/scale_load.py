@@ -56,7 +56,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC
@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from bench._gate import Verdict
 
 WORDS = (
     "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch "
@@ -86,6 +88,7 @@ EMBED_DIM = 3072
 BASE_TS = 1_790_000_000
 MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
+ERROR_SHARE = 0.01  # a stream whose errors (`is_error`) pass this share of its calls fails
 
 
 def harness_env(path: str) -> dict[str, str]:
@@ -563,6 +566,41 @@ def call_outcome(r: httpx.Response) -> str:
     return f"{r.status_code}:{_error_code(r)}"
 
 
+def is_error(outcome: str) -> bool:
+    """Whether a `call_outcome` counts as an error: anything but `ok` and a 429, which is a
+    bucket's refusal, not a failure."""
+    return outcome != "ok" and not outcome.startswith("429:")
+
+
+def answer_of(held: Any) -> dict[str, Any]:
+    """The JSON object an answer holds, or {}: `held` is the object already read, a
+    response, or None when no answer came."""
+    if isinstance(held, dict):
+        return held
+    try:
+        body = held.json() if held is not None else None
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def unbuilt(op: str, outcome: str, answer: Mapping[str, Any], needs: Iterable[str]) -> str:
+    """Why the build that gave `outcome` (`call_outcome`) and `answer` to a call of `op`
+    has not built what the call needs, else '': it has no such op, its 422 refuses a field
+    of `needs` as unknown, or it names one in `ignored_args`."""
+    if outcome.endswith(":UNKNOWN_OP"):
+        return f"the build has no {op}"
+    wanted = set(needs)
+    detail = answer.get("detail")
+    errors = detail.get("errors") if isinstance(detail, dict) else None
+    named = {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
+    if outcome.startswith("422:") and (refused := sorted(named & wanted)):
+        return f"the build refuses {', '.join(refused)}"
+    if ignored := sorted(set(answer.get("ignored_args") or []) & wanted):
+        return f"the build ignores {', '.join(ignored)}"
+    return ""
+
+
 def _outcomes(path: str, body: dict[str, Any]) -> list[str]:
     """What a write did, as tags: `memory.set` gets one (a new row, a no-op or a
     duplicate); a `memory.bulk_set` entry that wrote a row is `written`, and may also be
@@ -666,6 +704,17 @@ def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") ->
             time.sleep(5)
 
 
+# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`. They
+# bound the log's sort key `(event_date, event_time)`, so a read skips the parts and
+# granules outside them; a read that needs the exact time adds `event_time_microseconds`.
+LOGGED_SINCE = (
+    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
+)
+LOGGED_UNTIL = (
+    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
+)
+
+
 def op_reads(
     ch: Any, op: str, since: float, until: float, calls: int, *, flushes: bool = False
 ) -> dict[str, Any]:
@@ -675,15 +724,18 @@ def op_reads(
     authority a write's inserts are sent by them, tagged `pg_lanes`, not by the op)."""
     r = ch.query(
         "SELECT count(), sum(read_bytes), max(memory_usage), countIf(type != 'QueryFinish'), "
-        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) "
+        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']), sum(read_rows) "
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
         "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
         parameters={
             "op": op + " ",
             "flushes": flushes,
+            "s": int(since),
+            "u": math.ceil(until),
             "a": int(since * 1e6),
             "b": int(until * 1e6),
         },
@@ -695,6 +747,7 @@ def op_reads(
         "max_statement_memory_mib": round(int(r[2] or 0) / 2**20, 1),
         "failed_statements": int(r[3]),
         "clickhouse_cpu_ms_per_call": round(int(r[4] or 0) / n / 1000, 2),
+        "read_rows_per_call": round(int(r[5] or 0) / n),
     }
 
 
@@ -1091,6 +1144,47 @@ async def open_loop(
     return r.skipped, r.took_s
 
 
+async def saturated_qps(
+    send: Callable[[], Awaitable[None]],
+    rates: Sequence[float] = (1, 2, 4, 8, 16, 32),
+    seconds: float = 60.0,
+    max_in_flight: int = 128,
+    clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """The highest of `rates` (ascending, sends a second), each sent open loop for
+    `seconds`, whose p95 stays within twice the first rate's with no send skipped or
+    failed: the rate (0 when the first misses), the first rate's p95, and each rate's p95,
+    skipped and failed sends up to the first that misses. `clock` times each send, in
+    seconds."""
+    steps: list[dict[str, Any]] = []
+    best = 0.0
+    base: float | None = None
+    for rate in rates:
+        took: list[float] = []
+        failed = 0
+
+        async def one(_i: int, took: list[float] = took) -> None:
+            nonlocal failed
+            t = clock()
+            try:
+                await send()
+            except Exception:  # noqa: BLE001 — a failed send is counted and ends the climb
+                failed += 1
+                return
+            took.append((clock() - t) * 1000)
+
+        loop = await open_loop_at(schedule([(seconds, rate)]), max_in_flight, one, span_s=seconds)
+        p95 = _pct(took, 0.95)
+        steps.append(
+            {"rate": rate, "p95_ms": round(p95, 1), "skipped": loop.skipped, "failed": failed}
+        )
+        base = p95 if base is None else base
+        if loop.skipped or failed or not took or p95 > 2 * base:
+            break
+        best = rate
+    return {"qps": best, "base_p95_ms": round(base or 0.0, 1), "rates": steps}
+
+
 def rate_shortfall(r: LoopResult, tolerance: float = 0.05) -> str:
     """Why the loop is not open-loop evidence, or '': it started its sends more than
     `tolerance` below the schedule's rate."""
@@ -1133,7 +1227,7 @@ def bounded_samples(q: float, z: float = 1.96) -> int:
     return n
 
 
-def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[str, str]:
+def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[Verdict, str]:
     """The verdict of the `q` quantile of `samples` (milliseconds) against `bar`: pass
     when the interval's high end is within it, fail when its low end is past it,
     unresolved when the bar is inside it (so too few samples to bound the high end never
@@ -1196,15 +1290,16 @@ def _sample_every_second(
         stop.wait(1.0)
 
 
-FIRST_TOKEN = 1  # pg_memory.FIRST_TOKEN
-
 # The deliveries of the run's orgs taken from their first sender (a lane, or a writer with
 # follow-ups) by another lane or a waiting admission: sends their first holder did not
 # finish within its lease. Each stays, settled, at least the insert bound (over 60 s) after
-# its lease ends, so a sample a second sees each one.
+# its lease ends, so a sample a second sees each one. One claimed again after a holder that
+# left no insert out is not counted, nor is a first holder that sent a refused insert again
+# (`quiet_token` -1). A later holder that did so is counted, with no takeover: -1 replaces
+# the token of the hand-back before it.
 _TAKEN_OVER = (
     "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    f" WHERE org = ANY($1) AND lease_token > {FIRST_TOKEN}"
+    " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
 )
 
 

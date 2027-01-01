@@ -33,6 +33,7 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "in-flight mutation ids and the first line of its failure (`server/cli/backup.py`)"
     },
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
+    "loom.org_public_grants": {"reason": "the org admin's note on switching public grants"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
     "loom.audit_checkpoints": {
@@ -71,6 +72,14 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.policy_decisions": {"detail": "rule ids and error codes, no memory text"},
     "loom.qa_link_candidates": {"bm25_body": "titles of the public tracker record"},
     "loom.revoked_tokens": {"reason": "why a token was revoked"},
+    "loom.stored_advice": {
+        "body": "context.pack's advice as JSON: counts, shares, flags and the server's own "
+        "codes and texts (`namespace_health._compute`, `mentor._compute`)"
+    },
+    "loom.scoped_advice": {
+        "body": "an agent's mentor read as JSON: counts, shares, flags and the server's own "
+        "codes and texts (`mentor._compute`)"
+    },
     "loom.security_canaries": {
         "detail": "a status code and a bounded refusal code (`security_canary.detail`), or a "
         "fixed word for why a check did not run, naming a canary namespace found taken"

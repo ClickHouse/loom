@@ -15,6 +15,7 @@ from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.backup import _add_backup_parser
 from server.cli.cell import _add_cell_parser
 from server.cli.compliance_chain import add_parser as _add_compliance_parser
+from server.cli.content import _add_content_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import (
     _DOCTOR_HELP,
@@ -31,6 +32,7 @@ from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
+from server.cli.install import main as _install_main
 from server.cli.login import (
     VERIFY_CHAIN,
     add_login_parsers,
@@ -47,6 +49,7 @@ from server.cli.ops import (
     _add_lexical_postings_parsers,
     _add_recalibrate_parser,
     _add_sensitivity_sweep_parser,
+    _cmd_document_label_heads_fill,
     _cmd_integrity_repair,
     _cmd_lexical_stats_rebuild,
     _cmd_rechunk,
@@ -212,14 +215,15 @@ def _add_doctor_report_parsers(sub: Any) -> None:
 
 
 def _add_integrity_and_stats_parsers(sub: Any) -> None:
-    """The `integrity-repair`, `rechunk`, `export-actions` and
-    `lexical-stats-rebuild` subcommands."""
+    """The `integrity-repair`, `rechunk`, `export-actions`, `lexical-stats-rebuild` and
+    `document-label-heads-fill` subcommands."""
     p_irp = sub.add_parser(
         "integrity-repair",
         help="Read the row-level integrity gauges (dim-0 rows holding "
         "a vector, tombstoned_at/status drift, active rows past valid_to) and, with "
         "--apply, re-emit the dim-0 rows with their true dimension so search can "
-        "return them again. Drift and valid_to are listed, not repaired.",
+        "return them again. Drift, valid_to and the links that end at a deleted or "
+        "expired memory are listed, not repaired.",
     )
     p_irp.add_argument("--org", default="", help="Limit the repair to one org")
     p_irp.add_argument("--namespace", default="", help="Limit the repair to one namespace")
@@ -305,6 +309,16 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
     )
     p_lex.set_defaults(func=_cmd_lexical_stats_rebuild)
 
+    p_heads = sub.add_parser(
+        "document-label-heads-fill",
+        help="Copy the rows of loom.documents into loom.document_label_heads, small "
+        "namespaces together and a large one a month at a time, then write the mark the "
+        "document_label_heads_copy migration reads, where that migration refused to copy "
+        "them at boot. A row already copied is left out, so a stopped run resumes where it "
+        "stopped.",
+    )
+    p_heads.set_defaults(func=_cmd_document_label_heads_fill)
+
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
     """The `version`, `install`, `demo`, `evaluate` and `init` subcommands."""
@@ -326,11 +340,13 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.contracts import register_contracts_cli
     from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_contracts_cli(sub)
     register_identity_cli(sub)
 
 
@@ -364,6 +380,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_restore_carry_parser,
     _add_governance_journal_parser,
     _add_backup_parser,
+    _add_content_parser,
     _add_restore_drill_parser,
     _add_upgrade_parser,
     _add_authority_parser,
@@ -391,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         from server.cli import compliance_chain
 
         return compliance_chain.main(raw[2:])
+    if raw[:1] == ["install"]:
+        return _install_main(raw[1:])
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "

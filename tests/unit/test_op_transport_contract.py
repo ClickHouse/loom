@@ -26,6 +26,7 @@ granted, and the member-write rule admits nobody. The one stored source is
 the worker assignment's, assigned the digest its body sends, so MCP's
 person-field check serves that body. The limiter is off (one
 namespace takes a call per op per test, and a bucket is not under test here).
+SQL is switched on, so MCP serves `insights.query` as on a deployment that runs it.
 The handlers are stubs.
 """
 
@@ -97,7 +98,14 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.suggest_change": {"memory_key": "k", "value": "v"},
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
+    # A compaction names its slice by exactly one of a prefix, a text or a tail length.
+    "working_memory.compact": {"replace_prefix_chars": 1},
+    # A publication request names its target; only a dry run leaves it out.
+    "memory.publish_request": {"target": "t"},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    # A declassify selects by items, by run or by filter, one of the three, and names the
+    # namespaces it drops unless its filter takes the lapsed removals.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
@@ -105,6 +113,7 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
     # An answer's run id is `assistant-` and 32 lower-case hex characters.
     "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
+    "assistant.feedback.close": {"run_id": "assistant-" + "0" * 32},
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
     # A get names a thread or a search hit's ref: one of the two.
@@ -220,6 +229,11 @@ _BODIES: dict[str, dict[str, Any]] = {
         "selection": [{"type": "resource", "id": "probe"}],
         "fingerprint": "a" * 64,
         "evidence": "probe",
+    },
+    # A present names an observed source by its id; a stop needs no notice.
+    "knowledge.source.presenter_set": {
+        "source_id": "00000000-0000-4000-8000-000000000003",
+        "present": False,
     },
     # A team reader links their own enrolled account to a source by name.
     "knowledge.source.worker_link": {
@@ -371,6 +385,12 @@ def _below(role: Role) -> Role:
     return max(r for r in Role if r < role)
 
 
+def _floor(op: Operation) -> Role:
+    """The lowest role the gate admits for `op`: an op an org admin also calls for its own
+    org (`own_org_admin`) admits that role there."""
+    return min(op.required_role, Role.ORG_ADMIN) if op.own_org_admin else op.required_role
+
+
 def _principal(role: Role) -> AuthInfo:
     return AuthInfo(
         subject=f"probe-{role.name.lower()}",
@@ -390,6 +410,10 @@ _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival":
 _ORG_CHECKED_IN_HANDLER = {
     "delegation.grant": "test_consent::test_delegation_grant_refuses_a_person_of_another_org",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
+    # The gate admits an org admin in its own org; the handler refuses any other org.
+    "org.delete": (
+        "test_org_delete_schedule::test_org_delete_refuses_an_org_admin_of_another_org_and_its_immediate"
+    ),
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"
     ),
@@ -476,6 +500,7 @@ def _patched_app(
         lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
     )
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -618,7 +643,7 @@ def test_the_role_matrix_has_ops_at_every_gated_role() -> None:
 def test_every_gated_op_refuses_the_role_below_its_floor_over_http(env: _Env) -> None:
     failures = []
     for op in _GATED:
-        below = _below(op.required_role)
+        below = _below(_floor(op))
         r = _post(env, op, _body(op), f"Bearer {_token(below)}")
         if (r.status_code, _code(r)) != (403, "AUTH_INSUFFICIENT"):
             failures.append(f"{op.name} as {below.name}: {r.status_code} {_code(r)}")
@@ -629,7 +654,7 @@ def test_every_gated_op_refuses_the_role_below_its_floor_over_http(env: _Env) ->
 def test_every_gated_op_refuses_the_role_below_its_floor_over_mcp(env: _Env) -> None:
     failures = []
     for op in (op for op in _GATED if op in _ON_MCP):
-        below = _below(op.required_role)
+        below = _below(_floor(op))
         out = _mcp(op, _body(op), below).get("result") or {}
         code = (out.get("structuredContent") or {}).get("code")
         if not (out.get("isError") and code == "AUTH_INSUFFICIENT"):

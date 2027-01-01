@@ -28,6 +28,9 @@ is, not an option of the request.
 
 It leaves what a search with no time field leaves as the record of a read: the receipt
 of each hit served with its text, and one exposure-ledger row. Nothing else is written.
+Its vector leg reads no graph or copy: the request's report names it as the scan, with
+`version_resolved` for a scope whose graph or clusters would serve a search with no time
+field (`memory_vector_leg.past_leg`).
 """
 
 from __future__ import annotations
@@ -39,9 +42,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, sequential_reads
+from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
@@ -49,6 +52,8 @@ from server.core.tag_sql import tags_match
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app import vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -59,18 +64,26 @@ from server.memory.app.past_time import (
     SharedServed,
     SharedSet,
 )
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
-from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.payload import (
+    SNIPPET_SCAN_CHARS,
+    _apply_bodies,
+    _set_excerpt,
+    _value_text,
+)
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _schedule_exposure
 from server.memory.domain.context_block import cap_rows_per_key
-from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, query_snippet
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_intent import parse_query_intent
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
@@ -121,6 +134,8 @@ def asked(op: str, input: Any) -> Instants | None:
             # A window dates today's rows; a search at another time reads versions.
             "since": getattr(input, "since", None) is not None,
             "until": getattr(input, "until", None) is not None,
+            # Labels are today's, and a search at another time skips every filter.
+            "entity_type": getattr(input, "entity_type", None) is not None,
         },
     )
 
@@ -203,7 +218,10 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await bounded_embed(embedder, input.query)
+        # The search at another time reads the addressed namespace's history alone.
+        return await bounded_embed(
+            embedder, input.query, reads=Reads.of(input.org, (input.namespace,))
+        )
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)
@@ -247,6 +265,7 @@ async def _legs(
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
@@ -463,6 +482,7 @@ async def _shared_legs(
         if vector is None:
             return []
         label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
         sql, params = store.shared_vector_leg(
             org, namespace, model, vector, limit, *types, label=label
         )
@@ -644,6 +664,26 @@ def _cuts(
 _Served = tuple[_MemorySearchHit, MemoryRow | None]
 
 
+def _historical_snippets(served: list[_Served], input: MemorySearchInput) -> None:
+    """Look past a clip only in the version already cleared for this read."""
+    chars = input.snippet_chars
+    if chars is None or input.bodies not in ("full", "excerpt"):
+        return
+    terms = query_tokens(input.query)
+    left = SNIPPET_SCAN_CHARS
+    for hit, row in served:
+        if served_whole(hit):
+            continue
+        value = None
+        if terms and row is not None and len(hit.content_excerpt) >= EXCERPT_LIMIT:
+            text = _value_text(row.value)
+            if len(text) <= left:
+                value = text
+                left -= len(text)
+        snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        _set_excerpt(hit, snippet, input, value=value)
+
+
 async def _private_hits(
     input: MemorySearchInput,
     instants: Instants,
@@ -653,9 +693,12 @@ async def _private_hits(
     started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
     """The namespace's own rows of `ranked` the guards serve (`past_time.read_ranked`), as
-    hits in rank order. The legs rank rows of the history, so a key whose head the
-    history holds no row of is no candidate: the read counts each such key of the
-    search's scope among those left out (`past_time.heads_behind`)."""
+    hits in rank order. The legs rank rows of the history the request may read, so a key
+    whose history holds none of those is no candidate: the read counts each key of the
+    search's scope with a head it may read whose name's history holds none of those
+    among those left out (`past_time.heads_behind`), unless the guards judged the
+    candidate and the read accounts for its answer (`RankedRead.judged`): a kept candidate
+    the search did not reach counts as a key it never ranked."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.
@@ -679,7 +722,12 @@ async def _private_hits(
         choose=choose,
     )
     behind = await past_time.heads_behind(
-        search.query, instants, window=read.window, started_s=started_s, narrow=NARROW_SEARCH
+        search.query,
+        instants,
+        window=read.window,
+        started_s=started_s,
+        narrow=NARROW_SEARCH,
+        judged=read.judged,
     )
     read = replace(read, left_out=read.left_out + behind)
     served: list[_Served] = []
@@ -774,17 +822,20 @@ async def search_at(
     fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
-    namespace's committed revisions, or answers 503 PROJECTION_BEHIND; a parked revision
-    is not waited for and is named in `degraded`. A store or a ledger that fails fails
-    the request: there is no partial answer. A scope past a ceiling of one request is
-    refused, never read in part."""
+    namespace's committed revisions that the caller's label scope admits, or answers 503
+    PROJECTION_BEHIND; a parked one is not waited for and is named in `degraded`. A store
+    or a ledger that fails fails the request: there is no partial answer. A scope past a
+    ceiling of one request is refused, never read in part."""
     from server.memory.app.read_receipts import note_row
     from server.observability.budget_shape import note_budget_shape
 
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = await _settled(input)
-    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    await pg_validation.admit(
+        input.org, [input.namespace], owed=MEMORY_ROW, parked="history", scope=scope
+    )
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)
@@ -795,6 +846,13 @@ async def search_at(
     search, rule = _search_set(input, instants)
     shared = await _shared_set(input, search, instants)
     ranked = await _ranked(input, instants, search, shared, vector, model, started_s)
+    if vector is not None and vector_index_read.reported():
+        # The vector leg in the request's report, as a search with no time field names
+        # its own: a scope whose graph would serve that search is `version_resolved`.
+        leg = await memory_vector_leg.past_leg(
+            input.org, input.namespace, input.scope, ch=get_client()
+        )
+        memory_vector_leg.record(leg)
     read: RankedRead | None = None
     served: list[_Served] = []
     if input.scope != "shared":
@@ -808,6 +866,7 @@ async def search_at(
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
+    _historical_snippets(served, input)
     _apply_bodies(hits, input)
     # A namespace with no shared copy to rank, or one the fence hides, misses none.
     cut, shared_cut = _cuts(ranked, hits, int(input.top_k), embed_failed)

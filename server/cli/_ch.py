@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
 import sys
@@ -38,6 +39,10 @@ if TYPE_CHECKING:
     from server.insights.app.sql_surface_pg import Verdict
     from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
+
+
+# The leases this module takes (the fault gate's census reads it): none.
+LEASE_KINDS: tuple[str, ...] = ()
 
 
 class OrgNotHeld(SystemExit):
@@ -76,6 +81,12 @@ def writes(reason: str) -> OrgFree:
 
 def revokes(reason: str) -> OrgFree:
     return OrgFree("revocation", reason)
+
+
+def operator_actor() -> str:
+    """The actor of a write a person makes on the host with the deployment's credentials,
+    as its audit rows name it."""
+    return f"operator:{getpass.getuser()}"
 
 
 def _declared(orgs: Iterable[str | None] | None, org_free: OrgFree | None) -> tuple[str, ...]:
@@ -504,7 +515,8 @@ async def connect_external(
 
 
 async def disconnect(ch: CHClient) -> None:
-    """Close the Postgres pool a command opened, then `ch`."""
+    """Close the Postgres pool a command opened, then the content shard clients it reached
+    and `ch`."""
     from server.core import pg, retirement
 
     pg.expect_deployment(None)
@@ -514,9 +526,20 @@ async def disconnect(ch: CHClient) -> None:
             await pg.close_pool()
     except BaseException:  # Keep the pool close failure while closing ClickHouse.
         with suppress(BaseException):
-            await ch.disconnect()
+            await _close_clickhouse(ch)
         raise
     else:
+        await _close_clickhouse(ch)
+
+
+async def _close_clickhouse(ch: CHClient) -> None:
+    """The content shard clients a command reached, none outside the Postgres authority,
+    then `ch`: an open client at loop close leaks its HTTP session."""
+    from server.core.ch import disconnect_content_shard_clients
+
+    try:
+        await disconnect_content_shard_clients()
+    finally:
         await ch.disconnect()
 
 
@@ -711,6 +734,11 @@ def _print_sql_surface(verdict: Verdict) -> None:
     unprobed is reported, not a failure."""
     if verdict.closed:
         print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+        print(
+            "    If ClickHouse needs a different address to reach Postgres, set "
+            "LOOM_SQL_SURFACE_PG_HOST to that host:port and run `loom migrate` again.",
+            file=sys.stderr,
+        )
     elif verdict.unpointed:
         print(f"  · Postgres: {verdict.unpointed}")
     elif verdict.unprobed:

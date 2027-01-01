@@ -50,7 +50,12 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     """The snapshot SELECT and the restore row are both derived
     from MEMORY_PERSISTED_COLS, so every column the payload model carries is
     read and written back — the attestation set included."""
-    from server.memory.app.snapshot_rows import SNAPSHOT_COLUMNS, SNAPSHOT_SELECT, restore_rows
+    from server.memory.app.snapshot_rows import (
+        SNAPSHOT_COLUMNS,
+        SNAPSHOT_SELECT,
+        RestoredRow,
+        restore_rows,
+    )
     from server.memory.store import MEMORY_PERSISTED_COLS
 
     selected = set(SNAPSHOT_COLUMNS)
@@ -93,7 +98,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         tags=["t"],
     )
     (out,) = restore_rows(
-        [row],
+        [RestoredRow.as_sent(row)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -111,7 +116,7 @@ def test_a_restored_row_drops_a_copy_rules_marker() -> None:
     """Fails when a snapshot payload writes the trace only a copy rule's run stamps, so a
     restored proposal names a rule that proposed nothing. A caller's trace and the row's
     lineage are restored as the payload has them."""
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     def restored(trace: str) -> tuple[str, str, str]:
         row = _SnapshotMemoryRow(
@@ -130,7 +135,7 @@ def test_a_restored_row_drops_a_copy_rules_marker() -> None:
             cross_promoted_from_namespace="finance",
         )
         (out,) = restore_rows(
-            [row],
+            [RestoredRow.as_sent(row)],
             org="o",
             target_namespace="n",
             rebind_agent=None,
@@ -148,7 +153,7 @@ def test_a_restored_set_aside_decision_carries_the_set_aside_trace() -> None:
     so the upstream rule reads no state for a row every read labels set aside. A decision
     not set aside, and a set-aside row of a kind whose state is always read, keep the
     payload's trace."""
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
     from server.memory.domain.delete_marks import SET_ASIDE_TRACE
 
     aside = ["decision", "set-aside:priority", "set-aside-on:2026-12-15"]
@@ -169,7 +174,7 @@ def test_a_restored_set_aside_decision_carries_the_set_aside_trace() -> None:
             tags=tags,
         )
         (out,) = restore_rows(
-            [row],
+            [RestoredRow.as_sent(row)],
             org="o",
             target_namespace="n",
             rebind_agent=None,

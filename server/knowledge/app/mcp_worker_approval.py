@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.session_protection import protected_for
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -17,7 +18,7 @@ from server.core.errors import (
     SessionProtectionRequiredError,
     ValidationError,
 )
-from server.knowledge.app import connected_accounts, session_admission
+from server.knowledge.app import connected_accounts, mirror_readiness, session_admission
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 from server.memory.app.provenance import writer_actor
@@ -100,15 +101,18 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
         or auth.impersonated_by
         or is_answer_token(auth)
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
+        or not await mirror_readiness.serving()
         or not protected_for(auth)
     ):
         raise WorkerSetupRefused()
     try:
-        await session_admission.require(auth)
-        if not await authz.row_in_scope(org, namespace, role):
-            raise WorkerSetupRefused()
-        owner_org, subject = await connected_accounts.own_subject(auth)
+        # The handlers run as private work: a grant that could not be read still makes the
+        # refusal the server's (`keeping_unverified`).
+        with keeping_unverified():
+            await session_admission.require(auth)
+            if not await authz.row_in_scope(org, namespace, role):
+                raise WorkerSetupRefused()
+            owner_org, subject = await connected_accounts.own_subject(auth)
     except (SessionProtectionRequiredError, AuthInsufficientError):
         raise WorkerSetupRefused() from None
     except ValidationError as error:

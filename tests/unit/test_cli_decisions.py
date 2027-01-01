@@ -17,6 +17,7 @@ from server.cli import decisions as cli
 from server.clients.github import MergedPR
 from server.code.app import repo_scope
 from server.code.app.index import repo_registry
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index import repos
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import Head
@@ -96,6 +97,8 @@ class _Cli:
             github_token="tok",
         )
 
+        self.repo_id = repo_id_of_entry(cfg)
+
         async def refresh(**_: Any) -> list[Any]:
             return [cfg]
 
@@ -129,6 +132,7 @@ def test_extract_pr_too_short_calls_no_model(
     call no model, and neither does the command."""
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
+    stub.queued = [Head("b" * 64, 0, datetime(2026, 9, 22, 12), 1, "elsewhere", False)]
     assert len(BLOCK) > 280 and isinstance(pr_block.find_block(BLOCK), pr_block.Found)
     assert cli._cmd_extract_pr(_args()) == 0
     out = capsys.readouterr().out
@@ -147,7 +151,7 @@ def test_a_short_edit_after_read_back_read_the_pr_is_read(
 
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
-    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1)]
+    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1, stub.repo_id, False)]
     stub.report = ExtractReport("pr:github.com/acme/shop#7", True)
     assert cli._cmd_extract_pr(_args()) == 0
     assert "too short" not in capsys.readouterr().out
@@ -345,12 +349,15 @@ def _extract_copy(
 ) -> tuple[int, str, list[str]]:
     """`loom decisions extract` of a stored copy at `uri` with `metadata`, `source` the
     source its `source_name` names: the exit code, what it printed to stderr, and the chunk
-    reads. No model is called: a run that reads the chunks finds none."""
+    reads. No model is called: a run that reads the chunks finds none, and its decisions
+    would carry no label."""
     from types import SimpleNamespace
 
     from server.erasure.app import speaker_saga
     from server.knowledge.app import document_reads
     from server.knowledge.store import sources as source_store
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
 
     parser = argparse.ArgumentParser()
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
@@ -361,10 +368,17 @@ def _extract_copy(
     async def may(org: str, namespace: str, role: Any) -> bool:
         return True
 
-    async def get(body: Any) -> Any:
-        return SimpleNamespace(
+    async def read(body: Any) -> tuple[Any, Any]:
+        doc = SimpleNamespace(
             found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
         )
+        head = SimpleNamespace(
+            namespace="docs", input_namespaces=[], reach_removed=[], label_set_id=0, revision=1
+        )
+        return doc, head
+
+    async def row(body: Any) -> Any:
+        return (await read(body))[1]
 
     async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
         chunk_reads.append(uri)
@@ -373,16 +387,25 @@ def _extract_copy(
     async def get_source(org: str, namespace: str, name: str) -> Any:
         return source if source is not None and name == source.name else None
 
+    async def latest_by_id(org: str, ids: Any) -> list[Any]:
+        return [source] if source is not None and source.source_id in ids else []
+
     async def no_saga(*_: Any) -> None:
         return None
+
+    async def unlabelled(*_: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "workload")
 
     monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
     monkeypatch.setattr(decision_extract, "_may", may)
     monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
-    monkeypatch.setattr(document_reads, "ordinary_get", get)
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "ordinary_row", row)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
+    monkeypatch.setattr(labels, "derive_label", unlabelled)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     code = cli._cmd_extract(args)
     return code, capsys.readouterr().err, chunk_reads
@@ -405,16 +428,18 @@ def test_extract_refuses_a_copy_of_a_rolling_source(
     metadata: dict[str, Any],
     extra: tuple[str, ...],
 ) -> None:
-    """Fails when `loom decisions extract` mines a copy of a rolling source, derived again
-    within the source's window, in a dry run, with --apply or into a repository: a decision
-    would outlive the copy. A copy written before the stamp existed is a Drive copy of a
-    default source, refused the same. Nothing is read past the document's head."""
+    """Fails when `loom decisions extract` mines a copy of a rolling source in a dry run,
+    with --apply or into a repository: it records no revision the window can track, so a
+    decision would outlive the copy; only the decision mining worker mines one. A copy
+    written before the stamp existed is a Drive copy of a default source, refused the
+    same. Nothing is read past the document's head."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
     assert code == 1 and chunk_reads == []
-    assert "'plans'" in err and "source_terms: rolling" in err and "28-day window" in err
+    assert "copy of the rolling source 'plans'" in err
+    assert "mined only by the decision mining worker" in err
 
 
 SLACK_COPY = "slack://T0ACME01/C0DESIGN1/1765700000.000100"
@@ -485,3 +510,50 @@ def test_extract_reads_a_copy_of_a_drive_source_kept_as_any_source(
     metadata = {"source_kind": "gdrive", "source_name": "plans"}
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, source=plans)
     assert chunk_reads == [DRIVE_COPY] and "rolling" not in err and "no chunks" in err
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
+@pytest.mark.parametrize("bounded", [True, False], ids=["bounded", "unbounded"])
+def test_extract_judges_a_worker_copy_by_its_sources_terms_whatever_its_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bounded: bool,
+    stamped: bool,
+) -> None:
+    """Fails when `loom decisions extract` mines a copy at a worker-fed source's addresses
+    while the source's terms bound its copies because the copy carries no rolling stamp, as
+    one written before those terms bound them, or by an earlier build, does; or refuses
+    such a copy of a source whose terms bound none, one stamped while they bound them
+    too, as a suite pin of it is stored."""
+    from collections.abc import Sequence
+
+    from server.knowledge.app import source_windows
+    from server.knowledge.domain import rolling
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    threads = KnowledgeSource(
+        ORG,
+        "docs",
+        "threads",
+        "mcp",
+        "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f",
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    window = rolling.Rolling(7, True, worker_fed=True) if bounded else None
+
+    async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling | None]:
+        return {s.source_id: window for s in srcs}
+
+    monkeypatch.setattr(source_windows, "windows", windows)
+    uri = assigned_uri(threads.source_id, "conv-1")
+    metadata = {"source_kind": "mcp", "source_name": "threads"}
+    if stamped:
+        metadata["source_terms"] = "rolling"
+    code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, source=threads, uri=uri)
+    if bounded:
+        assert code == 1 and chunk_reads == []
+        assert "copy of the rolling source 'threads'" in err
+    else:
+        assert chunk_reads == [uri] and "rolling" not in err and "no chunks" in err

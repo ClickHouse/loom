@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import as_person, past_rate_limit_sync, unique_org
 
@@ -425,6 +426,41 @@ def test_a_refused_submit_stores_nothing(url: str, mint_test_token: Any, ch_clie
     assert len(_stored(ch_client, base)) == 1
 
 
+def test_a_release_tier_set_names_its_judge(url: str, mint_test_token: Any, ch_client: Any) -> None:
+    """Fails when a release-tier set without a well-formed judge fingerprint, or a set of a
+    tier that is neither `ci` nor `release`, is stored; when a set that names its judge is
+    not read back with it; or when a caller without the role meets the rule before the role
+    refusal."""
+    admin, base = _setup(url, mint_test_token)
+    sha = _sha("Thirty days.")
+    release = {**CONFIG, "tier": "release"}
+    refusals = {
+        "no judge": (release, "`judge`"),
+        "a judge out of shape": ({**release, "judge": "jf1:XYZ"}, "`judge`"),
+        "an upper-case judge": ({**release, "judge": "jf1:" + "A" * 32}, "`judge`"),
+        "a tier of no kind": ({**CONFIG, "tier": "nightly"}, "`tier`"),
+    }
+    for what, (config, names) in refusals.items():
+        body = {**base, **_run(ALL_PASS, sha), "config": config}
+        r = _post(url, admin, "knowledge.suites.submit_results", body)
+        assert r.status_code == 422, (what, r.status_code, r.text[:300])
+        assert r.json()["detail"]["code"] == "VALIDATION_FAILED", (what, r.text[:300])
+        assert names in r.text, (what, r.text[:300])
+    assert _stored(ch_client, base) == []
+    # the role refusal comes first: a writer learns nothing of the rule
+    writer = mint_test_token(
+        org=base["org"], namespaces=[base["namespace"]], roles=["writer"], subject="agent"
+    )
+    body = {**base, **_run(ALL_PASS, sha), "config": release}
+    r = _post(url, writer, "knowledge.suites.submit_results", body)
+    assert r.status_code == 403, r.text[:300]
+    named = {**release, "judge": "jf1:" + "0123456789abcdef" * 2}
+    body = {**base, **_run(ALL_PASS, sha), "config": named}
+    assert _ok(url, admin, "knowledge.suites.submit_results", body)["state"] == "satisfied"
+    assert _results(url, admin, base, sha)["config"] == named
+    assert len(_stored(ch_client, base)) == 1
+
+
 def test_a_retry_under_one_idempotency_key_stores_one_set(
     url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
@@ -493,7 +529,8 @@ def test_namespace_erasure_removes_results(url: str, mint_test_token: Any, ch_cl
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     # one suite revision and two result sets
     assert steps["knowledge_suites.delete"]["rows_affected"] == 3
     assert _stored(ch_client, base) == []
@@ -765,7 +802,8 @@ def test_a_namespace_erasure_deletes_document_results(
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     # one suite revision, two sets about documents and one about a memory key
     assert steps["knowledge_suites.delete"]["rows_affected"] == 4
     assert _stored(ch_client, base) == []

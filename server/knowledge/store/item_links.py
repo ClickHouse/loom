@@ -23,11 +23,11 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params, governance_journal, label_scope
+from server.core import ch_params, governance_journal, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
-from server.core.key_range import after_named_sql
+from server.core.key_range import after_key_params, after_key_sql, after_named_sql
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -65,6 +65,7 @@ from server.knowledge.domain.item_links import (
     next_page,
 )
 from server.knowledge.store import documents
+from server.knowledge.store.source_candidates import coarse_filter
 
 # Every column of each table, in schema order.
 LINK_COLUMNS: Final = (
@@ -450,6 +451,44 @@ async def owned_end_rows(
     return rows
 
 
+# The owners of one asserter's live links of the given relations that end at an address,
+# in every namespace: the key prefix (org, end_key, relation, direction) bounds the read.
+_HOLDERS_AT: Final = (
+    "SELECT DISTINCT namespace, owner_uri "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key = {key:UInt64} "
+    "AND relation IN {relations:Array(String)} AND direction = 'in' "
+    "AND asserter = {asserter:String} AND removed = 0 "
+    "ORDER BY namespace, owner_uri LIMIT {limit:UInt32}"
+)
+
+
+async def holders_at(
+    org: str,
+    address: str,
+    *,
+    relations: Sequence[str],
+    asserter: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The (namespace, owner) of each item whose live link of `relations`, asserted by
+    `asserter`, ends at `address`, in any namespace and whatever its labels, `limit` at
+    most, on every replica's writes: the owners a write of `address`'s removal rewrites."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            _HOLDERS_AT,
+            params={
+                "org": org,
+                "key": key(org, address),
+                "relations": list(relations),
+                "asserter": asserter,
+                "limit": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["owner_uri"])) for r in rows]
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
@@ -627,6 +666,42 @@ async def insert_aliases(rows: list[dict[str, Any]], *, ch: _CHClient | None = N
 
 async def insert_derivations(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     await (ch or _default_client()).insert(DERIVATION_TABLE, rows)
+
+
+# An owner's record written again under other label columns, every other column kept, at a
+# version past its own. The filter is the inner read's: the outer one replaces columns.
+_RELABEL_RECORD: Final = f"""INSERT INTO {DERIVATION_TABLE}
+SELECT * REPLACE ({{label_set_id:UInt64}} AS label_set_id,
+                  {{reach_removed:Array(String)}} AS reach_removed,
+                  greatest(version + 1, {{now_ns:UInt64}}) AS version)
+FROM (SELECT * FROM {DERIVATION_TABLE} FINAL
+      WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri = {{uri:String}})"""
+
+
+async def relabel_record(
+    org: str,
+    namespace: str,
+    uri: str,
+    *,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    now_ns: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The derivation record of `uri` written again with the label columns given, every
+    other column kept, at a version past its own and `now_ns`; nothing when it has none.
+    The record is read on every replica's writes: a replica behind the record's newest
+    version would write an older one past every version."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "uri": uri,
+        "label_set_id": label_set_id,
+        "reach_removed": list(reach_removed),
+        "now_ns": now_ns,
+    }
+    with sequential_reads():
+        await (ch or _default_client()).execute(_RELABEL_RECORD, params)
 
 
 class DerivationRecord(NamedTuple):
@@ -1085,13 +1160,15 @@ def _arm(
     columns: str,
     filters: str,
     params: dict[str, Any],
+    tail: str,
 ) -> str:
-    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most."""
+    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most, ending
+    in `tail`."""
     return (
         f"(SELECT {columns} FROM {ENDS_TABLE} FINAL "
         f"WHERE org = {{org:String}} AND end_key = {{k{i}:UInt64}}"
         f"{_position_term(i, at, params)}{filters} "
-        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
+        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}}{tail})"
     )
 
 
@@ -1105,16 +1182,17 @@ async def _arm_rows(
     tail: str = "",
 ) -> list[dict[str, Any]]:
     """The rows of one `_arm` per key of `keys` under `UNION ALL`, each past its position
-    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement
-    ending in `tail`, END_STATEMENTS_AT_ONCE statements at once."""
+    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement,
+    END_STATEMENTS_AT_ONCE statements at once. `tail`, a `SETTINGS` clause, ends each arm:
+    after the last one it would take the place of the clause the chDB driver appends."""
 
     async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
         bound = dict(params)
         arms = []
         for i, k in enumerate(part):
             bound[f"k{i}"] = k
-            arms.append(_arm(i, after.get(k), columns, filters, bound))
-        return await client.query_all(" UNION ALL ".join(arms) + tail, params=bound)
+            arms.append(_arm(i, after.get(k), columns, filters, bound, tail))
+        return await client.query_all(" UNION ALL ".join(arms), params=bound)
 
     pages = await bounded_gather(
         END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
@@ -1378,70 +1456,122 @@ async def entity_alias_targets(
 
 # --- The mentions of entity addresses ----------------------------------------------------
 
-_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
-# The live `mentions` links asserted in the readable namespaces, in `item_link_ends`' key
-# order: ClickHouse reads in that order, and a row of a namespace the reader cannot read
-# never fills a limit.
-_MENTIONS_WHERE: Final = (
-    "relation = 'mentions' AND direction = 'in' AND removed = 0 "
-    "AND namespace IN {readable:Array(String)}"
-)
+
+class MentionRow(NamedTuple):
+    """A live `mentions` link into an entity address key: the mentioning item, where it is
+    stored, the key, and the rest of the row's place in the key's order, which a read
+    past the row starts after."""
+
+    namespace: str
+    owner_uri: str
+    end_key: int
+    other_key: int
+    asserter: str
+
+    @property
+    def place(self) -> tuple[int, int, str, str, str]:
+        """The row's sort key after `org`, less the relation and direction every mention
+        read fixes."""
+        return (self.end_key, self.other_key, self.namespace, self.owner_uri, self.asserter)
+
+
+_MENTION_COLUMNS: Final = "namespace, owner_uri, end_key, other_key, asserter"
+# The live `mentions` links the request's label condition admits (`/*label*/`, filled by
+# `label_scope.filled`), in `item_link_ends`' key order: ClickHouse reads in that order,
+# and a row of a namespace the reader cannot read, or of a label set it lacks or under a
+# removal it does not hold, which each link copies from its owner head, never fills a
+# limit.
+_MENTIONS_WHERE: Final = "relation = 'mentions' AND direction = 'in' AND removed = 0 AND /*label*/"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
 # first block runs to max_block_size rows, about 65,000.
 _ENDS_IN_ORDER: Final = " SETTINGS max_block_size = 1024, read_in_order_use_buffering = 0"
-MENTION_ENDS: Final = (
-    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
-    f"AND end_key IN {{keys:Array(UInt64)}} AND {_MENTIONS_WHERE} "
-    f"ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+# The rows past a mention row's place (`MentionRow.place`), column by column, so the
+# primary index starts the read there.
+_PAST_MENTION: Final = after_key_sql(
+    ("end_key", "other_key", "namespace", "owner_uri", "asserter"),
+    ("UInt64", "UInt64", "String", "String", "String"),
 )
+# The mention rows into `{keys}` in key order, at most `{limit}`: from the keys' start,
+# and past a row (`_PAST_MENTION`).
+_MENTION_ENDS_FROM: Final = (
+    f"SELECT {_MENTION_COLUMNS} FROM {ENDS_TABLE} FINAL WHERE org = {{org:String}} "
+    "AND end_key IN {keys:Array(UInt64)}"
+)
+_MENTION_ENDS_ORDER: Final = (
+    f" AND {_MENTIONS_WHERE} ORDER BY {_ARM_ORDER} LIMIT {{limit:UInt32}}{_ENDS_IN_ORDER}"
+)
+MENTION_ENDS: Final = _MENTION_ENDS_FROM + _MENTION_ENDS_ORDER
+MENTION_ENDS_PAST: Final = f"{_MENTION_ENDS_FROM} AND {_PAST_MENTION}{_MENTION_ENDS_ORDER}"
 
 
-def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
-    return [(str(r["namespace"]), str(r["owner_uri"]), int(r["end_key"])) for r in rows]
+def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[MentionRow]:
+    return [
+        MentionRow(
+            str(r["namespace"]),
+            str(r["owner_uri"]),
+            int(r["end_key"]),
+            int(r["other_key"]),
+            str(r["asserter"]),
+        )
+        for r in rows
+    ]
 
 
 async def mention_ends(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     limit: int,
+    after: MentionRow | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, int]]:
-    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` asserted
-    in `readable`, in key order, at most `limit`: one read, none for no key or no
-    namespace."""
-    if not keys or not readable:
+) -> list[MentionRow]:
+    """The live `mentions` links into `keys` that the request's label condition over
+    `targets` admits (their readable shadows' rows of the sets it reads among them), in
+    key order past `after` (from the first with None), at most `limit`: one read, none
+    for no key or no namespace."""
+    if not keys or not targets:
         return []
-    params = {
-        "org": org,
-        "keys": sorted(set(keys)),
-        "readable": sorted(set(readable)),
-        "limit": limit,
-    }
-    return _mentions(await (ch or _default_client()).query_all(MENTION_ENDS, params=params))
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys)), "limit": limit}
+    sql = MENTION_ENDS
+    if after is not None:
+        sql = MENTION_ENDS_PAST
+        params |= after_key_params(after.place)
+    sql = await label_scope.filled(sql, params, org=org, targets=targets)
+    return _mentions(await (ch or _default_client()).query_all(sql, params=params))
+
+
+def _row_position(row: MentionRow) -> RowPosition:
+    """`row`'s place in its key's order, as an `_arm` reads on past it."""
+    in_code = _DIRECTIONS.index("in")
+    return RowPosition(
+        "mentions", in_code, row.other_key, row.namespace, row.owner_uri, row.asserter
+    )
 
 
 async def mention_examples(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     per_key: int,
+    after: Mapping[int, MentionRow] | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, int]]:
-    """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
-    items mention is read only to its own LIMIT; none for no key or no namespace."""
-    if not keys or not readable:
+) -> list[MentionRow]:
+    """The same rows, at most `per_key` of each of `keys`, past its row in `after` (a key
+    absent from it from its start): one `_arm` a key, so a key many items mention is read
+    only to its own LIMIT; none for no key or no namespace."""
+    if not keys or not targets:
         return []
-    params = {"org": org, "readable": sorted(set(readable)), "per_end": per_key}
+    params: dict[str, Any] = {"org": org, "per_end": per_key}
+    filters = await label_scope.filled(f" AND {_MENTIONS_WHERE}", params, org=org, targets=targets)
     rows = await _arm_rows(
         ch or _default_client(),
         sorted(set(keys)),
-        {},
+        {k: _row_position(r) for k, r in (after or {}).items()},
         _MENTION_COLUMNS,
-        f" AND {_MENTIONS_WHERE}",
+        filters,
         params,
         _ENDS_IN_ORDER,
     )
@@ -1456,7 +1586,9 @@ class CandidateFilter:
     """The documents a `not_linked` filter reads as candidates: the live documents of
     `namespaces` that pass each search filter a document row answers as its chunks do. A
     filter left out here, or one a row answers more widely, keeps more candidates, never
-    fewer than the search's legs read."""
+    fewer than the search's legs read. A read of mirrors also takes the terms a mirror's
+    discovery statements take (`source_tags`, and `access_keys` with `observed_tags`);
+    none admits a copy, which the reader's check decides."""
 
     namespaces: tuple[str, ...]
     # Where the sources a source filter selected keep their documents, `(namespace,
@@ -1469,6 +1601,15 @@ class CandidateFilter:
     created: DateRange | None = None
     # The kinds `dated` compares by their creation time when they record one.
     created_kinds: tuple[str, ...] = ()
+    # A read of mirrors: the `source-id:` tags of the sources whose copies it keeps;
+    # empty = no such term.
+    source_tags: tuple[str, ...] = ()
+    # A read of mirrors: the stored keys that may admit the reader
+    # (`ReadPlan.discovery_keys`), a narrowing that admits nobody; None = no such term.
+    access_keys: tuple[str, ...] | None = None
+    # Beside `access_keys`: the tags of the observed sources whose copies the term keeps,
+    # whose lists store no key (`ReadPlan.discovery_tags`); no term without the keys.
+    observed_tags: tuple[str, ...] = ()
 
 
 # A document's creation time as its source recorded it, NULL when it records none: the
@@ -1485,6 +1626,11 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
         where.append(tag_where(f.tags, params))
     if prefixes := documents.prefix_term(params, f.uri_prefixes):
         where.append(prefixes)
+    if f.source_tags:
+        where.append("hasAny(tags, {w_source_tags:Array(String)})")
+        params["w_source_tags"] = list(f.source_tags)
+    if f.access_keys is not None:
+        where.append(coarse_filter(params, f.access_keys, f.observed_tags))
     for side, op in (("since", ">="), ("until", "<=")):
         if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
             # A document whose source records no date is dated by its write time, which
@@ -1515,15 +1661,21 @@ async def witness_candidates(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `n` candidates of `f` in key order after `after`, `(namespace,
-    source_uri)`, with the columns a reader's check reads: one key range of
+    source_uri)`, with the columns a reader's check reads (`input_namespaces` judges a
+    capped shadow's row, as the label condition here does): one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
-    copies `exclude` leaves out (`copy_freshness.Withheld.sql`)."""
+    copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
+    the sources whose copies the read keeps, the stored keys that may admit the reader and
+    the observed sources whose copies store none. The read scans the namespaces by their
+    names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}
+    label = await request_work.decided_scope(org, f.namespaces)
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=f.namespaces, prefix="wl"),
+        label_scope.namespaces_sql(label, params, prefix="wl"),
         "superseded_at IS NULL",
         after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
         *_candidate_terms(f, params),
@@ -1531,7 +1683,7 @@ async def witness_candidates(
     if exclude is not None and (withheld := exclude(params)):
         where.append(withheld)
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, tags, label_set_id, reach_removed "
+        "SELECT namespace, source_uri, tags, input_namespaces, label_set_id, reach_removed "
         f"FROM loom.documents FINAL WHERE {' AND '.join(where)} "
         "ORDER BY namespace, source_uri LIMIT {n:UInt32}",
         params=params,

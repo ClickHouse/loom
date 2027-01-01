@@ -7,6 +7,8 @@ seo:
 
 # ClickHouse Loom vs code index and code graph tools
 
+_Updated December 28, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 ClickHouse Loom is the code index to use when several coding agents share one server and a lesson that names a function or file has to come back flagged when that code changes. This page compares it with CodeGraph, Graphify, CodeGraphContext, Claude Context, codebase-memory-mcp and Serena, and with the MCP servers in the table, using only what each project's README or docs state. ClickHouse makes ClickHouse Loom.
 
 ## Short answer
@@ -64,7 +66,7 @@ The GitHub MCP Server README describes reading repositories and searching code o
 
 ## Where ClickHouse Loom fits
 
-Add the repositories the agents read. Nothing is read from an agent's checkout, so uncommitted work is not in the index. `code.symbol`, `code.callers`, `code.impact` and `code.search` answer from that index. A lesson saved in the repository's code namespace, or tagged with the repository, comes back with the definition, marked if the code moved, changed or is gone. [Code index](../use-cases/code-intelligence.md) · [Memory linked to code](../use-cases/memory-linked-to-code.md) · [Shared code index and self-hosted code graph MCP](shared-code-index-and-code-graph-mcp.md).
+Add the repositories the agents read. Nothing is read from an agent's checkout, so uncommitted work is not in the index. `code.symbol`, `code.callers`, `code.impact` and `code.search` answer from that index. A lesson saved in the repository's code namespace, or tagged with the repository, comes back with the definition, marked if the code moved, changed or is gone. [Code index](../use-cases/code-intelligence.md) · [Memory linked to code](../use-cases/memory-linked-to-code.md) · [Coding agents: shared code index and self-hosted code graph](shared-code-index-and-code-graph-mcp.md) · [Best self-hosted code graph for AI coding agents](best-self-hosted-code-graph-for-ai-coding-agents.md).
 
 The fast tier parses the languages in the [language table](../features/code-index/overview.md#language-support). C/C++, Python, TypeScript and Go can add a compiler tier. [By language](../use-cases/code-intelligence-by-language.md).
 
@@ -105,6 +107,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-28",
   "mainEntity": [
     {
       "@type": "Question",

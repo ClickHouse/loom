@@ -34,7 +34,7 @@ const row = (id: string): CredentialEntry => ({
   sealed_at: "2026-01-01T00:00:00Z",
   age_days: 2,
   overdue: false,
-  root: "jwt",
+  root: "sealing",
   uses: [],
   uses_total: 0,
 });
@@ -71,11 +71,22 @@ describe("Users → Credentials", () => {
     expect(screen.queryByRole("button", { name: "Deployment" })).toBeNull();
     cleanup();
     list.mockClear();
-    render(<Credentials org="acme" whoami={who(["platform_admin"])} />);
+    render(<Credentials org="acme" whoami={who(["org_admin", "platform_admin"])} />);
     await screen.findByText(NOTE);
     await userEvent.click(screen.getByRole("button", { name: "Deployment" }));
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     expect(list.mock.calls[1][1]).toMatchObject({ scope: "deployment" });
+  });
+
+  // Fails when a platform admin with no admin role first reads the org's list, which
+  // credentials.list refuses it (the operations role counts at no tenant check).
+  it("lists the deployment alone to a platform admin with no admin role", async () => {
+    list.mockResolvedValue(answer([row("a")]));
+    render(<Credentials org="acme" whoami={who(["writer", "platform_admin"])} />);
+    await screen.findByText(NOTE);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls[0][1]).toMatchObject({ scope: "deployment" });
+    expect(screen.queryByRole("button", { name: "This org" })).toBeNull();
   });
 
   // Fails when the kind filter is not sent, or reads anything but page one.
@@ -207,7 +218,7 @@ describe("Users → Credentials", () => {
 
   // Fails when a server without the op shows an error banner.
   it("says the server does not list credentials yet", async () => {
-    list.mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    list.mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     render(<Credentials org="acme" whoami={who(["org_admin"])} />);
     expect(await screen.findByText(NOT_SERVED)).toBeInTheDocument();
   });

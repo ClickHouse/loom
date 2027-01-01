@@ -36,6 +36,7 @@ from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     EVENT_TYPES,
     MEMORY_EVENT_TYPES,
+    STATE_CHANGED,
     backoff_seconds,
     event_body,
     memory_change,
@@ -247,12 +248,12 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
-    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE, STATE_CHANGED}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
-    # The notice goes only to a webhook that names it.
+    # A source event goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
     ).events == list(MEMORY_EVENT_TYPES)
@@ -450,6 +451,77 @@ async def test_announce_writes_one_row_per_subscribed_webhook(
     }
     assert (row["memory_key"], row["memory_version"]) == (KEY[5], 1_758_369_600 * 10**9)
     assert "secret text" not in json.dumps(rows, default=str)
+
+
+_PEOPLE_TAGS = ["decision", "decision:owner:ka", "Decision:Maker:kb", "dec\u0130sion:owner:kc"]
+
+
+@pytest.mark.parametrize(
+    "require_tag",
+    # A people tag as written, in another case, and one the store folds onto a people tag.
+    ["decision:owner:ka", "Decision:Maker:kb", "dec\u0130sion:owner:kc"],
+)
+@pytest.mark.parametrize(
+    ("stated", "accepted"),
+    [
+        ({"sensitivity": ""}, True),
+        ({"sensitivity": "medium"}, True),
+        ({"sensitivity": "high"}, False),
+        ({"sensitivity": None}, False),
+        # A change that states no sensitivity is one of a row that may be `high`.
+        ({}, False),
+    ],
+)
+def test_a_people_tag_subscription_takes_only_a_change_stated_not_high(
+    require_tag: str, stated: dict[str, Any], accepted: bool
+) -> None:
+    """A subscription whose `require_tag` is a people tag takes a write or a revision
+    only when the change states the version's sensitivity and it is not `high`: a list
+    serves a `high` decision without its people tags, so no event selects it by one.
+    Fails when such a subscription takes a `high` change or one that states no
+    sensitivity, or refuses one that states another level."""
+    hook = app.Subscription("wh1", frozenset({"memory.written", "memory.revised"}), require_tag)
+    for event in ("memory.written", "memory.revised"):
+        assert hook.accepts(event, _change(tags=_PEOPLE_TAGS, **stated)) is accepted
+    assert not hook.accepts("memory.written", _change(tags=["decision"], sensitivity=""))
+
+
+@pytest.mark.parametrize("stated", [{"sensitivity": "high"}, {"sensitivity": ""}, {}])
+def test_a_subscription_with_another_tag_or_none_takes_a_change_of_any_sensitivity(
+    stated: dict[str, Any],
+) -> None:
+    """Fails when a tag that names no person, or no tag, reads the change's sensitivity:
+    a `high` row's other tags are served, and an unfiltered subscription takes every
+    change of its events."""
+    events = frozenset({"memory.written"})
+    change = _change(tags=["decision", "review", "decision:owner:ka"], **stated)
+    for tag in ("review", "decision", "decision:outcome-known", ""):
+        expected = tag in ("review", "decision", "")
+        assert app.Subscription("wh1", events, tag).accepts("memory.written", change) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sensitivity", "took"), [("high", ["plain", "tag"]), ("", ["plain", "tag", "person"])]
+)
+async def test_a_high_decision_is_announced_to_no_people_tag_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[tuple[str, str], Any],
+    sensitivity: str,
+    took: list[str],
+) -> None:
+    """Fails when the outbox holds an event of a `high` decision for a webhook that asked
+    for its owner's tag, or holds none for a webhook with another tag or no tag."""
+    events = frozenset({"memory.written"})
+    registry[("acme", "chat")] = (
+        app.Subscription("plain", events),
+        app.Subscription("tag", events, "decision"),
+        app.Subscription("person", events, "decision:owner:ka"),
+    )
+    ch = RecordingCH().install(monkeypatch)
+    row = _change(tags=["decision", "decision:owner:ka"], sensitivity=sensitivity)
+    assert await app.announce([("memory.written", row)]) is True
+    assert [r["webhook_id"] for r in ch.inserted("memory_webhook_outbox")] == took
 
 
 @pytest.mark.asyncio
@@ -1010,7 +1082,10 @@ async def test_a_rollback_announces_revisions_revivals_and_tombstones(
         ],
         remove=[act("born_later", "remove", 0)],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    checked = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), checked=checked
+    )
     assert len(announced) == 2  # one insert a batch: the reinstated, then the removed
     assert _events(announced) == {
         ("memory.revised", "changed"),
@@ -1054,7 +1129,10 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
         reinstate=[RollbackAction("bot", "u1", "-", "changed", "reinstate", 20, 10)],
         remove=[],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    checked = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), checked=checked
+    )
     (row,) = ch.inserted("memory_webhook_outbox")
     assert (row["event_type"], row["actor"]) == ("memory.revised", "user:bob")
 
@@ -1169,6 +1247,8 @@ async def test_a_sweep_cut_short_announces_the_rows_it_relabelled_in_one_insert(
         ("memory.revised", "first"),
     }
     assert all("review" in c["tags"] and "value" not in c for _, c in call)
+    # Each change states the label its version carries, which a tag filter may test.
+    assert [c["sensitivity"] for _, c in call] == ["medium", "medium"]
 
 
 @pytest.mark.asyncio
@@ -1194,8 +1274,8 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
         dup_id: _memory_row("dup/key", memory_id=dup_id, status="duplicate", duplicate_of=canon_id),
     }
 
-    async def get(memory_id: str, **k: Any) -> MemoryRow:
-        return rows[memory_id]
+    async def served(org: str, namespace: str, ids: list[str], *a: Any, **k: Any) -> Any:
+        return {memory_id: rows[memory_id] for memory_id in ids}, set()
 
     async def tombstone(org: str, memory_id: str, **k: Any) -> list[dict[str, Any]]:
         return [memory_change(rows[memory_id], 42)]
@@ -1203,7 +1283,7 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
     async def clear(*a: Any, **k: Any) -> bool:
         return True
 
-    monkeypatch.setattr(memory_repo, "get_by_id", get)
+    monkeypatch.setattr(memory_repo, "served_heads_by_ids", served)
     monkeypatch.setattr(memory_repo, "tombstone_by_id", tombstone)
     monkeypatch.setattr(memory_repo, "clear_duplicate_tag", clear)
     await dedup.handle_memory_dedup_resolve(
@@ -1233,7 +1313,10 @@ async def test_run_retention_announces_the_rows_it_revises(
     from server.memory.app import apply as memory_apply
     from server.memory.app import run_retention
 
-    live = {"m-a": _memory_row("run/a", tags=["review"]), "m-b": _memory_row("run/b")}
+    live = {
+        "m-a": _memory_row("run/a", tags=["review"], sensitivity="high"),
+        "m-b": _memory_row("run/b"),
+    }
     written: list[dict[str, Any]] = []
 
     async def load(*a: Any, **k: Any) -> list[dict[str, Any]]:
@@ -1271,8 +1354,47 @@ async def test_run_retention_announces_the_rows_it_revises(
         ("memory.revised", "run/b"),
     }
     assert [c["memory_key"] for _, c in call if "review" in c["tags"]] == ["run/a"]
+    # Each change states its row's label, which a tag filter may test.
+    assert {c["memory_key"]: c["sensitivity"] for _, c in call} == {"run/a": "high", "run/b": ""}
     # Each event names the version its row was written at.
     assert {c["version"] for _, c in call} == {w["version"] for w in written}
+
+
+@pytest.mark.asyncio
+async def test_a_resolve_that_supersedes_a_row_states_its_tags_and_its_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `revise` resolve announces each row it supersedes as `memory.revised`. Fails
+    when the change it hands the announcement lacks the row's tags or its sensitivity:
+    a subscription whose tag names a person takes a change only by both."""
+    from server.memory.store import conflicts
+
+    live = {
+        "m-a": _memory_row("old/a", memory_id="m-a", tags=["review"], sensitivity="high"),
+        "m-b": _memory_row("old/b", memory_id="m-b", tags=["decision:owner:ka"]),
+    }
+
+    async def write(org: str, ids: list[str], update: Any, **k: Any) -> int:
+        for mid in ids:
+            update(live[mid])
+        return len(ids)
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
+    retired = await conflicts.settle(
+        "acme",
+        namespace="chat",
+        retire=["m-a", "m-b"],
+        survivors={},
+        audit_note="resolved",
+        when=NOW,
+        superseded_by="m-new",
+        ch=object(),
+    )
+    assert retired is not None
+    assert [(c["memory_key"], c["tags"], c["sensitivity"]) for c in retired] == [
+        ("old/a", ["review"], "high"),
+        ("old/b", ["decision:owner:ka"], ""),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1288,7 +1410,7 @@ async def test_a_move_that_keeps_a_redirect_announces_the_source_revised(
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", noop)
     monkeypatch.setattr(memory_repo, "embedding_mirror_for_keys", noop)
     monkeypatch.setattr(memory_repo, "restamp_embedding_rows", noop)
-    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None)
+    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None, dest=None)
     assert _events(announced) == {("memory.revised", "old/key")}
 
 
@@ -1335,6 +1457,9 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     async def noop(*a: Any, **k: Any) -> None:
         return None
 
+    async def none_waiting(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
     async def erased(org: str, namespaces: Any, erasure_id: str) -> None:
         calls.append((org, namespaces))
 
@@ -1350,6 +1475,8 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     monkeypatch.setattr(saga, "_census_tail", noop)
     monkeypatch.setattr(saga.audit, "emit", noop)
     monkeypatch.setattr(saga.audit, "emit_strict", noop)  # the receipt
+    # No erasure of the scope waits for a reconcile.
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(app, "announce_erasure", erased)
     await saga.run_saga(
         input=ErasureRequestInput(

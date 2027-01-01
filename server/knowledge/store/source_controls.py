@@ -8,7 +8,7 @@ take the column default (one writer per key)."""
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -38,7 +38,7 @@ _CONTROLS_COLUMNS = (
     "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
     "follow_store, recording_links, optout_reaction, secret_policy, secret_allow_patterns, "
     "exclude_authors, bot_threads_exclude, bot_threads_keep_channels, bot_threads_keep_authors, "
-    "backfill_days, unfurl_json, updated_by, updated_at, version"
+    "backfill_days, unfurl_json, disclosure, mining_json, updated_by, updated_at, version"
 )
 
 
@@ -104,10 +104,41 @@ def controls_row(
         "bot_threads_keep_authors": list(controls.bot_threads.keep_authors),
         "backfill_days": controls.backfill_days,
         "unfurl_json": controls.unfurl_json,
+        # '' for the default, as a row an older build writes stores it.
+        "disclosure": "" if controls.discloses else controls.disclosure,
+        "mining_json": controls.mining_json,
         "updated_by": actor,
         "updated_at": utc_now(),
         "version": version,
     }
+
+
+# What a controls row holds beside its controls: its key, its identity and its stamp.
+_ROW_KEY = frozenset(
+    {
+        "org",
+        "namespace",
+        "source_name",
+        "agent",
+        "user_id",
+        "session_id",
+        "updated_by",
+        "updated_at",
+        "version",
+    }
+)
+
+
+def disclosure_off_row(
+    src: KnowledgeSource, row: Mapping[str, Any], *, actor: str, version: int
+) -> dict[str, Any]:
+    """The stored controls `row` of `src` (`read_controls`) with disclosure `off`: every
+    other control as the row holds it, never decoded, so a row this build does not read
+    keeps its values. The one row written over controls that do not decode, since `off`
+    restricts whatever they hold. KeyError for a row that lacks a control."""
+    base = controls_row(src, Controls(src.source_id), "", actor=actor, version=version)
+    carried = {c: base[c] if c in _ROW_KEY else row[c] for c in base}
+    return {**carried, "disclosure": "off"}
 
 
 async def insert_controls(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:

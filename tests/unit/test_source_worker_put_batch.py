@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 from collections.abc import Sequence
@@ -18,7 +19,8 @@ import httpx
 import pydantic
 import pytest
 
-from server.core import idempotency, pg
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import audit_label, idempotency, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     LegalHoldError,
@@ -27,10 +29,12 @@ from server.core.errors import (
     ModelCallRefused,
     ModelEndpointInsecure,
     ProviderUnavailableError,
+    SecretRefusedError,
     ValidationError,
 )
 from server.core.pg_lease import PublicationPending
 from server.embedding import EmbedderInputTooLarge
+from server.embedding.embedder import EmbedderKeyMissing
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_knowledge import _KnowledgeBulkEntry
 from server.knowledge.api.models_source_worker import (
@@ -61,12 +65,13 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, DERIVED_AT_KEY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store import sources as source_store
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
@@ -74,7 +79,9 @@ from server.transport import gates
 from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_bulk_screening import CLOUD
 from tests.unit.test_bulk_screening import reads as reads  # the fixture
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
@@ -174,7 +181,9 @@ def lane(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPat
                 "actor": row["actor"],
                 "title": row["title"],
                 "source_revision": metadata.get("source_revision", ""),
+                "source_partition": metadata.get("source_partition", ""),
                 "bytes_sha256": metadata.get("source_bytes_sha256", ""),
+                "derived_at": metadata.get("derived_at", ""),
                 "content_sha256": shown["content_sha256"],
                 "searchable": shown["searchable"],
                 "access": shown["access"],
@@ -226,6 +235,40 @@ def test_a_batch_stores_each_entry_as_its_put_would_in_one_write(
     (audit,) = [a for a in lane.audits if a["event_type"] == PUT_BATCH]
     assert audit["subject"]["source_id"] == src.source_id and audit["subject"]["stored"] == 3
     assert not any(u in json.dumps(audit, default=str) for u in uris)
+
+
+# The columns two writes of one copy stamp each their own: the row's id, its version and
+# when it was ingested.
+_PER_WRITE = frozenset({"doc_id", "ingested_at", "version"})
+
+
+@pytest.mark.parametrize("access", ["namespace", "mirrored"])
+def test_a_batch_stores_the_copy_a_put_of_its_entry_stores(
+    world: ops._World, lane: ops._Library, mirror: mirrored._Mirrors, access: str
+) -> None:
+    """Fails when any column of the copy a batch stores, its content, hash, list,
+    revision, tags and metadata among them, differs from the copy a put of the same entry
+    stores, but those each write stamps (`_PER_WRITE`)."""
+    if access == "mirrored":
+        src = mirrored._mirrored(world)
+        entry = _entry("page-1", access=mirrored._list())
+        uri = assigned_uri(src.source_id, "page-1") + mirror_uri_suffix(src.source_id)
+    else:
+        src = world.assign()
+        entry = _entry("page-1")
+        uri = assigned_uri(src.source_id, "page-1")
+    claim = ops._claim().claim
+    assert ops._put(claim, entry).status == "stored"
+    put = lane.docs.pop(uri)
+    lane.chunked.clear()
+    answer = _batch(claim, entry)
+    assert [(r.status, r.source_uri) for r in answer.results] == [("stored", uri)]
+    stored = lane.docs[uri]
+    assert stored.keys() == put.keys()
+    assert {k: v for k, v in stored.items() if k not in _PER_WRITE} == {
+        k: v for k, v in put.items() if k not in _PER_WRITE
+    }
+    assert (access == "mirrored") == bool(stored["access_json"])
 
 
 def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
@@ -440,7 +483,7 @@ def test_an_entry_past_retention_is_answered_as_its_put_before_any_screen(
         screened.append("put")
         raise AssertionError("an upload kept out is screened")
 
-    async def screen_until_refused(*_: Any, **__: Any) -> Any:
+    async def screen_each(*_: Any, **__: Any) -> Any:
         screened.append("batch")
         raise AssertionError("an entry kept out is screened")
 
@@ -448,7 +491,7 @@ def test_an_entry_past_retention_is_answered_as_its_put_before_any_screen(
         return Controls(s.source_id, 30, "all", secret_policy="refuse")
 
     monkeypatch.setattr(screening, "screen_text", screen_text)
-    monkeypatch.setattr(screening, "screen_until_refused", screen_until_refused)
+    monkeypatch.setattr(screening, "screen_each", screen_each)
     monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
     old = (ops.START - timedelta(days=40)).isoformat()
     entries = (_entry("page-1", modified_at=old), _entry("page-2", f"key {CLOUD}", modified_at=old))
@@ -466,8 +509,9 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an entry at an address another writer holds does not end the batch
-    with its put's code, when an entry before it is not stored, or when an entry after it
-    is written or answered anything but `not_attempted`."""
+    with its put's code and that code's class, when an entry before it is not stored, or
+    when an entry after it is written or answered anything but `not_attempted`. Only the
+    failed entry carries a class."""
     src = world.assign()
     claim = ops._claim().claim
     taken = assigned_uri(src.source_id, "page-2")
@@ -485,6 +529,11 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     failed = answer.results[1]
     assert (failed.error_code, failed.source_uri) == ("SOURCE_ADDRESS_TAKEN", "")
+    assert [(r.category, r.retryable) for r in answer.results] == [
+        ("", False),
+        ("input", False),
+        ("", False),
+    ]
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
     assert lane.docs[taken] == dict(theirs)
 
@@ -502,6 +551,22 @@ def test_an_invalid_entry_ends_the_batch_without_repeating_its_payload(
     assert answer.results[1].error_code == "VALIDATION_FAILED"
     assert "page-2" not in answer.model_dump_json()
     assert lane.writes == 2  # the first entry's chunks and its row
+
+
+def test_a_text_past_the_live_bound_is_too_large_whatever_its_fields(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose text is past the live bound and whose tag is the
+    server's ends the batch VALIDATION_FAILED, where a put of it answers `too_large`: a
+    put inflates its text before it checks the fields."""
+    world.assign()
+    claim = ops._claim().claim
+    for module in (turns, ingest_lane):
+        monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    text = "# page-1\n\n" + "High water at the quay. " * 60
+    entry = _entry("page-1", text, tags=["source:other"])
+    assert ops._put(claim, entry).status == "too_large"
+    assert _statuses(_batch(claim, entry, _entry("page-2"))) == ["too_large", "stored"]
 
 
 def test_a_derived_batch_reads_its_card_only_for_an_entry_that_declares_nothing(
@@ -597,8 +662,9 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an embedder's length refusal of a batch of several entries is not
-    answered BATCH_SPLIT at its first entry, or of a batch of one entry otherwise than
-    VALIDATION_FAILED `too_large`; nothing is written either way."""
+    answered BATCH_SPLIT at its first entry, with no class, or of a batch of one entry
+    otherwise than VALIDATION_FAILED `too_large`, the caller's to fix; nothing is written
+    either way."""
     world.assign()
     claim = ops._claim().claim
 
@@ -608,28 +674,41 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     lane.embedder.during = too_long
     several = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(several) == ["failed", "not_attempted"]
-    assert several.results[0].error_code == "BATCH_SPLIT"
+    split = several.results[0]
+    assert (split.error_code, split.category, split.retryable) == ("BATCH_SPLIT", "", False)
     one = _batch(claim, _entry("page-1"))
     assert (one.results[0].error_code, one.results[0].reason) == ("VALIDATION_FAILED", "too_large")
+    assert (one.results[0].category, one.results[0].retryable) == ("input", False)
     assert lane.writes == 0
 
 
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (ProviderUnavailableError("the embedder did not answer"), "PROVIDER_UNAVAILABLE"),
+        (EmbedderKeyMissing("tide-embed", "compatible", "no key"), "PROVIDER_REFUSED"),
+    ],
+    ids=["unavailable", "key-missing"],
+)
 def test_a_provider_down_answers_its_code_with_a_wait(
-    world: ops._World, lane: ops._Library
+    world: ops._World, lane: ops._Library, failure: LoomServerError, code: str
 ) -> None:
-    """Fails when a provider that did not answer ends the batch without its code or
-    without a wait the worker can honour."""
+    """Fails when an embedder a background pass holds on (`failures.dependency_of`),
+    one that did not answer or that has no key, ends the batch without its code, without
+    a wait the worker can honour, or with a class that does not send the entry again
+    after it."""
     world.assign()
     claim = ops._claim().claim
 
     def down() -> None:
-        raise ProviderUnavailableError("the embedder did not answer")
+        raise failure
 
     lane.embedder.during = down
     answer = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(answer) == ["failed", "not_attempted"]
     failed = answer.results[0]
-    assert (failed.error_code, failed.retry_after_s) == ("PROVIDER_UNAVAILABLE", 30)
+    assert (failed.error_code, failed.retry_after_s) == (code, 30)
+    assert (failed.category, failed.retryable) == ("dependency", True)
     assert lane.writes == 0
 
 
@@ -694,6 +773,50 @@ def test_a_document_type_no_extractor_takes_is_answered_and_the_batch_goes_on(
     )
 
 
+def test_a_document_type_whose_title_the_screen_masks_is_extracted_once(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type sent again with the same bytes is extracted again
+    because the screen masked part of its title: its copy holds the masked title, which
+    the title as sent never equals, and each resend would cost an extraction."""
+    src = world.assign()
+    claim = ops._claim().claim
+    entry = _document("file-1", title=f"Tide tables {CLOUD}")
+    assert _statuses(_batch(claim, entry)) == ["stored"]
+    assert CLOUD not in lane.docs[assigned_uri(src.source_id, "file-1")]["title"]
+    writes = lane.writes
+    assert _statuses(_batch(claim, entry)) == ["unchanged"]
+    assert (len(extractor.calls), lane.writes) == (1, writes)
+
+
+def test_a_document_type_whose_copy_cannot_fit_is_not_extracted(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type of a source at its cap, or at an address another writer
+    holds, is sent to the extractor before it is refused, as a put of the original is
+    refused before its extraction: each resend would cost one."""
+    src = world.assign(max_documents=1)
+    claim = ops._claim().claim
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    assert _statuses(_batch(claim, _document("file-1"), _entry("page-2"))) == ["over_cap"] * 2
+    taken = assigned_uri(src.source_id, "file-2")
+    lane.docs[taken] = dict(
+        documents_repo.build_document_row(
+            prior=None,
+            org=ops.ORG,
+            namespace=ops.HOME,
+            source_uri=taken,
+            content="A member's own.",
+            actor="human:wes",
+            version=1,
+        )
+    )
+    held = _batch(claim, _document("file-2"), _entry("page-1", "# page-1\n\nNew."))
+    assert _statuses(held) == ["failed", "not_attempted"]
+    assert held.results[0].error_code == "SOURCE_ADDRESS_TAKEN"
+    assert extractor.calls == []
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -726,13 +849,13 @@ def test_one_screen_and_one_read_of_the_copies_serve_the_batch(
     world.assign()
     claim = ops._claim().claim
     screens: list[int] = []
-    original = screening.screen_until_refused
+    original = screening.screen_each
 
-    async def counted(org: str, namespace: str, texts: Any, policy: Any = None) -> Any:
+    async def counted(org: str, namespace: str, texts: Any, policy: Any, *, stop: bool) -> Any:
         screens.append(len(texts))
-        return await original(org, namespace, texts, policy)
+        return await original(org, namespace, texts, policy, stop=stop)
 
-    monkeypatch.setattr(screening, "screen_until_refused", counted)
+    monkeypatch.setattr(screening, "screen_each", counted)
     _batch(claim, _entry("page-1"), _entry("page-2"), _entry("page-3"))
     assert screens == [3]
     assert [r for r in lane.stored_at_reads if r[0] == "batch"] == [
@@ -778,7 +901,13 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 
     uris = ["source-doc:s:b", "source-doc:s:a", "source-doc:s:a"]
     assert asyncio.run(source_store.documents_at("acme", "docs", uris, ch=_Client())) == {}
-    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2, "bytes_key": BYTES_KEY}
+    assert seen["params"] == {
+        "org": "acme",
+        "ns": "docs",
+        "n": 2,
+        "bytes_key": BYTES_KEY,
+        "derived_key": DERIVED_AT_KEY,
+    }
     assert seen["sql"].endswith("LIMIT 1 BY source_uri LIMIT {n:UInt32}")
     assert "source-doc:" not in seen["sql"]
     assert "source_uri IN (SELECT source_uri FROM listed)" in seen["sql"]
@@ -793,19 +922,22 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 async def test_the_screen_stops_at_the_first_text_its_policy_refuses(
     reads: list[list[str]],
 ) -> None:
-    """Fails when the screens of the texts before a refused one are not answered, or the
-    refusal does not name its entry."""
+    """Fails when the screens of the texts before a refused one are not answered, the
+    refusal does not name its entry, or, asked not to stop, a text after it is not
+    screened as it would be alone."""
     pol = screening.ScreenPolicy("refuse", allow=())
     texts = [
         ("docs/c.md", "plain", "C", ""),
         ("docs/a.md", f"key {CLOUD}", "A", ""),  # the fixture's person released it in b.md
         ("docs/d.md", "plain too", "D", ""),
     ]
-    screens, refused = await screening.screen_until_refused("acme", "eng", texts, pol)
-    assert [s.content for s in screens] == ["plain"]
-    assert refused is not None and refused.extra["entry"] == 1
-    clean, none = await screening.screen_until_refused("acme", "eng", texts[:1], pol)
-    assert (len(clean), none) == (1, None)
+    clean, refused = await screening.screen_each("acme", "eng", texts, pol)
+    assert isinstance(clean, screening.Screened) and clean.content == "plain"
+    assert isinstance(refused, SecretRefusedError) and refused.extra["entry"] == 1
+    first, refused_again, after = await screening.screen_each("acme", "eng", texts, pol, stop=False)
+    assert isinstance(refused_again, SecretRefusedError) and refused_again.extra["entry"] == 1
+    (alone,) = await screening.screen_each("acme", "eng", texts[2:], pol)
+    assert first == clean and after == alone
 
 
 def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
@@ -834,6 +966,49 @@ def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
     assert (failed.error_code, failed.reason) == ("VALIDATION_FAILED", "secret_refused")
     assert CLOUD not in answer.model_dump_json()
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+
+
+@pytest.mark.parametrize("screen", ["refused", "failed"])
+def test_a_card_unread_after_the_screen_ended_the_batch_keeps_the_screens_answer(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[list[str]],
+    screen: str,
+) -> None:
+    """Fails when a step after the screen answers the entry the screen already answered:
+    with the first entry refused by the source's policy, or the screen failed, no entry is
+    left to decide, and a card read that fails would replace that entry's code with its
+    own."""
+    src = world.assign()
+    claim = ops._claim().claim
+    cards: list[str] = []
+
+    async def card_unread(*_: Any) -> Any:
+        cards.append(src.source_id)
+        raise BackendUnavailableError("the card did not answer")
+
+    async def refusing(s: Any) -> Controls:
+        return Controls(s.source_id, secret_policy="refuse")
+
+    async def screen_down(*_: Any, **__: Any) -> Any:
+        raise ProviderUnavailableError("the screen did not answer")
+
+    monkeypatch.setattr(turns, "rederive_before", card_unread)
+    if screen == "refused":
+        monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
+        answered = ("VALIDATION_FAILED", "secret_refused")
+    else:
+        monkeypatch.setattr(screening, "screen_each", screen_down)
+        answered = ("PROVIDER_UNAVAILABLE", "")
+    turns._turn_controls.clear()
+    try:
+        answer = _batch(claim, _entry("page-1", f"key {CLOUD}"), _entry("page-2"))
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert (answer.results[0].error_code, answer.results[0].reason) == answered
+    assert cards == [] and lane.copies(src.source_id) == []
 
 
 def _erased_among(monkeypatch: pytest.MonkeyPatch, found: Any) -> list[list[str]]:
@@ -872,6 +1047,31 @@ def test_an_entry_a_keep_out_holds_is_unchanged_from_one_read_and_its_copy_retir
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
 
 
+def test_a_copy_the_keep_out_retires_leaves_its_room_to_a_document_type(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a new document type of a source at its cap is answered `over_cap`
+    though the keep-out read retires a copy of the same batch, as a put of that copy and
+    then of the original stores the original: the worker would fetch no new document for
+    the rest of the turn. Fails too when one is extracted while no erasure holds a copy
+    of the batch."""
+    src = world.assign(max_documents=1)
+    lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, ())
+    claim = ops._claim().claim
+    full = _batch(claim, _entry("page-1", "# page-1\n\nNew."), _document("file-1"))
+    assert _statuses(full) == ["stored", "over_cap"] and extractor.calls == []
+    _erased_among(monkeypatch, (kept._worker_entry(src, "page-1"),))
+    named = "Questions go to ana@acme.com"
+    answer = _batch(claim, _entry("page-1", named, revision="r2"), _document("file-1"))
+    assert _statuses(answer) == ["unchanged", "stored"]
+    assert len(extractor.calls) == 1
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "file-1")]
+
+
 def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -884,6 +1084,28 @@ def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
         _batch(claim, _entry("page-1"), _entry("page-2"))
     assert refused.value.to_detail()["code"] == "CLAIM_LOST"
     assert world.leases == {} and lane.copies(src.source_id) == []
+
+
+def test_an_unreadable_keep_out_ends_the_turn_on_a_document_type_past_the_cap(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new document type of a source at its cap, sent before a copy the source holds,
+    while the keep-out list cannot be read. Fails when the batch stores a copy, answers a
+    status, or keeps the turn's lease: the room the keep-out read may free cannot be
+    read, so the document type is planned, and the keep-out read after the plan ends the
+    turn."""
+    src = world.assign(max_documents=1)
+    held = lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, RuntimeError("store down"))
+    claim = ops._claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _batch(claim, _document("file-1"), _entry("page-1", revision="r2"))
+    assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert len(extractor.calls) == 1
+    assert world.leases == {} and lane.copies(src.source_id) == [held]
 
 
 def _uris(src: Any, *document_ids: str) -> list[str]:
@@ -914,6 +1136,51 @@ def test_the_texts_a_call_holds_are_bounded_however_far_they_inflate(
     assert _statuses(answer) == ["stored", "stored", "failed", "not_attempted"]
     assert answer.results[2].error_code == "BATCH_SPLIT"
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2")
+
+
+@pytest.mark.parametrize("answered", ["unchanged", "too_large", "extracted"])
+def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+    answered: str,
+) -> None:
+    """Fails when a text the call inflates or extracts for an entry it answers without a
+    write, one the exclusion list names or one past the live bound, is not counted
+    against the bound: reading it costs the call as much as a text it writes, so a body
+    of small gzip payloads answered so would inflate without limit. The entry whose text
+    passes the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
+    src = world.assign()
+    claim = ops._claim().claim
+    monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 2_500)
+    texts = [f"# page-{n}\n\n" + "High water at the quay. " * 42 for n in range(1, 5)]
+    entries = [
+        _entry(f"page-{n}", text, payload=ops._gzip(text), payload_encoding="gzip")
+        for n, text in enumerate(texts, 1)
+    ]
+    if answered == "unchanged":
+        names = frozenset(assigned_uri(src.source_id, f"page-{n}") for n in range(1, 5))
+
+        async def excluded_addresses(turn: Any) -> frozenset[str]:
+            return names
+
+        monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
+    elif answered == "too_large":
+        # Each text is past the live bound, and is inflated up to it.
+        for module in (turns, ingest_lane):
+            monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    else:
+        # Each extracted text is past the live bound, and counts up to it.
+        monkeypatch.setattr(ingest_lane, "MAX_LIVE_TEXT_BYTES", 20)
+        monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 50)
+        entries = [_document(f"file-{n}") for n in range(1, 5)]
+    answer = _batch(claim, *entries)
+    status = "too_large" if answered == "extracted" else answered
+    assert _statuses(answer) == [status, status, "failed", "not_attempted"]
+    assert answer.results[2].error_code == "BATCH_SPLIT"
+    assert lane.copies(src.source_id) == []
+    assert len(extractor.calls) == (3 if answered == "extracted" else 0)
 
 
 def test_a_wait_at_the_write_refuses_the_call_until_an_earlier_entry_is_answered(
@@ -985,9 +1252,11 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
 ) -> None:
     """Fails when a documents commit answered PUBLICATION_PENDING, or a retirement of the
     older versions that did not finish (OlderNotRetired), fails the batch: the rows are
-    in, and a worker told otherwise sends them again."""
+    in, and a worker told otherwise sends them again; or when the pending commit's effects
+    do not run."""
     src = world.assign()
     claim = ops._claim().claim
+    derived = _derives(monkeypatch)
     if where == "commit":
 
         async def pending(batch: Any, **kw: Any) -> int:
@@ -1005,6 +1274,34 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
     uris = [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
     assert [(r.status, r.source_uri) for r in answer.results] == [("stored", u) for u in uris]
     assert lane.copies(src.source_id) == sorted(uris)
+    assert derived == uris
+
+
+def test_a_pending_batch_whose_effects_outlast_the_claim_answers_its_entries_stored(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim's own cut fails entries whose rows are committed: the worker
+    sends them again."""
+    src = world.assign()
+    claim = ops._claim().claim
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    monkeypatch.setattr(writes, "_CLAIM_RESERVE_S", 0.1)
+    FakeLeases.install(monkeypatch).real_ttl_s = 1.0
+
+    async def pending(batch: Any, **kw: Any) -> int:
+        await lane.insert_many(batch, **kw)
+        raise PublicationPending()
+
+    async def stuck(_: Any) -> None:
+        for held in rmt_carry._claim_writes.get():
+            held.pending.add("an insert")
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(documents_repo, "insert_many", pending)
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", stuck)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["stored", "stored"]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
 
 
 def test_a_failed_commit_writes_no_entry_and_keeps_no_chunk(
@@ -1117,7 +1414,7 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
 ) -> None:
     """Fails when the holds are read for an entry that keeps every source tag of its
     prior row, or when an entry that drops a held one refuses the whole batch rather than
-    ending it at that entry."""
+    ending it at that entry with the class of its code, the caller's to fix."""
     src = world.assign()
     held = lane.seed(src.source_id, "page-3", tags=["source:harbour"])
     claim = ops._claim().claim
@@ -1132,20 +1429,28 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
     answer = _batch(claim, *_five())
     assert _statuses(answer) == ["stored", "stored", "failed", "not_attempted", "not_attempted"]
-    assert answer.results[2].error_code == "LEGAL_HOLD"
+    refused = answer.results[2]
+    assert (refused.error_code, refused.category, refused.retryable) == (
+        "LEGAL_HOLD",
+        "input",
+        False,
+    )
     assert read == [[held]]
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2", "page-3")
     assert lane.docs[held]["tags"] == ["source:harbour"]
 
 
 @pytest.mark.suite_gate
+@pytest.mark.parametrize("features", [[], [turns.PAST_REFUSALS_FEATURE]], ids=["stops", "past"])
 def test_an_entry_a_required_suite_holds_ends_the_batch_and_is_recorded(
-    world: ops._World, lane: ops._Library, suite: Any
+    world: ops._World, lane: ops._Library, suite: Any, features: list[str]
 ) -> None:
     """Fails when an entry a required suite holds refuses the whole batch, lets an entry
-    after it be written, or is not recorded in the source's state as its put records it."""
+    after it be written, or is not recorded in the source's state as its put records it.
+    The bulk write's own checks refuse it, so a turn whose claim listed
+    `batch_past_refusals` ends the batch there too."""
     src = world.assign()
-    claim = ops._claim().claim
+    claim = ops._claim(features=features).claim
     entries = _five()
     suite.passed = {ops._sha(e) for n, e in enumerate(entries) if n != 2}
     answer = _batch(claim, *entries)
@@ -1195,6 +1500,86 @@ def test_a_derived_sources_undeclared_entry_ends_the_batch_before_it_is_read(
     assert audit["subject"]["labels"][address_sha256(uri)]["declaration"] == "external"
 
 
+@pytest.mark.parametrize(
+    ("lost", "answered"),
+    [
+        ("", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("run", ("VALIDATION_FAILED", "derived_from_mirror", "input", False, 0)),
+        ("identity", ("BACKEND_UNAVAILABLE", "derivation_pending", "dependency", True, None)),
+    ],
+)
+def test_an_entry_drawn_from_items_ends_the_batch_with_no_copy(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+    answered: tuple[str, str, str, bool, int | None],
+) -> None:
+    """Fails when an entry the worker's per-item reads attribute, or may, is stored or
+    audited, when an entry after it is written, or when it is answered in another class
+    than its put: one they attribute, or whose run lost item reads, which no resend passes,
+    is refused as that one document, so the worker counts it and goes on; one its writer
+    identity's lost reads hold waits for them to leave the window, as every upload of that
+    writer does, retryable after that time."""
+    src = world.assign()
+    claim = ops._claim().claim
+    ops.worker_reads(monkeypatch, lost=lost)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    code, reason, category, retryable, wait = answered
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        code,
+        reason,
+        category,
+        retryable,
+    )
+    window = int(settings.labels_token_run_window_s)
+    assert failed.retry_after_s == (window if wait is None else wait)
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
+def test_an_entry_under_the_person_rules_whose_cited_run_lost_reads_fails_alone(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of a worker whose token follows the person rules, into a
+    namespace that labels people's writes, citing a run that lost reads, is stored, or
+    answered 503 retryable in the dependency class, which the worker waits out once and
+    then ends its turn as a rate limit, on every turn: no resend passes, so it answers
+    `failed` 422 `derivation_required` in the input class, which the worker counts as that
+    document failed while its turn goes on, and the entry after it is not attempted."""
+    src = world.assign()
+    # A service account's own token that names the person kind, as a gateway may sign one.
+    auth = ops._worker(credential_kind="person")
+    claim = ops._claim(auth).claim
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return True
+
+    async def no_reads(org: str, key: str, **_: Any) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=key)
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=f"run:{run_id}", incomplete=True)
+
+    monkeypatch.setattr(write_labels.namespace_labels, "label_person_writes", person_writes)
+    monkeypatch.setattr(write_labels.run_reads, "marked_reads", no_reads)
+    monkeypatch.setattr(write_labels.run_reads, "cited", cited)
+    answer = _batch(claim, _entry("page-1", derived_from_run="c1"), _entry("page-2"), auth=auth)
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        "input",
+        False,
+    )
+    assert failed.retry_after_s == 0
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
 def test_each_entrys_own_label_reaches_its_row(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1217,6 +1602,258 @@ def test_each_entrys_own_label_reaches_its_row(
     ]
     rows = [lane.docs[assigned_uri(src.source_id, f"page-{n}")] for n in (1, 2)]
     assert [row["derived_from_run"] for row in rows] == ["run-7", ""]
+
+
+@pytest.mark.parametrize("past_refusals", [False, True])
+def test_an_entry_whose_label_an_erasure_moved_during_the_batch_stores_nothing(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch, past_refusals: bool
+) -> None:
+    """Fails when a batch stores an entry, or its label state, whose label carries a removal
+    entry of a namespace an erasure gave a new incarnation while the batch embedded its
+    entries: the label was computed before the embedding call, the erasure's step may have
+    read what the name reaches by the time the rows land, and no reader holds the entry.
+    The label state is stored right before the rows, so the write refuses there with
+    nothing stored, and an entry whose label is current is stored with its label state.
+    In a turn whose claim listed `batch_past_refusals` too, the refusal, a retryable 503,
+    ends the batch rather than being answered as the entry's own."""
+    src = world.assign()
+    claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE] if past_refusals else []).claim
+    assert _past_refusals(claim) is past_refusals
+    incarnations = {"r1": 0}
+    recorded: list[tuple[str, tuple[str, ...]]] = []
+
+    async def label_for_write(ctx: Any, d: write_labels.Declared, **_: Any) -> LabelSet:
+        return LabelSet((), ("r1#0:default_label",), "bot", "service_account")
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts(incarnation=incarnations.get(n, 0)) for n in names}
+
+    async def entries(org: str, target: str, label: LabelSet, *_: Any, **__: Any) -> None:
+        recorded.append((target, label.reach_removed))
+
+    def erased() -> None:
+        incarnations["r1"] = 5_000_000_000
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", label_for_write)
+    monkeypatch.setattr(write_labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(write_labels, "_record_entries", entries)
+    answer = _batch(claim, _entry("page-1"))
+    assert _statuses(answer) == ["stored"]
+    assert recorded == [(ops.HOME, ("r1#0:default_label",))]
+    recorded.clear()
+    lane.embedder.during = erased
+    answer = _batch(claim, _entry("page-2"), _entry("page-3"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert answer.results[0].error_code == "BACKEND_UNAVAILABLE"
+    assert recorded == []
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+
+
+def test_the_audit_row_of_a_batch_holds_the_label_of_each_copy_it_counts(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call's audit row holds no label of a copy it stored that carries a
+    removal entry: it counts that copy and names copies by their addresses' hashes alone,
+    which no note of the write reaches, so every reader of the namespace would be served
+    it, a reader the removal hides included. A reader that holds the entry is served it. A
+    batch of copies that carry no label leaves a row every reader is served."""
+    src = world.assign()
+    claim = ops._claim().claim
+    removal = "ops#1:default_label"
+
+    async def label_for_write(ctx: Any, d: write_labels.Declared, **_: Any) -> LabelSet:
+        removed = (removal,) if d.derived_from_run else ()
+        return LabelSet((), removed, "bot", "service_account", derived_from_run=d.derived_from_run)
+
+    async def no_label_state(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        return None
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", label_for_write)
+    monkeypatch.setattr(turns.write_labels, "record_write", no_label_state)
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    answer = _batch(claim, _entry("page-2"), _entry("page-3", derived_from_run="run-7"))
+    assert _statuses(answer) == ["stored", "stored"]
+    plain, labelled = [a["subject"] for a in lane.audits if a["event_type"] == PUT_BATCH]
+    assert audit_label.FIELD not in audit_label.stored_subject(ops.ORG, ops.HOME, plain)
+    copy = lane.docs[assigned_uri(src.source_id, "page-3")]
+    assert list(copy["reach_removed"]) == [removal]
+    entry = {"namespace": ops.HOME, "input_namespaces": [], "label_set_id": 0}
+    stored = audit_label.stored_subject(ops.ORG, ops.HOME, labelled)
+    assert (stored["stored"], stored[audit_label.FIELD]) == (
+        2,
+        [{**entry, "reach_removed": [removal]}],
+    )
+    for subject, served in ((labelled, [True, False]), (plain, [True, True])):
+        readers = served_with_and_without(
+            monkeypatch, PUT_BATCH, ops.ORG, ops.HOME, subject, removal
+        )
+        assert asyncio.run(readers) == served
+
+
+def test_a_claim_records_the_batch_answer_past_refusals_for_its_own_turn_alone(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a claim that lists `batch_past_refusals` leaves no record of it for its
+    own turn, or when the record outlasts the source's next claim, whose worker may not
+    list the word and reads a batch answer that stops at the first entry that failed."""
+    world.assign()
+    claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE]).claim
+    assert world.detail()[turns.PAST_REFUSALS_TURN_KEY] == {"holder": turns._holder(claim)}
+    assert _past_refusals(claim)
+    ops._done(claim)
+    world.now += timedelta(days=1)
+    later = ops._claim().claim
+    assert turns.PAST_REFUSALS_TURN_KEY not in world.detail()
+    assert not _past_refusals(later)
+
+
+def _past_refusals(claim: str) -> bool:
+    async def call() -> bool:
+        with acting_as(ops._worker()):
+            turn = await turns.current(ops.ORG, ops.HOME, "notes", claim)
+        return turns.past_refusals(turn)
+
+    return asyncio.run(call())
+
+
+def _answered_by_resends(claim: str, entries: Sequence[dict[str, Any]]) -> list[Any]:
+    """Each entry's answer as a call that stops at its first failed entry answers it, the
+    entries after that one sent again, as a worker that does not list
+    `batch_past_refusals` sends them."""
+    answers: list[Any] = []
+    rest = list(entries)
+    while rest:
+        got = _batch(claim, *rest).results
+        n = next((i for i, r in enumerate(got) if r.status == "not_attempted"), len(got))
+        answers += got[:n]
+        rest = rest[n:]
+    return answers
+
+
+def _refused_for_themselves(
+    refusal: str, world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, list[dict[str, Any]]]:
+    """A source of `world` and five entries whose second and fourth `refusal` refuses for
+    their own document: their label names a namespace, their text holds a value the
+    source's policy refuses, another writer holds their address, or their hash is not
+    their text's. The source's cap holds the other three."""
+    src = world.assign(max_documents=3)
+    refused = (2, 4)
+    if refusal == "label":
+
+        async def label_for_write(ctx: Any, d: write_labels.Declared, **_: Any) -> LabelSet:
+            names = ("ops#0",) if d.derived_from_run in {f"run-{n}" for n in refused} else ()
+            return LabelSet(
+                names, (), "bot", "service_account", derived_from_run=d.derived_from_run
+            )
+
+        monkeypatch.setattr(turns.write_labels, "label_for_write", label_for_write)
+        return src, [_entry(f"page-{n}", derived_from_run=f"run-{n}") for n in range(1, 6)]
+    if refusal == "secret":
+
+        async def refusing(s: Any) -> Controls:
+            return Controls(s.source_id, secret_policy="refuse")
+
+        monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
+        return src, [
+            _entry(f"page-{n}", f"key {CLOUD}" if n in refused else None) for n in range(1, 6)
+        ]
+    if refusal == "address":
+        for n in refused:
+            taken = assigned_uri(src.source_id, f"page-{n}")
+            lane.docs[taken] = dict(
+                documents_repo.build_document_row(
+                    prior=None,
+                    org=ops.ORG,
+                    namespace=ops.HOME,
+                    source_uri=taken,
+                    content="A member's own.",
+                    actor="human:wes",
+                    version=1,
+                )
+            )
+        return src, [_entry(f"page-{n}") for n in range(1, 6)]
+    return src, [
+        _entry(f"page-{n}", text_sha256="0" * 64) if n in refused else _entry(f"page-{n}")
+        for n in range(1, 6)
+    ]
+
+
+@pytest.mark.parametrize("refusal", ["label", "secret", "address", "plan"])
+def test_a_batch_that_answers_past_refusals_stores_the_rest_as_the_resends_did(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[list[str]],
+    refusal: str,
+) -> None:
+    """Fails when a batch of a turn whose claim listed `batch_past_refusals` stops at an
+    entry refused for its own document, answers any entry otherwise than the call that
+    stops at it and its resends answer it, takes the source's room for a refused entry,
+    or plans, screens, labels or stores the entries before and after a refused one
+    otherwise than those calls: the same label checks and ledger notes, the same rows,
+    in one screen, one embedding call and one commit."""
+    src, entries = _refused_for_themselves(refusal, world, lane, monkeypatch)
+    turns._turn_controls.clear()
+    declared: list[write_labels.Declared] = []
+    label_for_write = turns.write_labels.label_for_write
+
+    async def counted_label(ctx: Any, d: write_labels.Declared, **kw: Any) -> LabelSet:
+        declared.append(d)
+        return await label_for_write(ctx, d, **kw)
+
+    notes: list[LabelSet] = []
+    record_write = write_labels.record_write
+
+    async def noted(org: str, home: str, label: LabelSet, **kw: Any) -> Any:
+        notes.append(label)
+        return await record_write(org, home, label, **kw)
+
+    screens: list[int] = []
+    screen_each = screening.screen_each
+
+    async def screened(org: str, namespace: str, texts: Any, *a: Any, **kw: Any) -> Any:
+        screens.append(len(texts))
+        return await screen_each(org, namespace, texts, *a, **kw)
+
+    commits: list[int] = []
+
+    async def insert_many(batch: Any, **kw: Any) -> int:
+        commits.append(len(batch))
+        return await lane.insert_many(batch, **kw)
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", counted_label)
+    monkeypatch.setattr(write_labels, "record_write", noted)
+    monkeypatch.setattr(screening, "screen_each", screened)
+    monkeypatch.setattr(documents_repo, "insert_many", insert_many)
+    try:
+        claim = ops._claim().claim
+        resent = _answered_by_resends(claim, entries)
+        stored = {u: lane.docs.pop(u) for u in lane.copies(src.source_id)}
+        lane.chunked.clear()
+        before = (list(declared), list(notes))
+        for seen in (declared, notes, screens, commits):
+            seen.clear()
+        ops._done(claim)
+        world.now += timedelta(days=1)
+        claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE]).claim
+        calls = lane.embedder.calls
+        answer = _batch(claim, *entries)
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["stored", "failed", "stored", "failed", "stored"]
+    assert answer.results == resent
+    assert lane.copies(src.source_id) == sorted(stored)
+    for uri, row in stored.items():
+        assert {k: v for k, v in lane.docs[uri].items() if k not in _PER_WRITE} == {
+            k: v for k, v in row.items() if k not in _PER_WRITE
+        }
+    assert (declared, notes) == before
+    assert (screens, commits, lane.embedder.calls - calls) == (
+        [5 - 2 * (refusal == "plan")],
+        [3],
+        1,
+    )
 
 
 def test_a_mirrored_batch_is_stored_in_the_mirror_with_each_entrys_list(
@@ -1343,8 +1980,8 @@ async def test_a_screen_of_other_text_than_the_entrys_is_refused(reads: list[lis
     or one with no screen: it would embed a text no screen read."""
     policy = screening.ScreenPolicy("mask", allow=())
     texts = [("docs/a.md", "The quay floods at noon.", "A", "")]
-    (seen,), refused = await screening.screen_until_refused("acme", "eng", texts, policy)
-    assert refused is None
+    (seen,) = await screening.screen_each("acme", "eng", texts, policy)
+    assert isinstance(seen, screening.Screened)
     entry = _KnowledgeBulkEntry(source_uri="docs/a.md", content="The quay floods.", title="A")
     with pytest.raises(RuntimeError, match="not the text its screen left"):
         writes._prescreened([entry], {"docs/a.md": seen})
@@ -1506,14 +2143,21 @@ def vectors(lane: ops._Library, monkeypatch: pytest.MonkeyPatch) -> _Vectors:
         return await insert_chunks(batch, **kw)
 
     async def vectors_by_input(
-        org: str, namespace: str, model: str, dim: int, shas: Any, *, source_uris: Any = None
+        org: str,
+        namespace: str,
+        model: str,
+        dim: int,
+        shas: Any,
+        *,
+        from_copy: bool,
+        source_uris: Any = None,
     ) -> dict[str, list[float]]:
         if source_uris is not None:
             fake.lookups.append(list(source_uris))
         return {sha: fake.stored[sha] for sha in shas if sha in fake.stored}
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", inserted)
-    monkeypatch.setattr(knowledge_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     return fake
 
 

@@ -451,6 +451,7 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
     monkeypatch.setattr(code_link_pass.repository_locks, "lease", lease)
+    monkeypatch.setattr(code_links, "queue_lease", lambda: lease("code_links/queue"))
     monkeypatch.setattr(code_links.store, "queue_horizon", queue_horizon)
     monkeypatch.setattr(code_links.store, "queued_memories", queued)
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)

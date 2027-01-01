@@ -66,8 +66,12 @@ from scripts.codegen.common import (  # noqa: E402
     stores_content_ops,
     toolset_max_chars,
 )
+from server.core.sentence_cut import shorten  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_ts_gen.py"
+# The most characters of a field's description its comment carries: a longer one is cut
+# between words and ends in "…" (`shorten`).
+FIELD_COMMENT_CHARS = 160
 
 
 def _camel(name: str) -> str:
@@ -188,7 +192,7 @@ class Emitter:
             for key, sub in props.items():
                 doc = str(sub.get("description") or "").strip()
                 if doc:
-                    doc1 = doc.split("\n")[0][:160]
+                    doc1 = shorten(doc.split("\n")[0], FIELD_COMMENT_CHARS)
                     lines.append(f"{pad}/** {doc1} */")
                 opt = "" if key in required else "?"
                 fmt = sub.get("format")
@@ -318,6 +322,8 @@ def build() -> str:
         "  readonly idempotent: boolean;",
         "  readonly role: string;",
         '  readonly maturity: "stable" | "experimental" | "";',
+        "  /** The op's contract number (`Operation.contract`); absent while its schema is not pinned. */",  # noqa: E501
+        "  readonly contract?: number;",
         "  readonly budgetP99Ms: number;",
         "  readonly audit: boolean;",
         "  readonly readOnly: boolean;",
@@ -364,6 +370,7 @@ def build() -> str:
                 f"idempotent: {_ts_bool(f.idempotent)}",
                 f"role: {json.dumps(f.role)}",
                 f"maturity: {json.dumps(f.maturity)}",
+                *([f"contract: {f.contract}"] if f.contract else []),
                 f"budgetP99Ms: {f.budget_p99_ms}",
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",

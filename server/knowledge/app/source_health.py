@@ -4,14 +4,19 @@ mirror and a restricted namespace the caller holds no grant on are on no page.
 
 A synced page reads the registry, then the page's sync states, the budgets of its sources
 and its admin checks at once; its states, last syncs and bounds are
-`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by. A
-row of a namespace the caller administers also shows its upstream budget, as its rate
-(`sync_health.rate_view`) and as a `paused` state while the budget's pause runs, which
-coverage and the card do not read; a connected source's budget, its owner's account
-connection's, shows on no row. A live page is the org's `broker.leg_states`, the
+`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by,
+and a row names the container past that bound longest as the namespace's list names it
+(`sources.lagging_container`). A row of a namespace the caller administers also shows its
+upstream budget, as its rate (`sync_health.rate_view`) and as a `paused` state while the
+budget's pause runs, which coverage and the card do not read; a connected source's budget,
+its owner's account connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
 registrations that stand (`registrations.rows`), the scope and the active namespaces, and
-paged in memory: live registrations are bounded per org. A budget read that fails reads
+paged in memory: live registrations are bounded per org. A duplicates page is the
+registrations of each upstream tenant that more than one active registration holding its
+own credential reads (`source_covering.duplicates`), kept to the scope and the active
+namespaces and paged in memory the same way; each row names the other registrations of its
+tenant the scope admits and counts the rest. A budget read that fails reads
 null, with a degraded note when a row of the page would have shown a rate; a live read
 that fails reads empty with a degraded note. Neither fails the page; a failed state read
 fails it, since no state can be shown without it. A synced row also answers what the
@@ -40,6 +45,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any, cast
 
 from server.auth import authz, context
@@ -51,13 +57,16 @@ from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_source_health import (
+    CopiesRead,
+    OrgDuplicateOther,
+    OrgDuplicateRow,
     OrgLiveRow,
     OrgSourceRow,
     OrgSourceTotals,
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.app import source_passes, sources, sync_health
+from server.knowledge.app import source_covering, source_passes, sources, sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -87,13 +96,24 @@ _PageReads = tuple[
 ]
 
 
+@dataclass(frozen=True)
+class _Kept:
+    """A source a page keeps: its sync-state detail, the sync block as the caller is shown
+    it, and its row before its listings are read."""
+
+    src: domain.KnowledgeSource
+    detail: dict[str, Any]
+    sync: dict[str, Any]
+    row: OrgSourceRow
+
+
 async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceListOrgOutput:
     ch.set_query_tag(_OP)
     auth = context.current_auth()
     # The op skips the namespace gate: this check is its one org-wide guard, and it refuses a
     # token of org `*` or of another org, one with per-namespace roles and a delegated one,
     # whatever its flat roles.
-    if auth is not None and not authz.org_wide_admin(auth, input.org):
+    if auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             "an org admin lists every source of the org; a namespace admin lists one "
             "namespace's sources"
@@ -108,6 +128,8 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
         after = (str(namespace), str(name))
     if input.rows == "live":
         out, last = await _live_page(input.org, scope, after, input.page_size)
+    elif input.rows == "duplicates":
+        out, last = await _duplicates_page(input.org, scope, after, input.page_size)
     elif input.cursor:
         out, last = await _synced_page(input, scope, after)
     else:
@@ -149,39 +171,46 @@ async def _totals(org: str, scope: context.OrgScopeFilter) -> OrgSourceTotals | 
 async def _synced_page(
     input: SourceListOrgInput, scope: context.OrgScopeFilter, after: tuple[str, str]
 ) -> _Page:
-    """`page_size` rows at most past `after`, of the input's kinds and states. A page
-    filtered by state reads on while it is short, `SCAN_PAGES` pages of sources at most;
-    the next starts after the last source it read, kept or not."""
+    """`page_size` rows at most past `after`, of the input's kinds and states, with their
+    listings read once for the whole page (`_listed`)."""
+    kept, last = await _scanned(input, scope, after)
+    return SourceListOrgOutput(sources=await _listed(input.org, kept)), last
+
+
+async def _scanned(
+    input: SourceListOrgInput, scope: context.OrgScopeFilter, after: tuple[str, str]
+) -> tuple[list[_Kept], tuple[str, str] | None]:
+    """The rows a page keeps, `page_size` at most past `after`, before their listings are
+    read, and where the next page starts. A page filtered by state reads on while it is
+    short, `SCAN_PAGES` pages of sources at most; the next starts after the last source it
+    read, kept or not, or after the last row kept once the page is full."""
     size, wanted = input.page_size, set(input.states or ())
-    out = SourceListOrgOutput()
+    kept: list[_Kept] = []
     for _ in range(SCAN_PAGES if wanted else 1):
         found = await store.org_sources_page(
             input.org, scope, after, limit=size + 1, kinds=input.kinds
         )
         batch = found[:size]
         if not batch:
-            return out, None
+            return kept, None
         more, end = len(found) > size, (batch[-1].namespace, batch[-1].name)
-        for row in await _synced_rows(input.org, batch, wanted):
-            out.sources.append(row)
-            if len(out.sources) == size:
-                last = (row.namespace, row.name)
-                return out, (last if more or last != end else None)
+        # A row past the page's room is judged again by the next page, which starts at it.
+        kept += (await _judged(input.org, batch, wanted))[: size - len(kept)]
+        if len(kept) == size:
+            last = (kept[-1].src.namespace, kept[-1].src.name)
+            return kept, (last if more or last != end else None)
         if not more:
-            return out, None
+            return kept, None
         after = end
-    return out, after
+    return kept, after
 
 
-async def _synced_rows(
+async def _judged(
     org: str, rows: list[domain.KnowledgeSource], wanted: Collection[str]
-) -> list[OrgSourceRow]:
+) -> list[_Kept]:
     """The rows of `rows` in a state of `wanted` (any state when it is empty), in order,
     from one read of their sync states and one of their budgets, beside their namespaces'
-    admin checks. Only the rows kept then take the sync-block check of each and one
-    `source_passes.coverage` read per namespace of them (`_coverage`)."""
-    if not rows:
-        return []
+    admin checks, before their listings are read."""
     spaces = sorted({s.namespace for s in rows})
     # A connected source's budget is its owner's account connection's: none is read or shown.
     rated = {s.source_id for s in rows if s.credential_mode != "connected"}
@@ -214,42 +243,60 @@ async def _synced_rows(
     health = sync_health.health_of_details(
         rows, details, {i: r.paused_until for i, r in budgets.items()}, now
     )
-    # A row's state decides whether the page keeps it; its listings are read only if so.
-    kept = [s for s in rows if not wanted or health[s.source_id].state in wanted]
-    synced = await sources.sync_blocks_shown(kept)
-    covered = await _coverage(org, kept, details, synced)
-    out: list[OrgSourceRow] = []
-    for s in kept:
+    kept: list[_Kept] = []
+    for s in rows:
         h = health[s.source_id]
+        if wanted and h.state not in wanted:
+            continue
         sync = domain.sync_shown_state(s, details[s.source_id])
+        row = OrgSourceRow(
+            namespace=s.namespace,
+            name=s.name,
+            kind=domain.wire_kind(s),
+            state=h.state,
+            last_synced_at=h.last_synced_at,
+            lag_bound_s=h.lag_bound_s,
+            # What the namespace's readers are shown: no error of a source they are not
+            # shown the details of (a mirrored, connected or worker one).
+            detail=str(sync.get("error", "")),
+            rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
+            if s.source_id in shown
+            else None,
+            can_retry=admin[s.namespace],
+            failed_counts=sync.get("failed_counts"),
+            status=str(sync.get("status", "")),
+            disabled=sync.get("disabled"),
+            dependency_hold=sync.get("dependency_hold"),
+            # As `sync_of` reads it: none for a record this build cannot read.
+            probe=sync.get("probe"),
+            last_success_age_s=success_age_s(s, details[s.source_id], h, now),
+            lagging_container=sources.lagging_container(
+                sync.get("containers_total", 0), details[s.source_id], h.lag_bound_s, now
+            ),
+        )
+        kept.append(_Kept(s, details[s.source_id], sync, row))
+    return kept
+
+
+async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
+    """The rows of `kept` with their listings: the sync-block check of each, then one
+    `source_passes.coverage` read per namespace of them (`_coverage`)."""
+    srcs = [k.src for k in kept]
+    synced = await sources.sync_blocks_shown(srcs)
+    covered = await _coverage(org, srcs, {k.src.source_id: k.detail for k in kept}, synced)
+    out: list[OrgSourceRow] = []
+    for k in kept:
         # The full-listing times only where knowledge.source.list shows the caller the sync block.
-        times = sync if s.source_id in synced else {}
+        times = k.sync if k.src.source_id in synced else {}
+        listings = covered[k.src.source_id]
         out.append(
-            OrgSourceRow(
-                namespace=s.namespace,
-                name=s.name,
-                kind=domain.wire_kind(s),
-                state=h.state,
-                last_synced_at=h.last_synced_at,
-                lag_bound_s=h.lag_bound_s,
-                # What the namespace's readers are shown: no error of a source they are
-                # not shown the details of (a mirrored, connected or worker one).
-                detail=str(sync.get("error", "")),
-                rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
-                if s.source_id in shown
-                else None,
-                can_retry=admin[s.namespace],
-                failed_counts=sync.get("failed_counts"),
-                status=str(sync.get("status", "")),
-                disabled=sync.get("disabled"),
-                dependency_hold=sync.get("dependency_hold"),
-                # As `sync_of` reads it: none for a record this build cannot read.
-                probe=sync.get("probe"),
-                last_success_age_s=success_age_s(s, details[s.source_id], h, now),
-                first_full_at=times.get(domain.FIRST_FULL_KEY, ""),
-                last_full_at=times.get("last_full_at", ""),
-                progress=covered[s.source_id].progress,
-                last_good_pass=covered[s.source_id].last_good_pass,
+            k.row.model_copy(
+                update={
+                    "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
+                    "last_full_at": times.get("last_full_at", ""),
+                    "progress": listings.progress,
+                    "last_good_pass": listings.last_good_pass,
+                }
             )
         )
     return out
@@ -265,7 +312,6 @@ async def _coverage(
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
     `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
-    figures_shown = sources.mirror_figures_shown()
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
@@ -277,28 +323,26 @@ async def _coverage(
                 namespace,
                 srcs,
                 {s.name: details[s.source_id] for s in srcs},
-                mirror_figures_shown=figures_shown,
                 op=_OP,
                 sync_block_shown={s.name for s in srcs if s.source_id in synced},
             )
             for namespace, srcs in spaces.items()
         ),
     )
-    covered = {
+    return {
         s.source_id: answer[s.name]
         for srcs, answer in zip(spaces.values(), answers, strict=True)
         for s in srcs
     }
-    return covered
 
 
 async def _budgets(
-    org: str, sources: list[domain.KnowledgeSource]
+    org: str, srcs: list[domain.KnowledgeSource]
 ) -> dict[str, sync_health.RateState] | Exception:
-    """`sync_health.rate_states` of `sources`, or the error it raised: whether a failed read
+    """`sync_health.rate_states` of `srcs`, or the error it raised: whether a failed read
     is noted waits for the admin checks it runs beside."""
     try:
-        return await sync_health.rate_states(org, sources)
+        return await sync_health.rate_states(org, srcs)
     except Exception as e:  # noqa: BLE001 — a budget read must not fail the page; its rates read null
         return e
 
@@ -337,6 +381,60 @@ async def _live_page(
     out = SourceListOrgOutput(live=rows[:size])
     last = out.live[-1] if len(rows) > size else None
     return out, ((last.namespace, last.name) if last is not None else None)
+
+
+async def _duplicates_page(
+    org: str, scope: context.OrgScopeFilter, after: tuple[str, str], size: int
+) -> _Page:
+    """`size` registrations at most past `after` of the tenants more than one registration
+    reads, in the active namespaces `scope` admits, by namespace and name."""
+    tenants = await source_covering.duplicates(org)
+    names = sorted({s.namespace for regs in tenants.values() for s in regs})
+    if not names:
+        return SourceListOrgOutput(), None
+    kept, inactive = cast(
+        tuple[list[str], set[tuple[str, str]]],
+        await gather_or_cancel(
+            context.admitted(scope, names), store.inactive_namespaces([(org, ns) for ns in names])
+        ),
+    )
+    shown = set(kept) - {ns for _, ns in inactive}
+    rows = sorted(
+        (
+            _duplicate_row(src, regs, shown)
+            for regs in tenants.values()
+            for src in regs
+            if src.namespace in shown and (src.namespace, src.name) > after
+        ),
+        key=lambda r: (r.namespace, r.name),
+    )
+    out = SourceListOrgOutput(duplicates=rows[:size])
+    last = out.duplicates[-1] if len(rows) > size else None
+    return out, ((last.namespace, last.name) if last is not None else None)
+
+
+def _duplicate_row(
+    src: domain.KnowledgeSource, regs: list[domain.KnowledgeSource], shown: set[str]
+) -> OrgDuplicateRow:
+    """`src`'s row, with the other registrations of its tenant (`regs`) in `shown` named,
+    each with its reason, and the rest counted."""
+    others = [r for r in regs if r.source_id != src.source_id]
+    named = [r for r in others if r.namespace in shown]
+    return OrgDuplicateRow(
+        namespace=src.namespace,
+        name=src.name,
+        kind=domain.wire_kind(src),
+        tenant=src.tenant_key,
+        access=cast(CopiesRead, src.access),
+        duplicate_reason=src.duplicate_reason,
+        others=[
+            OrgDuplicateOther(
+                namespace=r.namespace, name=r.name, duplicate_reason=r.duplicate_reason
+            )
+            for r in named
+        ],
+        hidden=len(others) - len(named),
+    )
 
 
 async def _standing(org: str, namespaces: list[str]) -> set[str] | Exception:

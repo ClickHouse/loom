@@ -79,7 +79,9 @@ def _assign_notes(
         [[org, namespace, worker, "admin", worker, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[namespace], roles=["admin"], subject=HOST, is_service_account=False
+    )
     if assignment.get("access") == "mirrored":
         require_mirrored_sources(base, host)
     made = _post(
@@ -91,6 +93,7 @@ def _assign_notes(
             "namespace": namespace,
             "name": "notes",
             "worker_subject": worker,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,
@@ -104,12 +107,20 @@ def _assign_notes(
 
 
 def qualify_revision(
-    base: str, admin: str, worker: str, org: str, *, held: str, digest: str, **sent: Any
+    base: str,
+    admin: str,
+    worker: str,
+    org: str,
+    *,
+    held: str,
+    digest: str,
+    reader: str = "pages",
+    **sent: Any,
 ) -> None:
     """Qualify the revision `digest` of `notes`'s spec, mounted beside the assigned `held`:
-    a namespace admin asks for it, and a worker holding both digests runs the turn bound
-    to it, whose report, with what `sent` adds to its last commit, is recorded for an
-    approval to carry."""
+    a namespace admin asks for it, and a worker of `reader` holding both digests runs the
+    turn bound to it, whose report, with what `sent` adds to its last commit, is recorded
+    for an approval to carry."""
     at = {"org": org, "namespace": HOME, "name": "notes"}
     asked = _post(
         base, admin, "knowledge.source.sync_now", {**at, "qualify": True, "profile_digest": digest}
@@ -117,7 +128,7 @@ def qualify_revision(
     assert asked.status_code == 200, asked.text[:300]
     poll = {
         "org": org,
-        "readers": ["pages"],
+        "readers": [reader],
         "profile_digests": [held, digest],
         "features": ["qualify_revision"],
     }
@@ -461,7 +472,9 @@ def test_a_changed_profile_is_shown_until_a_full_listing_rewrites_its_copies(
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "field-profile")
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
-    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    admin = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     at = {"org": org, "namespace": HOME, "name": "notes"}
     commit = "knowledge.source.worker.commit"
@@ -491,6 +504,7 @@ def test_a_changed_profile_is_shown_until_a_full_listing_rewrites_its_copies(
             {
                 **at,
                 "worker_subject": WORKER,
+                "upstream_rights": "none",
                 "reader": "pages",
                 "ref": "notes-1",
                 "generation": 1,
@@ -869,7 +883,13 @@ def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
             {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]},
         ],
     )
-    host = mint_test_token(org=org, namespaces=[docs, ops, HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org,
+        namespaces=[docs, ops, HOME],
+        roles=["admin"],
+        subject=HOST,
+        is_service_account=False,
+    )
     op = "knowledge.source.worker_assign"
 
     def assignment(namespace: str, name: str, subject: str) -> dict[str, Any]:
@@ -878,6 +898,7 @@ def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
             "namespace": namespace,
             "name": name,
             "worker_subject": subject,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "docs-1",
             "generation": 1,
@@ -1342,7 +1363,9 @@ async def test_a_put_in_flight_at_removal_is_retired_by_the_queue(
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-in-flight"
     )
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     at = {"org": org, "namespace": HOME}
     turn = _claimed(control_plane_url, worker, org)

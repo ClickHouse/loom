@@ -427,7 +427,7 @@ async def test_supported_batch_reaches_insert_with_live_holders(
 
         monkeypatch.setattr(snapshot_rows.settings, "ch_restore_batch_rows", 777)
         written = await snapshot_rows.insert_version_rows(batch, ch=TimedInsert(table))
-        assert written == (False, 0)
+        assert written == (False, [])
     else:
         await insert_memory_versions(batch, ch=TimedInsert(table))
     assert table == batch
@@ -611,7 +611,7 @@ def revising(
     monkeypatch.setattr(update, "get_client", lambda: race.updater)
     monkeypatch.setattr(verify, "get_client", lambda: race.verifier)
 
-    async def holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
+    async def holders(org: str, memory_id: str, *, strong: bool, **_: Any) -> list[str]:
         return [race.source.namespace]
 
     async def reach(*args: Any, **kw: Any) -> bool:
@@ -622,7 +622,7 @@ def revising(
         return race.read()
 
     async def keyed(input: Any, ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": race.source.memory_id}]
+        return [race.source.model_dump()]
 
     async def verify_read(input: Any) -> Any:
         head = race.read()

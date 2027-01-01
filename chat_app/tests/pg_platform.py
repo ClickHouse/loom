@@ -32,7 +32,14 @@ from loom_chat_app.adapters.base import (
     ThreadMessage,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import DIRECT, member, message, render
+from loom_chat_app.adapters.testing import (
+    DIRECT,
+    LIMITS,
+    member,
+    message,
+    plain_mentions,
+    render,
+)
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -60,6 +67,7 @@ CREATE TABLE IF NOT EXISTS fake_holds (turn_id text PRIMARY KEY);
 
 class PgPlatform:
     name = NAME
+    limits = LIMITS
     SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
     GONE: ClassVar[frozenset[str]] = frozenset()
 
@@ -160,6 +168,9 @@ class PgPlatform:
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
+
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
@@ -191,7 +202,7 @@ class PgPlatform:
         return [FoundPost(Posted(target.conversation, row["message_key"])) for row in rows]
 
 
-__all__ = ["NAME", "PgPlatform", "factory", "render"]
+__all__ = ["LIMITS", "NAME", "PgPlatform", "factory", "render"]
 
 
 def factory(cfg: ChatAppConfig) -> PgPlatform:

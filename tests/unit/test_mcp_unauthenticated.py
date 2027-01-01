@@ -181,17 +181,40 @@ def test_discovery_only_leaves_discover_open(monkeypatch) -> None:
     """The probe a client sends before choosing a protocol version is a
     discovery method: open where `initialize` is open."""
     c = _client(monkeypatch, mode="discovery_only")
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
     r = c.post(
         "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "server/discover",
-            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
-        },
+        json={"jsonrpc": "2.0", "id": 5, "method": "server/discover", "params": {"_meta": meta}},
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["result"]["supportedVersions"][0] == "2025-11-25"
+    assert r.json()["result"]["supportedVersions"][0] == "2026-07-28"
+
+
+def test_discovery_only_gates_a_listen_stream_before_it_takes_a_held_slot(monkeypatch) -> None:
+    """A listen stream holds a slot of the process's held pool for minutes: one with no
+    bearer would hold it with no org to count it against."""
+    from server.transport import mcp_listen
+
+    held: list[object] = []
+    monkeypatch.setattr(mcp_listen, "_hold_slots", lambda *args: held.append(args))
+    c = _client(monkeypatch, mode="discovery_only")
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    params = {"notifications": {"toolsListChanged": True}, "_meta": meta}
+    r = c.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 6, "method": "subscriptions/listen", "params": params},
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "subscriptions/listen"},
+    )
+    _assert_challenge(r, invalid_token=False)
+    _assert_frame_id_echoes(r, 6)
+    assert held == []
 
 
 # --- independence from OAuth; open mode unchanged ---------------------------
@@ -416,3 +439,39 @@ def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeyp
         assert refused.status_code == 503, (route, refused.text)
         assert refused.headers.get("Retry-After") == "30", route
         assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending", route
+
+
+@pytest.mark.parametrize(
+    ("unread", "said"),
+    [
+        ("revocation list", "token revocation list not loaded yet"),
+        ("keyring", "the signing keyring is not loaded yet"),
+    ],
+)
+def test_auth_off_refuses_a_bearer_the_server_cannot_judge_yet(monkeypatch, unread, said) -> None:
+    """Served as no token, a token narrowed to one namespace would call with no narrowing
+    while this process has not read the revocation list or the signing keyring. It is
+    told to retry, as on HTTP, until the read lands: a request and the end of its session
+    alike."""
+    import dataclasses
+
+    import server.auth.keyring as keyring
+    import server.auth.revocation as rev
+
+    c = _client(monkeypatch, auth_required=False)
+    narrowed = mint_token("sa:reader", "dev", ["n"], ["viewer"], ttl_seconds=300)
+    if unread == "keyring":
+        monkeypatch.setattr(keyring, "_view", dataclasses.replace(keyring._view, loaded=False))
+    else:
+        monkeypatch.setattr(rev, "_loaded", False)
+    bearer = {"Authorization": f"Bearer {narrowed}"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 10, "method": "ping"}, headers=bearer)
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    assert (r.status_code, ended.status_code) == (503, 503), (r.text, ended.text)
+    assert r.json()["id"] == 10
+    for route, refused in (("POST", r), ("DELETE", ended)):
+        assert refused.headers.get("Retry-After") == "5", route
+        assert "WWW-Authenticate" not in refused.headers, route
+        error = refused.json()["error"]
+        assert error["data"]["code"] == "AUTH_UNAVAILABLE", route
+        assert said in error["message"], route

@@ -16,20 +16,29 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz, field_access, reach, sharing
-from server.core import label_scope
+from server.auth import authz, fail_closed, field_access, reach, sharing
+from server.core import ch_params
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
 from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
-from server.knowledge.api.models_anchors import DraftOut
+from server.knowledge.api import (
+    models_anchors,
+    models_covering,
+    models_inspect,
+    models_knowledge,
+)
+from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, MarkOut, OpenDraftOut
 from server.knowledge.api.models_citations import (
+    Citation,
     CitationAnswer,
+    CitationRef,
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
-from server.knowledge.api.models_discussion import DiscussionHit, Turn
+from server.knowledge.api.models_covering import CheckoutLinesOut
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit, Turn
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
@@ -45,6 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSynthesizeInput,
     _CitedChunk,
     _KnowledgeListEntry,
+    _OutlineEntry,
     _SearchHit,
 )
 from server.knowledge.api.models_links import Graph, GraphEdge, GraphNode
@@ -57,10 +67,12 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    item_labels,
     sources,
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import DeclaredField
@@ -74,14 +86,17 @@ from server.knowledge.store import sources as sources_store
 from server.live.app import broker
 from server.live.domain.jsonrows import rows_sha256
 from server.live.domain.model import LegResult, ResultTable
+from server.memory.domain import prompt_fence
 from server.memory.domain.corpus_synthesis import CorpusChunk
 from server.memory.domain.read_receipts import ReceiptedDocument
+from server.observability import sli
 from server.operations.base import Role
 from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
-from tests.unit.principals import acting_as, principal
+from tests.unit.ch_fake import RecordingCH, Statement
+from tests.unit.principals import acting_as, over_http, principal
 
 ORG = "acme"
 DECLARED = [Declaration("support", "customer", "customer_id", "facet:tickets/customer")]
@@ -389,6 +404,34 @@ async def test_a_fetch_whose_text_holds_no_value_keeps_its_digest(world: Classed
     await field_masking.mask_document(ORG, out, ("support", "t/1"))
     assert out.content == "Ticket text." and out.content_sha256 == "0" * 64
     assert out.facets == {"customer": [MASKED], "priority": ["high"]}
+
+
+@pytest.mark.parametrize(("past_start", "machine"), [(0, False), (1, True)])
+async def test_a_program_turn_moves_with_the_masked_text_a_page_counts(
+    world: ClassedWorld, past_start: int, machine: bool
+) -> None:
+    """A masked value shorter than the one it replaces comes before the bot's turn. A page
+    of the masked text that ends at the turn's start serves none of it, and one that ends a
+    character past its start serves part of it, so only that page is machine-authored."""
+    world.value("t/1", "ACME-1234")
+    text = "Ana: ACME-1234 is late.\nBot: Filed it."
+    bot = text.index("Bot")
+    out = _fetched(text)
+    out.discussion = DiscussionDocument(
+        kind="chat",
+        time_precision="turn",
+        turns=[
+            Turn(turn_id=1, speaker="Ana", char_start=0, char_end=bot - 1),
+            Turn(turn_id=2, speaker="Bot", author_kind="bot", char_start=bot, char_end=len(text)),
+        ],
+    )
+    out.discussion._machine_spans = ((bot, len(text)),)
+    await field_masking.mask_document(ORG, out, ("support", "t/1"))
+    assert out.content == f"Ana: {MASKED} is late.\nBot: Filed it." and out.discussion
+    turn = out.discussion.turns[1]
+    assert out.content[turn.char_start : turn.char_end] == "Bot: Filed it."
+    out.range = TextRange(char_start=0, char_end=turn.char_start + past_start)
+    assert item_labels.served_by_machine(out) is machine
 
 
 def _draft(title: str, content: str) -> DraftOut:
@@ -779,9 +822,12 @@ async def test_a_linked_node_is_masked_by_its_own_items_values(world: ClassedWor
     assert seed.title == f"{VALUE} escalation"  # a copy: a cache may share the node
 
 
-async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_own_item(
+async def test_the_graph_of_several_documents_masks_a_node_by_its_item_and_an_edge_by_its_items(
     world: ClassedWorld,
 ) -> None:
+    """Each node is masked by its own item, and an edge by the items it records, here its
+    two ends: its attribute reads `masked` in the place of each one's value. Fails when
+    an edge is masked by the node it is from alone."""
     world.value("t/1", VALUE)
     world.value("t/2", "ACME-9")
     one = GraphNode(address="t/1", title=f"{VALUE} escalation", kind="doc", state="live", hop=0)
@@ -799,14 +845,219 @@ async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_ow
         attributes={"note": "ACME-9 and ACME-7"},
         hop=1,
     )
+    edge._masked_under = (("support", "t/2"), ("support", "t/1"))
     out = KnowledgeGetOutput(found=True, source_uri="")
     out.graph = Graph(nodes=[one, two], edges=[edge])
     await field_masking.mask_graph(ORG, out)
     assert out.graph is not None
+    # A node by its own item: ACME-7 is no value of t/2.
     assert [n.title for n in out.graph.nodes] == [f"{MASKED} escalation", f"{MASKED} and ACME-7"]
-    # An edge by the item it is from: ACME-7 is no value of t/2.
-    assert out.graph.edges[0].attributes == {"note": f"{MASKED} and ACME-7"}
+    assert out.graph.edges[0].attributes == {"note": f"{MASKED} and {MASKED}"}
     assert one.title == f"{VALUE} escalation"  # a copy: a cache may share the node
+    assert edge.attributes == {"note": "ACME-9 and ACME-7"}
+
+
+async def test_an_edge_is_masked_once_by_the_names_and_values_of_every_item_it_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edge that records two items stored in namespaces that hide different names
+    reads `masked` under each name and in the place of each item's value, a value that
+    holds the other item's among them, each cell and the one text counted once under the
+    fetch's surface; an item it records whose namespace hides no name adds nothing, and
+    the one values read names the two that do. With the values past one read's bound the
+    text reads `masked` whole. Fails when the graph's values read leaves out an item only
+    an edge records, or the edge is masked in a pass per item."""
+    declared = [*DECLARED, Declaration("sales", "owner", "contact", "facet:deals/owner")]
+    world = classed_world(monkeypatch, declared)
+    world.value("t/1", "ACME")
+    world.value("d/1", "ACME-7", ns="sales", field="owner")
+    keys = (("support", "t/1"), ("sales", "d/1"), ("open", "x/1"))
+
+    async def served(attributes: dict[str, str]) -> dict[str, str]:
+        """The attributes a graph of the one edge serves, the edge recording `keys`."""
+        edge = GraphEdge(
+            from_="d/1",
+            to="t/1",
+            relation="mentions",
+            direction="in",
+            authority="strong",
+            basis="stated",
+            asserters=["stated:text"],
+            attributes=attributes,
+            hop=1,
+        )
+        edge._masked_under = keys
+        out = KnowledgeGetOutput(found=True, source_uri="")
+        out.graph = Graph(nodes=[], edges=[edge])
+        await field_masking.mask_graph(ORG, out)
+        assert out.graph is not None
+        return out.graph.edges[0].attributes
+
+    joint = await served({"customer": "c", "owner": "o", "note": "ACME-7 for ACME"})
+
+    assert joint == {"customer": MASKED, "owner": MASKED, "note": f"{MASKED} for {MASKED}"}
+    assert world.counted == [("contact", "fetch", 2), ("customer_id", "fetch", 2)]
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted(keys[:2])]
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    assert await served({"note": "nothing here names a value"}) == {"note": MASKED}
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_an_edge_is_masked_by_the_item_stored_where_it_records_beside_a_copy_shown_there(
+    world: ClassedWorld, several: bool
+) -> None:
+    """An edge records where its items are stored. An answer that serves a mirrored copy
+    shows it at the address of the namespace's own document, and an edge of the copy's
+    node that the document asserts records both: its attribute reads `masked` in the
+    place of each one's value, and the one values read names the two. Fails when an item
+    an edge records is read as the copy an answer shows at its address."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    copy, own = (mirror, "t/1#src"), ("support", "t/1")
+    world.value(copy[1], VALUE, ns=mirror)
+    world.value(own[1], "ACME-9")
+    seed = GraphNode(
+        address="t/1",
+        namespace="support",
+        title=f"{VALUE} escalation",
+        kind="doc",
+        state="live",
+        hop=0,
+    )
+    seed._stored_at = copy
+    edge = GraphEdge(
+        from_="t/1",
+        to="t/2",
+        relation="mentions",
+        direction="out",
+        authority="strong",
+        basis="stated",
+        asserters=["stated:text"],
+        attributes={"note": "ACME-9 for ACME-7"},
+        hop=1,
+    )
+    edge._masked_under = (copy, own)
+    out = _fetched("Ticket text.")
+    out.namespace = "support"
+    out.graph = Graph(nodes=[seed], edges=[edge])
+    if several:
+        await field_masking.mask_graph(ORG, out)
+    else:
+        await field_masking.mask_document(ORG, out, copy)
+    assert out.graph is not None
+    assert out.graph.nodes[0].title == f"{MASKED} escalation"
+    assert out.graph.edges[0].attributes == {"note": f"{MASKED} for {MASKED}"}
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_a_node_and_a_derived_links_projected_are_masked_by_the_item_stored_where_each_records_beside_a_copy_shown_there(
+    world: ClassedWorld, several: bool
+) -> None:
+    """A node and a derived link's `projected` each record where their item is stored. An
+    answer that serves a mirrored copy shows it at the address of the namespace's own
+    document: a node that records the own document reads `masked` in the place of that
+    document's value and keeps the copy's, a node that records the copy the reverse, and
+    a `projected` read from the own document is masked by its values, with one values
+    read that names the two. Fails when a place a node or a derived link records is read
+    as the copy an answer shows at its address."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    copy, own = (mirror, "t/1#src"), ("support", "t/1")
+    world.value(copy[1], VALUE, ns=mirror)
+    world.value(own[1], "ACME-9")
+    node = GraphNode(
+        address="t/1",
+        namespace="support",
+        title="ACME-9 and ACME-7",
+        kind="doc",
+        state="live",
+        hop=0,
+    )
+    edge = GraphEdge(
+        from_="c/1",
+        to="t/1",
+        relation="fix_lines",
+        direction="out",
+        authority="strong",
+        basis="inferred",
+        asserters=[],
+        hop=1,
+        derived=True,
+        via=[],
+        projected={"summary": ["about ACME-9", "about ACME-7"]},
+    )
+    edge._projected_from = own
+    out = _fetched("Ticket text.")
+    out.namespace = "support"
+    out.graph = Graph(nodes=[node], edges=[edge])
+    if several:
+        node._stored_at = copy
+        await field_masking.mask_graph(ORG, out)
+    else:
+        node._stored_at = own
+        await field_masking.mask_document(ORG, out, copy)
+    assert out.graph is not None
+    title = f"ACME-9 and {MASKED}" if several else f"{MASKED} and ACME-7"
+    assert out.graph.nodes[0].title == title
+    assert out.graph.edges[0].projected == {"summary": [f"about {MASKED}", "about ACME-7"]}
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
+
+
+async def _values_read(
+    items: Sequence[tuple[str, str]], pairs: Sequence[tuple[str, str]]
+) -> Statement:
+    """The one statement a values read of `items` under `pairs` sends, with the limit 7."""
+    ch = RecordingCH().on("FROM loom.document_facet_items", [])
+    assert await store.item_values(ORG, items, pairs, limit=7, ch=ch) == []
+    [sent] = ch.calls
+    return sent
+
+
+@pytest.mark.parametrize("split", ["items", "pairs"])
+async def test_the_values_read_binds_each_list_in_as_many_parameters_as_it_needs(
+    split: str,
+) -> None:
+    """A list longer than one form field carries is bound in several parameters of the
+    one statement: each fits a field, together they hold the list in its order, each
+    value once, and their terms are joined inside one pair of parentheses, so the other
+    list and the limit still bound every row. Fails when one parameter holds the list
+    whole, which ClickHouse refuses past its field limit."""
+    long = [("support", f"t/{n:06d}") for n in range(4_000)]
+    short = [("support", "t/1")]
+    assert not ch_params.fits(long)
+
+    sent = await _values_read(*((long, short) if split == "items" else (short, long)))
+
+    names = [name for name in sent.params if name == split or name.startswith(f"{split}_")]
+    bound = [sent.params[name] for name in names]
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    assert [value for part in bound for value in part] == long
+    column = "(namespace, source_uri)" if split == "items" else "(namespace, field)"
+    terms = " OR ".join(f"{column} IN {{{name}:Array(Tuple(String, String))}}" for name in names)
+    assert f" AND ({terms}) " in sent.sql
+    other = "pairs" if split == "items" else "items"
+    assert sent.params[other] == short and f"{{{other}:Array(Tuple(String, String))}}" in sent.sql
+    assert sent.sql.endswith(" LIMIT {lim:UInt32}") and sent.params["lim"] == 7
+    assert set(sent.params) == {"org", "lim", other, *names}
+
+
+async def test_a_values_read_whose_lists_fit_binds_each_whole_in_the_same_statement() -> None:
+    """Two lists that each fit one form field are bound whole, one parameter each, in
+    the statement the analyzer corpus holds for this read."""
+    items, pairs = [("support", "t/1"), ("support", "t/2")], [("support", "customer")]
+
+    sent = await _values_read(items, pairs)
+
+    assert sent.sql == (
+        "SELECT DISTINCT namespace, source_uri, field, value, toString(value_type) AS value_type "
+        "FROM loom.document_facet_items "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} "
+        "AND (namespace, field) IN {pairs:Array(Tuple(String, String))} "
+        "LIMIT {lim:UInt32}"
+    )
+    assert sent.params == {"org": ORG, "items": items, "pairs": pairs, "lim": 7}
 
 
 def _derived_edge(to: str, values: list[str], end: tuple[str, str] | None) -> GraphEdge:
@@ -1037,6 +1288,376 @@ async def test_an_outline_masks_its_title_and_section_text(world: ClassedWorld) 
     assert (out.title, out.section_content) == (f"{MASKED} runbook", f"Call {MASKED} first.")
 
 
+async def test_an_outline_masks_a_value_as_a_heading_and_a_compared_text_spell_it(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the title, the path or the address of an outline's section holds a value
+    of a class the caller lacks with each run of whitespace one space, as a heading is
+    cleaned, or in the form quotes are compared in, or when the outline is not counted
+    once."""
+    stored = "\uff21\uff23\uff2d\uff25\u00a0Corp"
+    spaced, compared = " ".join(stored.split()), compared_text(stored)
+    assert len({stored, spaced, compared}) == 3
+    world.value("t/1", stored)
+
+    def section(heading: str) -> _OutlineEntry:
+        return _OutlineEntry(
+            path=["Plans", heading],
+            title=heading,
+            depth=2,
+            chunk_idxs=[0],
+            chars=40,
+            address=heading,
+        )
+
+    out = KnowledgeOutlineOutput(
+        found=True,
+        source_uri="t/1",
+        sections=[section(f"{spaced} renewal"), section(f"{compared} terms")],
+    )
+    await field_masking.mask_outline(ORG, out, ("support", "t/1"))
+    assert [(s.title, s.path, s.address) for s in out.sections] == [
+        (f"{MASKED} renewal", ["Plans", f"{MASKED} renewal"], f"{MASKED} renewal"),
+        (f"{MASKED} terms", ["Plans", f"{MASKED} terms"], f"{MASKED} terms"),
+    ]
+    # One count for the answer, of the three texts of each section.
+    assert world.counted == [("customer_id", "outline", 6)]
+
+
+# A heading as it is cleaned, with a letter beside the value where its markup stood.
+_JOINED = "ACME CorpTM renewal"
+_JOINED_MASKED = f"{MASKED} renewal"
+
+
+async def test_an_outline_masks_a_value_inside_a_longer_word_of_a_cleaned_heading(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the path, the title or the address of an outline's section, or the
+    section or the path a mark of it names, holds a value of a class the caller lacks
+    inside a longer word and does not read `masked` in place of that word; or when the
+    outline's title, its section text or the mark's note reads `masked` in place of a
+    longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    at = datetime(2030, 1, 2, tzinfo=UTC)
+    mark = MarkOut(
+        mark_id="m1",
+        cause="code",
+        section=_JOINED,
+        section_path=["Plans", _JOINED],
+        state="changed",
+        demotes=True,
+        sorts_last=False,
+        change_readable=True,
+        since=at,
+        changed_at=at,
+        note="ACME Corporation moved; ACME Corp did not",
+    )
+    entry = _OutlineEntry(
+        path=["Plans", _JOINED],
+        title=_JOINED,
+        depth=2,
+        chunk_idxs=[0],
+        chars=40,
+        address=_JOINED,
+        mark=mark,
+    )
+    out = KnowledgeOutlineOutput(
+        found=True,
+        source_uri="t/1",
+        title="ACME Corporation runbook for ACME Corp",
+        section_content="ACME Corporation and ACME Corp",
+        sections=[entry],
+    )
+
+    await field_masking.mask_outline(ORG, out, ("support", "t/1"))
+
+    (served,) = out.sections
+    assert served.mark is not None
+    assert (served.path, served.title, served.address) == (
+        ["Plans", _JOINED_MASKED],
+        _JOINED_MASKED,
+        _JOINED_MASKED,
+    )
+    assert (served.mark.section, served.mark.section_path) == (
+        _JOINED_MASKED,
+        ["Plans", _JOINED_MASKED],
+    )
+    assert served.mark.note == f"ACME Corporation moved; {MASKED} did not"
+    assert out.title == f"ACME Corporation runbook for {MASKED}"
+    assert out.section_content == f"ACME Corporation and {MASKED}"
+
+
+async def test_a_hit_masks_a_value_inside_a_longer_word_of_its_section(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a hit's section or its path holds a value of a class the caller lacks
+    inside a longer word and does not read `masked` in place of that word, or when its
+    content reads `masked` in place of a longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    hit = _hit("ACME Corporation and ACME Corp", section=_JOINED, section_path=["Plans", _JOINED])
+
+    await field_masking.mask_search_hits(ORG, [hit])
+
+    assert (hit.section, hit.section_path) == (_JOINED_MASKED, ["Plans", _JOINED_MASKED])
+    assert hit.content == f"ACME Corporation and {MASKED}"
+
+
+async def test_a_request_that_reads_the_class_reads_a_cleaned_heading_as_stored(
+    world: ClassedWorld,
+) -> None:
+    world.value("t/1", "ACME Corp")
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    path = f"Plans > {_JOINED}"
+
+    (m,) = await field_masking.masked_texts(
+        ORG, [(("support", "t/1"), path)], "outline", cleaned=True
+    )
+
+    assert (m.text, m.cuts, world.reads, world.counted) == (path, (), [], [])
+
+
+def test_every_field_read_as_a_cleaned_heading_is_a_content_field_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the tables
+    of the fields that spell cleaned headings keep its name."""
+    for kind, names in field_masking._CLEANED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+    models = [
+        kind
+        for module in (models_anchors, models_covering, models_inspect, models_knowledge)
+        for kind in vars(module).values()
+        if isinstance(kind, type) and issubclass(kind, BaseModel)
+    ]
+    for name in field_masking._CLEANED_NAMES:
+        assert any(name in kind.model_fields and name in content_names(kind) for kind in models)
+
+
+def test_every_field_read_as_a_composed_line_is_a_content_field_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the table
+    of the lines the file hook composes keeps its name; or when that table names a field
+    that is also read as a text that spells cleaned headings or as one cut out of a
+    longer text."""
+    for kind, names in field_masking._COMPOSED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+        read_otherwise = (
+            field_masking._CLEANED_NAMES
+            | field_masking._CLEANED.get(kind, frozenset())
+            | field_masking._WINDOWS.get(kind, frozenset())
+        )
+        assert names.isdisjoint(read_otherwise), kind
+
+
+def test_every_mapping_keyed_by_a_text_is_a_content_mapping_of_its_model() -> None:
+    """Fails when a model renames a field, or stops tagging it as content, and the table
+    of the mappings keyed by a text of the item keeps its name; or when that table names
+    a field that is no mapping from a text to a text."""
+    for kind, names in field_masking._TEXT_KEYED.items():
+        assert names <= set(kind.model_fields) & content_names(kind), kind
+        for name in names:
+            assert kind.model_fields[name].annotation == dict[str, str], (kind, name)
+
+
+_FENCED_LINE = "  - x (title: <<data title 9b6d5193>> Billing spec <</data 9b6d5193>>)"
+
+
+async def test_a_composed_line_is_read_as_one_text_but_its_marker_words_and_counted_once(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line the file hook composes is read as one text by whole words, with the marker
+    words of its `data` blocks left as composed. Fails when the `<<data`, the `<</data`
+    or the code of a marker that is a value of a class the caller lacks reads `masked` in
+    such a line; when the label of a marker or a word of the fenced text that is a value
+    does not; when the line is counted once for each range replaced; when the keyword is
+    lost in a mapping of lines or reaches a field the table of composed lines does not
+    name; or when the line of an item whose values could not all be read does not read
+    `masked` whole."""
+    for value in ("data", "9b6d5193", "title", "Billing"):
+        world.value("t/1", value)
+    item = ("support", "t/1")
+    masking = await field_masking.page_masking(ORG, [], also=[item])
+    assert masking is not None
+
+    composed = masking.text(item, _FENCED_LINE, composed=True)
+
+    assert composed == (
+        f"  - x ({MASKED}: <<data {MASKED} 9b6d5193>> {MASKED} spec <</data 9b6d5193>>)"
+    )
+    assert masking.counts() == {"customer_id": 1}
+    by_whole_words = masking.text(item, _FENCED_LINE)
+    assert by_whole_words == (
+        f"  - x ({MASKED}: <<{MASKED} {MASKED} {MASKED}>> {MASKED} spec <</{MASKED} {MASKED}>>)"
+    )
+    lines = CheckoutLinesOut(
+        marking_commit="0" * 40,
+        gone_names=["data", _FENCED_LINE],
+        changes="  - x: the checkout changes the section",
+        still_names={"validate": _FENCED_LINE},
+        predates="  - x: the checkout predates the mark",
+    )
+    await field_masking.mask_answers(ORG, [(item, lines)], "outline")
+    assert lines.still_names == {"validate": composed}
+    assert lines.gone_names == [MASKED, by_whole_words]
+
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    unread = await field_masking.page_masking(ORG, [], also=[item])
+    assert unread is not None and unread.text(item, _FENCED_LINE, composed=True) == MASKED
+
+
+def _still(names: Mapping[str, str]) -> CheckoutLinesOut:
+    """Checkout lines that hold `names`, each gone name with its line, and no other text
+    a value stands in."""
+    return CheckoutLinesOut(
+        marking_commit="0" * 40, gone_names=[], changes="c", still_names=dict(names), predates="p"
+    )
+
+
+async def test_a_mapping_keyed_by_a_text_leaves_out_each_entry_whose_key_the_mask_replaces_any_of(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mapping keyed by a text of the item (`_TEXT_KEYED`) is walked without each entry
+    whose key the item's masking replaces any of: the key is read by whole words and
+    counted as any text is, and the line under it is not read. Fails when the line of an
+    entry is read before its key is, or a key is read and not counted; when a key is read
+    with a cut side, or is compared with its masked text in place of the ranges replaced;
+    when the value under a key that is the name of a hidden field does not read `masked`;
+    when a mapping that keeps every entry is copied; or when a key is read only for an
+    item whose values were all read."""
+    world.value("t/1", "validate")
+    world.value("t/1", "masked")
+    item = ("support", "t/1")
+    kept = "  - x: the section still names validated"
+    dated = "  - x: the section still names date"
+    lines = _still(
+        {
+            "validate": "  - x: the section still names validate",
+            "parse.validate": "  - x: the section still names parse.validate",
+            "validated": kept,
+            "masked": "  - x: the section still names masked",
+            "date": dated,
+            "customer": "  - x: the section still names customer",
+        }
+    )
+
+    await field_masking.mask_answers(ORG, [(item, lines)], "outline")
+
+    assert lines.still_names == {"validated": kept, "date": dated, "customer": MASKED}
+    assert world.counted == [("customer_id", "outline", 4)]  # three keys and one cell
+
+    world.counted.clear()
+    whole = _still({"validated": kept, "parse": "  - x: the section still names parse"})
+    built = whole.still_names
+    await field_masking.mask_answers(ORG, [(item, whole)], "outline")
+    assert whole.still_names is built and world.counted == []
+
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    unread = _still({"validated": kept})
+    await field_masking.mask_answers(ORG, [(item, unread)], "outline")
+    assert (unread.still_names, unread.changes) == ({}, MASKED)
+
+
+@pytest.mark.parametrize(
+    ("value", "read"),
+    [
+        pytest.param(
+            "title 9b6d5193",
+            f"  - x (title: <<data {MASKED} 9b6d5193>> Billing spec <</data 9b6d5193>>)",
+            id="the label and the code",
+        ),
+        pytest.param(
+            "data title",
+            f"  - x (title: <<data {MASKED} 9b6d5193>> Billing spec <</data 9b6d5193>>)",
+            id="data and the label",
+        ),
+        pytest.param(
+            "spec <</data",
+            f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>)",
+            id="a word and the marker word after it",
+        ),
+        pytest.param(
+            "title: <<data title 9b6d5193>> Billing",
+            f"  - x ({MASKED}<<data {MASKED} 9b6d5193>>{MASKED} spec <</data 9b6d5193>>)",
+            id="a whole opening marker",
+        ),
+        pytest.param(
+            "spec <</data 9b6d5193>>)",
+            f"  - x (title: <<data title 9b6d5193>> Billing {MASKED}<</data 9b6d5193>>{MASKED}",
+            id="a whole closing marker",
+        ),
+        pytest.param(
+            _FENCED_LINE,
+            f"{MASKED}<<data {MASKED} 9b6d5193>>{MASKED}<</data 9b6d5193>>{MASKED}",
+            id="the whole line",
+        ),
+        pytest.param("9b6d5193", _FENCED_LINE, id="the code alone"),
+        pytest.param("data", _FENCED_LINE, id="data alone"),
+    ],
+)
+async def test_a_value_across_a_marker_word_of_a_composed_line_reads_masked_on_each_side(
+    world: ClassedWorld, value: str, read: str
+) -> None:
+    """A composed line is read as one text by whole words. Fails when a value of a class
+    the caller lacks that runs across a marker word of a `data` block (the label and the
+    code, `data` and the label, a word and the marker word after it, a whole opening
+    marker, a whole closing marker, the whole line) does not read `masked` in each piece
+    of it outside the marker words; when a marker word it runs over, or the blank that
+    leads the label, does not stand as composed, so that the line no longer holds its
+    opening or its closing marker; when the line is not counted once; or when a marker
+    word that is a value (the code, `data`) does not stand as composed, is counted, or
+    leaves a line that is not the one handed in."""
+    world.value("t/1", value)
+    item = ("support", "t/1")
+    masking = await field_masking.page_masking(ORG, [], also=[item])
+    assert masking is not None
+
+    composed = masking.text(item, _FENCED_LINE, composed=True)
+
+    assert composed == read and prompt_fence.has_fence(composed)
+    unchanged = read == _FENCED_LINE
+    assert masking.counts() == ({} if unchanged else {"customer_id": 1})
+    assert (composed is _FENCED_LINE) == unchanged
+
+
+async def test_an_open_drafts_cleared_sections_and_a_markers_off_sections_mask_a_value_inside_a_longer_word(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a section address an open draft clears or a section a marker turns
+    off holds a value of a class the caller lacks inside a longer word and does not read
+    `masked` in place of that word; or when the draft's change note, a name a checkout
+    lists as gone or a checkout line, which the file hook composes around a location it
+    has read, reads `masked` in place of a longer word that begins with the value."""
+    world.value("t/1", "ACME Corp")
+    item = ("support", "t/1")
+    draft = OpenDraftOut(
+        draft_id="d1",
+        author="human:u1",
+        author_kind="person",
+        age_s=60,
+        clears_marks=[f"Plans > {_JOINED}"],
+        change_note="ACME Corporation moved; ACME Corp did not",
+    )
+    lines = CheckoutLinesOut(
+        marking_commit="0" * 40,
+        gone_names=["ACME Corporation"],
+        changes=f"  - {_JOINED_MASKED}: ACME Corporation moved; ACME Corp did not",
+        still_names={"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        predates=f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
+    )
+    automatic = AutomaticOut(allowed=True, off_sections=[_JOINED])
+
+    await field_masking.mask_answers(
+        ORG, [(item, draft), (item, lines), (item, automatic)], "outline"
+    )
+
+    assert draft.clears_marks == [f"Plans > {_JOINED_MASKED}"]
+    assert draft.change_note == f"ACME Corporation moved; {MASKED} did not"
+    assert (lines.changes, lines.still_names, lines.predates) == (
+        f"  - {_JOINED_MASKED}: ACME Corporation moved; {MASKED} did not",
+        {"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
+    )
+    assert lines.gone_names == ["ACME Corporation"]
+    assert automatic.off_sections == [_JOINED_MASKED]
+
+
 async def test_a_download_masks_the_text_and_refuses_an_original_with_a_value(
     world: ClassedWorld,
 ) -> None:
@@ -1092,13 +1713,27 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
     assert kept is empty
 
 
-# Every knowledge op a viewer or a writer calls that returns content either masks, refuses
-# where a class is hidden from the caller, or is named in the limits; so does each op of
-# another plane that serves knowledge items: the analysis of the documents table and of
-# document sets, and a file read's documents part.
-KNOWLEDGE_READS_ELSEWHERE = {"insights.query", "memory.for_file"}
+# Every op a viewer or a writer calls that answers content is in exactly one of the four sets
+# below, by what it does where a field class is hidden from the request: it masks the
+# documents' titles and text it answers (`MASKING_OPS`), it refuses (`REFUSING_READS`), it
+# serves no item (`WITHHOLDING_READS`), or its answer holds no document's title or text
+# (`NO_DOCUMENT_TEXT`). A knowledge op may be named in the limits of the sharing page
+# instead. An op that masks one part of its answer and reads a tracker binding for another
+# is named once, among those that mask.
+# The ops of another plane that mask: the documents part of a file read, the titles of the
+# documents the labelled lists and a declassification's dry run name, the knowledge entries
+# of a stack and of a context pack's, the passages of a run's reliance record, the
+# documents a decision's answers name (those that rest on it and the one it was mined
+# from), the passages an answer synthesizes from (`memory.ask`, and `memory.brief` over
+# it), the rows of a live call, the repository docs a code context pack lists, the
+# passages and the citations of an assistant's answer, and the headings a worklist's stale
+# sections spell, with the notes and cleared sections of their documents' open drafts.
 MASKING_OPS = {
-    "memory.for_file",
+    "memory.for_file", "governance.labelled_list", "governance.declassify", "memory.stack",
+    "context.pack", "run.reliance", "decision.record", "decision.outcome", "memory.backlinks",
+    "decision.review_queue", "search.query", "memory.history", "memory.get", "memory.get_by_id",
+    "memory.ask", "memory.brief", "live.query", "code.context_pack", "assistant.ask",
+    "namespace.worklist",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1114,38 +1749,119 @@ MASKING_OPS = {
     "knowledge.update_metadata",
     "knowledge.draft_decide",
     *(f"knowledge.corrections.{verb}" for verb in ("open", "get", "cancel", "checkpoint", "close")),
-}
+}  # fmt: skip
 # Each read that refuses, with the arguments its input needs beside org and namespace.
-# `knowledge.query` first reads which of its items the caller reads (`_live_items`).
+# `knowledge.query` first reads which of its items the caller reads (`_live_items`). The
+# preview of an erasure names its namespaces in a list (`_refusing_input`).
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
     "knowledge.dedup_list": {},
+    "knowledge.links.audit": {"action": "sample", "source": "tickets", "extractor": "ticket_refs"},
     "knowledge.source.inspect": {"name": "tickets"},
     "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
     "insights.query": {"sql": "SELECT title FROM documents"},
+    "erasure.speaker_preview": {
+        "namespaces": ["support"],
+        "identifiers": {"emails": ["u1@example.com"]},
+    },
 }
+# Each read whose answer names the items of a tracker binding, read through the binding's
+# gate: over Loom's store the gate serves no item where a class is hidden from the request
+# in a read namespace it views (`loom_gate.read_scope`), and the list of backport gaps
+# stores no row of such a binding.
+WITHHOLDING_READS = frozenset({
+    "tracker.answer", "tracker.component", "tracker.duplicate_check", "tracker.flaky",
+    "tracker.item", "tracker.links", "tracker.release", "tracker.similar",
+    "tracker.test_signal", "code.ask", "code.backport_gap", "code.backport_gaps",
+    "code.bisect_candidates", "code.blame_range", "code.edit_context", "code.first_build",
+    "code.grep", "code.history", "code.review_brief", "code.search", "code.symbol",
+    "code.symbol_history", "code.why",
+})  # fmt: skip
+# Each op whose answer holds no document's title or text: its content is the text of its
+# own plane (a memory, a decision's record, a task, a run, a skill, a conversation, a code
+# index row, a namespace's card), an address, a count or a rule.
+NO_DOCUMENT_TEXT = frozenset({
+    "blacklist.list", "code.agent_use", "code.branch.diff", "code.callees", "code.callers",
+    "code.catch_up", "code.changed_paths", "code.context_packs", "code.conventions",
+    "code.coverage.watch", "code.coverage_claim", "code.diagram", "code.draft_doc",
+    "code.draft_targets", "code.enclosing", "code.examples", "code.files", "code.impact",
+    "code.index_errors", "code.index_status", "code.map", "code.outline", "code.path_guards",
+    "code.pr_check", "code.read", "code.recent_commits", "code.rename_plan",
+    "code.repo_group.list", "code.repo_group.set", "code.repos", "code.session_timeline",
+    "code.setting_facts", "code.test_gate", "code.test_home", "code.tests_for", "code.trace",
+    "code.verify", "code.verify_citations", "collection.list", "conflicts.allowlist_list",
+    "conflicts.list", "conflicts.propose_revision", "context.fetch", "context.offload",
+    "conversation.get", "conversation.list", "conversation.list_saved_messages",
+    "conversation.search", "conversation.search_saved_messages", "conversation.threads",
+    "decision.pr_block", "decision.precedents", "decision.review", "entity.history",
+    "experiment.record", "facts.list", "facts.path", "facts.related", "facts.traverse",
+    "hypothesis.record", "inbox.list", "learnings.list", "live.source.list", "memory.aggregate",
+    "memory.append_batch", "memory.auto_retirements", "memory.bulk_get", "memory.bulk_set",
+    "memory.chain", "memory.change_requests", "memory.changes", "memory.clean_up",
+    "memory.consolidate", "memory.definitions.disputes", "memory.demonstrate", "memory.digests",
+    "memory.evidence", "memory.export_evidence", "memory.health", "memory.import_curated",
+    "memory.inspect", "memory.instructions_plan", "memory.lineage", "memory.list",
+    "memory.move", "memory.outline", "memory.pin", "memory.proposals", "memory.provenance",
+    "memory.recall", "memory.record.conflicts", "memory.record.history", "memory.record.query",
+    "memory.record.write", "memory.related", "memory.search", "memory.search_trace",
+    "memory.search_trace_log", "memory.set", "memory.set_aside", "memory.set_from_messages",
+    "memory.suggestions", "memory.timeline", "memory.user_corrections.list",
+    "memory_schema.list", "namespace.browse", "namespace.export_ontology", "namespace.get",
+    "namespace.guide_get", "namespace.guide_history", "namespace.guide_set",
+    "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
+    "namespace.ontology_verbs", "namespace.plan_ontology", "namespace.search_categories",
+    "namespace.summary", "namespace.taxonomy", "namespace.try_ontology", "namespace.tune",
+    "namespace.validate", "observe.record", "policy.list",
+    "procedure.evolve", "procedure.fork", "procedure.list", "procedure.locate",
+    "procedure.match", "procedure.revise", "profile.render", "profile.structured",
+    "question.answer", "question.ask", "requirement.record", "run.active", "run.get",
+    "run.intent", "run.list", "session.brief_get", "session.brief_list", "session.brief_save",
+    "session.receipt", "skill.check", "skill.fork", "skill.get", "skill.list", "skill.save",
+    "stewardship.get", "stewardship.list", "stewardship.review", "task.accept", "task.block",
+    "task.cancel", "task.claim", "task.complete", "task.create", "task.defer", "task.fail",
+    "task.get", "task.heartbeat", "task.history", "task.list", "task.progress", "task.pull",
+    "task.reassign", "task.reopen", "task.resume", "task.unblock", "task.update",
+    "task.updates", "task.wont_do", "tracker.contract", "working_memory.get",
+    "working_memory.render",
+})  # fmt: skip
 
 
-def test_every_knowledge_op_below_admin_masks_refuses_or_is_named_as_a_limit() -> None:
-    """Every knowledge op a viewer or a writer calls that returns content, a read or a
-    write, audited or not, and each op of another plane that serves knowledge items,
-    masks, refuses (`test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden`) or is
-    named in the limits operators restrict a namespace by: a namespace admin reads every
-    class."""
+def _refusing_input(op: str) -> dict[str, Any]:
+    """The input of a refusing read of `support`: its arguments beside org and namespace,
+    with no `namespace` for a read that names its namespaces in a list."""
+    arguments = REFUSING_READS[op]
+    place = {} if "namespaces" in arguments else {"namespace": "support"}
+    return {"org": ORG, **place, **arguments}
+
+
+def test_every_op_below_admin_that_answers_content_masks_refuses_withholds_or_holds_no_document() -> (
+    None
+):
+    """Every op a viewer or a writer calls that returns content, a read or a write, audited
+    or not, is in exactly one set: it masks, it refuses
+    (`test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden`), it serves no item, or
+    its answer holds no document's title or text. A knowledge op may instead be named in
+    the limits operators restrict a namespace by, and none holds no document: a namespace
+    admin reads every class. Fails by name for an op in no set, a name the registry lacks
+    and a name in two sets."""
     doc = (Path(__file__).resolve().parents[2] / "docs/architecture/sharing.md").read_text()
     limits = doc[doc.index("Limits, each served as it stands:") :]
     limits = limits[: limits.index("\n#")]
-    unnamed = [
-        op.name
-        for op in ALL_OPERATIONS
-        if (op.name.startswith("knowledge.") or op.name in KNOWLEDGE_READS_ELSEWHERE)
-        and op.required_role <= Role.WRITER
-        and op.returns_content
-        and op.name not in MASKING_OPS | REFUSING_READS.keys()
-        and f"`{op.name}`" not in limits
-    ]
-    assert unnamed == []
+    sets = [MASKING_OPS, set(REFUSING_READS), WITHHOLDING_READS, NO_DOCUMENT_TEXT]
+    placed = [name for names in sets for name in names]
+    below = {
+        op.name for op in ALL_OPERATIONS if op.required_role <= Role.WRITER and op.returns_content
+    }
+    in_no_set = sorted(
+        name
+        for name in below - set(placed)
+        if not (name.startswith("knowledge.") and f"`{name}`" in limits)
+    )
+    assert in_no_set == []
+    assert sorted(set(placed) - {op.name for op in ALL_OPERATIONS}) == []
+    assert sorted(name for name in set(placed) if placed.count(name) > 1) == []
+    assert sorted(name for name in NO_DOCUMENT_TEXT if name.startswith("knowledge.")) == []
 
 
 def _live_items(
@@ -1177,14 +1893,17 @@ def _live_items(
 async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
     world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """Refused before any read of the items' text or rows, none of which the test stubs."""
+    """Refused before any read of the items' text or rows, none of which the test stubs.
+    Each is called as a person over HTTP, which a sample of the links audit needs."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
-    body = declared.input_model.model_validate(
-        {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
+    body = declared.input_model.model_validate(_refusing_input(op))
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
     )
-    with pytest.raises(AuthInsufficientError) as refused:
+    with acting_as(person), over_http(), pytest.raises(AuthInsufficientError) as refused:
         await declared.handler(body)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "customer_id" in refused.value.message
@@ -1220,7 +1939,11 @@ async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class
     item = await field_masking.item_masking(ORG, ("support", "t/1"))
     assert item is not None
     refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
-    grants = ("yours", "a bot the request runs through", "the audience it reads for")
+    grants = (
+        "yours",
+        "a bot or trusted caller the request runs through",
+        "the audience it reads for",
+    )
     for refused in refusals:
         assert refused.status_code == 403
         assert field_masking._GRANT_STEP in refused.message and "customer_id" in refused.message
@@ -1232,6 +1955,159 @@ async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class
         {"reason": "field_class_not_granted"},
         {"reason": "field_class_not_granted"},
     ]
+
+
+@pytest.mark.parametrize("op", sorted(REFUSING_READS))
+async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Where the class is hidden in a namespace whose classes were read while a role they
+    rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
+    with its retry hint, in words that name neither the namespace nor the class."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+    _live_items(monkeypatch)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
+    body = declared.input_model.model_validate(_refusing_input(op))
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with (
+        acting_as(person),
+        over_http(),
+        pytest.raises(field_masking.FieldClassesUnavailable) as refused,
+    ):
+        await declared.handler(body)
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5
+    assert "customer_id" not in e.message and "support" not in e.message
+
+
+async def test_each_refusing_helper_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """Each of the four answers 503 `field_classes_unavailable`, which the ledger files as
+    the server's, where the class is hidden only in a namespace whose classes were read
+    while a role they rest on could not be; the failed read is no note of the request's."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    with pytest.raises(field_masking.FieldClassesUnavailable) as hidden:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    masking = await field_masking.masking_for(ORG, ["support"])
+    with pytest.raises(field_masking.FieldClassesUnavailable) as filtered:
+        field_masking.refuse_hidden_filters(
+            masking, [FacetPredicate(field="customer", values=(VALUE,))]
+        )
+    with pytest.raises(field_masking.FieldClassesUnavailable) as computed:
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None
+    refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    for refused in refusals:
+        assert isinstance(refused, field_masking.FieldClassesUnavailable)
+        assert (refused.status_code, refused.extra["retry_after_s"]) == (503, 5)
+        assert refused.extra["reason"] == "field_classes_unavailable"
+        assert sli.status_class(False, refused.code, refused) == "server"
+    assert all(r.extra == refusals[0].extra for r in refusals)
+    assert "field" not in refusals[1].extra
+    assert not fail_closed.unreadable()
+
+
+async def test_a_class_hidden_with_every_role_read_refuses_whatever_else_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A class hidden in a namespace whose roles were all read is a 403 that names that
+    namespace, field and class, whatever is hidden in a namespace read while a role could
+    not be: that one alone answers 503. A mirror and a shadow are marked by the namespace
+    that declares for them, and a namespace that hides no name is never marked."""
+    world.declared.append(Declaration("sales", "account", "contact", "facet:plans/account"))
+    world.unverified.add("sales")
+    world.value("t/1", VALUE)
+    world.value("s/1", "ACCT-9", ns="sales", field="account")
+    masking = await field_masking.masking_for(ORG, ["sales", "support"])
+    assert masking.unverified == frozenset({"sales"})
+
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await field_masking.refuse_hidden(ORG, ["sales", "support"], "knowledge.inspect")
+    assert "'support'" in hidden.value.message and "'customer_id'" in hidden.value.message
+    assert "sales" not in hidden.value.message and "contact" not in hidden.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_hidden(ORG, ["sales"], "knowledge.inspect")
+
+    mirror, shadow = "acl-0123456789abcdef01234567", "sales~derived"
+    world.owners[(ORG, mirror)] = "sales"
+    copies = await field_masking.masking_for(ORG, [mirror, shadow, "support~derived"])
+    assert copies.unverified == frozenset({mirror, shadow})
+
+    both = [
+        FacetPredicate(field="account", values=("ACCT-9",)),
+        FacetPredicate(field="customer", values=(VALUE,)),
+    ]
+    with pytest.raises(AuthInsufficientError) as filtered:
+        field_masking.refuse_hidden_filters(masking, both)
+    assert filtered.value.extra == {"reason": "field_class_not_granted", "field": "customer"}
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        field_masking.refuse_hidden_filters(masking, both[:1])
+
+    items = [("sales", "s/1"), ("support", "t/1")]
+    with pytest.raises(AuthInsufficientError) as computed:
+        await field_masking.refuse_classed_items(ORG, items, "knowledge.query")
+    assert "'customer_id'" in computed.value.message and "contact" not in computed.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, items[:1], "knowledge.query")
+
+    world.held["sales"] = EVERY
+    assert (await field_masking.masking_for(ORG, ["sales"])).unverified == frozenset()
+
+
+async def test_a_read_that_masks_is_served_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A read that masks serves its items with the class masked and counted where the
+    namespace's classes were read while a role they rest on could not be, and the item's
+    masking carries the mark for a read that refuses."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    hit = _hit(f"Order for {VALUE}")
+    await field_masking.mask_search_hits(ORG, [hit])
+    assert hit.content == f"Order for {MASKED}"
+    assert world.counted == [("customer_id", "search", 1)]
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text(f"Call {VALUE}") == f"Call {MASKED}"
+    assert not fail_closed.unreadable()
+
+
+async def test_an_item_whose_values_meet_one_reads_bound_carries_the_mark_of_its_namespace(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item whose values meet one read's bound loses the mark of a namespace
+    whose classes were read while a role they rest on could not be: its texts read masked
+    whole, and a read that refuses answers 503 for it as for an item under the bound."""
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text("Nothing here names a value") == MASKED
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    assert isinstance(field_masking.original_refused(item), field_masking.FieldClassesUnavailable)
+
+
+async def test_a_failure_noted_earlier_in_the_request_leaves_a_refusal_as_it_is(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a failed read the request noted before the class check (the gate's,
+    another check's) marks a namespace whose roles were all read, or is forgotten by the
+    check: the refusal is the 403 and the note stays."""
+    fail_closed.note_unreadable()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    assert refused.value.extra == {"reason": "field_class_not_granted"}
+    assert fail_closed.unreadable()
 
 
 async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(
@@ -1272,10 +2148,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
     the class, is refused."""
     ran: list[str] = []
 
-    async def run(input: InsightsQueryInput) -> Any:
+    async def run(input: InsightsQueryInput, report: Any) -> Any:
         ran.append(input.sql)
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis, "_ready", True)
     monkeypatch.setattr(analysis, "_running", {})
     monkeypatch.setattr(analysis, "_run", run)
@@ -1286,12 +2162,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
         await analysis.handle_insights_query(sets)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "doc_sets" in refused.value.message and ran == []
-    # A Unicode quote opens a literal to ClickHouse, not to a scan of ASCII quotes, so
-    # `--` inside one starts no comment: the statement reads every title.
-    quoted = "SELECT \u2018--\u2019 AS x, title FROM documents"
+    statement = "SELECT title FROM documents"
     with pytest.raises(AuthInsufficientError):
         await analysis.handle_insights_query(
-            InsightsQueryInput(org=ORG, namespace="support", sql=quoted)
+            InsightsQueryInput(org=ORG, namespace="support", sql=statement)
         )
     other = "SELECT count() FROM memory WHERE namespace = 'support'"
     await analysis.handle_insights_query(
@@ -1407,11 +2281,8 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
     async def no(*_: Any, **__: Any) -> bool:
         return False
 
-    async def yes(*_: Any, **__: Any) -> bool:
-        return True
-
     async def doc(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(version=1, revision=1)
+        return SimpleNamespace(namespace="support", version=1, revision=1)
 
     async def at_version(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"dataset_id": "d1"}]
@@ -1420,7 +2291,6 @@ async def test_a_datasets_rows_are_masked_under_the_document_that_holds_them(
         return {}
 
     monkeypatch.setattr(copy_freshness, "hidden", no)
-    monkeypatch.setattr(label_scope, "admits_row", yes)
     monkeypatch.setattr(documents_store, "get_one", doc)
     monkeypatch.setattr(datasets_store, "at_version", at_version)
     monkeypatch.setattr(datasets, "_samples", samples)
@@ -1462,9 +2332,13 @@ async def test_a_found_citations_discussion_is_masked_under_the_item_that_stores
 
     monkeypatch.setattr(citations, "check_citations", checked)
     monkeypatch.setattr(discussion_hits, "attach_discussion", attached)
+    # The op pairs each answer with its citation, and refuses a request with no citation or draft.
+    cited = [
+        Citation(ref=CitationRef(key=key), quote="Call with Jane Doe") for key in ("t/1", "t/2")
+    ]
     out = await citations.handle_knowledge_citations_check(
         KnowledgeCitationsCheckInput.model_construct(
-            org=ORG, namespace="support", citations=[], include_turns=True
+            org=ORG, namespace="support", citations=cited, include_turns=True
         )
     )
     discussion = out.citations[0].discussion

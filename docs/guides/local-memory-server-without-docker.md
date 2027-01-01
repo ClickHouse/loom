@@ -15,9 +15,21 @@ ClickHouse Loom is a local memory server for coding agents that runs without Doc
 
 The daemon binds `127.0.0.1`. `--port` defaults to 7777. `--path` names the data directory; otherwise the directory is `LOOM_CHDB_PATH`, which defaults to `~/.loom/lite`. `--open` opens the dashboard once `/v1/health/ready` answers 200. The supervisor sets `LOOM_STORAGE=chdb` on the server it starts. Sign-in is off unless you turn it on (`LOOM_AUTH_REQUIRED` defaults to false), and a call with no token acts as the one user on this machine.
 
+On Apple silicon with macOS 14 or later, or on Linux with x86_64 or arm64 and
+glibc 2.28 or later, add the Loom repository as a Homebrew tap. Homebrew installs
+Python 3.13 and keeps Lite and its dependencies in a private virtual environment.
+
 ```bash
+brew tap clickhouse/loom https://github.com/ClickHouse/loom.git
+brew install clickhouse/loom/clickhouse-loom-lite
 loom lite
 ```
+
+The formula also installs `clickhouse-loom-lite`. To check the installation,
+run `brew test clickhouse/loom/clickhouse-loom-lite`. It starts an ephemeral
+server on a free port, saves a memory, reads it back and stops. The check
+leaves your data in `~/.loom/lite` alone. To update, run `brew update` and
+`brew upgrade clickhouse/loom/clickhouse-loom-lite`.
 
 From a checkout, `loom lite` needs chdb-core at or above the release `server.core.chdb.MIN_CHDB_CORE` names. The machine needs at least 4 GiB, and Python 3.12 or 3.13. [Loom Lite](../architecture/loom-lite.md) is the engine page: defaults, the document extractor, and the settings this mode refuses.
 
@@ -37,19 +49,19 @@ Point each coding client at this daemon. A single-user server on this machine ta
 Claude Code, as [`lite/README.md`](../../lite/README.md) records it:
 
 ```bash
-claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
+claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 Gemini CLI's local entry includes the coding toolset ([Gemini CLI](../features/integrations/gemini-cli.md#or-add-a-plain-mcp-entry)):
 
 ```bash
-gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"
+gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
 ```
 
 Cursor uses the same URL and no token ([MCP tools](../features/integrations/cursor.md#mcp-tools)):
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 The Codex plugin ships pointed at `http://localhost:7777`, and a single-user server on this machine needs no token ([Codex](../features/integrations/codex.md#the-server)). The header and token forms for a team server are in [MCP clients](../features/integrations/mcp-clients.md).

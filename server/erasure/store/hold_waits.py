@@ -1,18 +1,22 @@
 """Statements of `loom.erasure_hold_waits`: the documents an erasure skipped because a legal
 hold covered them, `waiting` until the release leg runs the erasure's steps for them, then
-`done`, and deleted by whole key 90 days after they finished. Every statement filters on
-the `(org, namespace)` prefix or a bound erasure id, and binds its values."""
+`done`, and deleted by whole key 90 days after they finished. Every statement but the
+scans of every org's rows that page by the key (`waiting_versions`, `released_since`)
+filters on the `(org, namespace)` prefix or a bound erasure id, and every one binds its
+values."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
-from server.erasure.store.steps_held import held_params_of
+from server.erasure.store.steps_held import held_params_of, vector_rows_sql
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
@@ -34,6 +38,7 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 # hold's own view lists them among the erasures waiting on it, since its release runs
 # them.
 DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
+DERIVED_ERASE, DERIVED_SCRUB = DERIVED_SCOPES
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
@@ -226,6 +231,51 @@ async def waiting_versions(*, days: int, ch: _CHClient | None = None) -> dict[tu
         after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
 
 
+# The scope types whose release runs an erasure's document steps, which delete rows of
+# `loom.documents` (`server.erasure.app.hold_waits.RELEASE_RUNNERS`): a namespace's, a
+# namespace list's and a user's runners, and a label reach's (`label_reach.WAIT_SCOPE`),
+# which takes whole the documents it reached in other namespaces through those steps.
+DOCUMENT_SCOPES: Final = ("namespace", "namespace_list", "user_id", "label_reached")
+
+
+async def released_since(
+    since: datetime,
+    *,
+    org: str | None = None,
+    after: tuple[str, str, str, str] | None = None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of `DOCUMENT_SCOPES` whose release finished (`done`) at or after `since`
+    (naive UTC), of one org or of every org, in key order after `after`
+    (org, namespace, erasure_id, source_uri), at most `limit`: their key, scope type and
+    user. A row stays 90 days after it finished, past its saga's ledger row, which it
+    does not read. As a decision, sequentially consistent: the answer picks what
+    `loom erasure-re-verify` deletes."""
+    where = (
+        "state = 'done' AND finished_at >= {since:DateTime64(3)} "
+        "AND scope_type IN {scopes:Array(String)}"
+    )
+    params: dict[str, Any] = {"since": since, "scopes": list(DOCUMENT_SCOPES), "n": limit}
+    if org:
+        where += " AND org = {org:String}"
+        params["org"] = org
+    if after:
+        where += (
+            " AND (org, namespace, erasure_id, source_uri) > "
+            "({a_org:String}, {a_ns:String}, {a_id:UUID}, {a_uri:String})"
+        )
+        params |= {"a_org": after[0], "a_ns": after[1], "a_id": after[2], "a_uri": after[3]}
+    with sequential_reads(), decision_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT org, namespace, erasure_id, source_uri, scope_type, user_id "
+            f"FROM {TABLE} FINAL WHERE {where} "
+            "ORDER BY org, namespace, erasure_id, source_uri LIMIT {n:UInt32}",
+            params,
+        )
+    return _texts(rows)
+
+
 async def hold_counts(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -248,24 +298,73 @@ async def hold_counts(
     return _texts(rows)
 
 
-async def derived_waits(
-    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+async def derived_wait_counts(
+    org: str,
+    erasure_ids: Sequence[str],
+    *,
+    kept: str,
+    per_item: str,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The rows of these person erasures' derived documents a hold kept, any state: their
-    erasure, namespace, address, scope type, state and decision keys."""
+    """How many rows of these person erasures' derived documents a hold kept from being
+    erased whole (`speaker_derived`), any state, fall in each group of erasure, namespace,
+    `done`, whether their decision keys hold `kept`, and `per_item`, the first of them
+    that starts with `per_item` ('' for none): one row a group, never one a document."""
     if not erasure_ids:
         return []
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
-            "SELECT erasure_id, namespace, source_uri, scope_type, state, decision_keys "
-            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
-            "AND erasure_id IN {ids:Array(UUID)} AND scope_type IN {derived:Array(String)} "
-            "ORDER BY erasure_id, namespace, source_uri",
-            {"org": org, "ids": sorted(set(erasure_ids)), "derived": list(DERIVED_SCOPES)},
+            "SELECT erasure_id, namespace, state = 'done' AS done,"
+            " has(decision_keys, {kept:String}) AS kept,"
+            " arrayFirst(k -> startsWith(k, {per_item:String}), decision_keys) AS per_item,"
+            f" count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id IN {ids:Array(UUID)} AND scope_type = {erase:String}"
+            " GROUP BY erasure_id, namespace, done, kept, per_item"
+            " ORDER BY erasure_id, namespace, done, kept, per_item",
+            {
+                "org": org,
+                "ids": sorted(set(erasure_ids)),
+                "erase": DERIVED_ERASE,
+                "kept": kept,
+                "per_item": per_item,
+            },
             "ids",
         )
     return _texts([dict(r) for r in rows])
+
+
+async def derived_waiting(
+    org: str,
+    erasure_id: str,
+    namespaces: Sequence[str],
+    *,
+    per_item: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """The first `limit` (namespace, address) pairs, in that order, of the erasure's
+    derived documents in `namespaces` a hold still keeps from being erased whole, less
+    those with a decision key that starts with `per_item`."""
+    if not namespaces:
+        return []
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {ns:Array(String)} AND erasure_id = {id:UUID}"
+            " AND scope_type = {erase:String} AND state != 'done'"
+            " AND NOT arrayExists(k -> startsWith(k, {per_item:String}), decision_keys)"
+            " ORDER BY namespace, source_uri LIMIT {lim:UInt32}",
+            {
+                "org": org,
+                "ns": sorted(set(namespaces)),
+                "id": erasure_id,
+                "erase": DERIVED_ERASE,
+                "per_item": per_item,
+                "lim": limit,
+            },
+        )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
 
 
 async def waiting_rows_held_otherwise(
@@ -311,21 +410,32 @@ async def released_vectors_left(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """Vector rows of `uris` still stored, per address, of `user_id`'s chunks only when
-    given (what a user's runner deleted): counted after a rebuild."""
+    """Vector rows of `uris` still stored in the document index's build staging table
+    and in its graph tables (`CHUNK_COPIES`, read in that order), per address, of
+    `user_id`'s chunks only when given (what a user's runner deleted): counted after a
+    rebuild. A decision read: an address with none left finishes its wait row."""
     if not uris:
         return {}
     mine = " AND user_id = {uid:String}" if user_id else ""
-    with sequential_reads():
-        rows = await query_all_sliced(
-            _ch(ch),
-            "SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
-            "GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-            "uris",
-        )
-    return {str(r["source_uri"]): int(r["n"]) for r in rows}
+    where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND source_uri IN {{uris:Array(String)}}{mine}"
+    )
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    left: dict[str, int] = {}
+    with sequential_reads(), decision_reads():
+        for tables in CHUNK_COPIES:
+            rows = await query_all_sliced(
+                _ch(ch),
+                "SELECT source_uri, count() AS n FROM "
+                f"({vector_rows_sql('source_uri', where, tables)}) GROUP BY source_uri",
+                params,
+                "uris",
+            )
+            for r in rows:
+                uri = str(r["source_uri"])
+                left[uri] = left.get(uri, 0) + int(r["n"])
+    return left
 
 
 async def visible_namespaces(

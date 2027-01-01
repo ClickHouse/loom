@@ -11,21 +11,27 @@ ClickHouse has not received yet does not read as drift. A memory row is read onl
 find its version and the digest of its value: no value is kept, logged or served. A
 drift read under ClickHouse fetches a pinned row's value only when the row is not at a
 version its pins stored, or was redacted: a version row changes in place only by a
-redaction.
+redaction. A publish reads each document it pins anew for its labels too, no text, and the
+registry row of the source that wrote a copy that may be rolling, any copy at an assigned
+source's addresses included: a document of a rolling source is no pin target
+(`_refuse_rolling`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from itertools import batched
+from typing import Any
 
 from server.code.app import memory_links
+from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL
 from server.core.repo_base import _CHClient
-from server.knowledge.app import document_reads, suite_stores
-from server.knowledge.domain import suite_pins, suites
-from server.knowledge.domain.suite_pins import Current, PinRef
+from server.knowledge.app import document_reads, source_windows, suite_stores
+from server.knowledge.domain import rolling, suite_pins, suites
+from server.knowledge.domain.suite_pins import Current, PinRef, ToResolve
+from server.knowledge.store import documents
 
 # Items one document or memory read names.
 _BATCH = 200  # not a setting: a statement's bound
@@ -114,7 +120,8 @@ async def resolve(
     item's current revision and digest (`suite_pins.plan`, `current_of`,
     `suite_pins.resolved`): the one pin-resolution step of a publish. `head_cases` are
     the cases of the revision the publish edits. A refusal names the first pin, in case
-    and pin order, that names no item or a revision that is not the current one."""
+    and pin order, that names no item or a revision that is not the current one, then
+    the first that names a document of a rolling source (`_refuse_rolling`)."""
     planned, wanted = suite_pins.plan(cases, head_cases)
     asked: dict[PinRef, Mapping[str, str]] = {item: {} for _, _, item in wanted}
     current = await current_of(org, namespace, asked) if asked else {}
@@ -122,7 +129,43 @@ async def resolve(
     for case_id, index, item in wanted:
         pins = by_id[case_id]["pins"]
         pins[index] = suite_pins.resolved(case_id, index, pins[index], current.get(item))
+    await _refuse_rolling(org, namespace, wanted)
     return [suite_pins.stored(case) for case in planned]
+
+
+async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve]) -> None:
+    """Refuse the first pin this publish resolves, in case and pin order, that names a
+    document of a rolling source, whose terms keep its derived copies a bounded number of
+    days (`pin_rolling`): the window of the source that wrote the copy, whatever its stamp,
+    and the default window for a copy whose source is not found
+    (`source_windows.resolve_rolling`). A pin holds no copy, but a suite exists to keep
+    checking it. Run after every pin resolved, so the refusal names only a document the
+    namespace holds; a pin kept as stored is not read again. One batched read of the
+    documents' labels, no text, then for the copies that may be rolling
+    (`rolling.may_be_rolling_at`) the reads of their sources and windows."""
+    uris = sorted({item[1] for _, _, item in wanted if item[0] == "document_revision"})
+    if not uris:
+        return
+    meta: dict[str, dict[str, Any]] = {}
+    for part in batched(uris, _BATCH):
+        labels = await documents.head_labels(org, namespace, list(part))
+        meta.update((uri, documents.head_metadata(row)) for uri, row in labels.items())
+    windows = await source_windows.resolve_rolling(
+        org,
+        {uri: (namespace, uri, m) for uri, m in meta.items() if rolling.may_be_rolling_at(uri, m)},
+    )
+    for case_id, index, item in wanted:
+        window = windows.get(item[1]) if item[0] == "document_revision" else None
+        if window is not None:
+            name = str(meta[item[1]].get("source_name") or "")
+            raise ValidationError(
+                f"case {case_id!r}: `pins[{index}].key` names a document of the rolling "
+                f"source {name!r}, whose terms keep derived copies at most {window.days} "
+                "days, so a suite cannot pin it",
+                reason="pin_rolling",
+                field=f"pins[{index}].key",
+                case_id=case_id,
+            )
 
 
 async def drifted_ids(org: str, namespace: str, cases: Sequence[suites.Case]) -> list[str]:

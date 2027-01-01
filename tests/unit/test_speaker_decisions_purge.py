@@ -88,3 +88,25 @@ async def test_a_call_that_confirms_every_key_reads_nothing_more(store: Store) -
 async def test_no_keys_cost_no_call(store: Store) -> None:
     assert await speaker_decisions.purge("o", [], erasure_id="e1") == []
     assert store.calls == []
+
+
+async def test_the_purge_writes_as_the_speaker_erasure(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the purge's link erase and the holders' sets it sends fall back to the
+    source sync worker's actor: a link row they write would name that worker, not the
+    erasure, as its writer."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
+    from server.memory.app.provenance import writer_actor
+
+    actors: list[str] = []
+    purge = store.purge_decisions
+
+    async def purge_as(org: str, keys: list[Any], **kw: Any) -> int:
+        actors.append(writer_actor(SYNC_WORKER_ACTOR))
+        return await purge(org, keys, **kw)
+
+    monkeypatch.setattr(decision_purge, "purge_decisions", purge_as)
+    await speaker_decisions.purge("o", [_A], erasure_id="e1")
+    assert actors == [SPEAKER_ERASURE_ACTOR]

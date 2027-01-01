@@ -122,7 +122,7 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
         ("", "overloaded"),
     ],
 )
-async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_post(
+async def test_no_room_in_loom_waits_again_uncounted_with_only_its_progress_post(
     store: Store,
     backend: Backend,
     platform: MemoryPlatform,
@@ -231,7 +231,7 @@ async def test_a_completed_turn_key_with_no_answer_post_says_the_answer_was_lost
     )
 
 
-async def test_a_running_turn_key_is_asked_again_with_no_post(
+async def test_a_running_turn_key_is_asked_again_with_only_its_progress_post(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
     tid = await put(store, platform)
@@ -265,17 +265,43 @@ async def test_a_cut_stream_is_asked_again_until_the_turn_is_dead(
     assert len(fake_loom.requests) == 2 and platform.posts == []
 
 
-async def test_an_empty_answer_posts_the_fixed_sentence(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+# The fixture's one citation, which a case may leave unverified.
+MARKER = "[doc:handbook/deploys.md § Deploys > Freeze]"
+
+
+@pytest.mark.parametrize(
+    ("text", "verified"),
+    [
+        (" ", True),
+        # A link reference definition alone shows nothing.
+        ("[freeze]: https://wiki.example.com/handbook/deploys", True),
+        # So does a marker Loom could not verify, which is removed.
+        (MARKER, False),
+    ],
+    ids=["blank", "link_definition", "unverified_marker"],
+)
+async def test_an_answer_with_nothing_to_show_posts_the_fixed_sentence(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    text: str,
+    verified: bool,
 ) -> None:
-    fake_loom.answers[QUESTION] = " "
+    fake_loom.answers[QUESTION] = text
+    for event in fake_loom.events:
+        if isinstance(event, dict) and event.get("object") == "loom.citations":
+            event["citations"] = [{**c, "verified": verified} for c in event["citations"]]
     tid = await put(store, platform)
     await both_passes(store, make_runner())
     failed = await turn(store, tid)
     assert (failed.state, failed.outcome, failed.reason) == ("failed", "error", "empty_answer")
     [note] = platform.posts
     assert note.payload == inventory.render(
-        platform, "unavailable", {"request_id": failed.request_id}
+        platform, "empty_answer", {"request_id": failed.request_id}
+    )
+    assert note.text == (
+        f"The assistant returned no answer; try again in a minute. Request {failed.request_id}."
     )
 
 

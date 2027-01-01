@@ -37,7 +37,7 @@ from server.memory.domain.prompt_fence import FENCE_NOTE, fence
 
 # Stored with every opinion's pass. A change to the system text or to the codes takes
 # the next number, so a reader can tell which prompt an opinion answers.
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 # Each verdict with the title every client shows for it.
 VERDICT_TITLES: dict[str, str] = {
@@ -79,10 +79,11 @@ _OPINION_TASK = (
     "A momentary observation, progress update, personal preference or one-time task: "
     '{"reason":"not_durable"}\n'
     'A topic outside the guide: {"reason":"outside_scope"}\n'
-    'A reusable fact the guide covers: {"reason":"in_scope"}\n'
+    "A procedure, policy, rule, reference, fix or reusable fact within the guide: "
+    '{"reason":"in_scope"}\n'
     'Too little information to judge: {"reason":"unclear"}\n'
-    "Could someone reuse the knowledge later? An ownership rule, a fix, a way to investigate\n"
-    "a symptom or a pointer to documentation can help even after an incident ends."
+    "Time windows, refresh intervals and publishing delays can be part of a procedure.\n"
+    "Can a teammate use it again? Distinguish how to check from what one check showed."
 )
 OPINION_SYSTEM = f"{_OPINION_TASK}\n\n{FENCE_NOTE}"
 

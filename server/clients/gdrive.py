@@ -15,7 +15,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -44,6 +44,7 @@ _FILES_URL = f"https://{_FILES_HOST}/drive/v3/files"
 # The upstream a source of this kind reads, as an evidence pack's governance file names it.
 ORIGIN = _FILES_URL
 _DRIVES_URL = "https://www.googleapis.com/drive/v3/drives"
+_CHANGES_URL = f"https://{_FILES_HOST}/drive/v3/changes"
 _SLIDES_URL = "https://slides.googleapis.com/v1/presentations"
 _SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -302,13 +303,15 @@ async def list_all(
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
     limit: int | None = None,
+    until: Callable[[list[dict[str, Any]]], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Every file of `mime_types` (or of a type under one of `prefixes`) in any of
     `folder_ids`, oldest change first, or only
     those changed after `modified_after` (a `valid_stamp`), and whether the store
     searched everything (`list_query`); MAX_PARENTS folders per query. With `limit`,
     no folder is searched once more than `limit` files are in, and the flag does not
-    say so: a caller compares the count with its bound."""
+    say so: a caller compares the count with its bound. With `until`, each query stops
+    paging once `until` holds for the files it found (`list_query`)."""
     files: list[dict[str, Any]] = []
     whole = True
     for start in range(0, len(folder_ids), MAX_PARENTS):
@@ -322,6 +325,7 @@ async def list_all(
             fields=fields,
             pace_s=pace_s,
             limit=None if limit is None else limit - len(files),
+            until=until,
         )
         files.extend(found)
         whole = whole and complete
@@ -337,13 +341,15 @@ async def list_query(
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
     limit: int | None = None,
+    until: Callable[[list[dict[str, Any]]], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Every file `query` matches (with `drive_id`, in that shared drive), oldest
     change first, or only those changed after `modified_after` (a `valid_stamp`),
     and whether the store searched everything: False when any page says
     `incompleteSearch`. Pages are paced; a failure on any page raises, so every page
-    was read. With `limit`, paging stops once more than `limit` files are in; the flag
-    then does not say pages were left, so a caller compares the count with its bound."""
+    was read. With `limit`, paging stops once more than `limit` files are in, and with
+    `until` once `until` holds for the files found; the flag then does not say pages
+    were left, so a caller compares what it found with its bound."""
     if modified_after and not valid_stamp(modified_after):
         raise ValueError("modified_after is not a modification stamp")
     if modified_after:
@@ -366,7 +372,108 @@ async def list_query(
             return files, whole
         if limit is not None and len(files) > limit:
             return files, whole
+        if until is not None and until(files):
+            return files, whole
         params = {**params, "pageToken": page_token}
+        await asyncio.sleep(pace_s)
+
+
+# What a change list reads of each changed file, beside what a listing reads: whether it is
+# in the trash, and what says whether an item still reaches it.
+CHANGE_FIELDS = f"{LISTED},trashed,parents,driveId"
+# A change list that also reads each changed file's permissions, which the store leaves out
+# where a listing's would (`LISTED_WITH_PERMISSIONS`).
+CHANGE_FIELDS_WITH_PERMISSIONS = f"{CHANGE_FIELDS},permissions({_PERMISSION_FIELDS})"
+
+
+class PageTokenRefused(VendorError):
+    """The change list no longer honours a page token: the changes since it cannot be read,
+    a gap that only a listing closes."""
+
+
+@dataclass(frozen=True)
+class ChangePage:
+    """What a read of the change list from a page token found: its changes in order, the
+    token to read on from, and whether that token is the list's end (`newStartPageToken`) or
+    where a read cut at its bound stopped."""
+
+    changes: list[dict[str, Any]]
+    token: str
+    ended: bool
+
+
+def _change_corpus(drive_id: str) -> dict[str, str]:
+    """The change list's corpus: the account's own, or with `drive_id` that shared drive
+    alone."""
+    params = {"supportsAllDrives": "true"}
+    if drive_id:
+        if not valid_file_id(drive_id):
+            raise ValueError("not a drive id")
+        params["driveId"] = drive_id
+    return params
+
+
+async def start_page_token(token: Credential, *, drive_id: str = "") -> str:
+    """The page token from which the change list reports the changes made from now on."""
+    data = await bearer_get(
+        get_client(),
+        f"{_CHANGES_URL}/startPageToken",
+        token,
+        "change list start",
+        params=_change_corpus(drive_id),
+    )
+    found = data.get("startPageToken")
+    if not isinstance(found, str) or not found:
+        raise VendorError("change list start: no page token")
+    return found
+
+
+async def changes(
+    token: Credential,
+    page_token: str,
+    *,
+    drive_id: str = "",
+    fields: str = CHANGE_FIELDS,
+    pace_s: float = PAGE_PACE_S,
+    limit: int,
+    page_size: int = 1000,
+) -> ChangePage:
+    """The changes since `page_token`, `page_size` (at most 1,000) a request, until the
+    list's end or once more than `limit` are in (`ChangePage`). A removed file (deleted, or
+    no longer visible to the account) comes with `removed` and no file. PageTokenRefused
+    when the store refuses the token (400 or 410); NotFound for a shared drive the account
+    no longer sees, and every other failure, as a listing raises it."""
+    params = {
+        **_change_corpus(drive_id),
+        # The account's own corpus brings the items of every shared drive it is a member of.
+        "includeItemsFromAllDrives": "true",
+        "pageToken": page_token,
+        "pageSize": str(page_size),
+        "includeRemoved": "true",
+        "fields": (
+            f"nextPageToken,newStartPageToken,changes(changeType,fileId,removed,file({fields}))"
+        ),
+    }
+    found: list[dict[str, Any]] = []
+    while True:
+        try:
+            data = await bearer_get(get_client(), _CHANGES_URL, token, "change list", params=params)
+        except VendorError as e:
+            if e.status in (400, 410):
+                raise PageTokenRefused(
+                    "change list: the page token is refused", status=e.status
+                ) from e
+            raise
+        found.extend(c for c in data.get("changes") or [] if isinstance(c, dict))
+        start = data.get("newStartPageToken")
+        if isinstance(start, str) and start:
+            return ChangePage(found, start, ended=True)
+        following = data.get("nextPageToken")
+        if not isinstance(following, str) or not following:
+            raise VendorError("change list: a page names no next token")
+        if len(found) > limit:
+            return ChangePage(found, following, ended=False)
+        params = {**params, "pageToken": following}
         await asyncio.sleep(pace_s)
 
 
@@ -451,6 +558,27 @@ async def file_permissions(
         await asyncio.sleep(pace_s)
 
 
+async def sharing_shown(token: Credential, file_id: str) -> bool | None:
+    """Whether the store tells the account who the file is shared with, from one entry of
+    its permission list: False when it refuses (a 403: the account may not share the
+    file), None when the file is gone. A rate limit or a refused credential raises."""
+    try:
+        await bearer_get(
+            get_client(),
+            _file_url(file_id, "/permissions"),
+            token,
+            f"file {file_id}",
+            params={"fields": "permissions(id)", "pageSize": "1", "supportsAllDrives": "true"},
+        )
+    except NotFound:
+        return None
+    except CredentialRefused as e:
+        if e.status == 403:
+            return False
+        raise
+    return True
+
+
 async def file_state(token: Credential, file_id: str) -> dict[str, Any]:
     """What says whether a file is still a source's: `trashed`, `parents`, `driveId`,
     and what a filter matches (`name`, `mimeType`, `modifiedTime`); NotFound when the
@@ -497,9 +625,10 @@ async def comments(
     token: Credential, file_id: str, *, limit: int = COMMENTS_MAX, pace_s: float = PAGE_PACE_S
 ) -> tuple[list[dict[str, Any]], bool]:
     """The file's comments that are not deleted, oldest first, each with its replies that
-    are not deleted: at most `limit`, and whether the file holds more. No page is read
-    once `limit` are in. Pages are paced; a failure on any page raises."""
-    params = {"fields": COMMENT_FIELDS, "pageSize": str(_COMMENTS_PAGE)}
+    are not deleted: at most `limit`, and whether the file holds more. A page asks for no
+    more than `limit`, and no page is read once `limit` are in. Pages are paced; a failure
+    on any page raises."""
+    params = {"fields": COMMENT_FIELDS, "pageSize": str(min(limit, _COMMENTS_PAGE))}
     found: list[dict[str, Any]] = []
     unread = False  # a page left unread once `limit` are in
     while True:
@@ -582,6 +711,7 @@ async def stream(token: Credential, file_id: str, *, max_bytes: int) -> AsyncIte
 
 
 __all__ = [
+    "CHANGE_FIELDS_WITH_PERMISSIONS",
     "COMMENTS_MAX",
     "COMMENT_FIELDS",
     "CRAWL_LISTED",
@@ -618,6 +748,7 @@ __all__ = [
     "quoted",
     "require_drive",
     "require_folder",
+    "sharing_shown",
     "stream",
     "subfolders",
     "valid_file_id",

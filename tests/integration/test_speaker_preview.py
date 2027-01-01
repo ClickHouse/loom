@@ -4,8 +4,8 @@ one from a Zoom app without the participants scope, a Meet export and a Slack th
 and decisions mined from the transcripts. The answer lists exactly the documents and
 turns the identifiers reach, the decision that quotes the person and the one that names
 them, the title that names them and what could not be checked; the call writes one
-audit row, with hashed identifiers, and the preview record of addresses and hashes, and
-no other row of the org.
+audit row with hashed identifiers and the preview record of addresses and hashes.
+Only request telemetry and the request count may accompany them.
 
 A defect these fail on: a statement the schema refuses, a predicate that drops the Meet
 export or the thread from the discussion documents, a turn counted for the wrong
@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from server.erasure.domain.person_hash import label_hashes, person_hash
+from server.erasure.domain.speaker_match import selection_hash
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _lineage, _speakers
@@ -182,9 +183,16 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
     after = residue(ch_client, "loom", frozenset({org}))
     record = ch_client.query(_RECORD, parameters={"org": org, "id": answer["preview_id"]})
     kinds = sorted(kind for kind, _key, _value in record.result_rows)
-    # Beside the audit row, the request's own telemetry row, as every op writes one, and
-    # the preview record.
-    assert {t: n - before.get(t, 0) for t, n in after.items() if n != before.get(t, 0)} == {
+    delta = {t: n - before.get(t, 0) for t, n in after.items() if n != before.get(t, 0)}
+    # The usage meter flushes independently of the request event.
+    if "usage_meter" in delta:
+        assert delta.pop("usage_meter") == 1
+        counted = ch_client.query(
+            "SELECT meter, value FROM loom.usage_meter FINAL WHERE org = {org:String}",
+            parameters={"org": org},
+        )
+        assert counted.result_rows == [("requests.write", 1)]
+    assert delta == {
         "audit_log": 1,
         "agent_events": 1,
         "speaker_erasure_items": len(kinds),
@@ -244,32 +252,51 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
             "frozen": True,
             "frozen_by": "pinned",
             "source_uri": seeded["planning"],
+            "source_class": "",
+            "scrub_only": False,
+            "kept": False,
         }
     ]
     assert block["decisions_naming"] == [
-        {"memory_id": seeded["rollout_id"], "namespace": ns, "outcome": f"Cy Park: {ROLLOUT}"}
+        {
+            "memory_id": seeded["rollout_id"],
+            "namespace": ns,
+            "outcome": f"Cy Park: {ROLLOUT}",
+            "source_class": "",
+            "by_field": False,
+            "kept": False,
+        }
     ]
     assert seeded["demo_id"] not in json.dumps(answer)
     assert (block["decisions_outside_scope"], block["mentions"]) == (0, 1)
-    # One marker, each document listed, each decision found, and the run hashes of each
-    # document that holds a run of the person's words.
+    # One marker, the ids found, the person and their record keys once each, each document
+    # listed, each decision found, and the run hashes of each document that holds a run of
+    # the person's words.
     runs = kinds.count("preview_runs")
     assert 0 < runs <= sum(1 for d in docs.values() if d["turns"])
     assert [k for k in kinds if k != "preview_runs"] == sorted(
-        ["preview_namespace"]
+        ["preview_namespace", "preview_ids", "preview_person", "preview_person_keys"]
         + ["preview_doc"] * len(docs)
         + ["preview_derived"] * (len(block["decisions_quoting"]) + len(block["decisions_naming"]))
     )
     rows = {(kind, key): json.loads(value) for kind, key, value in record.result_rows}
     assert list(rows[("preview_namespace", "")]) == ["at"]
     # Each listed document's row holds what the answer lists of it, as hashes.
-    assert {k: v for (kind, k), v in rows.items() if kind == "preview_doc"} == {
+    listed = {k: v for (kind, k), v in rows.items() if kind == "preview_doc"}
+    # Each turn's passage beside its hash and its label's: an id of its own.
+    passages = [t.pop("id") for d in listed.values() for t in d["turns"]]
+    assert all(passages) and len(set(passages)) == len(passages), passages
+    for d in listed.values():
+        d["turns"].sort(key=lambda t: str(t["hash"]))
+    assert listed == {
         uri: {
             "rev": d["revision"],
             "deleted": d["deleted"],
             "held": d["on_hold"],
             "matched": label_hashes(org, d["matched_names"]),
-            "turns": [{"hash": h} for h in d["turn_sha256s"]],
+            "turns": [
+                {"hash": h, "label": selection_hash(org, "Ana Ruiz")} for h in d["turn_sha256s"]
+            ],
         }
         for uri, d in docs.items()
     }

@@ -1,4 +1,5 @@
-"""The retention stamps every row of a table under namespace retention carries.
+"""The retention stamps every row of a table under namespace retention carries, but the
+audit log's and the documents' label heads', whose clauses read none.
 
 A row of these tables stores the retention its namespace set (`retention_days`,
 `warm_days`) and its org's default (`org_retention_days`) at the moment it was written,
@@ -30,9 +31,15 @@ STAMPED_TABLES: frozenset[str] = frozenset(
         "loom.memory_embeddings",
         "loom.memory_vectors",
         "loom.memory_vectors_staging",
+        "loom.memory_ivf",
         "loom.conversations",
         "loom.chunks",
         "loom.chunk_ivf",
+        "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
+        "loom.chunk_vectors_staging",
         "loom.documents",
     }
 )

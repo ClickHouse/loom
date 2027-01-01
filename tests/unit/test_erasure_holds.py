@@ -488,6 +488,38 @@ def test_unread_holds_refuse_the_request(gate: dict[str, Any]) -> None:
         asyncio.run(hold_waits.require_holds_rollout("o", "namespace", "legal"))
 
 
+def test_a_user_id_past_the_spellings_read_refuses_the_request_with_nothing_recorded(
+    gate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`erasure.request` of a user id that more pairs of handle and address name than the
+    spellings read takes answers 409 `too_many_spellings` with what to do next, before the
+    saga begins: no ledger row, journal entry or audit row is written."""
+    from server.auth.aliases import TooManySpellings
+    from server.auth.context import set_current_auth
+    from server.core.errors import PreconditionFailedError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers
+
+    async def past_the_read(_org: str, _user: str) -> list[str]:
+        raise TooManySpellings
+
+    begun: list[Any] = []
+
+    async def begin(*a: Any, **_k: Any) -> Any:
+        begun.append(a)
+        raise AssertionError("the saga began")
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", past_the_read)
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    set_current_auth(None)
+    request = ErasureRequestInput(org="o", scope_type="user_id", scope_value="u", requester="a")
+    with pytest.raises(PreconditionFailedError) as e:
+        asyncio.run(handlers.handle_erasure_request(request))
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert "`loom claim-release`" in e.value.message and "nothing is recorded" in e.value.message
+    assert begun == []
+
+
 # ---- the people of documents, under each filter ----
 
 
@@ -559,8 +591,10 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
     )
     with mutations.doc_filter_scope(held):
         done = asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
-    # The org's fences, read whatever the holds, then one page: the heads, then the owed rows.
-    fences, heads_page, owed_page = conn.statements
+    # The values a spelling widens by and the org's fences, read whatever the holds, then
+    # one page: the heads, then the owed rows.
+    wide, fences, heads_page, owed_page = conn.statements
+    assert "octet_length(v) > length(v)" in wide[0] and wide[1] == ("o",)
     assert "max(d.fenced_until)" in fences[0] and fences[1] == ("o",)
     # The heads' statement answers the addresses of the heads it locks, for the step to wait
     # out their writes.
@@ -594,7 +628,8 @@ def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
     monkeypatch.setattr(steps_pg.pg, "dedicated", dedicated)
     with mutations.doc_filter_scope(HELD_BY_ADDRESS):
         assert asyncio.run(steps_pg.count_pg_document_people("o", ["ana"], before=CUT)) == 0
-    ((sql, args),) = conn.statements
+    ((wide, _), (sql, args)) = conn.statements
+    assert "octet_length(v) > length(v)" in wide
     assert args == ("o", ["ana"], CUT, ["legal"], ["doc://held"])
     assert max(int(n) for n in re.findall(r"\$(\d+)", sql)) == len(args)
     held = " AND NOT (namespace, source_uri) IN (SELECT * FROM unnest($4::text[], $5::text[]))"
@@ -602,12 +637,12 @@ def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
     for table in ("loom.knowledge_heads", "loom.knowledge_deliveries"):
         assert sql.count(f"(SELECT count(*) FROM {table} WHERE org = $1 AND (") == 1
     for key, set_at in PERSON_COLUMNS.items():
-        named = f"row->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY($2::text[])"
+        named = f"row->>'{key}', '{PRINCIPAL_KINDS}', '') COLLATE \"C\") = ANY($2::text[])"
         assert sql.count(f"{named} AND (row->>'{set_at}')::timestamp < $3)") == 2
     # Nothing is read without the Postgres authority.
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
     assert asyncio.run(steps_pg.count_pg_document_people("o", ["ana"], before=CUT)) == 0
-    assert len(conn.statements) == 1
+    assert len(conn.statements) == 2
 
 
 # ---- the Postgres side of the name rewrite, for a restore's replay and the re-verify ----
@@ -1714,9 +1749,11 @@ def test_a_released_documents_residue_counts_its_versions_and_its_originals() ->
             "namespace",
             "legal",
             keys,
-            skip=("loom.chunk_vectors",),
+            skip=(*steps_held.GRAPH_TABLES, "loom.chunk_vectors_staging"),
             ch=ch,  # type: ignore[arg-type]
         )
     )
     assert out == {"doc://a": 3, "doc://b": 3}
+    # The release runner counts the index copies apart (`released_vectors_left`), in
+    # every graph table.
     assert not any("loom.chunk_vectors" in sql for sql in ch.reads)

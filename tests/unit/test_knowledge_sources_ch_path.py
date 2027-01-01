@@ -118,6 +118,13 @@ CALLS: dict[str, Call] = {
     "erase_worker_owner": lambda ch: sources.erase_worker_owner(ORG, NS, "sub", before=None, ch=ch),
     "holds_assigned": lambda ch: sources.holds_assigned(ORG, NS, ch=ch),
     "assigned_in": lambda ch: sources.assigned_in(ORG, [NS], limit=5, ch=ch),
+    "ack_due_in": lambda ch: sources.ack_due_in(ORG, [NS], limit=5, ch=ch),
+    "collection_wide_page": lambda ch: sources.collection_wide_page(
+        stamped=False, after=(ORG, NS, "docs"), limit=5, ch=ch
+    ),
+    "collection_wide_page_stamped": lambda ch: sources.collection_wide_page(
+        stamped=True, after=("", "", ""), limit=5, ch=ch
+    ),
     "assigned_to": lambda ch: sources.assigned_to(ORG, NS, "w", limit=5, ch=ch),
     "assigned_across": lambda ch: sources.assigned_across(ORG, "w", ch=ch),
     "assigned_sources_page": lambda ch: sources.assigned_sources_page(("", "", ""), ch=ch),
@@ -135,6 +142,9 @@ CALLS: dict[str, Call] = {
     "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
         ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
     ),
+    "held_partition_sources": lambda ch: sources.held_partition_sources(
+        ORG, sample=3, scope="", scope_params={}, ch=ch
+    ),
     "read_follow_states": lambda ch: sources.read_follow_states(
         ORG, NS, {"chat": SOURCE.source_id}, ch=ch
     ),
@@ -143,6 +153,12 @@ CALLS: dict[str, Call] = {
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
     "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
+    "registered_source_ids": lambda ch: sources.registered_source_ids(
+        ORG, NS, "gdrive", limit=1001, ch=ch
+    ),
+    "registered_source_ids_any": lambda ch: sources.registered_source_ids(
+        ORG, NS, "", limit=1001, ch=ch
+    ),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),
     "worker_account_sources": lambda ch: sources.worker_account_sources(ORG, ["c1"], ch=ch),
     "erase_worker_accounts": lambda ch: sources.erase_worker_accounts(ORG, NS, ["c1"], ch=ch),
@@ -165,6 +181,9 @@ CALLS: dict[str, Call] = {
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),
     "active_sources_workers": lambda ch: source_access.active_sources(
         ORG, [NS], workers=True, ch=ch
+    ),
+    "active_sources_observed": lambda ch: source_access.active_sources(
+        ORG, [NS], observed=True, ch=ch
     ),
     "connected_source_residue": lambda ch: census.connected_source_residue(
         ORG, NS, "sub", "gdrive", ch=ch
@@ -239,8 +258,10 @@ def _clickhouse_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources, "naive_utc_now_seconds", lambda: AT)
 
 
-# `assigned_in` runs as itself, not as the stand-in other unit tests read it through.
+# `assigned_in` and `ack_due_in` run as themselves, not as the stand-ins other unit tests
+# read them through.
 @pytest.mark.copy_stamps
+@pytest.mark.ack_due
 def test_each_function_sends_the_recorded_statements_and_no_postgres_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

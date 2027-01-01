@@ -459,8 +459,8 @@ async def test_a_promotion_marks_its_inserts_after_its_commit(
     async def versions(keys: Any) -> dict[Any, int]:
         return {k: int(v) for k, v in zip(keys, [7] * len(keys), strict=True)}
 
-    async def no_targets(_rows: Any) -> dict[Any, Any]:
-        return {}
+    async def no_targets(_rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     monkeypatch.setattr(refusals, "_refuse_unchecked_publication", nothing)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
@@ -475,7 +475,7 @@ async def test_a_promotion_marks_its_inserts_after_its_commit(
     monkeypatch.setattr(vector_index, "read_targets", no_targets)
     monkeypatch.setattr(vector_index, "write_index_rows", nothing)
     monkeypatch.setattr(promote, "version_over", lambda *_a: 7)
-    monkeypatch.setattr(jobs, "complete", nothing)
+    monkeypatch.setattr(jobs, "finish_held", nothing)
     source = MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
         org="o",
@@ -561,7 +561,9 @@ def _locked(namespace: str, targets: int) -> dict[str, Any]:
         "committed_at": COMMITTED_AT,
         "targets": targets,
         "lease_token": pg_memory.FIRST_TOKEN,
+        "vectors_follow": False,
         "lag_ms": 1.0,
+        "actor": "human:committer",
     }
 
 
@@ -649,8 +651,10 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
     # The revision's key and version are read by the insert itself from the journal row
     # the delivery points at; its search document's marker names the model it was built
-    # with.
-    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m")]]
+    # with, and each marker the writer the delivery names.
+    assert _marks(log) == [
+        [("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m", "human:committer")]
+    ]
     assert _kinds(log) == ["BEGIN", "mark", "COMMIT"]
     log.clear()
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
@@ -662,7 +666,9 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     await pg_memory.complete_each(
         [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
     )
-    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "")]]
+    assert _marks(log) == [
+        [("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "", "human:committer")]
+    ]
     # A search document's marker needs its model.
     with pytest.raises(ValueError, match="model"):
         await pg_memory.complete(

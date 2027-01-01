@@ -1,4 +1,4 @@
-"""The JSON POST every bench harness sends to a Loom server, sync and async.
+"""The POST every bench harness sends to a Loom server, sync and async.
 
 One request policy:
 
@@ -6,6 +6,8 @@ One request policy:
   client's own headers (a client built with auth headers passes no token).
 * `headers` are sent with the request. The bearer header comes from `token`
   alone: a key that is `authorization` in any letter case raises `ValueError`.
+* `content` sends those bytes as the body in place of `body`'s JSON (a file
+  upload), and `params` as the query string.
 * A 429 waits out `Retry-After` (seconds; 1 s when absent or unreadable,
   clamped to [0.2, 60]) and retries, up to `waits_429` times. A rate-limited
   call is not an errored one, and waits do not use up the 5xx budget.
@@ -75,6 +77,12 @@ def _headers(token: str, extra: Mapping[str, str] | None = None) -> dict[str, st
     return headers
 
 
+def _payload(body: Any, params: Mapping[str, str] | None, content: bytes | None) -> dict[str, Any]:
+    """The request's body and query: `content` as it is when given, else `body` as JSON."""
+    payload: dict[str, Any] = {"json": body} if content is None else {"content": content}
+    return payload | ({"params": dict(params)} if params else {})
+
+
 def _next_wait(r: httpx.Response, sent: int, waited: int, attempts: int, waits_429: int) -> float:
     """Seconds to sleep before resending, or -1 when `r` is the answer."""
     if r.status_code == 429 and waited < waits_429:
@@ -94,12 +102,15 @@ def post(
     timeout_s: float = 60.0,
     attempts: int = 1,
     waits_429: int = 8,
+    params: Mapping[str, str] | None = None,
+    content: bytes | None = None,
 ) -> httpx.Response:
-    """POST `body` as JSON under the module's policy; the successful response."""
+    """POST `body` as JSON, or `content`, under the module's policy; the successful response."""
     sent_headers = _headers(token, headers)
+    payload = _payload(body, params, content)
     sent = waited = 0
     while True:
-        r = client.post(url, json=body, headers=sent_headers, timeout=timeout_s)
+        r = client.post(url, headers=sent_headers, timeout=timeout_s, **payload)
         if r.status_code != 429:
             sent += 1
         wait = _next_wait(r, sent, waited, max(1, attempts), waits_429)
@@ -120,12 +131,15 @@ async def apost(
     timeout_s: float = 60.0,
     attempts: int = 1,
     waits_429: int = 8,
+    params: Mapping[str, str] | None = None,
+    content: bytes | None = None,
 ) -> httpx.Response:
     """`post` for an `httpx.AsyncClient`."""
     sent_headers = _headers(token, headers)
+    payload = _payload(body, params, content)
     sent = waited = 0
     while True:
-        r = await client.post(url, json=body, headers=sent_headers, timeout=timeout_s)
+        r = await client.post(url, headers=sent_headers, timeout=timeout_s, **payload)
         if r.status_code != 429:
             sent += 1
         wait = _next_wait(r, sent, waited, max(1, attempts), waits_429)

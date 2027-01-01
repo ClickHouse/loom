@@ -15,6 +15,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, ch_errors, request_work
 from server.core.ch import describe_cache_clear
+from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError, RunLabelUnavailableError
 from server.memory.app import labels, run_reads
 from server.memory.store import run_reads as store
@@ -97,8 +99,8 @@ def replicas(raw: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, s
             )
             # Every table but run_reads that a reply's record reads, copied empty: a row served
             # without its label columns makes the record read the org's label removal entries.
-            # The gate key's control_state is stubbed in `org`, not copied: a KeeperMap copy
-            # keeps loom's Keeper path and its keys.
+            # The gate key's control_state is stubbed for every test (tests/_run_record_gate.py),
+            # not copied: a KeeperMap copy keeps loom's Keeper path and its keys.
             raw.command(f"CREATE TABLE {db}.label_removals AS {source}.label_removals")
         describe_cache_clear()
         monkeypatch.setattr(settings, "ch_database", names[0])
@@ -135,18 +137,7 @@ async def org(replicas: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> Asy
     async def no_settings(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
-    # The gate opens on that fleet, but its deployment-wide key reads absent and takes no write:
-    # a stored key makes a later process with no heartbeat refuse a bot 503 `fleet_unread`.
-    async def key_absent() -> bool:
-        return False
-
-    async def no_key_write() -> None:
-        return None
-
     monkeypatch.setattr(run_reads.instances, "live_replicas_at", every_replica_at_the_migration)
-    monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
-    monkeypatch.setattr(store, "gate_opened", key_absent)
-    monkeypatch.setattr(store, "note_gate_opened", no_key_write)
     monkeypatch.setattr(run_reads.namespace_labels, "facts", no_settings)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
@@ -281,8 +272,9 @@ async def test_with_one_of_two_replicas_down_a_person_is_served_and_the_run_mark
     _restart()
     got = await run_reads.reads_of(org, "run:p-run")
     assert got.incomplete and not got.recorded
-    assert await store.read_level(org, ["run:p-run"], 10) == []
-    assert await store.incomplete_of(org, ["run:p-run"], 10) == {"run:p-run"}
+    since = naive_utc_now() - timedelta(days=1)
+    assert await store.read_level(org, ["run:p-run"], 10, since) == []
+    assert await store.incomplete_of(org, ["run:p-run"], 10, since) == {("run:p-run", "incomplete")}
 
 
 async def test_with_one_of_two_replicas_down_a_persons_write_from_the_marked_run_is_pending(

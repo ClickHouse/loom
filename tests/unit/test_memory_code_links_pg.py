@@ -19,6 +19,7 @@ import pytest
 
 from server.core import leases, pg
 from server.memory.app import code_link_pass, code_link_reads, code_links, event_refs
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as store
 from server.memory.store import event_refs as refs_store
 from server.memory.store.key_write_lock import LeaseBusy, LeaseLost
@@ -191,11 +192,46 @@ async def test_queued_and_backfill_heads_are_read_from_postgres_by_key(
     assert fake.transactions == 2  # every head read is durable
 
 
+def _columns(sql: str) -> set[str]:
+    select = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
+    return {c.split(" AS ")[-1].strip() for c in select.split(",")}
+
+
 def test_a_postgres_head_has_the_columns_of_the_clickhouse_head_read() -> None:
-    select = store._HEADS.split("SELECT", 1)[1].split("FROM", 1)[0]
-    columns = {c.split(" AS ")[-1].strip() for c in select.split(",")}
-    head = store._pg_head(store.pg_memory.decode_head(_head("o", _mid(1))))
-    assert set(head) == columns
+    stored = store.pg_memory.decode_head(_head("o", _mid(1)))
+    assert set(store._pg_head(stored)) == _columns(store._HEADS)
+    # the heads of ids (`memory_heads`, `memory_heads_in`) carry the trace and removals too
+    traced = store._pg_head(stored, store._TRACED_FIELDS)
+    assert set(traced) == _columns(store._TRACED_HEADS)
+    assert _columns(store._TRACED_HEADS) == _columns(store._HEADS) | {
+        "source_trace",
+        "reach_removed",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("postgres")
+async def test_a_moves_tombstone_read_from_postgres_is_judged_by_its_trace_and_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy pass judges a Postgres head by what its stored row holds: a move's
+    tombstone counts as the version a move left, one that carries a removal entry as a row
+    of its own, and so does a delete's."""
+    gone = UPDATED.isoformat()
+    moved = {"tombstoned_at": gone, "source_trace": SUPERSEDED_TRACE}
+    heads = [
+        _head("o", _mid(1), **moved),
+        _head("o", _mid(2), **moved, reach_removed=["x#1:r"]),
+        _head("o", _mid(3), tombstoned_at=gone),
+    ]
+    _stores(monkeypatch, heads, _CH())
+    read = await store.memory_heads_in([("o", "n", _mid(n)) for n in (1, 2, 3)])
+    assert sorted((h["mid"], h["source_trace"], h["reach_removed"]) for h in read) == [
+        (_mid(1), SUPERSEDED_TRACE, []),
+        (_mid(2), SUPERSEDED_TRACE, ["x#1:r"]),
+        (_mid(3), "", []),
+    ]
+    assert code_links._moved(read) == {("o", "n", _mid(1))}
 
 
 @pytest.mark.asyncio

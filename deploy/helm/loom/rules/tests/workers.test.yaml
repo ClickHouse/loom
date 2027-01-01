@@ -209,6 +209,34 @@ tests:
               summary: Audit rows older than four hours are not verified yet
               description: The audit verifier has not verified the audit windows of the last 5h 0m 0s.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomauditverifybehind
+  - name: the conversation embedding repair two hours behind for 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_conversation_embed_repair_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 7200x60
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Conversation turns wait more than an hour for their vectors
+              description: "The conversation embedding repair walk trails the turns it takes by 2h 0m 0s: appended turns whose vector did not land after their answer are found by their words but not by meaning, and a turn older than conversation_embed_repair_window_seconds is never repaired. The pass's last_outcome in /v1/admin/workers.status counts what it tried, embedded and failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomconversationembedrepairbehind
+  - name: the conversation embedding repair caught up
+    interval: 1m
+    input_series:
+      - series: loom_conversation_embed_repair_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts: []
   - name: the verifier three hours behind
     interval: 1m
     input_series:
@@ -540,6 +568,34 @@ tests:
               summary: The knowledge_source_sync worker has not finished a pass successfully within its objective
               description: "No pass of knowledge_source_sync ended ok or idle for 16m 0s. /v1/admin/workers.status names its last pass and error."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkersuccessold
+  - name: a capture waits fifteen minutes to land
+    interval: 1m
+    input_series:
+      - series: loom_capture_inbox_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 900+60x30
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Captures wait more than five minutes to land in memory
+              description: "The oldest capture in loom.capture_inbox was accepted 30m 0s ago and has not landed in loom.memory: observe.record answered for it, and memory.get does not find it yet. The capture_sweep pass's last_outcome in /v1/admin/workers.status counts what it landed, refused, left and held, and the log line 'captures left in loom.capture_inbox' names the error a landing met. Captures of an org whose work is refused, and of one whose landing waits only for an erasure still running, are left out of the age."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcapturelandingbehind
+  - name: the captures landed
+    interval: 1m
+    input_series:
+      - series: loom_capture_inbox_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts: []
   - name: a pass that succeeds clears it
     interval: 1m
     input_series:
@@ -568,4 +624,60 @@ tests:
         exp_alerts: []
       - eval_time: 20m
         alertname: LoomWorkerSuccessOld
+        exp_alerts: []
+  - name: open decisions whose owner left past the alert days, for over an hour
+    interval: 1m
+    input_series:
+      - series: loom_decision_owners_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 3x90
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Open decisions have had an owner who left for longer than the alert days
+              description: "3 open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person, counts the decisions and gives the oldest one's id, which loom review show reads; a decision stops counting once its own row names another owner."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionownersinactive
+  - name: no open decision waits on an owner who left past the alert days
+    interval: 1m
+    input_series:
+      - series: loom_decision_owners_inactive{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x90
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: LoomDecisionOwnersInactive
+        exp_alerts: []
+  - name: a source's documents queued for its spent mining budget past the alert days
+    interval: 1m
+    input_series:
+      - series: loom_decision_mining_sources_queued_past_alert{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 2x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomDecisionMiningBudgetSpent
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomDecisionMiningBudgetSpent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: A source's decisions have waited for its mining budget longer than the alert days
+              description: "2 sources have had a document queued for their spent daily mining budget for longer than knowledge_mining_queue_alert_days. The decision_mining worker's log names each org and source. Raise the source's daily budget with loom knowledge source update --namespace <namespace> --name <source> --mining-budget <usd>, or narrow what it mines with --mining-select or --mining-exclude: only the flags given change. For a namespace's uploads, which knowledge.source.list does not hold, raise knowledge_source_mining_daily_budget_usd or turn the namespace's mine_uploads off. Nothing is dropped meanwhile."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionminingbudgetspent
+  - name: no source's documents wait for its mining budget past the alert days
+    interval: 1m
+    input_series:
+      - series: loom_decision_mining_sources_queued_past_alert{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomDecisionMiningBudgetSpent
         exp_alerts: []

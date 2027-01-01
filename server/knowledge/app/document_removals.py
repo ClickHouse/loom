@@ -10,7 +10,7 @@ walk, and the state changes the purge worker and the release write."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -50,6 +50,7 @@ from server.knowledge.domain.removals import (
     Mechanism,
     Removal,
     deferral_id,
+    deferred_ns,
     listing_digest,
     record_doc_id,
     removal_id_for,
@@ -60,7 +61,6 @@ from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.document_purge import PurgeResult
-from server.knowledge.store.pg_documents import HeadMoved
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics
@@ -89,6 +89,7 @@ __all__ = [
     "set_state",
     "settle_retiring",
     "tombstone_again",
+    "waiting_on_hold",
 ]
 
 log = logging.getLogger(__name__)
@@ -236,16 +237,17 @@ def _reusable(prior: Removal | None, head: HeadFacts | None) -> Removal | None:
 async def refuse_unpublished(
     org: str, namespace: str, wanted: Sequence[str], heads: Mapping[str, HeadFacts]
 ) -> None:
-    """HeadMoved (409) while an address of `wanted` has a head, live or deleted, above
-    the row `heads` holds of it, or a head and no row there: under the Postgres
-    authority, a head ClickHouse does not hold at its version, which the facts read
-    leaves out. The read a list delete refuses by (`writes.unpublished_head`), once
-    for each list of addresses a parameter carries; none under the ClickHouse
-    authority."""
+    """409 while an address of `wanted` has a head, live or deleted, above the row
+    `heads` holds of it, or a head and no row there: under the Postgres authority, a
+    head ClickHouse does not hold at its version, which the facts read leaves out
+    (`HeadUnpublished`), or one a write committed since that read (`HeadMoved`), as
+    `writes.head_refusal` tells them apart. The read a list delete refuses by
+    (`writes.unpublished_head`), once for each list of addresses a parameter carries;
+    none under the ClickHouse authority."""
     for part in ch_params.chunks(wanted):
         read = {u: heads[u].version if u in heads else 0 for u in part}
         if kept := await writes.unpublished_head(org, namespace, read):
-            raise HeadMoved(kept)
+            raise await writes.head_refusal(org, namespace, kept)
 
 
 async def privacy_remove(
@@ -273,18 +275,23 @@ async def privacy_remove(
     takes `decided` only when it names nothing. A record written `removed` holds the
     version of the head this call read at its address (`removed_version`), from the read
     that gave its `doc_id`: 0 with no row left there, and on a record left `deferred`.
-    Idempotent per (change or pass, address).
+    Idempotent per (change or pass, address). Each tombstone is written only over the
+    version this call read at its address, the one its record holds: a delete that finds
+    an address at another version raises `HeadMoved` (409) out of the call and deletes
+    nothing of its page, the records written stay, and the caller asks again. On a page a
+    hold refused before that delete, a held document's record stays `removed` until the
+    caller asks again or the purge's walk defers it (`_defer_held`).
     With `expected` (address -> the doc_id the caller read at its head), an address whose
     head is now another document, or that `expected` does not name, is left alone and
     answered in `moved`: what was written there since is not what the caller decided to
     remove. One it names with no row left is removed as without it. A recording source's
     transcript takes its live summary with it (`_summaries_of`). Writes the
     `knowledge.document.removed` and `.deferred` audit rows. Under the Postgres authority
-    the call is refused whole (`HeadMoved`, 409) before any record while an address of
-    the call, the summary's address of a transcript it was given included, has a head
-    above the row the facts read answered, or a head and no row there
-    (`refuse_unpublished`). A summary's address with no live copy is asked about under
-    the Postgres authority and never removed."""
+    the call is refused whole (`HeadUnpublished` or `HeadMoved`, 409) before any record
+    while an address of the call, the summary's address of a transcript it was given
+    included, has a head above the row the facts read answered, or a head and no row
+    there (`refuse_unpublished`). A summary's address with no live copy is asked about
+    under the Postgres authority and never removed."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -362,10 +369,12 @@ async def privacy_remove(
         rows.append(row)
         (result.deferred if holds else result.removed).append(uri)
     await store.insert(rows)
-    live = [u for u in result.removed if (h := heads.get(u)) is not None and not h.deleted]
+    live = {
+        u: h.version for u in result.removed if (h := heads.get(u)) is not None and not h.deleted
+    }
     if refused := await _tombstone(org, namespace, live, actor):
         deferred = await _defer_refused(
-            org, namespace, refused, rows, hashes, pass_id=pass_id, actor=actor
+            org, namespace, refused, rows, hashes, pass_id=pass_id, actor=actor, read=live
         )
         result.removed = [u for u in result.removed if u not in deferred]
         result.deferred += [u for u in refused if u in deferred]
@@ -404,27 +413,34 @@ async def _summaries_of(
     return sorted(live), sorted(summaries.difference(live))
 
 
-async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> list[str]:
-    """A tombstone for each address through the document funnel, as `knowledge.bulk_delete`
-    writes one, a page at a time. A publication still pending is committed. Answers the
-    addresses of the pages a legal hold refused (or holds that could not be read): they
-    were not deleted."""
+async def _tombstone(org: str, namespace: str, read: Mapping[str, int], actor: str) -> list[str]:
+    """A tombstone for each address of `read` through the document funnel, as
+    `knowledge.bulk_delete` writes one, a page at a time. `read` holds each address with
+    the version its caller read there, and each page's delete is handed the versions of
+    its own addresses: a page with an address at another version raises `HeadMoved` on,
+    and the pages after it are not sent. A publication still pending is committed.
+    Answers the addresses of the pages a legal hold refused (or holds that could not be
+    read): they were not deleted."""
+    uris = list(read)
     refused: list[str] = []
     for start in range(0, len(uris), TOMBSTONE_PAGE):
-        page = list(uris[start : start + TOMBSTONE_PAGE])
-        if not await _deleted(org, namespace, page, actor):
+        page = uris[start : start + TOMBSTONE_PAGE]
+        if not await _deleted(org, namespace, {u: read[u] for u in page}, actor):
             refused += page
     return refused
 
 
-async def _deleted(org: str, namespace: str, page: list[str], actor: str) -> bool:
-    """One bulk delete of `page`: False when a legal hold refused it, which deletes
-    nothing of the page."""
+async def _deleted(org: str, namespace: str, over: Mapping[str, int], actor: str) -> bool:
+    """One bulk delete of the addresses of `over`, handed the version its caller read of
+    each (`over` of `writes.handle_knowledge_bulk_delete`): False when a legal hold
+    refused it, which deletes nothing of the page. `HeadMoved`, the delete's refusal of
+    an address at another version, is raised on."""
     with pipeline_actor(actor):
         try:
             await writes.handle_knowledge_bulk_delete(
-                KnowledgeBulkDeleteInput(org=org, namespace=namespace, source_uris=page),
+                KnowledgeBulkDeleteInput(org=org, namespace=namespace, source_uris=list(over)),
                 review_route=REVIEW_ROUTE,
+                over=over,
             )
         except PublicationPending:  # the tombstones are committed; the worker publishes them
             pass
@@ -451,13 +467,17 @@ async def _defer_refused(
     *,
     pass_id: str,
     actor: str,
+    read: Mapping[str, int],
 ) -> set[str]:
     """The records of tombstones a hold placed after the caller's read refused, written
     `deferred` (the row of `rows` rewritten in place, so its audit row reads deferred):
-    the held ones with their hold numbers, the others with none once a second delete is
-    refused too. Answers the addresses deferred."""
+    the held ones with their hold numbers, the others with none once a second delete,
+    handed the versions the caller read (`read`), is refused too. A `HeadMoved` the
+    second delete raises ends the call before any record is rewritten: the held ones
+    stay `removed`, with no hold number, until the caller asks again or the purge's
+    walk defers them (`_defer_held`). Answers the addresses deferred."""
     now = await _held_now(org, namespace, refused)
-    if unheld := [u for u in refused if u not in now]:
+    if unheld := {u: read[u] for u in refused if u not in now}:
         now.update({u: () for u in await _tombstone(org, namespace, unheld, actor)})
     by_hash = {hashes[u]: u for u in now}
     deferred = []
@@ -555,7 +575,7 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
 
 
 async def cancel_candidates_at(
-    org: str, namespace: str, uris: Collection[str], *, cause: str, change_id: str
+    org: str, namespace: str, uris: Set[str], *, cause: str, change_id: str
 ) -> int:
     """The open `candidate` of `cause` under `change_id` at any of `uris` written
     `cancelled`; a record of another change or in another state stays. Pages the change's
@@ -639,6 +659,27 @@ async def deferred_uris(org: str, namespace: str, *, source_name: str) -> set[st
     return await store.deferred_uris(org, namespace, source_name=source_name)
 
 
+async def waiting_on_hold(
+    org: str, namespace: str, uris: Sequence[str], *, source_name: str
+) -> set[str]:
+    """The ones of `uris` whose retirement already waits on a legal hold: the source's
+    newest deferred `store_retired` record of the address is newer than the address's
+    head, so the hold's release retires it. The release cancels a removed source's
+    `source_retired` record once a source of that name is back, and one older than the
+    head, whose address was written again since it was deferred (`hold_release`)."""
+    records = await store.deferred_of(
+        org, namespace, [address_sha256(uri) for uri in uris], source_name=source_name
+    )
+    if not records:
+        return set()
+    heads = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
+    return {
+        r.source_uri
+        for r in records
+        if (head := heads.get(r.source_uri)) is not None and head.version < deferred_ns(r)
+    }
+
+
 async def deferred_namespaces() -> dict[tuple[str, str], int]:
     """Every namespace holding a deferred record, with its newest version."""
     return await store.deferred_namespaces()
@@ -652,17 +693,31 @@ async def set_state(
     *,
     hold_ids: Sequence[int] = (),
     pass_id: str = "",
+    heads: Mapping[str, HeadFacts] | None = None,
 ) -> list[Removal]:
     """Rewrite each record in `state`, every other column carried: `hold_ids` replaced
-    when the state is `deferred` (kept on leaving it), `pass_id` when given. A transition
-    `TRANSITIONS` does not allow raises ValueError before anything is written. A record
-    whose stored state another writer changed since it was read is left, so the check
-    holds for what is written. Answers the records written."""
+    when the state is `deferred` (kept on leaving it), `pass_id` when given, and
+    `removed_version` as `heads` decides. With `heads`, the facts its caller read of the
+    records' addresses, a record written `removed` holds the version of a deleted head
+    that carries the document it names, the head a removal of it would have read; any
+    other record carries what it held. A transition `TRANSITIONS` does not allow raises
+    ValueError before anything is written. A record whose stored state another writer
+    changed since it was read is left, so the check holds for what is written. Answers
+    the records written."""
     for r in removals:
         if state not in TRANSITIONS.get(r.state, frozenset()):
             raise ValueError(f"a {r.state} removal record does not become {state}")
     if not removals:
         return []
+    # A deleted head that carries a record's document is the head a removal of it would read.
+    read = {
+        (r.address_sha256, r.removal_id): h.version
+        for r in removals
+        if state == "removed"
+        and (h := (heads or {}).get(r.source_uri)) is not None
+        and h.deleted
+        and record_doc_id(h.doc_id) == r.doc_id
+    }
     written = await store.rewrite(
         org,
         namespace,
@@ -670,6 +725,7 @@ async def set_state(
         state=state,
         hold_ids=list(hold_ids) if state == "deferred" else None,
         pass_id=pass_id or None,
+        removed_versions=read,
     )
     changed = [r for r in removals if (r.address_sha256, r.removal_id) in written]
     if state in _SETTLING_STATES:
@@ -806,10 +862,12 @@ async def tombstone_again(
     """The repair of a purge's `unremoved` addresses: a tombstone for each live head that
     still carries the `doc_id` its record removed, as `privacy_remove` writes one, and
     its `knowledge.document.removed` audit row. A head with another `doc_id`, or deleted,
-    is left. A page a legal hold refused (one placed since the caller read the holds)
-    deleted nothing: its records are written `deferred` with the holds covering each,
-    and its addresses are left out of the answer and the audit. Answers the addresses
-    tombstoned."""
+    is left. Each tombstone is written only over the version this call read at its
+    address: a delete that finds an address at another version raises `HeadMoved` (409)
+    out of the call, and its records stay `removed`. A page a legal hold refused (one
+    placed since the caller read the holds) deleted nothing: its records are written
+    `deferred` with the holds covering each, and its addresses are left out of the
+    answer and the audit. Answers the addresses tombstoned."""
     wanted = _unique([r.source_uri for r in removals], MAX_ADDRESSES, "tombstone_again")
     heads = await document_state.head_facts(org, namespace, wanted)
     # An address may hold several records (two causes, two doc_ids): the one that
@@ -822,7 +880,7 @@ async def tombstone_again(
         and not h.deleted
         and (r := removed_by.get((uri, record_doc_id(h.doc_id)))) is not None
     }
-    if refused := await _tombstone(org, namespace, list(live), actor):
+    if refused := await _tombstone(org, namespace, {u: heads[u].version for u in live}, actor):
         now, kept = await _held_now(org, namespace, refused), set(refused)
         by_holds: dict[tuple[int, ...], list[Removal]] = {}
         for r in removals:

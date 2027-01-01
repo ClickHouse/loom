@@ -19,9 +19,9 @@ be independent of (`reviewers.Reviewer.single_user`), and its audit rows say
 the caller's own (`capture_review.own`), a writer also keeps, drops and reopens the
 session memories it wrote (captures, `server.memory.domain.capture_review`): its keep
 attests nothing and its audit rows say `self_review` (`Decider`). The namespace's
-automatic policy only rejects proposals at `reject_after_fails` fails (0 = never). Pass
-thresholds mark a proposal ready for review. A decision writes a full version and
-mirrors its status, its tags and whether it is attested onto embeddings.
+automatic rejection rule acts at `reject_after_fails` fails (0 = never). The separate
+team promotion rule can publish eligible copies without attesting to them. A decision writes
+a full version and mirrors its status, its tags and whether it is attested onto embeddings.
 
 Where the regression suite that covers a proposal's key is required, an acceptance
 also needs the suite's checks satisfied for the exact content accepted, at the suite's
@@ -40,9 +40,9 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_registry
-from server.core.ch import sequential_reads
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core import audit_label, label_scope, pg, pg_registry
+from server.core.ch import decision_reads, sequential_reads
+from server.core.errors import ChecksRequiredError, ValidationError, error_kind
 from server.core.hashing import hash_text, sha256_value
 from server.core.registry_snapshots import NamedEntries
 from server.core.repo_base import query_all_sliced
@@ -51,13 +51,15 @@ from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subje
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
-from server.memory.app import graph_write_marks, webhooks
+from server.memory.app import graph_write_marks, team_promotion, webhooks
 from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import VALUE_STATUSES
-from server.memory.domain.trust import hash_is_set, is_valid_actor, subject_of
+from server.memory.domain.trust import author_of, hash_is_set, is_valid_actor
+from server.memory.store import protection_gate
 from server.observability import degradations
 from server.settings import settings
 
@@ -109,6 +111,9 @@ class Decider:
 
 
 INTERNAL = Decider(internal=True)
+# No request builds this decider. Only a current policy over exact copies may use it.
+_PROMOTION = Decider()
+_CURATOR = "process:curator"
 
 
 async def decider_for(org: str, namespace: str, decision: Decision, actor: str) -> Decider:
@@ -144,6 +149,8 @@ def _forbidden(message: str) -> HTTPException:
 
 def _gate(decision: Decision, decider: Decider) -> None:
     """Refuse a caller who may decide no row, before any read (fail closed)."""
+    if decider is _PROMOTION and decision == "accept":
+        return
     if decider.internal:
         if decision == "accept":
             raise ValueError("a server pass never accepts a proposal")
@@ -169,7 +176,8 @@ async def policy_for(
     org: str, namespace: str, *, ch: Any = None, fresh: bool = False
 ) -> ProposalPolicy:
     """The namespace's policy, cached a minute per process (`fresh` skips the
-    cache: a decision path reads the owner's current rule)."""
+    cache: a decision path reads the owner's current rule). One that cannot be read reads
+    as manual, and `degraded` says so."""
     key = (org, namespace)
     hit = _POLICY_CACHE.get(key)
     now = time.monotonic()
@@ -196,6 +204,7 @@ async def policy_for(
                 )
     except Exception as e:  # noqa: BLE001 — unreadable reads as manual
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
+        degradations.partial("memory", "proposal_policy_unread", error_kind(e))
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
     _POLICY_CACHE.put(key, (now, policy), before)
@@ -322,6 +331,20 @@ class DecideResult:
     # The references an accepted row keeps to the documents it cites, as stored.
     references: list[dict[str, Any]] = field(default_factory=list)
     version_text: str = ""  # the version written by this decision
+    # The whole row decided, as read for the decision, whose label columns its decided
+    # version carries; None when nothing was decided.
+    row: Any = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    """A proposal the namespace's rules decided (`apply_policy`): its key, the decision,
+    the graded counts it was decided on, and the row decided (`DecideResult.row`)."""
+
+    memory_key: str
+    decision: Literal["accept", "reject"]
+    counts: GradedCounts
+    row: Any = field(repr=False, compare=False)
 
 
 def _undecided(
@@ -370,6 +393,23 @@ async def _required_checks(
     return {key: checks for (key, _), checks in read.items()}
 
 
+@dataclass(frozen=True)
+class _Publication:
+    """The supporting copies and the grade snapshot used to select each key."""
+
+    groups: dict[str, list[Any]]
+    floors: dict[str, int]
+    grades: dict[str, GradedCounts]
+
+    async def unchanged(self, org: str, namespace: str, ch: Any) -> bool:
+        # A regrade during the review checks changes no memory version.
+        with decision_reads(), sequential_reads():
+            current = await graded_counts(
+                ch, org, namespace, list(self.groups), WHOLE_NAMESPACE, floors=self.floors
+            )
+        return all(current.get(key) == self.grades[key] for key in self.groups)
+
+
 async def decide(
     org: str,
     namespace: str,
@@ -382,6 +422,7 @@ async def decide(
     policy: ProposalPolicy | None = None,
     approved_sha256: dict[str, str] | None = None,
     reviewed_heads: dict[str, tuple[str, int]] | None = None,
+    publication: _Publication | None = None,
     ch: Any = None,
 ) -> list[DecideResult]:
     """Accept (→ `active`) or reject (→ `rejected`) one pending proposal under each of
@@ -402,13 +443,20 @@ async def decide(
     ordinary conflict flow now (`mark_peers_conflicted`). A rejected row's pending link
     and kind suggestions are dropped, and a kept row's are listed to every member
     (`link_suggestions.drop_for_rows`, `release_held`)."""
-    import server.memory.store as memory_repo
-
     _gate(decision, decider)
     if ch is None:
         from server.core.ch import get_client
 
         ch = get_client()
+    if decider is _PROMOTION and (
+        not policy
+        or not policy.promotion
+        or actor != _CURATOR
+        or not reviewed_heads
+        or not publication
+        or not publication.groups
+    ):
+        raise ValueError("A team promotion needs an explicit rule and exact copies")
     wanted = list(dict.fromkeys(k for k in keys if k))
     # Only a rejection by the owner policy names no text; every other decision does. An
     # unset hash names none: it would equal the stored hash of a row that has none.
@@ -418,7 +466,6 @@ async def decide(
         else None
     )
     want = REJECTED if decision == "reopen" else PROPOSED
-    writer = decider.own_actor if decider.writer_only else ""
     picked = await _picked(
         org,
         namespace,
@@ -426,7 +473,7 @@ async def decide(
         sent,
         ch=ch,
         status=want,
-        writer=writer,
+        writer=decider.own_actor if decider.writer_only else "",
         reviewed_heads=reviewed_heads,
     )
     checks = await _required_checks(org, namespace, picked, decision, ch=ch)
@@ -477,22 +524,26 @@ async def decide(
                 self_accepted=kind == SELF_ACCEPTED,
                 references=_references(row, decision),
                 version_text=str(to_write[-1]["version"]),
+                row=row,
             )
         )
-    to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
+    async with team_promotion.publication(
+        org, namespace, publication.groups if decider is _PROMOTION and publication else None, ch
+    ) as guards:
+        if guards is None or (
+            publication is not None
+            and (
+                await policy_for(org, namespace, ch=ch, fresh=True) != policy
+                or not await publication.unchanged(org, namespace, ch)
+            )
+        ):
+            return []
+        to_write, decided = await _write_unrefused(
+            to_write, decided, decision, out, ch=ch, guards=guards
+        )
     if not to_write:
         return out
-    await _follow_suggestions(org, namespace, decision, to_write)
-    if decision == "accept":
-        # The accepted row is the key's first served one: a proposal may not land on a
-        # key that holds a fact. A rejected proposal was never served or announced.
-        await webhooks.announce([("memory.written", r) for r in to_write])
-    # Every decided row, `active` included: write_versions_by_ids mirrors only
-    # non-active flips, and an accepted proposal's mirror still says proposed. A keep of a
-    # capture changes its tags too, which a search filters on. An acceptance writes or
-    # removes the attestation, carried as `verified`: the drift repair reaches the row
-    # only a grace period later.
-    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
+    await _publish_decision(org, namespace, decision, to_write, ch)
     await _audit_decisions(
         org,
         namespace,
@@ -513,6 +564,23 @@ async def decide(
     return out
 
 
+async def _publish_decision(
+    org: str, namespace: str, decision: Decision, to_write: list[dict[str, Any]], ch: Any
+) -> None:
+    import server.memory.store as memory_repo
+
+    await _follow_suggestions(org, namespace, decision, to_write)
+    if decision == "accept":
+        # The accepted row is the key's first served one: a proposal may not land on a
+        # key that holds a fact. A rejected proposal was never served or announced.
+        await webhooks.announce([("memory.written", r) for r in to_write])
+    # Every decided row, `active` included: an accepted proposal's mirror still says
+    # proposed. A keep of a capture changes its tags too, which a search filters on. An
+    # acceptance writes or removes the attestation, carried as `verified`: the drift repair
+    # reaches the row only a grace period later.
+    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
+
+
 async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[str, Any]) -> bool:
     """Whether the reviewer accepts the proposals they made (`reviewers.reviews_own`):
     asked only of a person's own call when a picked row names the reviewer as its
@@ -522,7 +590,7 @@ async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[
     if reviewer is None or not reviewer.own_call:
         return False
     proposers = {
-        subject_of(actor)
+        author_of(actor)
         for row in picked.values()
         if not isinstance(row, DecideResult)
         and is_valid_actor(actor := str(row.actor or ""))
@@ -593,6 +661,7 @@ async def _write_unrefused(
     out: list[DecideResult],
     *,
     ch: Any,
+    guards: dict[Any, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Any]]:
     """Insert the decided versions and answer the ones written, beside their rows.
 
@@ -613,7 +682,9 @@ async def _write_unrefused(
         if not rows:
             return
         with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
-            await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+            await memory_repo.insert_versions_over_heads(
+                rows, heads, ch=ch, exact=True, guard_heads=guards
+            )
         if decision == "accept":
             graph_write_marks.note_rows(rows)  # an accepted row holds its pairs
 
@@ -859,10 +930,12 @@ def _refusal(
     (`_bound_by_hash`)."""
     proposer = str(row.actor or "")
     mine = decider.own_capture(row)
+    if decider is _PROMOTION:
+        return _bound_accept(row, sent, checks), "policy_accepted"
     if decision == "accept":
         if decider.reviewer is not None:
             known = is_valid_actor(proposer)
-            if decider.reviewer.independent_of({subject_of(proposer)} if known else ()):
+            if decider.reviewer.independent_of({author_of(proposer)} if known else ()):
                 return _bound_accept(row, sent, checks), ""
             if not mine and known and own:
                 return _bound_accept(row, sent, checks), SELF_ACCEPTED
@@ -938,7 +1011,7 @@ def _decided_version(
     # proposal); `_surface_conflicts` flags its peers.
     overrides.update(status="conflicted" if flagged else "active", requires_review=0)
     if kind:
-        overrides.update(verified_by="", verified_at=None, verified_sha256="")
+        overrides.update(verified_by="", verified_at=None, verified_sha256="", verified_via="")
     else:
         overrides.update(
             verified_by=actor,
@@ -969,7 +1042,9 @@ async def _audit_decisions(
     state the content was accepted in. `single_user` marks an acceptance by the one user
     of a single-user server, which no independent person reviewed; `unattested` maps the
     memory id of a row its writer kept itself to `self_review`, and of one its proposer
-    accepted to `self_accepted`, each marked true."""
+    accepted to `self_accepted`, each marked true. Each subject carries its own row's label
+    (`audit_label.subject_field`), also when the deciding request noted none of its rows:
+    the owner policy decides under a grade that notes none (`run.grade`)."""
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
@@ -977,7 +1052,7 @@ async def _audit_decisions(
     # alone, since a viewer tests a guess of the reason against any hash of it. A policy
     # decision records the policy's mode and thresholds: configuration, not content.
     why: dict[str, Any] = (
-        {"policy": policy.model_dump()}
+        {"policy": policy.model_dump(exclude_none=True)}
         if policy is not None
         else {"reason": {"chars": len(reason)} if reason else ""}
     )
@@ -992,6 +1067,7 @@ async def _audit_decisions(
                 "memory_key": row.memory_key,
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
+                **audit_label.subject_field(row),
                 **why,
                 **({"single_user": True} if single_user else {}),
                 **(
@@ -1015,7 +1091,8 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
     contradicts others: its row landed `conflicted` (see `decide`), and each peer it
     flags (`landed`: the row and those peers' ids) is flagged and cross-linked the way
     `mark_peers_conflicted` does. A peer that is neither live nor waiting is left as it
-    is: a retired row is never flagged back to `conflicted`."""
+    is: a retired row is never flagged back to `conflicted`. Peers that could not be
+    flagged stay as they are, and `degraded` says so."""
     import server.memory.store as memory_repo
 
     def _flag(new_id: str) -> Any:
@@ -1033,24 +1110,41 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
     def _retired(peer: Any) -> bool:
         return str(peer.status) not in VALUE_STATUSES
 
+    async def _mark(row: Any, peers: list[str]) -> None:
+        await protection_gate.rejudged_apart(
+            lambda held: memory_repo.write_versions_by_ids(
+                org,
+                peers,
+                _flag(str(row.memory_id)),
+                namespace=row.namespace,
+                skip=lambda peer: _retired(peer) or (holds_fact(peer) and held(peer)),
+                strong=True,  # a pass after a refused one reads what its commit judged
+            )
+        )
+
     for row, peers in landed:
         if not peers:
             continue
         try:
-            await memory_repo.write_versions_by_ids(
-                org, peers, _flag(str(row.memory_id)), namespace=row.namespace, skip=_retired
-            )
+            await _mark(row, peers)
         except Exception as e:  # noqa: BLE001 — the decision already landed
             log.warning("proposals: conflict surfacing failed for %s: %s", row.memory_key, e)
+            degradations.partial("memory", "conflict_peers_unflagged", error_kind(e))
 
 
 async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[Any]]]) -> None:
     """A capture kept where the namespace is the decider's own replaces its writer's live
     rows under the same base key (`kept`: each kept row and those rows, `split_peers`'
     `gone`): each is superseded behind it, never deleted, so `memory.restore` brings it
-    back. It is the writer's decision on rows it was shown, so their standing is not read
-    (`apply_refines(by_decision=True)`); a pin, a lock or a definition still refuses,
-    which is why `split_peers` flags those instead. `kept` holds only rows that landed.
+    back. A row the decider's label scope admits is the decider's to replace, so its
+    standing is not read (`apply_refines(decided=...)`), whether or not the listing named
+    it: one outside the read scope of a token narrowed below the namespace, or past the
+    `REPLACES_SHOWN` rows a listing names (`proposals_ops._name_replaced`), is admitted all
+    the same. A row the label scope hides is retired only when its standing does not
+    outrank the kept row, and otherwise stays live and goes to review. When the label
+    scope cannot be read, every row is judged so, and the answer's `degraded` says so. A
+    pin, a lock or a definition still refuses, which is why `split_peers` flags those
+    instead. `kept` holds only rows that landed.
 
     In key order. Two siblings of one old row kept in one call: the later replaces the
     earlier, which already replaced the old row, so one stays served."""
@@ -1058,6 +1152,15 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
     from server.memory.app.conflicts import apply_refines
     from server.memory.domain.conflicts import conflict_peer
 
+    if not kept:
+        return
+    label: label_scope.LabelScope | None
+    try:
+        label = await label_scope.scope(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the keep landed; standing judges every replaced row
+        log.warning("proposals: label scope unread for %s/%s: %s", org, namespace, e)
+        degradations.partial("memory", "label_scope_unread", error_kind(e))
+        label = None
     # A replaced row's id -> the row this call last kept over it.
     holder: dict[str, Any] = {}
     for row, gone in sorted(kept, key=lambda k: str(k[0].memory_key)):
@@ -1066,6 +1169,9 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
         # `apply_refines` reads it again, by then the kept version.
         replaced = {str(p.memory_id): p for p in (holder.get(str(g.memory_id), g) for g in gone)}
         holder.update({str(g.memory_id): row for g in gone})
+        admitted = [
+            i for i, p in replaced.items() if label is not None and label_scope.admits(p, label)
+        ]
         try:
             # `apply_refines` first reads the kept row, which must not answer the proposal.
             with sequential_reads():
@@ -1077,7 +1183,7 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
                     refined_peers=[conflict_peer(p) for p in replaced.values()],
                     expected_sha256=str(row.content_sha256 or ""),
                     reason=KEPT_IN_REVIEW,
-                    by_decision=True,
+                    decided=admitted,
                 )
         except Exception as e:  # noqa: BLE001 — the keep already landed; the old row stays live
             log.warning("proposals: replaced rows not retired for %s: %s", row.memory_key, e)
@@ -1085,31 +1191,38 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
 
 
 async def apply_policy(
-    org: str, namespace: str, keys: list[str], *, ch: Any = None
-) -> list[tuple[str, Decision, GradedCounts]]:
-    """After a grade: under an owner-set `auto` mode, reject the proposals
-    among `keys` whose failed graded runs reach `reject_after_fails`
-    (0 = never). It accepts nothing: `decide` takes an acceptance only from
-    a human administrator. The policy names no text,
-    so a key that several pending proposals hold is left to a person. The
-    failed runs are those of a proposal's current text, as `memory.proposals`
-    counts them (`text_floors`); a history that cannot be read raises, and
-    nothing is rejected. A key whose pending row the capped read did not answer
-    is not judged at this grade. Returns what was rejected; nothing under
-    `manual`."""
+    org: str,
+    namespace: str,
+    keys: list[str] | None = None,
+    *,
+    ch: Any = None,
+    publication_page: dict[str, int] | None = None,
+) -> list[PolicyDecision]:
+    """Apply rejection and publication after a grade. A scheduled page checks
+    publication alone, within the number of copies reserved for each group. The rules
+    decide for the namespace, whatever its caller reads: each decision names its row,
+    by which a caller's answer is narrowed to what it is served."""
     import server.memory.store as memory_repo
 
+    publication_only = publication_page is not None
+    if publication_page is not None:
+        keys = sorted(publication_page)
     if ch is None:
         from server.core.ch import get_client
 
         ch = get_client()
     policy = await policy_for(org, namespace, ch=ch, fresh=True)
-    if policy.mode != "auto" or not keys:
+    if (policy.mode != "auto" and not policy.promotion) or not keys:
         return []
     # The pending rows under the graded keys, of every identity: each names the text
     # whose runs count.
     heads = await memory_repo.pending_heads_by_keys(
-        org, namespace, keys, cap=settings.memory_proposals_scan_cap, ch=ch
+        org,
+        namespace,
+        keys,
+        cap=settings.memory_proposals_scan_cap,
+        unambiguous_only=publication_only,
+        ch=ch,
     )
     if not heads:
         return []
@@ -1118,25 +1231,79 @@ async def apply_policy(
     # text: counted without a floor, the fails of text it replaced would reject it.
     judged = sorted({str(h["memory_key"]) for h in heads})
     # The owner's rule judges for the namespace, whatever scope the grading request reads.
-    counts = await graded_counts(ch, org, namespace, judged, WHOLE_NAMESPACE, floors=floors)
-    rejected = [
-        key for key in judged if policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
-    ]
-    if not rejected:
-        return []
-    results = await decide(
-        org,
-        namespace,
-        rejected,
-        "reject",
-        actor="process:proposal_policy",
-        decider=INTERNAL,
-        reason=f"owner policy: {policy.model_dump_json()}",
-        policy=policy,
-        ch=ch,
+    counts = (
+        await graded_counts(ch, org, namespace, judged, WHOLE_NAMESPACE, floors=floors)
+        if not publication_only and policy.mode == "auto"
+        else {}
     )
-    return [
-        (r.memory_key, "reject", counts.get(r.memory_key, GradedCounts()))
-        for r in results
-        if r.decided
+    rejected = [
+        key
+        for key in judged
+        if not publication_only
+        and policy.mode == "auto"
+        and policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
     ]
+    decisions: list[PolicyDecision] = []
+    if rejected:
+        results = await decide(
+            org,
+            namespace,
+            rejected,
+            "reject",
+            actor="process:proposal_policy",
+            decider=INTERNAL,
+            reason=f"owner policy: {policy.model_dump_json(exclude_none=True)}",
+            policy=policy,
+            ch=ch,
+        )
+        decisions.extend(
+            PolicyDecision(r.memory_key, "reject", counts[r.memory_key], r.row)
+            for r in results
+            if r.decided
+        )
+    if rule := policy.promotion:
+        # A key can appear in a run before the first copy ever existed. Only
+        # runs started since this exact version count towards publication.
+        starts = {k: floors.get(k, 0) for k in judged if k.startswith(rule.key_prefix)}
+        for head in heads:
+            key = str(head["memory_key"])
+            if key in starts:
+                starts[key] = max(starts[key], int(head["version"]) // 1_000_000_000)
+        # A run regraded on another replica must no longer count as a pass.
+        with decision_reads(), sequential_reads():
+            counts = await graded_counts(
+                ch, org, namespace, list(starts), WHOLE_NAMESPACE, floors=starts
+            )
+        ready = {
+            key
+            for key in judged
+            if key.startswith(rule.key_prefix)
+            and (c := counts.get(key))
+            and c.passes >= max(rule.min_passes, policy.min_passes)
+            and not c.fails
+        }
+        copies = await team_promotion.candidates(
+            org, namespace, rule, heads, ready, ch, page=publication_page
+        )
+        if copies:
+            results = await decide(
+                org,
+                namespace,
+                list(copies),
+                "accept",
+                actor=_CURATOR,
+                decider=_PROMOTION,
+                policy=policy,
+                publication=_Publication(copies, starts, counts),
+                approved_sha256={k: group[0].content_sha256 for k, group in copies.items()},
+                reviewed_heads={
+                    k: (group[0].memory_id, group[0].version) for k, group in copies.items()
+                },
+                ch=ch,
+            )
+            decisions.extend(
+                PolicyDecision(r.memory_key, "accept", counts[r.memory_key], r.row)
+                for r in results
+                if r.decided
+            )
+    return decisions

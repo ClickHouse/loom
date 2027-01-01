@@ -2,7 +2,7 @@
 (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
     python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite|content
-        --out <dir> [--seed N] [--self-check]
+        --out <dir> [--seed N] [--self-check] [--faults-section <file>]
     python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
@@ -10,12 +10,17 @@ authority beside two ClickHouse replicas, ClickHouse-only on the same two replic
 Lite on embedded chDB, or the Postgres authority's deployment beside content shards.
 --self-check runs setup, a short workload and quiet erasures, then plants violations of the
 invariants and of the store comparison the profile checks (child.py `plant`, a read handed
-another org's text and, on content shards, a cold search) and passes only when the oracle
-names each of them and nothing else: it shows the gate can fail, for a pull request that
-changes the gate. A full run takes about one hour on Lite and up to three on the others,
-within its job's timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
-ledger, the timeline, the phase times, the logs and the report (report.json); the exit code
-is 0 on a pass, 1 on a violation or an overrun, 2 when setup or the harness failed.
+another org's text and, on content shards, a cold search and a failed backup) and passes
+only when the oracle names each of them and nothing else: it shows the gate can fail, for a
+pull request that changes the gate. A full run takes up to an hour on Lite and five to six
+on the others: each phase has its budget (schedule.py), and their sum is within the job's
+timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline,
+the phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
+violation, an overrun or an `unproven` entry (a fault that tested nothing or not all it
+should, or no read of a key judged), 2 when setup or the harness failed. With
+`--faults-section` a content run also writes its cases as the content scale ladder's faults
+section (cases.py `faults_section`), whatever its outcome: a case it did not judge is not
+held.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -38,12 +43,25 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
-from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
+# The workload builds a person's erasure with the SDK, which `uv sync` does not install.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
+
+from scripts.gates.testsupport.fault_gate import (
+    cases,
+    census,
+    hosted,
+    oracle,
+    rungs,
+    schedule,
+    shard_backups,
+)
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
-from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
+from scripts.gates.testsupport.fault_gate.faults import Runner, write_artifact
 from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
 
@@ -70,6 +88,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         rates={"write": rung.write_rates(), "read": rung.read_rates()},
         # A connection for each request a second the row offers.
         connections=int(sum(rung.offered().values())),
+        preload=schedule.PRELOAD_HOSTED,
         bounded=True,
     )
     runner = hosted.HostedRunner(d, wl, seed, rung)
@@ -96,8 +115,8 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
             if not limit.expired():
                 raise
             runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
-        violations = [v for o in runner.report["oracles"] for v in o["violations"]]
-        code = 1 if violations or runner.report["overruns"] else 0
+        runner.judge_faults()
+        code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
         print(f"fault gate: {e}", file=sys.stderr)
@@ -113,32 +132,13 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         await wl.client.close()
         wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
-        runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes)
         write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
 
 
-async def _orgs(runner: Runner) -> None:
-    """fg-admin, then the four workload orgs, placed on the cell by org.create, each
-    recording the conversations of every namespace its writers write into."""
-    url = runner.d.servers["A"].url
-    for org in (schedule.ADMIN_ORG, *schedule.ORGS):
-        a = await runner.wl.client.call(
-            url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True
-        )
-        if a.status != 200:
-            raise GateError(f"org.create {org} answered {a}")
-    for org in schedule.ORGS:
-        for namespace in schedule.namespaces(org):
-            body = {"org": org, "namespace": namespace, "enabled": True}
-            a = await runner.wl.client.call(url, "conversation.set_logging", body, org=org)
-            if a.status != 200:
-                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
-
-
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
-    await _orgs(runner)
+    await hosted.create_orgs(runner.wl, runner.d.servers["A"].url, schedule.ADMIN_ORG)
     await _phases(runner, phases)
 
 
@@ -167,27 +167,44 @@ def _self_check_phases() -> tuple[schedule.Phase, ...]:
     )
 
 
+def plant_writes(
+    writes: Sequence[oracle.Write], erased: oracle.Erasure
+) -> tuple[oracle.Write, oracle.Write] | None:
+    """The self-check's lost and unsent writes: memory.bulk_set entries acknowledged at a
+    version outside the erased scope, each of a key no other write wrote, since the oracle
+    names the newest write of a key. The lost head moves into the erased scope, so it is of
+    the erased org."""
+    written = Counter(w.ident() for w in writes if w.op in oracle.MEMORY_WRITES)
+    keyed = [
+        w
+        for w in writes
+        if w.op == "memory.bulk_set"
+        and w.acknowledged()
+        and w.version
+        and not erased.holds(w)
+        and written[w.ident()] == 1
+    ]
+    lost = next((w for w in keyed if w.org == erased.org), None)
+    if lost is None or keyed[-1] is lost:
+        return None
+    return lost, keyed[-1]
+
+
 async def _self_check(runner: Runner) -> list[str]:
     """Plant a violation of each check and return what the oracle should have named but
     did not, and every violation it named that no plant explains."""
     await _run(runner, _self_check_phases())
     wl = runner.wl
     erased = next(e for e in wl.ledger.erasures if e.scope_type == "user_id")
-    keyed = [
-        w
-        for w in wl.ledger.writes
-        if w.op == "memory.bulk_set" and w.acknowledged() and w.version and not erased.holds(w)
-    ]
-    # The lost head moves into the erased scope, so it is of the erased org.
-    lost = next((w for w in keyed if w.org == erased.org), None)
+    plants = plant_writes(wl.ledger.writes, erased)
     covered = next((w for w in wl.ledger.writes if w.sentinel and erased.covers(w)), None)
     foreign = next(
         (w for w in wl.ledger.writes if w.org != erased.org and w.sentinel and w.acknowledged()),
         None,
     )
-    if lost is None or keyed[-1] is lost or covered is None or foreign is None:
+    if plants is None or covered is None or foreign is None:
         return ["the short workload wrote too little to plant in"]
-    unsent = keyed[-1]
+    lost, unsent = plants
     planted = {
         "lost": list(lost.ident()),
         "unsent": list(unsent.ident()),
@@ -208,20 +225,25 @@ async def _self_check(runner: Runner) -> list[str]:
         "agent": AGENT,
         "memory_key": "planted-foreign",
         "value": f"{foreign.sentinel} planted",
+        "labels": [],
     }
-    a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
+    url = runner.d.servers["A"].url
+    a = await wl.client.call(url, "memory.set", body, org=erased.org, writes_in=namespace)
     if a.status != 200:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
     leak = wl.ledger.reads[-1]
     # On content shards, a search statement that reads a scanned table cold.
     cold = await asyncio.to_thread(runner.d.plant_cold_read)
+    unsaved = await asyncio.to_thread(runner.d.plant_failed_backup)
     runner.phase = "self-check"
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
     expected = [
         ("I1", oracle.request_ref(lost)),
         ("I2", "covered sentinel in ch"),
+        # The erasure's own census run again: it counts the planted rows.
+        ("I2", f"{erased.id}: "),
         ("I3", oracle.read_ref(leak)),
     ]
     # R names the key whose ClickHouse rows went: the unsent one's from both replicas under
@@ -240,6 +262,8 @@ async def _self_check(runner: Runner) -> list[str]:
         # gate reads the cache log.
         scanned = "read a scanned table: vector_codes/"
         expected.append(("I4", f"statement {cold} on pooled-1 (knowledge.search): {scanned}"))
+    if unsaved:
+        expected.append(("I5", f"{shard_backups.shard_ref(unsaved)}: failed: "))
     missing = [
         f"{inv}: {ref}"
         for inv, ref in expected
@@ -256,6 +280,7 @@ async def _self_check(runner: Runner) -> list[str]:
         "/planted: ",
         f"I2 {erased.id}: ",
         *([f"statement {cold} on pooled-1"] if cold else []),
+        *([f"/fg-plant-{runner.d.run_id}/"] if unsaved else []),
     )
     stray = [v for v in found if not any(x in v for x in explained)]
     return [f"not named: {m}" for m in missing] + [f"unexplained: {v}" for v in stray]
@@ -279,6 +304,13 @@ def _timeline(
     (out / "timeline.json").write_text(json.dumps(record, indent=2, default=str))
 
 
+def write_faults_section(path: Path, runner: Runner | None) -> None:
+    """The content run's cases as the content scale ladder's faults section; with no runner,
+    since setup failed, none of them held."""
+    section = cases.faults_section(runner.report if runner is not None else {})
+    path.write_text(json.dumps(section, indent=2) + "\n")
+
+
 async def _main(
     args: argparse.Namespace, out: Path, run_id: str, seed: int, phases: tuple[schedule.Phase, ...]
 ) -> int:
@@ -290,7 +322,8 @@ async def _main(
         start = time.monotonic()
         times = await asyncio.to_thread(d.setup)
         urls = {name: s.url for name, s in d.servers.items()}
-        wl = Workload(seed, urls, out)
+        preload = schedule.PRELOAD_PG if d.two_stores else schedule.PRELOAD
+        wl = Workload(seed, urls, out, preload=preload)
         runner = Runner(d, wl, seed)
         runner.report["setup"] = {
             **{k: round(v, 1) for k, v in times.items()},
@@ -308,8 +341,8 @@ async def _main(
             code = 1 if problems else 0
         else:
             await _run(runner, phases)
-            violations = [v for o in runner.report["oracles"] for v in o["violations"]]
-            code = 1 if violations or runner.report["overruns"] else 0
+            runner.judge_faults()
+            code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
         print(f"fault gate: {e}", file=sys.stderr)
@@ -329,9 +362,10 @@ async def _main(
             wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
         if runner is not None and wl is not None:
-            runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes)
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)
+        if args.faults_section:
+            write_faults_section(Path(args.faults_section), runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
 
@@ -351,7 +385,19 @@ def main() -> int:
         action="store_true",
         help="Plant a violation of each check, expect each named",
     )
+    p.add_argument(
+        "--faults-section",
+        metavar="FILE",
+        help="With --profile content, write its cases as the content scale ladder's faults section",
+    )
     args = p.parse_args()
+    if args.faults_section and (
+        args.target != "local" or args.profile != "content" or args.self_check
+    ):
+        p.error(
+            "--faults-section writes the content profile's cases: it takes --profile content, "
+            "without --self-check"
+        )
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run_id = args.run_id or secrets.token_hex(4)

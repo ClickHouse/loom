@@ -23,12 +23,11 @@ import {
   type NamespaceInfo,
 } from "../../api";
 import { useStore, useIdentity } from "../../lib/state";
-import { hasOrgAdminClaim } from "../../lib/role";
-import { canUpdateNamespace, restrictedReason } from "../../lib/namespaceUpdate";
-import { NO_NAMESPACE_PICKED, needsRole, serverDecides, useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { canUpdateNamespace, readsOrgWhole, restrictedReason } from "../../lib/namespaceUpdate";
+import { NO_NAMESPACE_PICKED, needsRole, serverDecides } from "../../lib/namespaceRole";
 import { holdsDirectRow, roleGap, scopedUnseen, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
-import { useGrantRows } from "../../lib/useGrantRows";
+import { useGrantRows, useRoleRead } from "../../lib/useGrantRows";
 import { notApplied, notSupportedLine } from "../../lib/notApplied";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
@@ -197,18 +196,18 @@ function SpendTab() {
   const [reload, setReload] = useState(0);
   const phone = useMedia(PHONE_QUERY);
 
-  // Org-wide breakdown is meaningful only for ORG_ADMIN+ (the operator); for
-  // anyone below, resolve_org_scope narrows it to their own namespaces, so we
-  // don't offer it.
-  const isOrgAdmin = hasOrgAdminClaim(whoami);
+  // The org-wide breakdown reads the org whole only for the readers `resolve_org_scope`
+  // reads it for (`readsOrgWhole`); for anyone else the server narrows it to their own
+  // namespaces, so it is not offered as the org's.
+  const orgWhole = readsOrgWhole(whoami, identity.org);
   // A picked turn breakdown the server no longer lists falls back to the default.
   const picked: Breakdown =
     isTurn(pickedBreakdown) && !served.includes(TURN_DIM[pickedBreakdown]) ? "operation" : pickedBreakdown;
-  // With no namespace picked the org-wide breakdown is the only one with a scope, so an org
-  // admin reads that and anyone else reads nothing.
+  // With no namespace picked the org-wide breakdown is the only one with a scope, so a
+  // reader of the whole org reads that and anyone else reads nothing.
   const breakdown: Breakdown = identity.namespace ? picked : "namespace";
   const turnBy = isTurn(breakdown) ? breakdown : null;
-  const readsUsage = !!identity.namespace || isOrgAdmin;
+  const readsUsage = !!identity.namespace || orgWhole;
   const where = turnBy ? "the namespaces you read" : BREAKDOWN_QUERY[breakdown].orgWide ? "the org" : "this namespace";
   // The cap editor round-trips namespace.register, whose update path needs ADMIN on the
   // namespace or the owner of an auto-registered row, and on a restricted row a named,
@@ -232,7 +231,9 @@ function SpendTab() {
     [identity.org, identity.namespace],
   );
   // Edit cap stays in view for whoever cannot change it, with what that needs (editCapReason).
-  const capRead = useNamespaceRoleRead(identity.namespace);
+  // A repository's role is its own, read from the caller's grant rows under an admin claim
+  // too: the claim settles no role there.
+  const capRead = useRoleRead(identity.org, identity.namespace, nsRow?.kind === "code");
   const canEditCap = canUpdateNamespace(whoami, capRead.rows, identity, nsRow);
   const bothRead = capRead.rows !== null && nsRowRead === "answered";
   const capUnread = roleGap(capRead, whoami, identity.namespace);
@@ -250,12 +251,13 @@ function SpendTab() {
     }
     if (restricted)
       return restrictedReason(grantRows, whoami, identity, { name: ns, adminWord: "admin", what: "its cap" });
-    // canUpdateNamespace counts an unread grant list as admin, so an unread role wins over its
-    // yes unless both reads answered (it then admits an auto-registered row's owner too).
+    // Off a repository canUpdateNamespace counts an unread grant list as admin, so an unread
+    // role wins over its yes unless both reads answered (it then admits an auto-registered
+    // row's owner too). On a repository an unread role is no yes: the unread line shows.
     if (capUnread && !(canEditCap && bothRead)) return capUnread;
     if (canEditCap) return null;
     if (scopedUnseen(whoami, holdsDirectRow(capRead.rows, ns))) return serverDecides(ns);
-    return needsRole("admin", ns, whoami, capRead.role);
+    return needsRole("admin", ns, whoami, capRead.role, nsRow?.kind === "code");
   };
   const capReason = editCapReason();
 
@@ -488,7 +490,7 @@ function SpendTab() {
         </div>
       )}
 
-      {/* With no namespace picked an org admin reads the org's usage, badged as the org's. */}
+      {/* With no namespace picked a reader of the whole org reads its usage, badged as the org's. */}
       {!identity.namespace &&
         (readsUsage ? (
           <div className="mb-3">
@@ -651,7 +653,7 @@ function SpendTab() {
               {!!identity.namespace && <Select.Item value="bot">By bot</Select.Item>}
               {!!identity.namespace && <Select.Item value="source">By source</Select.Item>}
               {!!identity.namespace && <Select.Item value="group">By identity-provider group</Select.Item>}
-              {isOrgAdmin && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
+              {orgWhole && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
               {!!identity.namespace &&
                 (Object.keys(TURN_DIM) as TurnBreakdown[]).map(
                   (by) =>

@@ -90,6 +90,8 @@ read, and with `--check` names each copy that drifted (`loom instructions --help
 creates a group or sets or changes its members, and `loom repo-group delete` deletes one
 (`loom repo-group --help`).
 
+`loom docs collections` lists readable collections and their namespaces.
+`loom docs sources` lists a namespace's document connections and sync status.
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
 document or a range of its lines or characters, and `loom docs grep` prints the lines that
 match a pattern as `path:line:text`. `loom docs stale` lists the sections whose code
@@ -116,7 +118,8 @@ with its cases and waiting drafts, or with `--out` the file `loom suites publish
 takes; `publish` prints what a suite file would change and with `--apply` publishes it,
 `loom suites retire` publishes a suite's cases with nothing covered, `loom suites
 drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases
-went for one content and `loom suites submit` records a result set
+went for one content and `loom suites submit` records a result set; `loom suites
+decisions` draws, labels and reports on a deployment decision stratum
 (`loom suites --help`).
 
 `loom definitions disputes` prints the names whose definitions in a namespace differ,

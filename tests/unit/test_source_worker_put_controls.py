@@ -100,6 +100,25 @@ def test_unreadable_controls_start_no_turn_and_name_the_source_blocked(
     ]
 
 
+def test_an_acting_change_row_that_does_not_decode_starts_no_turn(
+    world: ops._World, controls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts on a source whose pending change row does not decode,
+    which the served sync gate and the source's listed state block on."""
+    _assigned(world)
+    sid = _sid(world)
+
+    async def read_changes(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"source_id": sid, "change_id": "pc_1", "state": "pending"}]
+
+    monkeypatch.setattr(turns.source_controls.store, "read_changes", read_changes)
+    out = ops._claim()
+    assert out.status == "none"
+    assert [(a.name, a.status, a.reason) for a in out.attention] == [
+        ("notes", "blocked", "retention_unreadable")
+    ]
+
+
 def test_a_put_past_retention_is_unchanged_and_stores_nothing(
     world: ops._World, library: ops._Library, controls: dict[str, Any]
 ) -> None:
@@ -110,6 +129,30 @@ def test_a_put_past_retention_is_unchanged_and_stores_nothing(
     assert (out.status, out.source_uri) == ("unchanged", assigned_uri(src.source_id, "page-1"))
     assert library.writes == 0 and library.copies(src.source_id) == []
     assert ops._put(claim, ops._upload(modified_at=_at(20))).status == "stored"
+
+
+def test_a_put_to_a_source_withheld_for_an_acknowledgement_stores_nothing(
+    world: ops._World,
+    library: ops._Library,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source past the deadline of an acknowledgement it lacks stores an
+    upload, which no reader is served until a person acknowledges, or when one whose
+    deadline is ahead keeps it out."""
+    monkeypatch.setattr(turns.collection_wide_ack, "utc_now", lambda: ops.START)
+    src = _assigned(world)
+    due = dataclasses.replace(src, upstream_rights={"value": "per_item"}, ack_due_at=_at(-1))
+    assert not turns.collection_wide_ack.withheld(world.write(due))
+    claim = ops._claim().claim
+    assert ops._put(claim, ops._upload("page-2", modified_at=_at(1))).status == "stored"
+    held = world.write(dataclasses.replace(due, ack_due_at=_at(1)))
+    assert turns.collection_wide_ack.withheld(held)
+    world.leases.clear()
+    claim = ops._claim().claim
+    out = ops._put(claim, ops._upload(modified_at=_at(1)))
+    assert (out.status, out.source_uri) == ("unchanged", assigned_uri(src.source_id, "page-1"))
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
 
 
 def test_the_window_keeps_out_an_old_item_with_no_copy_and_deletes_nothing(

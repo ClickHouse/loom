@@ -230,6 +230,67 @@ _LOCAL = _js(
     re.I,
 )
 _CHAT = _js(r"^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$", re.I)
+_CONTINUATION = _js(
+    r"^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)"
+    r"(?: (?:where you left off|(?:with )?the (?:same|current) task))?"
+    r"(?:,? (?:please|and let me know when done))?[.!]?$",
+    re.I,
+)
+# Match whole instructions. A second clause can name the bug or the change.
+_WORKFLOW_START = _js(
+    r"^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]?"
+    r" )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?",
+)
+_WORKFLOW_END = _js(
+    r"(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$"
+)
+_WORKFLOW_ONLY = tuple(
+    _js(pattern)
+    for pattern in (
+        r"^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?"
+        r"|pending))|what remains)$",
+        r"^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$",
+        r"^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged"
+        r"|closed|done)$",
+        r"^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?:"
+        r" yet)?|are you (?:done|still working on it))$",
+        r"^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$",
+        r"^show (?:me )?the (?:pr|pull request) (?:link|url)$",
+        r"^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$",
+        r"^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$",
+        r"^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$",
+        r"^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull"
+        r" request))? (?:passed|have passed)$",
+        r"^(?:check|show(?: me)?) (?:the )?git status$",
+        r"^(?:commit|push|commit and push) (?:the|my|these|all) changes$",
+        r"^commit(?: (?:the|my|these|all) changes)? and push$",
+        r"^push (?:this|the current) branch$",
+        r"^(?:(?:commit and )?push(?: and|,? then) )?"
+        r"(?:open|create) a (?:draft )?(?:pr|pull request)$",
+        r"^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$",
+        r"^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test"
+        r" suite|suite)$",
+        r"^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where"
+        r" (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step"
+        r"|remaining (?:work|tasks|items|steps))))?$",
+        r"^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the"
+        r" rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks"
+        r"|items|steps))$",
+        r"^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that"
+        r"|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$",
+        r"^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the)"
+        r" (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug"
+        r"|problem|issue)))?$",
+        r"^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it"
+        r"|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$",
+        r"^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that)"
+        r" (?:work|fail|happen))$",
+        r"^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$",
+        r"^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$",
+        r"^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still"
+        r" working on (?:it|this|that))$",
+    )
+)
 # "Which change made X …", "when did X start …": answered from history, not from code.
 _HISTORY = _js(
     r"\b(which|what)\s+(change|commit|pr|pull request|release|version)\b|\bwhen did\b"
@@ -276,13 +337,25 @@ _MEMORY = (
 )
 
 
+def _workflow_only(text: str) -> bool:
+    if len(text) > 128 or _units(text) > 128:
+        return False
+    line = _WORKFLOW_START.sub("", text.lower().replace("’", "'"), count=1)
+    line = _WORKFLOW_END.sub("", line, count=1)
+    return any(pattern.search(line) for pattern in _WORKFLOW_ONLY)
+
+
 def _is_searched(prompt: str) -> bool:
     """Whether the hook answers `prompt` with a pointer search. Not a short prompt, a
-    slash command, a host's notice that a background task ended, thanks, a task over
-    supplied text only, a literal search, a task about uncommitted work, a question
-    about history or saved memory, or a question about one named definition."""
+    slash command, a host's notice, thanks, a bare continuation, a workflow instruction,
+    a task over supplied text only, a literal search, a task about uncommitted work,
+    or a question about history, saved memory or one named definition."""
     trimmed = prompt.strip(_WS_CHARS)
     if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith(("/", _HOST_NOTICE)):
+        return False
+    # search_query can strip a second sentence that names the next task.
+    whole = _SPACES.sub(" ", trimmed)
+    if _CONTINUATION.search(whole) or _workflow_only(whole):
         return False
     asked = search_query(trimmed)
     if any(p.search(asked) for p in (_SELF_CONTAINED, _LITERAL, _LOCAL, _CHAT, _HISTORY)):
@@ -463,16 +536,18 @@ _DEFINITION_SOURCE = _js(
 # lines between members (a class's head, its fields, constants and properties) are
 # `other`, as top-level code is. A file indexed as text is line windows, all `other`.
 _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift|scala|sc)$", re.I)
-# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
-# test-named file.
+# Only TypeScript files count by their test-d/ directory. Check the
+# directory and extension once each, even with repeated components.
 _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
+    r"|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$"
+    r"|^(?=(?:.*/)?test-d/).*[.](?:[cm]?ts|tsx)$"
 )
-# A document: the index's document suffixes, a change log, release notes or a README by
-# its name, and a text file of a documentation directory that is not a build file.
+# HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (
     _js(r"\.(?:md|mdx|markdown|rst|adoc)$", re.I),
+    _js(r"(?:^|/)(?:_site|_build/(?:dir)?html)/.+\.html?$", re.I),
     _js(r"(?:^|/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$"),
     _js(r"(?:^|/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$", re.I),
     _js(
@@ -541,11 +616,22 @@ _LETTERS_OR_DIGITS = re.compile(r"[A-Za-z]+|[0-9]+")
 _WORD = "A-Za-z0-9_"
 
 
-def _intent_lexemes(query: str) -> list[str]:
-    """The index's lexemes of a query that can say what it asks for: each identifier,
-    then its snake_case, camelCase and letter-digit parts when it has several,
-    lowercased, two characters or more, in first-seen order; of a long query, the
-    opening ones."""
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _lexemes(query: str) -> list[str]:
+    """The index's lexemes in first-seen order, including identifier parts."""
     seen: dict[str, None] = {}
     for ident in _IDENTIFIER.findall(query):
         parts = [
@@ -557,8 +643,25 @@ def _intent_lexemes(query: str) -> list[str]:
         for token in (ident, *(parts if len(parts) > 1 else ())):
             if len(token) >= 2:
                 seen.setdefault(token.lower())
-    found = list(seen)
+    return list(seen)
+
+
+def _intent_lexemes(query: str) -> list[str]:
+    """Keep all test words in the opening when deciding whether to spend another search."""
+    found = _lexemes(query)
     return found[:INTENT_HEAD_LEXEMES] if len(found) > LONG_QUERY_LEXEMES else found
+
+
+def _pointer_lexemes(query: str) -> list[str]:
+    found = _lexemes(query)
+    if len(found) > LONG_QUERY_LEXEMES:
+        return found[:INTENT_HEAD_LEXEMES]
+    if "ci" in found and (report := _CI_REPORT.match(query)):
+        end = report.end()
+        rest = _lexemes(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            found.remove("ci")
+    return found
 
 
 def _names_definition(text: str, unit: Mapping[str, Any]) -> bool:
@@ -585,6 +688,15 @@ def _names_file(text: str, path: str) -> bool:
     base = segments[-1]
     lone = f"{_WORD}./-"
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
+
+
+def implementation_path(path: str) -> bool:
+    """Source candidates for a question that names no test or document."""
+    if path.lower().endswith((".pyi", ".d.ts", ".d.mts", ".d.cts")):
+        return False
+    return not _TEST_PATH.search(path) and not any(
+        pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
+    )
 
 
 def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:
@@ -662,7 +774,7 @@ def _places(
     `text` names it; else what ranks first of the range and the ranges inside it. What
     that chose, when it is over `LONG_RANGE_LINES` and the answer holds a range inside
     it, gives way to the first-ranked of those, and that one in turn."""
-    lexemes = _intent_lexemes(query)
+    lexemes = _pointer_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
     seen: set[str] = set()

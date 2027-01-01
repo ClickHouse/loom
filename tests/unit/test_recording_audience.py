@@ -33,6 +33,7 @@ from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceProbe,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSetRetentionInput,
     KnowledgeSourceUpdateInput,
@@ -50,7 +51,7 @@ from server.knowledge.app import (
     source_sync_recording,
 )
 from server.knowledge.app import sources as app
-from server.knowledge.domain import access_list, recording_scope
+from server.knowledge.domain import access_list, mining, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.kinds import recording as recording_kind
@@ -75,7 +76,16 @@ from tests.unit.test_knowledge_source_recordings import _source as _ids_source
 from tests.unit.test_knowledge_source_recordings import stores as stores  # the fixture
 from tests.unit.test_knowledge_source_sync import _detail, _World, rules_in_force  # noqa: F401
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _auth, _Governed, _Store
+from tests.unit.test_knowledge_sources import (
+    NS,
+    ORG,
+    SECRET,
+    _add,
+    _auth,
+    _Governed,
+    _group_audience,
+    _Store,
+)
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads  # the fixture
@@ -131,7 +141,7 @@ def test_an_attendees_source_is_mirrored_governed_and_never_mined_or_served() ->
     src = _attendees_source()
     assert domain.recording_mirrored(src) and domain.mirror_synced(src)
     assert domain.governed(src)
-    assert not domain.served(src) and not domain.mines(src)
+    assert not domain.served(src) and not mining.served_mines(src)
     # An older build reads no scope, so it never writes this source's meetings at all.
     assert domain.id_list_config(src) is None
     plain = _scoped()
@@ -183,10 +193,14 @@ def test_the_form_shows_the_refusal_s_sentence_word_for_word() -> None:
 
 
 def test_the_edit_shows_the_audience_change_refusal_s_sentence_word_for_word() -> None:
-    """The edit names the field as the form does, the refusal as the wire does."""
-    field, sentence = recording_scope.AUDIENCE_CHANGE_TEXT.split(" ", 1)
-    assert field == "config.audience"
-    assert f'"Who reads the copies {sentence}"' in FORM.read_text()
+    """The edit names the audience as Add a source's Who reads control does, the rest of
+    the refusal as the wire does."""
+    text = recording_scope.AUDIENCE_CHANGE_TEXT
+    named = {"config.audience": "Who reads", "the other audience": "the other Who reads choice"}
+    for wire, form in named.items():
+        assert text.count(wire) == 1, wire
+        text = text.replace(wire, form)
+    assert f'"{text}"' in FORM.read_text()
 
 
 def test_a_reader_of_the_namespace_sees_the_walk_s_progress_and_never_its_cursor() -> None:
@@ -277,6 +291,40 @@ def test_only_a_namespace_administrator_is_shown_the_groups(
         assert all("audience_groups" not in c for c in asyncio.run(answers()))
     with acting_as(_auth(Role.ADMIN)):
         assert all(c["audience_groups"] == GROUPS for c in asyncio.run(answers()))
+
+
+def test_an_update_narrowed_to_an_audience_answers_an_empty_probe_and_no_people_of_a_source_read_by_its_attendees(
+    fake: _Store, mirrored_on: Any, no_grant_reads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a recording source read by its attendees, narrowed to an audience,
+    answers an empty probe of the config it changes and that config whole, as the call
+    sent it; one that sends no `config` answers the config as a list answers it to that
+    audience, without the people and the groups. An update that is not narrowed answers
+    what its probe found."""
+    asyncio.run(app.handle_knowledge_source_add(_add_attendees()))
+    stored = fake.rows[(ORG, NS, "calls")].config
+
+    async def answers(**sent: Any) -> tuple[Any, dict[str, Any]]:
+        out = await app.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="calls", **sent)
+        )
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        return out, listed.sources[0].config
+
+    with acting_as(_auth(Role.ADMIN)):
+        shorter = stored | {"backfill_days": 7}
+        with _group_audience(monkeypatch):
+            out, _ = asyncio.run(answers(config=shorter))
+        assert out.probe == KnowledgeSourceProbe()
+        assert out.config == shorter == fake.rows[(ORG, NS, "calls")].config
+        with _group_audience(monkeypatch):
+            out, listed = asyncio.run(answers(recording_links=False))
+        assert out.config == listed
+        assert not {"users", "audience_groups"} & out.config.keys()
+        out, _ = asyncio.run(answers(config=stored | {"backfill_days": 5}))
+        assert (out.probe.documents, out.probe.users) == (2, 3)
 
 
 def test_an_attendees_add_needs_mirrored_sources_and_a_participants_scope(
@@ -569,21 +617,6 @@ def test_a_namespace_audience_keeps_the_plain_address(
     assert world.docs[uri]["access_json"] == access_list.to_json(access_list.UNREAD)
 
 
-def test_a_turn_cut_short_after_it_opened_the_store_still_records_the_listing(
-    world: _World,
-    store: RecordingStore,
-    mirrored: _Listings,
-) -> None:
-    """A copy's list is its meeting's attendees, which no later read changes: a turn the
-    store's rate limit stops after it opened the store vouches for its start all the same,
-    so the copies stay readable."""
-    world.sources = [_attendees_source()]
-    store.rate_limited.add((ORDER[0], (datetime.now(UTC).date() - timedelta(days=29)).isoformat()))
-    asyncio.run(source_sync.run_sync())
-    assert [(ns, sid) for ns, sid, _ in mirrored.rows] == [(MIRROR, SOURCE_ID)]
-    assert json.loads(world.states[NAME]["detail"])["status"] == "rate_limited"
-
-
 def test_an_attendees_source_moved_to_meeting_ids_shows_no_walk_once_its_turn_ends(
     world: _World,
     store: RecordingStore,
@@ -802,20 +835,17 @@ BUSY = "permissions: another write held a stored copy; its list is written next 
 
 @dataclasses.dataclass
 class _ListWrites:
-    """Each list rewrite the turn asked for, the rewrites (by the order they are asked in)
-    that answer `busy`, and what the turn did in order: `lists` for a rewrite, `listing`
-    for the listing row."""
+    """Each list rewrite the turn asked for, and the rewrites (by the order they are asked
+    in) that answer `busy`."""
 
     asked: list[dict[str, access_list.AccessList]] = dataclasses.field(default_factory=list)
     busy: set[int] = dataclasses.field(default_factory=set)
-    order: list[str] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
 def list_writes(world: _World, mirrored: _Listings, monkeypatch: pytest.MonkeyPatch) -> _ListWrites:
     """List rewrites that land in the world's copies unless they answer `busy`."""
     found = _ListWrites()
-    recorded = source_sync_mirror.mirror_store.record_listing
 
     async def _write_lists(
         src: KnowledgeSource, changed: dict[str, access_list.AccessList]
@@ -824,7 +854,6 @@ def list_writes(world: _World, mirrored: _Listings, monkeypatch: pytest.MonkeyPa
             return set()
         busy = len(found.asked) in found.busy
         found.asked.append(dict(changed))
-        found.order.append("lists")
         if busy:
             return {"busy"}
         for uri, access in changed.items():
@@ -832,12 +861,7 @@ def list_writes(world: _World, mirrored: _Listings, monkeypatch: pytest.MonkeyPa
                 world.docs[uri]["access_json"] = access_list.to_json(access)
         return set()
 
-    async def _record(*args: Any) -> None:
-        found.order.append("listing")
-        await recorded(*args)
-
     monkeypatch.setattr(source_sync_mirror, "write_lists", _write_lists)
-    monkeypatch.setattr(source_sync_mirror.mirror_store, "record_listing", _record)
     return found
 
 
@@ -846,11 +870,12 @@ def _own(world: _World) -> dict[str, Any]:
     return json.loads(world.states[SOURCE_ID]["detail"])
 
 
-def _vouched_between(mirrored: _Listings, **kw: Any) -> bool:
-    """Run a pass; whether it recorded one more listing row, with a start inside it."""
+def _vouches(mirrored: _Listings) -> None:
+    """Run a pass, which records one more listing row, with a start inside it."""
     rows, before = len(mirrored.rows), datetime.now(UTC)
-    asyncio.run(source_sync.run_sync(**kw))
-    return len(mirrored.rows) == rows + 1 and before <= mirrored.rows[-1][2] <= datetime.now(UTC)
+    asyncio.run(source_sync.run_sync())
+    assert len(mirrored.rows) == rows + 1
+    assert before <= mirrored.rows[-1][2] <= datetime.now(UTC)
 
 
 @pytest.mark.parametrize(
@@ -874,7 +899,7 @@ def test_a_meeting_that_waits_leaves_the_turn_failed_and_still_vouching(
         store.broken.add("m-2")
     else:
         store.participants_status["m-2"] = 503
-    assert _vouched_between(mirrored)
+    _vouches(mirrored)
     own = _own(world)
     assert own["status"] == "failed" and own["error"]
     assert [wait[2] for wait in own["file_waits"].values()] == [reason]
@@ -912,12 +937,14 @@ def test_a_turn_the_store_or_the_pass_cuts_short_still_vouches(
     status: str,
 ) -> None:
     """A user listing that fails, the store's rate limit, page tokens it keeps refusing
-    and the pass bound each end the walk short; the copies written so far and before keep
-    being read, so a long backfill or a throttled account stays served."""
+    and the pass bound each end the walk short once it opened the store. A copy's list is
+    its meeting's attendees, which no later read changes, so the turn vouches for its start
+    all the same: the copies written so far and before keep being read, and a long
+    backfill or a throttled account stays served."""
     world.sources = [_attendees_source()]
     store.add_meeting(ORDER[0], store.meeting("m-0", _days_ago(10)))
     cut(store, monkeypatch)
-    assert _vouched_between(mirrored)
+    _vouches(mirrored)
     own = _own(world)
     assert own["status"] == status and len(_copies(world)) == 1
     if status == "ok":
@@ -1262,7 +1289,7 @@ def test_removing_one_of_two_attendees_sources_retires_its_copies_alone(
     monkeypatch.setattr(app, "_require_no_erasure", _no_erasure)
     now = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=100)
-    asyncio.run(source_retirements._retire(entry, run))
+    asyncio.run(source_retirements._retire(entry, run, source_retirements.Expired()))
     assert cleared == [leads.source_id] and _copies(world) == kept
     mirrored.rows.clear()
     asyncio.run(source_sync.run_sync())

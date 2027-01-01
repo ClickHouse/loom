@@ -203,6 +203,10 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     return (max(0, input_tokens) / 1000.0) * in_price + (max(0, output_tokens) / 1000.0) * out_price
 
 
+# The mark on the model of an embedding call an org's own route made (`report_embed`).
+ORG_COMPUTE = "org-endpoint:"
+
+
 def embed_cost_usd(model: str, tokens: int) -> float:
     """USD for one embedding call. Embedders bill input only."""
     model = _price_key(model)
@@ -391,6 +395,12 @@ def _usd_shares(usd: float, weights: Sequence[int]) -> list[float]:
     return [n / _MICROS_PER_USD for n in _shares(round(usd * _MICROS_PER_USD), weights)]
 
 
+def _counts_as_call(input_tokens: int, output_tokens: int, *cache_tokens: int) -> bool:
+    """Whether a completion is counted as a model call: one with no token is not, in an
+    accumulator's `llm_calls` and a watch's alike."""
+    return output_tokens > 0 or max(0, input_tokens) + sum(max(0, t) for t in cache_tokens) > 0
+
+
 @dataclass
 class _Accumulator:
     embed_tokens: int = 0
@@ -545,11 +555,12 @@ class _Accumulator:
         self.cost_usd = round(self.cost_usd + usd, 6)
         self.unpriced_calls += unpriced
 
-    def add_embed(self, model: str, tokens: int) -> None:
+    def add_embed(self, model: str, tokens: int, *, free: bool = False) -> None:
+        """`free`: the call ran on the org's own compute (`report_embed`), at no cost."""
         if tokens <= 0:
             return
-        cost = embed_cost_usd(model, tokens)
-        unpriced = not is_priced_for(model, embedding=True)
+        cost = 0.0 if free else embed_cost_usd(model, tokens)
+        unpriced = not free and not is_priced_for(model, embedding=True)
         self.embed_tokens += tokens
         self.cost_usd += cost
         self.unpriced_calls += unpriced
@@ -588,14 +599,16 @@ class _Accumulator:
         prompt-cache hit ratio's denominator — keeps counting the whole
         prompt, so token series are unaffected by cache pricing and only the
         dollars move."""
+        if not _counts_as_call(
+            input_tokens, output_tokens, cache_read, cache_write_5m, cache_write_1h
+        ):
+            return
         cache_read, cache_write_5m, cache_write_1h = (
             max(0, cache_read),
             max(0, cache_write_5m),
             max(0, cache_write_1h),
         )
         total_in = max(0, input_tokens) + cache_read + cache_write_5m + cache_write_1h
-        if total_in <= 0 and output_tokens <= 0:
-            return
         self.llm_input_tokens += total_in
         self.llm_output_tokens += max(0, output_tokens)
         self.llm_cache_read_tokens += cache_read
@@ -630,10 +643,12 @@ _current: contextvars.ContextVar[_Accumulator | None] = contextvars.ContextVar(
 
 @dataclass
 class CostWatch:
-    """Spend observed across nested op contexts, without charging it a second time."""
+    """Spend observed across nested op contexts, without charging it a second time, and
+    the model calls that spent it, counted as an accumulator's `llm_calls` counts them."""
 
     cost_usd: float = 0.0
     unknown: bool = False
+    llm_calls: int = 0
 
 
 _watch: contextvars.ContextVar[CostWatch | None] = contextvars.ContextVar(
@@ -643,17 +658,25 @@ _watch: contextvars.ContextVar[CostWatch | None] = contextvars.ContextVar(
 
 @contextmanager
 def watch_costs() -> Iterator[CostWatch]:
+    """Observe the spend of the model calls made inside, in this context; a watch around
+    this one still sees it once it ends."""
+    outer = _watch.get()
     watch = CostWatch()
     token = _watch.set(watch)
     try:
         yield watch
     finally:
         _watch.reset(token)
+        if outer is not None:
+            outer.cost_usd += watch.cost_usd
+            outer.unknown |= watch.unknown
+            outer.llm_calls += watch.llm_calls
 
 
-def _observed(model: str, dollars: float, *, estimated: bool = False) -> None:
+def _observed(model: str, dollars: float, *, estimated: bool = False, llm: bool = True) -> None:
     """Every reported model call passes here once, whatever request, worker, mirror or
-    command made it: the provider budget and the usage meter count it here."""
+    command made it: the provider budget and the usage meter count it here. `llm`: a call
+    a watch counts, a charged one or a completion with tokens, never an embedding."""
     from server.observability import provider_budget, usage_meter
 
     provider_budget.observed(model, dollars)
@@ -665,6 +688,7 @@ def _observed(model: str, dollars: float, *, estimated: bool = False) -> None:
     if watch is not None:
         watch.cost_usd += dollars
         watch.unknown |= not is_priced(model)
+        watch.llm_calls += llm
 
 
 def begin_op() -> _Accumulator:
@@ -678,15 +702,22 @@ def current() -> _Accumulator | None:
     return _current.get()
 
 
-def report_embed(model: str, tokens: int, *, estimated: bool = False) -> None:
+def report_embed(
+    model: str, tokens: int, *, estimated: bool = False, org_compute: bool = False
+) -> None:
     """Report one embedding call. `estimated`: `tokens` is Loom's count of what it sent,
-    not the provider's (a response with no usage block)."""
-    _observed(model, embed_cost_usd(model, tokens), estimated=estimated)
+    not the provider's (a response with no usage block). `org_compute`: the call ran on
+    the org's own embedding route, so its tokens count at no cost, under `model` marked
+    `ORG_COMPUTE`."""
+    if org_compute:
+        model = ORG_COMPUTE + model
+    cost = 0.0 if org_compute else embed_cost_usd(model, tokens)
+    _observed(model, cost, estimated=estimated, llm=False)
     acc = _current.get()
     if acc is None:
         return
     acc.cost_estimated |= estimated
-    acc.add_embed(model, tokens)
+    acc.add_embed(model, tokens, free=org_compute)
 
 
 def report_charge(model: str, cost_usd: float, *, estimated: bool = False) -> None:
@@ -722,7 +753,8 @@ def report_llm(
         cache_creation_5m_tokens=cache_write_5m,
         cache_creation_1h_tokens=cache_write_1h,
     )
-    _observed(model, dollars)
+    call = _counts_as_call(input_tokens, output_tokens, cache_read, cache_write_5m, cache_write_1h)
+    _observed(model, dollars, llm=call)
     acc = _current.get()
     if acc is None:
         return dollars

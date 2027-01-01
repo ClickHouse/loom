@@ -429,7 +429,11 @@ describe("Memories at another time", () => {
     // a phone's or one beside the Ask AI dock, holds the search.
     const toolbar = await screen.findByRole("button", { name: "Another time" });
     expect(toolbar).toHaveClass("hidden", "@min-[960px]/memories:inline-flex");
-    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    // The narrow page's Filters; the one from 960 px opens Entity type alone.
+    const narrow = screen
+      .getAllByRole("button", { name: "Filters" })
+      .find((button) => button.closest('[class~="@min-[960px]/memories:hidden"]'));
+    fireEvent.click(narrow as HTMLElement);
     const both = screen.getAllByRole("button", { name: "Another time" });
     expect(both).toHaveLength(2);
     const phone = both.find((button) => button !== toolbar) as HTMLElement;

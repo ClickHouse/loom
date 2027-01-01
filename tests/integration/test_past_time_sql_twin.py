@@ -201,6 +201,7 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
             after=None,
             limit=_HISTORIES + 1,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         listed = {r.key[3]: r.head_version for r in got}
@@ -244,6 +245,7 @@ async def test_scope_too_large_refused_on_the_count(
                 after=None,
                 limit=10,
                 **_fence(),
+                world=None,
                 ch=store_client,
             )
 
@@ -318,6 +320,7 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             after=None,
             limit=10,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         if before == held():  # no merge folded rows while the statement ran
@@ -339,6 +342,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     expiry, so the statement reads the `active` row as the head of some and the
     `rejected` row as the head of others. A merge may fold two rows into one: the test
     asserts on the rows the history held at the call."""
+    from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import ScopeQuery
     from server.memory.store.past_time_search import SearchSet, as_of_set
@@ -378,7 +382,8 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         served=("active", "conflicted"),
         excluded_types=("episodic",),
     )
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_fence())
+    label = label_scope.every_row("twin")
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, label=label, **_fence())
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)
@@ -463,6 +468,7 @@ async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagg
                 after=None,
                 limit=10,
                 **_fence(),
+                world=None,
                 ch=store_client,
             )
             if before == held():  # no merge folded rows while the statement ran
@@ -525,6 +531,7 @@ async def test_the_keys_of_a_user_under_an_unfinished_erasure_are_not_named(
             after=None,
             limit=10,
             **_fence(),
+            world=None,
             ch=store_client,
         )
         return [(r.key[1], r.key[3]) for r in got]

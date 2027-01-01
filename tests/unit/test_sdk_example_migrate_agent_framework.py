@@ -320,8 +320,8 @@ async def test_an_answer_merged_into_another_key_links_that_key_too() -> None:
 
 
 async def test_an_unchecked_answer_is_refused_with_its_links_in_place() -> None:
-    stored = {"merged_into_key": HELD, "label_checked": False, "label_unchecked_reason": "x"}
+    stored = {"merged_into_key": HELD, "label_checked": False}
     sent: Sent = []
-    with pytest.raises(RuntimeError, match="unlabelled write: x"):
+    with pytest.raises(RuntimeError, match="unlabelled write"):
         await _cite(stored, sent)
     assert {key for key, _, _ in _links(sent)} == {KEY, HELD}

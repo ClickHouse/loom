@@ -26,6 +26,7 @@ from server.code.domain.index.state import (
     IndexState,
 )
 from server.core.datetimes import parse_iso_dt, to_naive_utc
+from server.core.errors import BackendTimeoutError
 from server.settings import settings
 
 STATE_PREFIX = "tier_health:"
@@ -243,6 +244,12 @@ _REFUSAL_LINE = re.compile(r"^FileRefused: ", re.MULTILINE)
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
 
+# The code of the ClickHouse client's error for a statement, or its wait for a mutation,
+# that ran past its deadline. A Loom error is recorded with its code ahead of its message
+# (`caller_text`, `error_text`), and the code is the stable part: the message reads
+# "exceeded 60 s", with a space before the unit. The kind and the fix both test for it.
+_DEADLINE_CODE = re.compile(rf"\b{re.escape(BackendTimeoutError.code)}\b", re.IGNORECASE)
+
 # git's words for a CONNECT a proxy answered with a refusal, in either phrasing of its
 # HTTP library. The sandbox proxy refuses a host or port with 403 and a method with 405;
 # its 502 (the vetted address did not answer) and 503 (tunnel cap) are network. An
@@ -350,10 +357,12 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # a hang-up alone: a refused unadvertised object prints it too, so after the pin test
     ("network", re.compile(r"the remote end hung up unexpectedly", re.IGNORECASE)),
+    # the ClickHouse client's deadline error reads by its code
     (
         "timeout",
         re.compile(
-            r"timed out after|exceeded \d+(?:\.\d+)?s|timeouterror|stopped by signal",
+            r"timed out after|exceeded \d+(?:\.\d+)?s|timeouterror|stopped by signal"
+            rf"|{_DEADLINE_CODE.pattern}",
             re.IGNORECASE,
         ),
     ),
@@ -369,6 +378,9 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("harness", re.compile(r"^(?:\w+: )?harness exit", re.IGNORECASE | re.MULTILINE)),
+    # a dependents step of the previous version found its scan record full and raised
+    # `ScanQueueFull`, during a rolling upgrade; this version starts a lap instead
+    ("dependents_backlog", re.compile(r"\bScanQueueFull\b")),
 )
 
 
@@ -639,6 +651,23 @@ def _egress_fix(text: str, at: str) -> str:
     )
 
 
+def _timeout_fix(text: str) -> str:
+    """The fix for a failure of kind `timeout`: a ClickHouse statement's class deadline
+    when the client cut one (its code is in the text), else the step's own limit."""
+    if _DEADLINE_CODE.search(text):
+        return (
+            "A ClickHouse statement of the step ran past its deadline; the error names the "
+            "statement's class, or the table of a mutation it waited for. The tier retries "
+            "every pass; if it keeps failing, check the cluster's load, or raise the class's "
+            "deadline: LOOM_CH_TIMEOUT_READ_S, LOOM_CH_TIMEOUT_WRITE_S or LOOM_CH_TIMEOUT_DDL_S."
+        )
+    return (
+        "The step exceeded its time limit; the error names the step. That step's "
+        "timeout setting raises it, or, for a run under entry-lock, the caller's own "
+        "time limit."
+    )
+
+
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
@@ -675,11 +704,7 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "network":
         return f"The host could not be reached{at}: check DNS, routes and the remote's status."
     if kind == "timeout":
-        return (
-            "The step exceeded its time limit; the error names the step. That step's "
-            "timeout setting raises it, or, for a run under entry-lock, the caller's own "
-            "time limit."
-        )
+        return _timeout_fix(text)
     if kind == "unknown" and "cannot read the free space" in text:
         return (
             "The tier could not read the free space of the path the error names: make it "
@@ -812,6 +837,22 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "dependents_backlog":
+        return (
+            "A worker of the previous version found the dependents repair queue full, so "
+            "the next commit waits until the drain frees room, and a first index runs its "
+            "slice again each pass until then. A worker of this version completes the "
+            "step, as a lap that re-derives every file's links when its lookups do not fit. "
+            "The first pass that lands a commit of the entry, finds none left to land, or "
+            "serves the entry in full clears this record; until the upgrade completes, a "
+            "drain re-extracts up to LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS queued "
+            "files within the pass budget, and raising it catches up sooner. If the worker "
+            "log reads 'dependents scan record write passes its size limit', the drain "
+            "itself cannot write the record: no setting clears it and the entry stays "
+            "stalled, so report it as a defect with that log line. code.index_status shows "
+            "the queue's size and where a lap is in its state (dependents_pending, "
+            "dependents_scans, dependents_rederive)."
+        )
     if kind == "shipment":
         return (
             "A shipped index was refused (the error names the first difference): ship from "
@@ -845,15 +886,16 @@ REASONS: dict[str, str] = {
     "jvm_build": "JVM build failed",
     "jvm_dependency": "JVM dependency unavailable",
     "shipment": "shipped index refused",
+    "dependents_backlog": "repair queue full",
     "unknown": "unclassified error",
 }
-# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
-# submodules, pins or build; `operator` for the host's disk, the operator's egress
-# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
-# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
-# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
-# operator-side cause fails many orgs' entries at once, so shared failures page only
-# above the fleet rules' entry and org floors.
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own submodules,
+# pins or build; `operator` for the host's disk, the operator's egress proxy, Loom's own
+# concurrent git, the host's file modes and the dependents repair queue's pace; `shared`
+# where either can be the cause (a credential the operator's git proxy holds or the tenant
+# revoked, a host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only above
+# the fleet rules' entry and org floors.
 OWNER_BY_KIND: dict[str, str] = {
     "submodule_url": "tenant",
     "pin_missing": "tenant",
@@ -870,6 +912,7 @@ OWNER_BY_KIND: dict[str, str] = {
     "egress": "operator",
     "git_lock": "operator",
     "permission": "operator",
+    "dependents_backlog": "operator",
     "credential": "shared",
     "network": "shared",
     "timeout": "shared",

@@ -10,7 +10,14 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_va
 
 from server.core.datetimes import to_naive_utc_second
 from server.memory.api.models_common import RecordTime, _Identity
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
@@ -19,9 +26,11 @@ from server.operations.base import LEDGER_WITHHELD
 # The most entries one call takes; the bulk write conflict-checks every one of them,
 # whatever LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES caps a memory.bulk_set at.
 MAX_IMPORT_ENTRIES = 200  # not a setting: a wire bound the request schema publishes
-# The longest item text, in characters, a bound on what one row stores. Only the first
-# 1,200 characters of its JSON, non-ASCII characters as themselves (`excerpt.EXCERPT_LIMIT`),
-# are embedded and indexed.
+# The longest item text, in characters, a bound on what one row stores. The row is
+# embedded and indexed by the first 1,200 characters of its JSON, non-ASCII characters as
+# themselves (`excerpt.EXCERPT_LIMIT`); a text whose stored JSON, which writes each
+# non-ASCII character as a six-character escape, runs past that is also cut into verbatim
+# chunks, as a long memory.set value is, up to `memory_set_chunk_max_chunks` of them.
 MAX_IMPORT_VALUE_CHARS = 30_000  # not a setting: a wire bound
 # The most tags one item carries, and the longest tag.
 MAX_IMPORT_TAGS = 64  # not a setting: a wire bound
@@ -75,7 +84,7 @@ class _MemoryImportEntry(LabelFields):
         return v
 
 
-class MemoryImportInput(_Identity):
+class MemoryImportInput(_Identity, PerItemOutcomeField):
     """Import items another memory system distilled, through every check a write makes.
 
     The checks are dedupe, conflict, blacklist, pin and lock, and the items land in the
@@ -108,7 +117,7 @@ class MemoryImportInput(_Identity):
         return self
 
 
-class _MemoryImportResult(LabelReply):
+class _MemoryImportResult(LabelReply, PerItemRow):
     # The entry's position in the request's `entries`.
     index: int
     # The key the item is stored under, or would be.
@@ -145,7 +154,7 @@ class _MemoryImportTotals(BaseModel):
     refused: int = 0
 
 
-class MemoryImportOutput(BaseModel):
+class MemoryImportOutput(PerItemApplied):
     # How many entries ended each way.
     totals: _MemoryImportTotals
     # One result per entry, in request order.
@@ -163,3 +172,12 @@ class MemoryImportOutput(BaseModel):
     # How many entries sent `labels` and had their label computed from them, on a dry run
     # too; a server that does not take per-entry labels answers none.
     labels_applied: int = 0
+    # Entries written whose stored JSON, where a non-ASCII character takes six, runs past
+    # 1,200 characters and whose verbatim chunks, which search reads, were stored, as a
+    # long memory.set value's are; on a dry run, those whose chunks would be. A `high`
+    # entry, never embedded, and one written as a `duplicate`, whose canonical answers for
+    # it, are not chunked, nor is an entry whose chunks failed to embed.
+    chunked: int = 0
+    # Of the `chunked` entries, those whose text runs past the chunk cap
+    # (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it.
+    clipped: int = 0

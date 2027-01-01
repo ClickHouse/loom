@@ -117,6 +117,33 @@ async def test_each_row_is_masked_under_the_item_it_serves(
     assert classed.counted == [("customer_id", "covering", 2)]
 
 
+async def test_a_covering_row_masks_a_value_inside_a_longer_word_of_its_section(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A heading is cleaned of markup that stands between a value and a letter. Fails when
+    a row's location, section or section path holds a value of a field class the caller
+    does not read inside a longer word and does not read `masked` in place of that word,
+    or when the row's title reads `masked` in place of a longer word that begins with
+    the value."""
+    classed = classed_world(
+        monkeypatch, [Declaration(SESSION, "customer", "customer_id", "facet:tickets/customer")]
+    )
+    classed.value("doc://a.md", "ACME Corp", ns=SESSION)
+    world.anchors = [anchor_row("doc://a.md", section_path=["ACME CorpTM renewal"])]
+    world.documents = [page_document("doc://a.md", title="ACME Corporation runbook")]
+
+    out = await _rows(path="src/billing/invoice.py")
+
+    (row,) = out.rows
+    assert (row.title, row.section, row.section_path) == (
+        "ACME Corporation runbook",
+        f"{MASKED} renewal",
+        [f"{MASKED} renewal"],
+    )
+    assert row.location == f"[doc://a.md] {MASKED} runbook › {MASKED} renewal"
+    assert classed.counted == [("customer_id", "covering", 3)]
+
+
 async def test_only_the_rows_kept_are_built(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a row past the limit is built (its code state, mark and location): a
     document with many anchored sections would cost every section's row."""
@@ -170,6 +197,38 @@ async def test_a_document_not_served_is_neither_returned_nor_counted(world: Worl
     world.postgres = False
     out = await _rows(path="src/billing/invoice.py")
     assert out.total == 2
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_lookup_that_finds_no_anchor_reads_the_heads_under_postgres(
+    world: World, postgres: bool
+) -> None:
+    """Fails when a lookup whose anchors name no document answers without one read of
+    the heads under the Postgres authority (with Postgres down, its empty page would read
+    as a file no document covers), reads them without that authority, or reads them
+    once more when the page's own head read ran."""
+    world.postgres = postgres
+    out = await _rows(path="src/billing/invoice.py")
+    assert (out.rows, out.total) == ([], 0)
+    assert world.asked("heads_answer") == ([ORG] if postgres else [])
+    world.anchors = [anchor_row("doc://live.md")]
+    world.documents = [page_document("doc://live.md")]
+    out = await _rows(path="src/billing/invoice.py")
+    assert out.total == 1
+    assert world.asked("heads_answer") == ([ORG] if postgres else [])
+    assert len(world.asked("serving")) == (1 if postgres else 0)
+
+
+async def test_a_symbol_the_index_does_not_hold_reads_the_heads_under_postgres(
+    world: World,
+) -> None:
+    """Fails when a symbol lookup whose definitions read finds nothing answers without
+    one read of the heads under the Postgres authority."""
+    world.postgres = True
+    out = await _rows(symbol="Invoice")
+    assert (out.rows, out.total) == ([], 0)
+    assert world.asked("candidates") == []
+    assert world.asked("heads_answer") == [ORG]
 
 
 async def test_a_withheld_copy_is_neither_read_returned_nor_counted(

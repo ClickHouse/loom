@@ -38,10 +38,10 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors, worker_spec
+from server.knowledge.app import conformance, mail_access, mirrors, source_windows, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -74,6 +74,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, over_http, principal
+from tests.unit.test_knowledge_sources import ACK
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5)
 ORG = "acme"
@@ -158,6 +159,10 @@ class _Registry:
         self.turn_busy = False
         # The sync state by source name, as written or seeded.
         self.states: dict[str, dict[str, str]] = {}
+        # The name of each live source read.
+        self.source_reads: list[str] = []
+        # The threads a source holds by mailbox, as a mail source's acknowledgement counts.
+        self.threads: dict[str, int] = {}
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -180,6 +185,11 @@ class _Registry:
     async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
         return len(await self.assigned_copies(org, namespace, source_id, "", 10**6))
 
+    async def count_mailbox_threads(
+        self, org: str, namespace: str, source_id: str
+    ) -> dict[str, int]:
+        return dict(self.threads)
+
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
 
@@ -196,6 +206,7 @@ class _Registry:
         return any(domain.is_assigned(row) and row.active for row in self.rows.values())
 
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.source_reads.append(name)
         row = self.rows.get(name)
         return row if row is not None and row.active else None
 
@@ -221,6 +232,11 @@ class _Registry:
         self, org: str, namespace: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
         return {name: self.states[name] for name in names if name in self.states}
+
+    async def read_states_across(
+        self, sources: dict[tuple[str, str, str], str], **_: Any
+    ) -> dict[tuple[str, str, str], Any]:
+        return {key: self.states[key[2]] for key in sources if key[2] in self.states}
 
     async def write_state(
         self, org: str, namespace: str, name: str, *, state_value: str, detail: Any, **_: Any
@@ -301,6 +317,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(worker_spec, "store", fake)
+    monkeypatch.setattr(source_windows, "store", fake)
+    monkeypatch.setattr(mail_access, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -414,6 +432,19 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
+    # A bool: whether decisions are mined from the copies, stored in the source's controls.
+    "mine_decisions",
+    # The acknowledgement of who reads a per-item upstream's copies: at most 64 hex
+    # characters compared with the hash the server computes, and a closed choice of two
+    # words, both stored on the card.
+    "collection_wide_ack",
+    "upstream_rights",
+    # A mail source's sender options: closed choices of a few words, and addresses or
+    # @domains each refused unless it is one, all stored on the card.
+    "external_senders",
+    "sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}
@@ -592,6 +623,23 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
 
 
+def test_an_assignment_never_writes_the_controls_that_hold_its_mining_switch(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later assignment of a source rewrites its controls row: the mining
+    switch a namespace administrator turned on lives there (`mining.switch_of`), while
+    every assignment rewrites the registration row's options."""
+    from server.knowledge.store import source_controls as controls_store
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("an assignment wrote the source's controls")
+
+    monkeypatch.setattr(controls_store, "insert_controls", refuse)
+    _assign()
+    changed = _assign(generation=2, max_documents=10)
+    assert changed.changed and len(registry.written) == 2
+
+
 def _qualified(digest: str) -> dict[str, Any]:
     """A sync state whose record holds a live report of the revision `digest`."""
     report = {
@@ -709,6 +757,25 @@ def test_an_mcp_call_keeps_the_digest_the_source_holds_under_the_lease(
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
     assert asyncio.run(person()).changed
     assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == DIGEST
+
+
+def test_a_served_mcp_assignment_reads_the_source_once_under_the_lease(
+    registry: _Registry,
+) -> None:
+    """Fails when an MCP assignment that keeps its digest reads the source it changes
+    more than once under the lease: the binding check's read is the one the plan uses."""
+    _assign()
+    change = _body(items=[{"id": "page-1"}])
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+
+    async def call() -> Any:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(change) == ()
+            registry.source_reads.clear()
+            return await assigned.handle_knowledge_source_worker_assign(change)
+
+    assert asyncio.run(call()).changed
+    assert registry.source_reads == ["notes"]
 
 
 def _set_paused(paused: bool, caller: Any) -> Any:
@@ -854,6 +921,7 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
         kind="notion",
         credential="secret",
         items=[{"type": "page", "id": "a" * 32}],
+        collection_wide_ack=ACK,  # its permission path
     )
     assert code(source_ops.handle_knowledge_source_add, add) == "SOURCE_EXISTS"
     with pytest.raises(LoomServerError) as taken:
@@ -957,6 +1025,33 @@ def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Regis
     assert (status, body["code"], body["retry_after_s"]) == (503, "OVERLOADED", 30)
     assert body["retryable"] is True
     assert registry.written == [] and registry.leases == []
+
+
+@pytest.mark.parametrize("read", ["get_source", "active_count"])
+def test_a_preview_beside_the_assignment_that_makes_the_source_describes_the_source(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when a preview that read no source, and then finds the name taken, or the
+    namespace full, by the assignment that landed in between, is refused as if another
+    source held the name or the last place."""
+    _assign()
+    (row,) = registry.written
+    del registry.rows[row.name]
+
+    # The assignment takes the namespace's last place: after the preview's first read of the
+    # name, or between the name check and the count.
+    monkeypatch.setattr(settings, "knowledge_sources_max_per_namespace", 1)
+    real = getattr(registry, read)
+
+    async def landed(*args: Any, **kw: Any) -> Any:
+        answer = await real(*args, **kw)
+        registry.rows[row.name] = row
+        return 1 if read == "active_count" else answer
+
+    monkeypatch.setattr(source_ops.store, read, landed)
+    out = _preview()
+    assert (out.source_id, out.created, out.changed) == (row.source_id, False, False)
+    assert registry.written == [row]
 
 
 def test_an_assignment_holds_no_more_documents_than_its_own_bound(
@@ -1111,6 +1206,33 @@ def test_the_assignment_gate_names_its_migration_file() -> None:
 # --- removal: the copies are retired by the source's id, never by its name ------------
 
 
+@pytest.mark.parametrize(("storage", "purged"), [("bounded", True), ("allowed", False)])
+def test_a_removal_purges_the_copies_its_terms_bound(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, storage: str, purged: bool
+) -> None:
+    """Fails when an assigned source is taken as unbounded for want of its terms: its
+    card's terms bound its copies, and its removal queues their purge as a native rolling
+    source's does."""
+    from server.knowledge.app import revocation_purge
+
+    terms = json.dumps({"storage": storage, "bounded_days": 7})
+    queued: list[tuple[str, str]] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": terms} for k in keys}
+
+    async def queue(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        queued.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(revocation_purge, "queue", queue)
+    source_id = _assign().source_id
+    out = _remove()
+    assert queued == ([(source_id, "source_removed")] if purged else [])
+    assert (out.copies == "purging") is purged
+
+
 def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) -> None:
     source_id = _assign().source_id
     registry.put(source_id, "page-1", "page-2")
@@ -1138,7 +1260,7 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "reason": "removed",
         "mechanism": "source_removed",
         "profile_digest": DIGEST,
-        "address_sha256s": [address_sha256(uri) for uri in page],
+        "address_hmacs": [address_hmac(ORG, HOME, uri) for uri in page],
     }
 
 
@@ -1205,16 +1327,32 @@ def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Reg
     "caller",
     [
         principal("admin", subject="sa:other-admin", namespaces=(HOME,)),
-        principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,)),
         principal("admin", subject=WORKER, namespaces=(HOME,)),
-        # A platform admin's role on a token another subject acts through is not its own.
+        principal("org_admin", subject="sa:other-org-admin", org="other", namespaces=("*",)),
+        # An org admin's role on a token its principal does not use itself
+        # (`AuthorizationClaims.principal_own`): a third-party client's session, a scoped
+        # token and one made from another.
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), session_id="fam-1"),
+        principal("org_admin", subject="sa:org-admin", ns_roles=((HOME, "admin"),)),
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), creator="sa:parent"),
+        # An operations role: the source is the org's content.
+        principal("platform_admin", subject="sa:operator", namespaces=()),
         principal(
             "platform_admin", subject="sa:operator", namespaces=(), impersonated_by="sa:gateway"
         ),
     ],
-    ids=["namespace-admin", "org-admin", "worker-subject", "delegated-platform-admin"],
+    ids=[
+        "namespace-admin",
+        "worker-subject",
+        "another-orgs-admin",
+        "org-admin-third-party-session",
+        "scoped-org-admin",
+        "derived-org-admin",
+        "platform-admin",
+        "delegated-platform-admin",
+    ],
 )
-def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
+def test_only_the_registrant_or_an_org_admin_removes_an_assigned_source(
     registry: _Registry, caller: Any
 ) -> None:
     source_id = _assign().source_id
@@ -1225,15 +1363,15 @@ def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
     # The refusal names the subject that assigned the source and who else removes it.
     assert refused.value.message.startswith(
-        f"source 'notes' is managed by {HOST}; only that subject or a platform "
-        "administrator removes it"
+        f"source 'notes' is managed by {HOST}; only that subject or an org admin of the org "
+        "removes it"
     )
     # Nothing was written: the row is active, nothing is queued and the copy is live.
     assert registry.rows["notes"].active and len(registry.written) == 1
     assert registry.queue == {} and len(registry.documents) == 1
-    # The deployment's operator removes it, as the subject that assigned it does.
-    operator = principal("platform_admin", subject="sa:operator", namespaces=())
-    assert _remove(operator).documents_pending == 0
+    # An org admin of the org removes it, as the subject that assigned it does.
+    org_admin = principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,))
+    assert _remove(org_admin).documents_pending == 0
     assert registry.rows["notes"].active is False and source_id in registry.queue
 
 
@@ -1399,6 +1537,45 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     assert pages == [copies]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_source_s_documents_count_an_email_thread_once(tmp_path: Path) -> None:
+    """Fails when the count of a source's documents counts an email thread's later
+    parts, or leaves out a first part, a copy of another item type with a `part`, or
+    counts the copy at the address it is told to leave out."""
+    ch = KeptCH(tmp_path, ddl("documents"))
+    mine = "11111111-2222-4333-8444-555555555555"
+    thread = {"source_item_type": "email_thread"}
+    rows = [
+        ("conv-1", {**thread, "part": 0, "parts": 3}),
+        ("conv-1#part-1", {**thread, "part": 1}),
+        ("conv-1#part-2", {**thread, "part": 2}),
+        ("page-1", {}),
+        ("sheet-1", {"source_item_type": "sheet", "part": 2}),
+        ("probe", {}),
+    ]
+    for document_id, metadata in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, "
+                "version, actor) SELECT {org:String}, {ns:String}, {uri:String}, 'text', "
+                "{metadata:String}, 1, {actor:String}",
+                {
+                    "org": ORG,
+                    "ns": HOME,
+                    "uri": assigned_uri(mine, document_id),
+                    "metadata": json.dumps(metadata),
+                    "actor": domain.SYNC_WORKER_ACTOR,
+                },
+            )
+        )
+    probe = assigned_uri(mine, "probe")
+    assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 6
+    counted = source_store.count_assigned_documents_by_partition(
+        ORG, HOME, mine, besides=probe, limit=10, ch=ch
+    )
+    assert asyncio.run(counted) == (3, {"": 3})
+
+
 def _preview(**changes: Any) -> Any:
     async def call() -> Any:
         body = KnowledgeSourceWorkerAssignPreviewInput(**_body(**changes).model_dump())
@@ -1406,6 +1583,73 @@ def _preview(**changes: Any) -> Any:
             return await assigned.handle_knowledge_source_worker_assign_preview(body)
 
     return asyncio.run(call())
+
+
+def test_a_preview_answers_the_acknowledgement_the_assignment_keeps(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment's preview words its access rule from the row it encodes
+    again from the call: an edit of a held source that declared per-item rights and holds
+    an acknowledgement would answer `declaration_due` with no count, and so would a new
+    source the preview declares, while the same answer's `ack_hash` reads the
+    declaration."""
+    from server.identity.app.collection_readers import Readers
+    from server.knowledge.app import collection_wide_ack
+    from server.knowledge.domain import exposure
+
+    async def readers(org: str, namespace: str, **_: Any) -> Readers:
+        return Readers(frozenset({"ann", "bo"}))
+
+    monkeypatch.setattr(collection_wide_ack.collection_readers, "readers", readers)
+    made = _preview(upstream_rights="per_item")
+    assert (made.access_rule.acknowledgement, made.access_rule.reader_count) == ("ack_due", None)
+    assert made.ack_hash
+    _assign()
+    shown = exposure.stored_exposure(exposure.item_roots([{"id": "page-1"}]), counted=0)
+    registry.rows["notes"] = exposure.with_ack(
+        registry.rows["notes"],
+        ack=exposure.ack_record("2026-12-01T09:30:00+00:00", 2, "c" * 64, shown),
+        rights={"value": exposure.PER_ITEM_RIGHTS},
+        due="",
+    )
+    edited = _preview(items=[{"id": "page-1"}])
+    rule = edited.access_rule
+    assert edited.changed and (rule.acknowledgement, rule.reader_count) == ("ok", 2)
+    assert rule.acknowledged_at is not None
+
+
+def test_an_assignment_that_ends_a_withhold_asks_for_a_full_turn(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment whose declaration ends the withhold of a source past its
+    deadline stores it without first asking for the full turn that sends what its uploads
+    were kept out of meanwhile (each was answered as kept, so the worker's cursor moved
+    past it), or when one that leaves the source as it was asks for one."""
+    from server.knowledge.app import collection_wide_ack
+    from server.knowledge.domain import exposure
+
+    asked: list[tuple[KnowledgeSource, int]] = []
+
+    async def request_turn_after(src: KnowledgeSource) -> None:
+        asked.append((src, len(registry.written)))
+
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(assigned.document_rules, "require_person", lambda *_a, **_k: None)
+    _assign()
+    registry.rows["notes"] = exposure.with_ack(
+        registry.rows["notes"], due="2020-01-01T00:00:00+00:00"
+    )
+    assert collection_wide_ack.withheld(registry.rows["notes"])
+    _assign()
+    assert asked == []
+    # The declaration of `none` is a person's act, which alone ends a withhold.
+    monkeypatch.setattr(assigned.document_rules, "person_over_http", lambda **_: True)
+    _assign(upstream_rights="none")
+    [(src, written)] = asked
+    assert not src.ack_due_at and not collection_wide_ack.withheld(src)
+    # Asked before the row that ends the withhold is written.
+    assert registry.written[written].upstream_rights["value"] == "none"
+    assert all(not row.upstream_rights for row in registry.written[:written])
 
 
 def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
@@ -1564,6 +1808,16 @@ def test_a_mirrored_assignment_stores_its_access_and_bound(
         {"name": "notes", "source_id": row.source_id, "created": True, "changed": True},
     )
     assert (audited["access"], audited["permission_lag_bound_s"]) == ("mirrored", 7200)
+
+
+def test_the_audit_row_of_an_assignment_names_a_declaration_it_sent() -> None:
+    """Fails when the audit row of an assignment that sends `upstream_rights` leaves out
+    its value, from which the source card names who declared, or when one that sends none
+    names it."""
+    answer = {"name": "notes", "source_id": "s-1", "created": False, "changed": True}
+    sent = assigned.worker_assign_audit_subject(_body(upstream_rights="per_item"), answer)
+    assert sent["upstream_rights"] == "per_item"
+    assert "upstream_rights" not in assigned.worker_assign_audit_subject(_body(), answer)
 
 
 def test_a_call_without_access_keeps_the_held_access_and_bound(

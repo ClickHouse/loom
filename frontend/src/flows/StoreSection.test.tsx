@@ -224,6 +224,46 @@ describe("StoreSection: turning it on", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  // Fails when a check or a change whose counts the server withholds shows a count, or
+  // the confirm's toast prints one.
+  it("reviews and confirms a withheld check with no count shown", async () => {
+    const counts = { checked: null, total: null, missing_at_store: null };
+    const done = check("done", counts);
+    const { user } = open(detail({ store_check: done }));
+    expect(screen.getByText("You can turn on deletion from this check until Dec 20, 2026.")).toBeInTheDocument();
+    const withheld = {
+      ...would(),
+      documents: null,
+      by_type: null,
+      decisions_deleted: null,
+      decisions_kept: null,
+      decisions_exact: null,
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+      store_check: done,
+    };
+    const change = {
+      id: "pc_9",
+      cause: "store_check",
+      deletes_at: "2026-12-13T14:00:00Z",
+      documents: null,
+      by_type: null,
+    };
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ store_check: done, would_delete: withheld }))
+      .mockResolvedValueOnce(answer({ changed: true, store_check: done, pending_change: change }));
+    await user.click(screen.getByRole("button", { name: STORE_WORDS.review }));
+    await user.type(await screen.findByRole("textbox"), NAME);
+    expect(screen.queryByText(/Zoom no longer has/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete and save" }));
+    expect(toast).toHaveBeenCalledWith(
+      "The transcripts Zoom deleted will be deleted from board-calls in 1 hour.",
+      "ok",
+    );
+    expect(storeCheckRowLine(check("running", counts), false)).toEqual({ text: "Checking Zoom.", action: null });
+  });
+
   it("turns it on with no confirm when Loom holds none of what Zoom deleted", async () => {
     const done = check("done", { missing_at_store: 3 });
     const { user } = open(detail({ store_check: done }));
@@ -363,6 +403,17 @@ describe("store words", () => {
     expect(storeCheckRowLine(null, false)).toBeNull();
   });
 
+  it("says a done check finished with no count or date where they are withheld", () => {
+    const withheld = { checked: null, total: null, missing_at_store: null, usable_until: null };
+    expect(storeCheckRowLine(check("done", withheld), false)).toEqual({
+      text: "Zoom check finished.",
+      action: "review",
+    });
+    expect(storeCheckRowLine(check("done", { usable_until: null }), false)?.text).toBe(
+      "Zoom check finished: Zoom no longer has 412 of 1,030 transcripts.",
+    );
+  });
+
   it("draws no row line for a source that deletes what Zoom deleted already", () => {
     for (const state of ["running", "done", "failed", "stale"] as const)
       expect(storeCheckRowLine(check(state, { error: "Zoom refused the credential: rotate it." }), true)).toBeNull();
@@ -370,10 +421,10 @@ describe("store words", () => {
 
   it("words the held deletions and the three steps out of the hold", () => {
     expect(storeHeldLines(4)).toEqual([
-      "Zoom deleted 4 copies at once, more than Loom removes on its own: none was removed.",
+      "Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.",
       STORE_WORDS.heldSteps,
     ]);
-    expect(storeHeldLines(1)[0]).toMatch(/^Zoom deleted 1 copy at once/);
+    expect(storeHeldLines(1)[0]).toMatch(/^Loom holds 1 copy of meetings/);
     expect(storeHeldLines(0)).toEqual([]);
     expect(storeHeldLines(null)).toEqual([]);
   });

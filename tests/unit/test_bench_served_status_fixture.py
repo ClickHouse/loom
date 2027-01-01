@@ -21,6 +21,7 @@ import bench.served_status_fixture as ssf
 from server.embedding.documents import document_vector
 from server.embedding.fake import FakeNGramEmbedder
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -160,7 +161,10 @@ async def test_pairs_clear_the_conflict_threshold_and_the_rest_stay_below() -> N
     with customer.system():
         vecs = [
             await document_vector(
-                embedder, embedding_texts("semantic", v, json.dumps(v), k)[1], path="memory"
+                embedder,
+                embedding_texts("semantic", v, json.dumps(v), k)[1],
+                path="memory",
+                stored=DEPLOYMENT_TEXT,
             )
             for k, v in rows
         ]
@@ -190,9 +194,11 @@ def test_query_files_load_under_retrieval_recall(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sent: list[dict[str, Any]] = []
+    ops: list[str] = []
 
-    def search(_client: Any, _url: str, _token: str, body: dict[str, Any]) -> Any:
+    def search(_client: Any, _url: str, _token: str, body: dict[str, Any], op: str) -> Any:
         sent.append(body)
+        ops.append(op)
         return {"results": []}, ""
 
     monkeypatch.setattr(retrieval_recall, "search", search)
@@ -204,6 +210,7 @@ def test_query_files_load_under_retrieval_recall(
     questions = json.loads((ssf.FIXTURE / name).read_text())["questions"]
     assert [b["query"] for b in sent] == [q["query"] for q in questions]
     assert {(b["org"], b["namespace"]) for b in sent} == {("o", "n")}
+    assert set(ops) == {"memory.search"}
     with out.open() as fh:
         assert len(list(csv.DictReader(fh))) == len(questions)
 
@@ -349,6 +356,7 @@ async def test_seed_writes_checks_and_records_a_copy(
         assert body["session_id"] == step.get("session_id", "-")
         assert body["namespace"] == register["namespace"]
         if op == "memory.set":
+            assert body["wait_for_verdict"] is True
             assert body["memory_key"] == step["key"]
             assert body["run_id"] == step.get("run_id", "-")
             assert body.get("proposed", False) == step.get("proposed", False)

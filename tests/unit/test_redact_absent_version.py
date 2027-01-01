@@ -34,7 +34,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"head": None, "rows": 1, "others": [], "shared_rows": 1}
     seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
     seen |= {"derived": [], "runs": [], "read": [], "scrubbed": [], "held": [], "dropped": []}
-    seen["reemitted"] = []
+    seen["reemitted"], seen["facts"], seen["stated"] = [], [], 0
 
     async def get_by_key(identity: Any, memory_key: str, **_: Any) -> Any:
         return seen["head"]
@@ -89,6 +89,10 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_inputs(org: str, head: Any) -> str:
         return ""
 
+    async def facts(key: Any, sha: str, *, apply: bool) -> int:
+        seen["facts"].append((key, sha, apply))
+        return seen["stated"]
+
     async def reemit(key: Any, head: Any, *, apply: bool) -> bool:
         seen["reemitted"].append((key, head, apply))
         return False
@@ -105,6 +109,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "newest_shared_versions", newest_versions)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
     monkeypatch.setattr(memory_repo, "reemit_head_terms", reemit)
+    monkeypatch.setattr(memory_repo, "purge_derived_facts", facts)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(curation, "_live_link_inputs", no_inputs)
     monkeypatch.setattr(link_suggestions, "redacted_held", held)
@@ -208,6 +213,23 @@ async def test_a_scrubbed_head_is_no_live_head(seen: dict[str, Any]) -> None:
     seen["head"].redacted_at = "2000-01-01"
     assert await _scrub(False) == (True, {"k-shared"})
     assert seen["derived"][0][1]["head_live"] is False and seen["held"]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_the_facts_stated_beside_the_text_go_unless_the_head_holds_it(
+    seen: dict[str, Any], apply: bool
+) -> None:
+    """A redaction deletes the facts stated beside the version's text on its key, and keeps
+    them while the head holds that text. Fails when the scrub leaves them, reports none for a
+    key that holds nothing else of the text, or takes the head's."""
+    seen["rows"], seen["copies"], seen["stated"] = 0, [], 2
+    only = {"derived": False, "shared": False, "suggestions": False}
+    assert await _scrub(apply, **only) == (True, set())
+    assert seen["facts"] == [(KEY, SHA, apply)]
+    assert await _scrub(apply, **only, operands=False) == (False, set())
+    seen["head"] = _head(SECRET)
+    assert await _scrub(apply, **only) == (False, set())
+    assert len(seen["facts"]) == 1
 
 
 async def test_what_an_earlier_entry_took_is_not_read_again(seen: dict[str, Any]) -> None:

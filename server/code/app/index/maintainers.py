@@ -694,6 +694,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     if not branches:
         return 0
     from server.core.ch import get_client
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
 
     client = ch or get_client()
     read_at, rows = await _read_grants(client, org, branches)
@@ -730,6 +731,9 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
     written, busy = 0, None
     rewrite = functools.partial(_rewrite_wanted, read_at=read_at, config=config)
     stages = ((revokes, _copy_unchanged), (rewrites, rewrite), (inserts, _mirror_wanted))
+    # Outside every claim the writes take, before them and once more after them: a source
+    # read by every reader of a branch that an admin copied there widens is stamped due.
+    widened = await collection_wide_ack.stamp_by_namespace(org, [*rewrites, *inserts])
     for planned_rows, still_wanted in stages:
         if not planned_rows:
             continue
@@ -739,6 +743,7 @@ async def sync_repo_maintainers(org: str, namespace: str, *, ch: Any | None = No
             )
         except GrantBusyError as e:  # the later stages are still written; a later sync retries
             busy = busy or e
+    await collection_wide_ack.stamp_written(org, *widened)
     if busy is not None:
         raise busy
     if written:
@@ -1002,12 +1007,12 @@ async def holds_own_admin(client: Any, org: str, namespace: str, subject: str) -
     `namespace` that is not a copy from outside the operator entries
     (`_not_from_config`). Read under the caller's claims: a copy revoked since the gate
     passed counts as none."""
-    from server.auth.aliases import lowered, subject_aliases
+    from server.auth.aliases import grant_spellings, lowered, subject_aliases
 
     repo = repo_of(org, namespace)
     sources = _branches(org, repo) if repo is not None else {}
     config = [b for b, source in sources.items() if source == "config"]
-    spellings = lowered(await subject_aliases(org, subject))
+    spellings = lowered(grant_spellings(subject, await subject_aliases(org, subject)))
     # The live admin rows, as the gate counts them.
     if pg.enabled():
         rows = await pg.fetch_rows(

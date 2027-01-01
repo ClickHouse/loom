@@ -11,7 +11,14 @@ from typing import Any
 
 import pytest
 from loom import NotAppliedError, OlderReplicaError
-from loom._not_applied import GUARD_FIELD, audience_sent, missing_fields, not_applied_error
+from loom._not_applied import (
+    GUARD_FIELD,
+    audience_sent,
+    check_applied,
+    missing_fields,
+    not_applied_error,
+)
+from loom.ops import APPLIED_FIELDS
 
 VECTORS = Path(__file__).resolve().parents[2] / "sdk" / "testdata" / "not_applied_vectors.json"
 VECTOR_KEYS = {"name", "op", "read_only", "applied", "payload", "headers", "answer", "raises"}
@@ -41,8 +48,10 @@ def test_the_file_is_well_formed() -> None:
 
 @pytest.mark.parametrize("vector", _vectors(), ids=lambda v: str(v["name"]))
 def test_each_vector_gives_its_outcome(vector: dict[str, Any]) -> None:
+    # A null row is the op's row in the generated table, as a call checks it.
+    applied = vector["applied"]
     missing = missing_fields(
-        vector["applied"],
+        APPLIED_FIELDS.get(vector["op"], {}) if applied is None else applied,
         vector["payload"],
         vector["answer"],
         audience_header=audience_sent(vector["headers"]),
@@ -53,7 +62,14 @@ def test_each_vector_gives_its_outcome(vector: dict[str, Any]) -> None:
         assert names == []
         return
     assert names == raises["fields"]
-    err = not_applied_error(vector["op"], names, stored=not vector["read_only"])
+    if applied is None:
+        with pytest.raises(NotAppliedError) as raised:
+            check_applied(
+                vector["op"], vector["payload"], vector["answer"], headers=vector["headers"]
+            )
+        err = raised.value
+    else:
+        err = not_applied_error(vector["op"], names, stored=not vector["read_only"])
     assert (err.fields, err.stored) == (tuple(raises["fields"]), raises["stored"])
     assert (err.category, err.retryable) == ("dependency", not raises["stored"])
     if GUARD_FIELD in names:

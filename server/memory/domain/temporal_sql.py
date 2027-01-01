@@ -79,6 +79,14 @@ def past_end(expires_at: datetime | None, valid_to: datetime | None) -> bool:
     return any(end is not None and to_naive_utc(end) <= now for end in (expires_at, valid_to))
 
 
+def record_holds_sql(at: str, alias: str = "") -> str:
+    """A typed record that still holds at the time `at`, in ClickHouse and Postgres alike:
+    its `valid_to` is empty or after it, so a time equal to `valid_to` is outside the
+    record. `alias` qualifies the column ("" for none)."""
+    valid_to = _c(alias, "valid_to")
+    return f"({valid_to} IS NULL OR {valid_to} > {at})"
+
+
 # A `loom.memory` row live, not deleted and not expired: the base of the holder tests.
 _LIVE_UNEXPIRED_SQL = (
     f"tombstoned_at IS NULL AND status IN ({', '.join(repr(s) for s in LIVE_STATUSES)})"

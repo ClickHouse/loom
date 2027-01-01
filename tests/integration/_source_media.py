@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from tests.integration._sources import put_source
 from tests.integration.test_knowledge_transcribe_live import AUDIO, SAID
 
@@ -136,7 +137,13 @@ def meetings(monkeypatch: pytest.MonkeyPatch, *, hours: int = 49) -> Meetings:
         store.streams.append(url)
         yield Body(len(AUDIO), "audio/mp4")
 
-    monkeypatch.setattr(source_ops, "credential_of", lambda src: '{"account_id": "a"}')
+    opened = source_ops.credential_of
+
+    def credential_of(src: Any, *, warn: bool = True) -> Any:
+        """The store's credential for a recording source; any other source's own."""
+        return '{"account_id": "a"}' if src.kind == "recording" else opened(src, warn=warn)
+
+    monkeypatch.setattr(source_ops, "credential_of", credential_of)
     monkeypatch.setattr(recording, "zoom_token", token)
     monkeypatch.setattr(recording, "zoom_instances", instances)
     monkeypatch.setattr(recording, "zoom_recording", found)
@@ -209,13 +216,12 @@ async def folder(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Folder]:
 def fleet(monkeypatch: pytest.MonkeyPatch, *, transcribes: bool = True) -> None:
     """Whether every replica runs the source media marker, as a job's submit reads it; every
     other migration is run."""
-    from server.auth import machines
     from server.knowledge.domain import media
 
     async def at(migration: int) -> bool:
         return transcribes or migration != media.SOURCE_MEDIA_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_at_cached", at)
+    monkeypatch.setattr(instances, "fleet_at_cached", at)
 
 
 @dataclass(frozen=True)

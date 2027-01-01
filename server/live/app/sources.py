@@ -54,6 +54,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.principals import in_org
 from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
@@ -92,7 +93,7 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, hop_grant, mapped, schema_text, spec
+from server.live.domain import checks, hop_grant, schema_text, spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant, op_mode
 from server.live.store import sources
@@ -197,7 +198,7 @@ def _required() -> int:
 
 def _org_admin(auth: AuthInfo | None, org: str) -> bool:
     # With auth off every caller holds every role.
-    return auth is None or authz.org_wide_admin(auth, org)
+    return auth is None or authz.org_reach(auth, org)
 
 
 def _approver(auth: AuthInfo | None, org: str) -> bool:
@@ -1053,9 +1054,7 @@ def _operation_card(row: SourceRow, active: ActiveOp) -> LiveOperationCard:
             "probed_at": active.probed_at,
             "probe_reason": active.probe_reason,
             "credential_mode": op_mode(op, row),
-            # An approved POST is one the admin attested: a spec with an unattested one
-            # is never stored.
-            "attested": "live_op" in op.body and mapped.sends_post(op.body["live_op"]),
+            "attested": engines.attested(row.engine, op),
         }
     )
 
@@ -1580,8 +1579,9 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
         deadline=time.monotonic() + APPROVE_CHECK_S,
         principal=principal_of(auth),
         # A person's operation runs with the approving person's own account, read only in
-        # their own sign-in session: a bot, and a token minted by the person, have none.
-        approver=signed_in_subject(auth),
+        # their own sign-in session: a bot, and a token minted by the person, have none,
+        # nor an operator from another org, whose `platform:` spelling holds no account.
+        approver=in_org(auth, org, signed_in_subject(auth)),
     )
     if not result.ok:
         raise ValidationError(

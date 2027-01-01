@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from urllib.parse import parse_qs, urlsplit
 
 from server.code.domain.units import LARGE_REPLY_TOOLS
 
@@ -13,10 +14,26 @@ from server.code.domain.units import LARGE_REPLY_TOOLS
 # claude-code / vscode). When a client gains native HTTP support, drop it from here.
 _STDIO_VIA_NPX = {"claude-desktop", "cline"}
 
-# Coding agents mount the `coding` toolset, on the URL, as the dashboard's snippets do
-# (frontend/src/lib/clients.ts CODING_TOOLSET_CLIENTS) and `loom install` does.
-CODING_CLIENTS = frozenset({"claude-code", "codex", "cursor", "gemini", "opencode"})
+# Coding agents mount the `coding` toolset and the compact schema profile, on the
+# URL, as the dashboard's snippets do (frontend/src/lib/clients.ts
+# CODING_TOOLSET_CLIENTS) and `loom install` does. VS Code, Windsurf and Devin
+# Desktop are coding clients too: a bare `/mcp` would list `core` and drop the
+# code tools. The Claude Code and Codex plugins keep `schema_profile=plugin`
+# on their own endpoint.
+CODING_CLIENTS = frozenset(
+    {
+        "claude-code",
+        "codex",
+        "cursor",
+        "gemini",
+        "opencode",
+        "vscode",
+        "windsurf",
+        "devin",
+    }
+)
 CODING_TOOLSET = "coding"
+COMPACT_SCHEMA_PROFILE = "compact"
 
 
 # Where each client keeps its MCP config, per platform. `loom install` writes the same
@@ -134,39 +151,46 @@ def codex_tool_tables(name: str, tools: Iterable[str] = LARGE_REPLY_TOOLS) -> st
     )
 
 
-def codex_config_toml(*, name: str, url: str) -> str:
+def codex_config_toml(*, name: str, url: str, bearer: bool = True) -> str:
     """Codex's entry for `url` as config.toml text, for a hand edit; the bearer comes
-    from CODEX_TOKEN_ENV, so the token never sits in the file."""
-    server = f'[mcp_servers.{name}]\nurl = "{url}"\nbearer_token_env_var = "{CODEX_TOKEN_ENV}"\n'
+    from CODEX_TOKEN_ENV, so the token never sits in the file. Without `bearer`, for a
+    server without sign-in, the entry names no variable."""
+    server = f'[mcp_servers.{name}]\nurl = "{url}"\n'
+    if bearer:
+        server += f'bearer_token_env_var = "{CODEX_TOKEN_ENV}"\n'
     return server + codex_tool_tables(name)
 
 
-def _coding_url(mcp_url: str) -> str:
-    # The dashboard's withToolset, kept alike for the fixture: a URL that already names a
-    # toolset keeps it; otherwise toolset=coding is appended.
-    if re.search(r"[?&]toolset=", mcp_url):
-        return mcp_url
-    return f"{mcp_url}{'&' if '?' in mcp_url else '?'}toolset={CODING_TOOLSET}"
+def coding_client_url(mcp_url: str) -> str:
+    # The dashboard's withToolset plus withSchemaProfile, kept alike for the fixture:
+    # a URL that already names a toolset or a schema profile keeps it; otherwise
+    # toolset=coding and schema_profile=compact are appended.
+    url = mcp_url
+    if not re.search(r"[?&]toolset=", url):
+        url = f"{url}{'&' if '?' in url else '?'}toolset={CODING_TOOLSET}"
+    if not re.search(r"[?&]schema_profile=", url):
+        url = f"{url}&schema_profile={COMPACT_SCHEMA_PROFILE}"
+    return url
 
 
 def mcp_entry(client: str, url: str, minted: str) -> dict[str, object]:
     """The `loom` entry a client's MCP config holds for `url`: the `mcp-remote` bridge
     for a stdio client, the bearer's env var for Codex, `httpUrl` for Gemini CLI (its
-    streamable-HTTP key; `url` means SSE there), else the URL and its header."""
+    streamable-HTTP key; `url` means SSE there), else the URL and its header. With
+    `minted` empty, for a server without sign-in, the entry carries no bearer."""
+    auth = {"headers": {"Authorization": f"Bearer {minted}"}} if minted else {}
     if client == "gemini":
-        return {"httpUrl": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        return {"httpUrl": url, **auth}
     if client == "opencode":
         # What `opencode mcp add --url … --header …` writes: a remote server and its header.
-        return {"type": "remote", "url": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        return {"type": "remote", "url": url, **auth}
     if client == "codex":
-        return {"url": url, "bearer_token_env_var": CODEX_TOKEN_ENV, "tools": codex_tool_limits()}
+        bearer = {"bearer_token_env_var": CODEX_TOKEN_ENV} if minted else {}
+        return {"url": url, **bearer, "tools": codex_tool_limits()}
     if client in _STDIO_VIA_NPX:
-        header = f"Authorization: Bearer {minted}"
-        return {
-            "command": "npx",
-            "args": ["-y", "mcp-remote", url, "--allow-http", "--header", header],
-        }
-    entry: dict[str, object] = {"url": url, "headers": {"Authorization": f"Bearer {minted}"}}
+        header = ["--header", f"Authorization: Bearer {minted}"] if minted else []
+        return {"command": "npx", "args": ["-y", "mcp-remote", url, "--allow-http", *header]}
+    entry: dict[str, object] = {"url": url, **auth}
     if client in {"claude-code", "vscode"}:
         entry["type"] = "http"
     return entry
@@ -177,7 +201,9 @@ def client_config(client: str, mcp_url: str, minted: str) -> dict[str, object]:
     on the `coding` toolset, or on the toolset `mcp_url` names), the file's own text when
     it is not JSON, the one-line registration command, the variables to export before the
     client starts, and the file's path per platform."""
-    url = _coding_url(mcp_url) if client in CODING_CLIENTS else mcp_url
+    toolset = parse_qs(urlsplit(mcp_url).query).get("toolset", [""])[0]
+    coding = client in CODING_CLIENTS or CODING_TOOLSET in re.split(r"[+, ]", toolset.lower())
+    url = coding_client_url(mcp_url) if coding else mcp_url
     toml, command, env = "", "", {}
     if client == "codex":
         toml = codex_config_toml(name="loom", url=url)

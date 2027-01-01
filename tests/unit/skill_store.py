@@ -161,9 +161,12 @@ class Skills:
         # The `(namespace, id)` pairs of the runs and the memories that exist, what each
         # evidence reader was asked (its kind, and whether the namespace's claim was
         # held), whether each fails, the namespaces `row_in_scope` was asked about, and
-        # whether the claim is held now.
+        # whether the claim is held now. `memory_states` overrides the per-entry state
+        # (`superseded`, `expired`, `set_aside`, `contradicted`, `upstream_changed`,
+        # `out_of_date`) of a live memory.
         self.runs: set[tuple[str, str]] = set()
         self.memories: set[tuple[str, str]] = set()
+        self.memory_states: dict[tuple[str, str], str] = {}
         self.evidence_reads: list[tuple[str, bool]] = []
         self.runs_fail = False
         self.memories_fail = False
@@ -489,7 +492,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         finally:
             store.claimed = False
 
-    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+    async def verdict(self: authz.CachedGate, namespace: str, role: Role, **_: Any) -> bool:
         return namespace in self.auth.namespaces and any(r >= role for r in self.auth.roles)
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
@@ -516,6 +519,19 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         if store.memories_fail:
             raise RuntimeError("the memory head read failed")
         return {pair: pair in store.memories for pair in pairs}
+
+    async def memory_states(
+        org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
+    ) -> dict[tuple[str, str], str]:
+        live = await live_or_merged(org, pairs, strong=strong)
+        return {
+            pair: (
+                store.memory_states.get(pair, skill_evidence.AVAILABLE)
+                if live[pair]
+                else skill_evidence.GONE
+            )
+            for pair in pairs
+        }
 
     async def to_search(org: str, namespace: str, scope: str | None, **_: Any) -> Split:
         if scope != "all_mine":
@@ -568,6 +584,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_from_memories, "record_exposure", record_exposure)
     monkeypatch.setattr(skill_evidence.runs, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(skill_evidence.id_liveness, "live_or_merged", live_or_merged)
+    monkeypatch.setattr(skill_evidence, "memory_states", memory_states)
     monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)
     monkeypatch.setattr(skill_usage, "namespace_retention_days", retention_days)
     monkeypatch.setattr(aliases, "read_aliases", read_aliases)
@@ -577,7 +594,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_decide, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
-    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)  # `admits` asks it too
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
     monkeypatch.setattr(

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from server.core.input_bounds import ClosedModel
 from server.core.sealed_columns import USES_NOTE, CredentialKind, OwnerScope
+from server.core.secrets_at_rest import Root
 from server.identity.domain.credentials import (
     SCOPE_SHOWN,
     USES_SHOWN,
@@ -101,7 +102,7 @@ class CredentialEntry(BaseModel):
     )
     age_days: int | None = Field(None, description="Whole days since sealed_at.")
     overdue: bool = Field(False, description="Older than credential_max_age_days.")
-    root: Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"] | None = Field(
+    root: Root | None = Field(
         None,
         description=(
             "The root its value opens under: none when no root opens it, null with no value "
@@ -123,8 +124,8 @@ class CredentialsListInput(BaseModel):
     org: str | None = Field(None, description="The org to list; default the caller's own.")
     scope: Literal["org", "deployment"] = Field(
         "org",
-        description="org: the org's credentials; deployment: every org's and the "
-        "deployment's own, for a platform admin.",
+        description="org: the org's credentials; deployment: the deployment's own credentials "
+        "alone, sent by /v1/admin/credentials.list alone, for a platform admin.",
     )
     kinds: list[CredentialKind] = Field(
         default_factory=list, max_length=15, description="Only these kinds; default every one."

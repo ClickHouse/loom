@@ -10,14 +10,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.integration._resources import unique_org
+from server.core import instances
+from tests.integration._resources import mirror_sender, unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
 async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
-    from server.auth import machines
     from server.code.app.index import repo_registry as reg
     from server.code.app.index import sandbox
     from server.core.ch import get_client
@@ -37,26 +38,15 @@ async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
     # Every serving build runs this change's migration, unless a test says otherwise.
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(grants_repo, "insert_row", insert_grant)
     reg.reset_for_tests()
-    # A test's own database has no sender process: under the Postgres authority a write
-    # waits for its rows to land in the mirror, so one pass of it runs beside the test.
-    from server.core import pg, pg_code_repos, pg_mirrors
+    from server.core import pg, pg_code_repos
 
-    async def sender() -> None:
-        while True:
-            for table in pg_mirrors.tables():
-                await pg_mirrors.send_pass(table)
-            await asyncio.sleep(0.1)
-
-    pump = None
     if pg.enabled():
         pg_code_repos.register_mirror()
-        pump = asyncio.create_task(sender())
-    yield unique_org("name-stem")
-    if pump is not None:
-        pump.cancel()
+    async with mirror_sender():
+        yield unique_org("name-stem")
     reg.reset_for_tests()
 
 
@@ -79,7 +69,7 @@ async def test_a_named_add_and_a_later_branch_sit_beside_a_repository_of_the_sam
             subject="ops@x",
             org=org,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )
@@ -117,12 +107,13 @@ def as_platform_admin(world: str) -> Any:
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
+    # The platform role counts only in the platform checks; the member role adds and reads.
     set_current_auth(
         AuthInfo(
             subject="ops@x",
             org=world,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )
@@ -278,7 +269,6 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
 ) -> None:
     """An older build takes only the namespace claim, so while one serves, a named add here
     and a plain add there could register one branch twice: the named add is refused."""
-    from server.auth import machines
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
@@ -291,7 +281,7 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
         repo_admin.handle_code_repo_add(CodeRepoAddInput(org=org, repo="team-a/api", branch="main"))
     )
     await asyncio.wait_for(reached.wait(), 30)
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=False))
     with pytest.raises(OverloadedError) as refused:
         await repo_admin.handle_code_repo_add(
             CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
@@ -306,7 +296,7 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
     )
     assert other.namespace == "code-web"
     # With every build at this version the named add is let through.
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=True))
     named = await repo_admin.handle_code_repo_add(
         CodeRepoAddInput(org=org, repo="team-b/api", branch="main", name="api-b")
     )
@@ -316,7 +306,6 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
 async def test_a_rollback_during_the_remote_probe_stops_the_named_add(
     as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import machines
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
@@ -343,7 +332,7 @@ async def test_a_rollback_during_the_remote_probe_stops_the_named_add(
     async with asyncio.TaskGroup() as group:
         named = group.create_task(add_named())
         await asyncio.wait_for(probing.wait(), 30)
-        monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=False))
         older = group.create_task(repo_admin.handle_code_repo_add(plain))
         await asyncio.wait_for(reached.wait(), 30)
         resume.set()
@@ -364,7 +353,7 @@ async def test_a_rollback_during_an_extra_branch_keeps_only_the_primary(
 
     async def probe(_repo: str, branch: str, *_a: Any, **_k: Any) -> str:
         if branch == "dev":
-            monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+            monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=False))
         return "0" * 40
 
     monkeypatch.setattr(reg, "remote_has_branch", probe)
@@ -380,7 +369,6 @@ async def test_a_rollback_during_an_extra_branch_keeps_only_the_primary(
 async def test_an_older_add_after_the_named_add_drains_sees_the_branch(
     as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import machines
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
@@ -391,7 +379,7 @@ async def test_an_older_add_after_the_named_add_drains_sees_the_branch(
         CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
     )
     # The returning build checks the registry before it claims the default namespace.
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=False))
     with pytest.raises(ValidationError) as refused:
         await repo_admin._require_unindexed(org, "team-a/api", reg.remote_for("team-a/api"), "main")
     assert refused.value.to_detail()["code"] == "REPO_EXISTS"
@@ -401,7 +389,6 @@ async def test_an_older_add_after_the_named_add_drains_sees_the_branch(
 async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import machines
     from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.store.index import CodeRepo
@@ -416,7 +403,7 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     )
     for ns in (plain.namespace, named.namespace):
         await CodeRepo().set_state(org, ns, "git_head", "b" * 40)
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=False))
     with pytest.raises(OverloadedError) as refused:
         await repo_admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
@@ -427,11 +414,11 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
         CodeRepoAddBranchInput(org=org, namespace=plain.namespace, branch="dev")
     )
     assert ok.namespace == "code-api-dev"
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=True))
     with monkeypatch.context() as rollback:
 
         async def probe(*_a: Any, **_k: Any) -> str:
-            rollback.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+            rollback.setattr(instances, "fleet_state", AsyncMock(return_value=False))
             return "0" * 40
 
         rollback.setattr(repo_admin.reg, "remote_has_branch", probe)

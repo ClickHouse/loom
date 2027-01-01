@@ -5,9 +5,10 @@ they keep)."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
-from server.auth import namespace_labels, namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
@@ -19,10 +20,13 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     CollectionNameTakenError,
+    LoomServerError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_attribution import OptOutEntryOut
@@ -41,10 +45,14 @@ from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
     answer_defaults,
     attribution_settings,
+    decision_categories,
+    embedding_route_opt_in,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
+    per_item_limits,
     registration,
+    upload_mining,
 )
 from server.identity.app.namespace import (
     delete_namespace,
@@ -63,6 +71,8 @@ from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
+
+log = logging.getLogger(__name__)
 
 
 async def _may(required_role: Role, org: str, namespace: str) -> bool:
@@ -270,7 +280,8 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
 
 async def handle_collection_create(input: CollectionCreateInput) -> CollectionCreateOutput:
     org, parent = input.org, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
+    registration.refuse_platform_creator(caller)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -384,7 +395,7 @@ def create_audit_subject(input: CollectionCreateInput, response: Any) -> dict[st
 async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOutput:
     """The transport checked admin on the collection; writer on the new parent here."""
     org, namespace, parent = input.org, input.namespace, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
     if parent and not await _may(Role.WRITER, org, parent):
         raise AuthInsufficientError(
             f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
@@ -455,7 +466,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
     titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
@@ -537,24 +554,40 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-# The directory columns of a page's settings: the archive and the person grouping.
-_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories, upload mining, the embedding route's host and the per-item limits.
+_PAGE_SETTINGS = (
+    *namespaces_repo.LIFECYCLE_COLUMNS,
+    "facet_person_grouping",
+    decision_categories.FIELD,
+    upload_mining.FIELD,
+    embedding_route_opt_in.FIELD,
+    *LIMIT_NAMES,
+)
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive and the person grouping of each of the page's collections, as the
-    caller is served them, from one directory read; none when the read fails, noted: a
+    """The archive, the person grouping, the decision categories, upload mining, the
+    embedding route's host and the per-item limits of each of the page's collections, as
+    the caller is served them, from one directory read; none when the read fails, noted: a
     list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
             lifecycles = await namespace_lifecycle.served_rows(org, rows)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
-        # One read holds both, so the archive's reason names the grouping's loss too.
+        # One read holds them all, so the archive's reason names the others' loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {
-        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
+        ns: {
+            **lifecycle,
+            "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
+            **decision_categories.stored(rows[ns]),
+            **upload_mining.stored(rows[ns]),
+            **embedding_route_opt_in.stored(rows[ns]),
+            **per_item_limits.stored_of(rows[ns]),
+        }
         for ns, lifecycle in lifecycles.items()
     }
 
@@ -616,7 +649,8 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
     holds: a purging erasure of the namespace first, while its admin still
     reaches it (a saga that fails is retried by the recovery worker), then it
     leaves the directory and the tree, and its children become top-level. A personal
-    collection goes with its user's erasure."""
+    collection goes with its user's erasure. An error of that last part carries
+    `erasure_id`: the erasure is recorded and runs whatever becomes of the collection."""
     from server.erasure.app.handlers import erase_namespace
     from server.knowledge.app.legal_holds import assert_namespace_not_held
 
@@ -633,9 +667,21 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
         actor=writer_actor(),
     ):
         erasure = await erase_namespace(
-            input.org, input.namespace, requester=resolve_subject() or "collection.delete"
+            input.org, input.namespace, requester=resolve_subject(input.org) or "collection.delete"
         )
-        out = await delete_namespace(input.org, input.namespace)
+        try:
+            out = await delete_namespace(input.org, input.namespace)
+        except LoomServerError as e:
+            e.extra["erasure_id"] = erasure.erasure_id
+            raise
+        except Exception as e:  # the answer names the recorded erasure
+            log.exception("collection.delete: erasure %s recorded", erasure.erasure_id)
+            raise LoomServerError(
+                "the collection was not removed after its erasure was recorded; send the "
+                "delete again",
+                erasure_id=erasure.erasure_id,
+                request_id=request_id_var.get(),
+            ) from e
     return CollectionDeleteOutput(
         namespace=input.namespace,
         deleted=out.deleted,

@@ -10,6 +10,7 @@ import {
   useState,
   type Ref,
 } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -29,7 +30,7 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { canSeeReads } from "../../lib/namespaceUpdate";
+import { canSeeReads, readsOrgWhole } from "../../lib/namespaceUpdate";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
@@ -71,7 +72,7 @@ import {
   type SourceKinds,
 } from "./auditGroups";
 import { CHECK_DOCUMENT, CheckDocument, type CheckSource } from "./CheckDocument";
-import { ontologySentence, parseTerm, termWords } from "./ontologyAudit";
+import { ORG_ONTOLOGY_EVENTS, ontologySentence, parseTerm, termWords } from "./ontologyAudit";
 
 export { eventLabel };
 
@@ -92,7 +93,7 @@ const SYSTEM_EVENT_TYPES = new Set<string>(["budget.violated", "ratelimit.exceed
  *
  * Unknown event types fall through to a generic, readable fallback.
  */
-export function summarize(event_type: string, subject: Record<string, unknown>, actor = ""): string {
+export function summarize(event_type: string, subject: Record<string, unknown>, actor = "", org = ""): string {
   // A text kept as `{chars}` or `{sha256, chars}` reads as no value, never "[object Object]".
   const s = (k: string) => {
     const v = subject[k];
@@ -100,7 +101,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   };
   const slack = slackAudit(event_type, subject, actor);
   if (slack) return slack.summary;
-  const term = ontologySentence(event_type, subject);
+  const term = ontologySentence(event_type, subject, org);
   if (term) return term;
 
   switch (event_type) {
@@ -131,6 +132,24 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "namespace.leave":
       return `Left ${s("namespace")}`;
+    case "governance.declassified": {
+      if (subject["reviewed"] === true) {
+        const run = s("run");
+        return `Marked the Declared complete writes of ${run ? `run ${run}` : "no run"} in ${s("target")} reviewed`;
+      }
+      const dropped = Array.isArray(subject["dropped"])
+        ? subject["dropped"].filter((d): d is string => typeof d === "string")
+        : [];
+      // The row names only the dropped namespaces its reader reads, and counts the others.
+      const hidden = typeof subject["dropped_hidden"] === "number" ? subject["dropped_hidden"] : 0;
+      const unseen = hidden > 0 ? `${hidden} ${hidden === 1 ? "namespace" : "namespaces"} you cannot see` : "";
+      const named = [dropped.join(", "), unseen].filter(Boolean).join(" and ");
+      return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${named || "none"})`;
+    }
+    case "memory.disclosed": {
+      const count = Number(subject["item_count"]) || 0;
+      return `Disclosed ${count} ${count === 1 ? "item" : "items"} to ${s("target")}`;
+    }
     case "namespace.cancel_request": {
       const ns = s("namespace");
       const cleared = s("cleared_role");
@@ -505,8 +524,8 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's or a platform admin's: a namespace admin's claim is
-  // no org authority (`compliance.export` needs ORG_ADMIN).
+  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
+  // is the operations role (`compliance.export` needs ORG_ADMIN).
   const seesEvidence = hasOrgAdminClaim(whoami);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
@@ -568,11 +587,14 @@ export function Audit() {
   }, []);
   const noticeShows = useProblemsNoticeShows(AUDIT_WRITES_DROPPED);
 
-  // Org-wide for platform/org admin (they want the full audit trail
-  // without per-tab navigation); per-namespace for everyone else.
-  // namespace=undefined → handler self-scopes via resolve_org_scope, which
-  // widens to the whole org only at ORG_ADMIN.
-  const isPlatformAdmin = hasOrgAdminClaim(whoami);
+  // Org-wide for a reader the server reads the org whole for (`reads_every_namespace`), who
+  // wants the full audit trail without per-tab navigation; per-namespace for everyone else,
+  // a platform admin included. namespace=undefined → the handler self-scopes via
+  // resolve_org_scope.
+  const orgWide = readsOrgWhole(whoami, identity.org);
+  // With no namespace picked anyone else reads nothing and says so, as Usage does: the
+  // server would narrow the org's read to the namespaces it reads.
+  const readsEvents = orgWide || !!identity.namespace;
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -582,7 +604,7 @@ export function Audit() {
   const exposureReason = identity.namespace
     ? callReason("memory.exposure_summary", roleRead, whoami, identity.namespace)
     : NO_NAMESPACE_PICKED;
-  const scope = isPlatformAdmin ? { org: identity.org } : { org: identity.org, namespace: identity.namespace };
+  const scope = orgWide ? { org: identity.org } : { org: identity.org, namespace: identity.namespace };
 
   const me = whoami?.subject || "";
   // The actors a read asks for: the chip's, else both spellings of the caller while "Only
@@ -599,16 +621,7 @@ export function Audit() {
   // One string per first read: its scope, its filters and Retry's count. When it changes,
   // the rows, cursor, error and note of the read before it leave in the same render, so
   // nothing is drawn under filters it was not read with.
-  const readKey = [
-    identity.org,
-    identity.namespace,
-    isPlatformAdmin,
-    reload,
-    period,
-    eventChip,
-    actorKey,
-    termKey,
-  ].join("\n");
+  const readKey = [identity.org, identity.namespace, orgWide, reload, period, eventChip, actorKey, termKey].join("\n");
   const [readFor, setReadFor] = useState(readKey);
   if (readFor !== readKey) {
     setReadFor(readKey);
@@ -634,6 +647,7 @@ export function Audit() {
       olderCtl.current?.abort();
       focusAfterLoad.current = null;
       setLoadingOlder(false);
+      if (!readsEvents) return;
       const sent: SentFilters = {
         // A term's history is read whole: a term last changed months ago would land on an
         // empty page under a period.
@@ -740,7 +754,7 @@ export function Audit() {
     () =>
       q
         ? loadedRows.filter((r) =>
-            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor)} ${r.event_type}`
+            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor, identity.org)} ${r.event_type}`
               .toLowerCase()
               .includes(q),
           )
@@ -919,7 +933,7 @@ export function Audit() {
         >
           {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
               namespace's for every reader, and Reads the org's namespaces the reader administers. */}
-          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" || shownTab === "evidence" ? (
+          {(shownTab === "events" && orgWide) || shownTab === "reads" || shownTab === "evidence" ? (
             <ScopeBadge kind="org" value={identity.org} />
           ) : (
             <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -1035,12 +1049,13 @@ export function Audit() {
               kinds={kinds}
             />
           )}
-          {!error && rows === null && (
+          {!readsEvents && <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>}
+          {!error && rows === null && readsEvents && (
             <EventsTable
               items={[]}
               kinds={kinds}
               loading
-              orgWide={isPlatformAdmin}
+              orgWide={orgWide}
               actor={actorChip}
               event={eventChip}
               onActor={onlyActor}
@@ -1067,7 +1082,7 @@ export function Audit() {
             ) : term ? (
               <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
                 {/* The registry is the namespace's: an org-wide read names no one namespace. */}
-                {!isPlatformAdmin && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
+                {!orgWide && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
               </ListState>
             ) : (
               <ListState
@@ -1091,7 +1106,7 @@ export function Audit() {
               tableRef={eventsTable}
               items={tableItems}
               kinds={kinds}
-              orgWide={isPlatformAdmin}
+              orgWide={orgWide}
               actor={actorChip}
               event={eventChip}
               onActor={onlyActor}
@@ -1118,7 +1133,11 @@ export function Audit() {
           )}
         </Tabs.Content>
         <Tabs.Content value="exposure">
-          {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
+          {exposureReason ? (
+            <p className="m-0 text-sm text-text-muted">{exposureReason}</p>
+          ) : (
+            <ExposurePanel showReads={seesReads} />
+          )}
         </Tabs.Content>
         {seesReads && (
           <Tabs.Content value="reads">
@@ -1225,7 +1244,11 @@ function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilt
   // A group is drawn at its newest row: that row's actor, namespace and time.
   const row = item.kind === "row" ? item.row : item.rows[0];
   const event =
-    item.kind === "row" ? <AuditEvent row={row} filters={filters} /> : <AuditGroup item={item} kinds={kinds} />;
+    item.kind === "row" ? (
+      <AuditEvent row={row} filters={filters} orgWide={orgWide} />
+    ) : (
+      <AuditGroup item={item} kinds={kinds} />
+    );
   const items: TableRowType["items"] = [
     { label: event, overflowMode: "wrap" },
     {
@@ -1247,7 +1270,11 @@ function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilt
   if (orgWide)
     items.splice(1, 0, {
       // A long name breaks inside the column's fixed width, so it is read whole.
-      label: <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>,
+      label: isOrgLayerRow(row) ? (
+        <OrgBadge />
+      ) : (
+        <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>
+      ),
       overflowMode: "wrap",
     });
   return { id: `${row.ts}-${i}`, items };
@@ -1342,13 +1369,23 @@ function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" 
   );
 }
 
+/** A row of the org layer's vocabulary, which every namespace of the org inherits: filed
+ *  under no namespace (`-`), and merged into each namespace's read. */
+const isOrgLayerRow = (row: AuditEntry): boolean => row.namespace === "-" && row.event_type in ORG_ONTOLOGY_EVENTS;
+
+function OrgBadge() {
+  return <Badge text="Org" state="neutral" size="sm" />;
+}
+
 /** One event's summary; behind "Details" its type, its request id, its parsed subject and
- *  the two filters a row can set. */
-function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) {
+ *  the two filters a row can set. An org layer's row carries the Org badge before its
+ *  summary, or in the namespace column of an org-wide read. */
+function AuditEvent({ row, filters, orgWide }: { row: AuditEntry; filters: RowFilters; orgWide: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  const { org, namespace } = useIdentity();
   // Parsed once, so the summary and the "Details" expansion read the same structured data.
   const parsed = subjectRecord(row.subject);
-  const summary = summarize(row.event_type, parsed, row.actor);
+  const summary = summarize(row.event_type, parsed, row.actor, org);
   const label = slackAudit(row.event_type, parsed, row.actor)?.label;
   const hasSubject = Object.keys(parsed).length > 0;
   // The op refuses an empty actor, and a filter already in force is not offered again.
@@ -1356,11 +1393,17 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
   const offerEvent = !!row.event_type && row.event_type !== filters.event;
   // A link moves inside the page's namespace: a row of another one, or of none, names a
   // request the Runs page would read here, where it served nothing.
-  const { namespace } = useIdentity();
 
   return (
     <div className="min-w-0">
-      <div className="text-sm text-text">{summary}</div>
+      <div className="text-sm text-text">
+        {!orgWide && isOrgLayerRow(row) && (
+          <span className="mr-1 inline-block align-middle">
+            <OrgBadge />
+          </span>
+        )}
+        {summary}
+      </div>
       <Button
         type="empty"
         htmlType="button"

@@ -18,13 +18,319 @@ you did with the results via `outcome(...)` — it feeds ranking quality.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom.pointers import DEFAULT_POINTERS, block_for, search_request
+from loom import file_passages
+from loom.file_catalog import FileCatalog, catalog_request, from_files
+from loom.file_intent import _COMMAND, _REPORT_REQUEST, _REPORT_START, sentences
+from loom.file_preview_lines import _display_files
+from loom.file_selection import (
+    _OTHER_INTENT,
+    FileSelection,
+    _ordered_anchors,
+    _requested_count,
+    definition_request,
+    exact_path,
+    looks_named,
+    preview_request,
+    shortlist,
+)
+from loom.file_sources import _DEFINITION, DeferredSources, SourceCatalog, _digest, check_classes
+from loom.pointers import (
+    DEFAULT_POINTERS,
+    DOC_WORDS,
+    TEST_WORDS,
+    _intent_lexemes,
+    block_for,
+    search_request,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+
+def search_body(
+    query: str,
+    *,
+    top_k: int = 5,
+    token_budget: int | None = None,
+    path_prefix: str = "",
+    bodies: str | None = None,
+    annotate: bool = True,
+    pattern: str = "",
+    regex: bool = False,
+    case_sensitive: bool = False,
+    path_globs: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    langs: list[str] | None = None,
+    namespaces: list[str] | None = None,
+    repo_group: str | None = None,
+    focus_paths: list[str] | None = None,
+    delivered_ranges: list[dict[str, Any]] | None = None,
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
+    include_lessons: bool = True,
+) -> dict[str, Any]:
+    """The `code.search` body `CodeClient.search` sends for these arguments. It names no
+    org and no namespace: the server fills the deployment's code namespace, and a framework
+    adapter that posts this body through `Agent.automatic_read` blanks the scope that read
+    would otherwise stamp."""
+    body: dict[str, Any] = {
+        "query": query,
+        "top_k": top_k,
+        "path_prefix": path_prefix,
+        "annotate": annotate,
+    }
+    if token_budget is not None:
+        body["token_budget"] = token_budget
+    if bodies is not None:
+        body["bodies"] = bodies
+    if pattern:
+        body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
+    if path_globs:
+        body["path_globs"] = list(path_globs)
+    if exclude_globs:
+        body["exclude_globs"] = list(exclude_globs)
+    if langs:
+        body["langs"] = list(langs)
+    if namespaces:
+        body["namespaces"] = list(namespaces)
+    if repo_group:
+        body["repo_group"] = repo_group
+    if focus_paths:
+        body["focus_paths"] = list(focus_paths)
+    if delivered_ranges:
+        body["delivered_ranges"] = list(delivered_ranges)
+    if connectivity != "off":
+        body["connectivity"] = connectivity
+    if not include_lessons:
+        body["include_lessons"] = False
+    return body
+
+
+def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
+    if (
+        not isinstance(preview, dict)
+        or preview.get("org", catalog.org) != catalog.org
+        or preview.get("namespace", catalog.namespace) != catalog.namespace
+        or preview.get("ignored_args")
+        or preview.get("route") in ("symbol_exact", "symbol_miss_hybrid")
+        or preview.get("set_changed")
+        or preview.get("namespaces_unread_count")
+        or preview.get("not_covered")
+    ):
+        return set()
+    return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
+
+
+# A long subject can describe a location without asking about an operation.
+# Require a transitive verb and object, or a concrete operation in passive voice.
+_BEHAVIOR = re.compile(
+    r"(?i:(?:how|why|when|where|what) (?:do|does|did)) "
+    r"(?!(?:i|we|you|one|anyone|someone)\b)(?:(?:an?|the|my|our|its) )?+"
+    r"(?P<actor>[a-z][a-z'-]*(?: [a-z][a-z'-]*)*?) "
+    r"(?P<active>accept|add|apply|build|calculate|call|catch|check|choose|compute|convert|create|"
+    r"decide|decode|define|delete|detect|determine|encode|filter|find|format|generate|"
+    r"handle|implement|load|merge|normalize|open|parse|pass|process|raise|read|reject|"
+    r"remove|request|resolve|return|round|save|select|send|set|skip|sort|store|switch|"
+    r"transform|trigger|update|use|validate|write) "
+    r"(?P<object>(?:[a-z][a-z'-]* )*[a-z0-9][a-z0-9'-]*)"
+    r"|(?i:(?:how|why|when|where) (?:is|are|was|were)) (?:[a-z][a-z'-]* )+"
+    r"(?P<passive>added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
+    r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
+    r"sorted|stored|updated|validated|written)"
+)
+_OUTCOME = re.compile(
+    r"(?i:which|what) (?:[a-z][a-z'-]* )+"
+    r"(?:apply|appear|change|fail|match|pass|qualify|remain|succeed)"
+    r"|(?i:why) (?:is|are|was|were) (?:[a-z][a-z'-]* )+[a-z]+(?:ed|en)"
+)
+_LOCATION_NOUN = re.compile(
+    r"\b(?:files?|filenames?|path(?:name)?s?|director(?:y|ies)|folders?|locations?|"
+    r"repos?|repositor(?:y|ies)|modules?|packages?|roots?)\b",
+    re.I,
+)
+_LOCATION_SUBJECT = re.compile(
+    rf"{_LOCATION_NOUN.pattern}(?:$| (?:to|for|of|from|at|under|in|that|which)\b)", re.I
+)
+_LOCATION_PREDICATE = re.compile(
+    r"\b(?:live|reside|belong|sit|exist|find|stored?|saved?|write|written)\b", re.I
+)
+_PATH_OPERATION = re.compile(
+    r"(?:calculate|compute|decode|encode|normalize|parse|validate)d?|format(?:ted)?"
+)
+# Check each question after splitting a supported pair. A conjunction inside
+# one question can add another task, even without an explicit command.
+_FOLLOW_UP = re.compile(
+    r"\b(?:and|or|then|also|plus|but|while|alongside|followed by|as well as|"
+    r"(?:along|together) with|in addition to|you|your|please|kindly|me|us)\b",
+    re.I,
+)
+_PRESENT = {"did": "does", "was": "is", "were": "are"}
+_OBSERVED = re.compile(
+    r"\b(?:appears|causes|contains|creates|displays|emits|fails|generates|has|leaves|"
+    r"occurs|prints|produces|raises|reports|returns|runs|satisfies|shows|throws|"
+    r"triggers|works|writes)\b"
+)
+_SPEAKER = re.compile(
+    r"(?:(?:after|before|during|since|when) [a-z0-9' ]+ )?"
+    r"(?:i|we) (?:see|saw|notice|noticed|observe|observed|encounter|encountered) "
+)
+
+
+def _observation(text: str) -> bool:
+    # Keep compound adjectives such as "read-only" distinct from commands.
+    text = re.sub(r"(?<=[a-z])-(?=[a-z])", "", text.lower())
+    if (
+        not re.fullmatch(r"[a-z0-9 ',]+", text)
+        or _COMMAND.search(text)
+        or _REPORT_REQUEST.search(text)
+        or re.search(r"\b(?:needs|wants|requires?|must|should|could|would)\b", text)
+        or _LOCATION_NOUN.search(text)
+        or _DEFINITION.search(text)
+        or file_passages._DIRECTIVE.search(text)
+    ):
+        return False
+    # A report may join two effects or contrast a result with its absence.
+    # A separate instruction cannot be part of the observation.
+    for i, clause in enumerate(re.split(r",? (?:and|but|yet) |, ", text)):
+        if _FOLLOW_UP.search(clause):
+            return False
+        if i and re.match(r"(?:an?|the|not) ", clause):
+            continue
+        if _SPEAKER.match(clause):
+            continue
+        if not (
+            (_REPORT_START.match(clause) or re.match(r"[a-z]+ing ", clause))
+            and _OBSERVED.search(clause)
+        ):
+            return False
+    return True
+
+
+def _operation(question: str) -> bool:
+    match = _BEHAVIOR.fullmatch(question)
+    if not match:
+        return False
+    # A path can be an input to a resolver, or modify a noun like "file parser".
+    # A question about the path itself keeps the repository search.
+    if (actor := match["actor"]) and _LOCATION_SUBJECT.search(actor):
+        return False
+    if (obj := match["object"]) and (
+        re.search(r"\b(?:with|including|before|after)\b", obj)
+        or _COMMAND.search(obj)
+        or (_LOCATION_NOUN.search(obj) and _REPORT_REQUEST.search(obj))
+    ):
+        return False
+    # "Where" can ask for the location of a file or the operation that
+    # computes a path. Require an explicit operation in either voice.
+    if question.lower().startswith("where "):
+        if _LOCATION_PREDICATE.search(question) or _DEFINITION.search(question):
+            return False
+        if _LOCATION_NOUN.search(question) or re.search(r"\b(?:sources?|code)\b", question):
+            return bool(_PATH_OPERATION.fullmatch(match["active"] or match["passive"]))
+    return True
+
+
+def _asks_about_behavior(query: str) -> bool:
+    # The question splitter recognizes "when" with a present auxiliary.
+    # Normalize only the text used for intent. Search keeps the original.
+    query = re.sub(
+        r"\bwhen (did|was|were)\b",
+        lambda m: "when " + _PRESENT[m[1].lower()],
+        " ".join(query.split()),
+        flags=re.I,
+    )
+    parts = sentences(query)
+    if len(parts) == 1:
+        return (
+            len(file_passages._ASK.findall(query)) == 1
+            and not _FOLLOW_UP.search(query)
+            and _operation(parts[0].text)
+        )
+    if not parts:
+        return False
+    report = parts[0]
+    if (
+        report.asked
+        or len(report.words) < 4
+        or not _observation(report.text)
+        or file_passages.restricted_report(query)
+    ):
+        return False
+    # A contrast in a symptom can describe what failed. Apply the pair
+    # parser's exclusions to the requests themselves.
+    from loom.file_linked_preview import _questions
+
+    requests = query[len(report.text) + 1 :].strip()
+    pair = _questions(requests)
+    # The pair parser also accepts context before the first question. The
+    # only context eligible for a retry is the observation checked above.
+    if not pair or not requests.startswith(pair[0]):
+        return False
+    questions = [q.strip() for q in pair]
+    if any(_FOLLOW_UP.search(q) for q in questions):
+        return False
+    operations = [q for q in questions if _operation(q)]
+    # A question about the outcome can accompany an action. A request
+    # for the location of another name cannot.
+    return bool(operations) and all(
+        q in operations
+        or (
+            _OUTCOME.fullmatch(q)
+            and not _LOCATION_NOUN.search(q)
+            and not _LOCATION_PREDICATE.search(q)
+            and not _DEFINITION.search(q)
+            and not _REPORT_REQUEST.search(q.partition(" ")[2])
+        )
+        for q in questions
+    )
+
+
+def _retry_paths(
+    query: str, org: str, namespace: str, catalog: FileCatalog, preview: dict[str, Any]
+) -> tuple[str, ...]:
+    if not (
+        catalog.extension
+        and not catalog.path_prefix
+        and catalog.org == org
+        and catalog.namespace == namespace
+        and " " in query
+        and len(query) <= 256
+        and query.isprintable()
+        and not _ordered_anchors(query)
+        and not _OTHER_INTENT.search(query)
+        and (DOC_WORDS | TEST_WORDS).isdisjoint(_intent_lexemes(query))
+        and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
+        and not _requested_count(query)
+        and _asks_about_behavior(query)
+    ):
+        return ()
+    hits = _catalog_hits(catalog, preview)
+    if all(p.endswith(catalog.extension) for p in hits):
+        return ()
+    # An extension can repair an otherwise valid preview only if every
+    # missing implementation belongs to a different extension.
+    paths = catalog.source_paths
+    return paths if all(p in paths for p in hits if p.endswith(catalog.extension)) else ()
+
+
+async def _preview_paths(
+    query: str,
+    org: str,
+    namespace: str,
+    preview: dict[str, Any],
+    sources: SourceCatalog | DeferredSources | None,
+) -> tuple[str, ...]:
+    paths = shortlist(query, namespace, preview)
+    if sources is None or (
+        paths and not check_classes(sources, query, org, namespace, preview, paths)
+    ):
+        return paths
+    if isinstance(sources, DeferredSources):
+        return await sources._check_preview(query, org, namespace, preview)
+    return sources._check_preview(query, org, namespace, preview)
 
 
 class CodeClient:
@@ -99,37 +405,124 @@ class CodeClient:
         no `next_cursor` under fan-out. `repo_group` searches the group's
         members, up to 16, the same way. `repo_group` and `lessons` as in the
         class docstring."""
-        body: dict[str, Any] = {
-            "query": query,
-            "top_k": top_k,
-            "path_prefix": path_prefix,
-            "annotate": annotate,
-        }
-        if token_budget is not None:
-            body["token_budget"] = token_budget
-        if bodies is not None:
-            body["bodies"] = bodies
-        if pattern:
-            body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
-        if path_globs:
-            body["path_globs"] = list(path_globs)
-        if exclude_globs:
-            body["exclude_globs"] = list(exclude_globs)
-        if langs:
-            body["langs"] = list(langs)
-        if namespaces:
-            body["namespaces"] = list(namespaces)
-        if repo_group:
-            body["repo_group"] = repo_group
-        if focus_paths:
-            body["focus_paths"] = list(focus_paths)
-        if delivered_ranges:
-            body["delivered_ranges"] = list(delivered_ranges)
-        if connectivity != "off":
-            body["connectivity"] = connectivity
-        if not include_lessons:
-            body["include_lessons"] = False
-        return await self._agent.transport.post("/v1/code.search", body)
+        return await self._agent.transport.post(
+            "/v1/code.search",
+            search_body(
+                query,
+                top_k=top_k,
+                token_budget=token_budget,
+                path_prefix=path_prefix,
+                bodies=bodies,
+                annotate=annotate,
+                pattern=pattern,
+                regex=regex,
+                case_sensitive=case_sensitive,
+                path_globs=path_globs,
+                exclude_globs=exclude_globs,
+                langs=langs,
+                namespaces=namespaces,
+                repo_group=repo_group,
+                focus_paths=focus_paths,
+                delivered_ranges=delivered_ranges,
+                connectivity=connectivity,
+                include_lessons=include_lessons,
+            ),
+        )
+
+    async def file_catalog(
+        self,
+        *,
+        namespace: str,
+        path_prefix: str = "",
+        extension: str = "",
+        include_links: bool = False,
+    ) -> FileCatalog | None:
+        """Fetch declaration owners once for repeated questions about a small repository.
+
+        Restrict suggestions to one directory (for example, src/) or extension (.go).
+        With `include_links`, ask for observed calls, base types between files
+        and scoped JavaScript and TypeScript functions.
+        Returns None for an incomplete or stale listing. Use file_selection for a
+        single question or whenever the catalog has no clear suggestion.
+        """
+        org = self._agent.org
+        request = catalog_request(org, namespace, path_prefix, extension)
+        if include_links:
+            request["include_links"] = True
+        reply = await self._agent.transport.post("/v1/code.files", request)
+        return from_files(
+            org,
+            namespace,
+            reply,
+            path_prefix=path_prefix,
+            extension=extension,
+            include_links=include_links,
+        )
+
+    async def file_selection(
+        self, query: str, *, namespace: str, sources: SourceCatalog | DeferredSources | None = None
+    ) -> FileSelection:
+        """Locate an implementation in one code namespace, without text generation.
+
+        An identifier can resolve directly to an indexed definition. For a miss,
+        ambiguity or a question, inspect the returned search preview before
+        selecting files. For quick triage, shortlist suggests files where the
+        query and rank agree. A suggestion can miss other relevant files.
+        Pass sources from the same checkout and reader to check one behavior
+        or two stages against local code. If other extensions prevent inspection
+        of an unresolved behavior question, search may retry once using the
+        catalog extension. The source stays local.
+        A deferred reader runs in a worker thread only for an eligible preview.
+        Keep the definition and previews for their trace IDs. A definition
+        is an index location, not verification of the current working tree.
+        """
+        if not namespace or namespace == "-" or namespace != namespace.strip():
+            raise ValueError("file selection needs a code namespace")
+        query = query.strip()
+        if not query:
+            raise ValueError("file selection needs a query")
+        org = self._agent.org
+        scope = {"org": org, "namespace": namespace}
+        definition = None
+        if looks_named(query):
+            definition = await self._agent.transport.post(
+                "/v1/code.symbol", {**scope, **definition_request(query)}
+            )
+            path = exact_path(query, namespace, definition)
+            if path is not None:
+                return FileSelection(path, definition, None, (path,))
+        body = {**scope, **preview_request(query)}
+        preview = await self._agent.transport.post("/v1/code.search", body)
+        replies = [preview]
+        paths = await _preview_paths(query, org, namespace, preview, sources)
+        if sources is not None and not paths and definition is None:
+            catalog = sources._catalog if isinstance(sources, DeferredSources) else sources.catalog
+            if allowed := _retry_paths(query, org, namespace, catalog, preview):
+                glob = catalog_request(org, namespace, "", catalog.extension)["glob"]
+                retry = await self._agent.transport.post(
+                    "/v1/code.search", {**body, "path_globs": [glob]}
+                )
+                replies.append(retry)
+                hits = _catalog_hits(catalog, retry)
+                if (
+                    hits
+                    and hits.issubset(allowed)
+                    and all(row["path"].endswith(catalog.extension) for row in retry["results"])
+                ):
+                    preview = retry
+                    paths = await _preview_paths(query, org, namespace, preview, sources)
+        request = None
+        if not paths and definition is None and len(query) <= 256 and query.isprintable():
+            request = org, _digest(query)
+        return FileSelection(
+            None,
+            definition,
+            preview,
+            paths,
+            previews=tuple(replies),
+            _namespace=namespace,
+            _request=request,
+        )
 
     async def pointer_block(
         self,
@@ -269,6 +662,8 @@ class CodeClient:
         stem: str = "",
         path_prefix: str = "",
         limit: int = 50,
+        include_declarations: bool = False,
+        include_links: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -277,13 +672,21 @@ class CodeClient:
         indexed_commit, reference (a test's indexed expected-output file or
         None)}], exact stem matches first, `total` before
         `limit`. grep matches content, not paths; this answers "does test
-        NNNNN exist, and where"."""
+        NNNNN exist, and where".
+        With `include_declarations`, each file can carry a `declarations` list of
+        indexed callables and types. A truncated, oversized or unverified listing
+        omits the field on every file. Add `include_links` to request cross-file
+        calls and inheritance alongside declarations."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
             "path_prefix": path_prefix,
             "limit": limit,
         }
+        if include_declarations:
+            body["include_declarations"] = True
+        if include_links:
+            body["include_links"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(
@@ -347,6 +750,7 @@ class CodeClient:
         include_body: bool = True,
         source_mode: Literal["inline", "numbered"] = "inline",
         include_history: bool = True,
+        include_relationships: bool = True,
         include_examples: bool = True,
         example_context_lines: int = 0,
         include_lessons: bool = True,
@@ -368,6 +772,8 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+        Set `include_relationships=False` to skip citations, type hierarchy, registrations
+        and fan-in. The lead block and explicit uses requests remain independent.
 
         The answer starts with a `lead` block for the first function, method, class
         or type definition outside test files and documents: its callers through
@@ -420,6 +826,8 @@ class CodeClient:
         }
         if source_mode != "inline":
             body["source_mode"] = source_mode
+        if not include_relationships:
+            body["include_relationships"] = False
         if uses is not None:
             body["uses"] = bool(uses)
             if uses:

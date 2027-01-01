@@ -34,7 +34,7 @@ import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
 import { exportErasureScope, followErasureExport } from "../../api/admin";
 import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { orgWideAdmin } from "../../lib/namespaceUpdate";
 import { ApiError } from "../../lib/errors";
 import { humanizeError, isRolloutIncomplete } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -56,6 +56,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
 };
 const STEPS: Record<MatchStep, string> = {
   email: "found from the email (stored beside it, or in the participant's stored identity)",
+  directory: "found from the email in the source's user directory",
   slack_id: "found from the email by the Slack workspace",
   supplied: "given",
 };
@@ -72,7 +73,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would pass the 20 of each one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would number more than 20 of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -325,13 +326,18 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
-  // The rows not listed are judged the same way, so they count as rows that may go.
+  // The rows not listed are judged the same way, so they count as rows that may go. A row
+  // whose basis rests on copies behind a mirror line the confirmation leaves is kept, and
+  // no listed row says which line it rests on, so a line left makes the count a bound too.
   const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const leavesLine = answer.namespaces.some((b) =>
+    (b.mirrors ?? []).some((m) => choices.leaveMirrors.includes(m.code)),
+  );
   const derived =
     derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
   if (derived > 0) {
     lines.push(
-      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+      `${derivedMore > 0 || leavesLine ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
@@ -356,10 +362,10 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   }
   const added = answer.added_rows_total ?? 0;
   if (added > 0) {
-    // The leave-outs of the listed rows the erasure changes: one carried onto a row it
-    // does not change leaves nothing out, and a row not listed yet counts once listed.
-    const changing = new Set((answer.added_rows ?? []).filter((r) => r.erases).map(addedToken));
-    const left = addedLeftOut.filter((t) => changing.has(t)).length;
+    // Every leave-out the request sends, but one carried onto a listed row the erasure
+    // does not change, which leaves nothing out: a row not listed yet is counted too.
+    const unchanged = new Set((answer.added_rows ?? []).filter((r) => !r.erases).map(addedToken));
+    const left = addedLeftOut.filter((t) => !unchanged.has(t)).length;
     lines.push(
       `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
         (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
@@ -570,7 +576,8 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  const orgAdmin = hasOrgAdminClaim(whoami);
+  // Erasing across namespaces takes the org-wide view (`speaker_authz.across_namespaces`).
+  const orgAdmin = orgWideAdmin(whoami, identity.org);
   const startNamespaces = start.namespaces ?? [];
   const startsHere = startNamespaces.length === 1 && startNamespaces[0] === identity.namespace;
   const startsChosen = orgAdmin && startNamespaces.length > 0 && !startsHere;
@@ -589,7 +596,7 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
-  const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
+  const exportFile = useExportFile();
   // Why Export person data opened no file (the browser's save picker refused it).
   const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({
@@ -1226,6 +1233,11 @@ function PreviewStep({
                 onCheckedChange={() => onSuggest(s.label)}
               />
               {s.sample_turn && <p className="ml-6 text-xs text-text-muted">“{s.sample_turn}”</p>}
+              {s.upstream_id && (
+                <p className="ml-6 text-xs text-text-muted">
+                  Account {s.upstream_id}: add it under Accounts in other sources to search its items.
+                </p>
+              )}
             </div>
           ))}
         </fieldset>

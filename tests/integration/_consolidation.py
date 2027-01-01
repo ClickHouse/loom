@@ -1,6 +1,6 @@
 """A consolidation run in the test process against the stores of the server under test,
-with the merge model stubbed: rows are written through `memory.set` over HTTP, and the
-handler clusters, merges and records them as a server process would."""
+with the merge model stubbed: rows are written through `memory.set` over HTTP, or by the
+test itself, and the handler clusters, merges and records them as a server process would."""
 
 from __future__ import annotations
 
@@ -79,6 +79,21 @@ async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
         yield ch
 
 
+async def merge_namespace(admin: Call, namespace: str) -> None:
+    """The seasons in VALUES differ by only one word. Let them reach the
+    merge without opening a conflict, which would exclude the sources."""
+    r = await admin(
+        "namespace.register",
+        {
+            "namespace": namespace,
+            "agent": AGENT,
+            "owner_email": "",
+            "conflict_threshold": 1.0,
+        },
+    )
+    assert r.status_code == 200, r.text
+
+
 async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[str, str]:
     """`values` written through `memory.set`: the id of each key."""
     ids: dict[str, str] = {}
@@ -91,6 +106,7 @@ async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[st
                 "memory_key": key,
                 "memory_type": "semantic",
                 "value": value,
+                "labels": [],
             },
         )
         assert r.status_code == 200, r.text
@@ -106,18 +122,21 @@ async def consolidated(
     *,
     rows: int,
     answer: str,
+    who: dict[str, str] | None = None,
 ) -> Any:
-    """`memory.consolidate` run in this process once the `rows` written are candidates
-    (their vectors, and under Postgres their rows, reach ClickHouse after the write
-    answers), the merge model answering `answer`. The wait reads them as the handler
-    does, through `consolidate.candidates`."""
+    """`memory.consolidate` of the rows of `who` (`AGENT`'s, for none) run in this process
+    once the `rows` written are candidates (their vectors, and under Postgres their rows,
+    reach ClickHouse after the write answers), the merge model answering `answer`. The
+    wait reads them as the handler does, through `consolidate.candidates`."""
     from server.core import pg
     from server.embedding import get_embedder
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
 
-    input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
+    input = MemoryConsolidateInput(
+        org=org, namespace=namespace, min_age_seconds=0, **(who or {"agent": AGENT})
+    )
 
     async def _candidates() -> bool:
         if pg.enabled():

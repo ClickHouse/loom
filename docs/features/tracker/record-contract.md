@@ -98,9 +98,9 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    the gate at `admin`, and a restricted one by the restricted gate's rules except that the
    token need not name it; registering the source is not enough once the registrant's grant is
    revoked ([restricted namespaces](../../architecture/security.md#restricted-namespaces)). A
-   dashboard session of anyone but an org or platform admin is a `writer` token, so it cannot
-   change or retire a source with a private (restricted) namespace: that takes a token with
-   the `admin` role, which an operator mints with `loom mint-token --roles admin`. The page
+   dashboard session of anyone but an org admin is a `writer` token, so it cannot change or
+   retire a source with a private (restricted) namespace: that takes a token with the
+   `admin` role, which an operator mints with `loom mint-token --roles admin`. The page
    shows those buttons disabled with the reason; the server decides.
 
    A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
@@ -277,7 +277,8 @@ incidents numbered in `acme/incidents`, and the escalations, threads and instanc
 `audience` is `widgets`. In a registered source an admin of the namespace sets the
 audience (`tracker.source.set_audience`, or Edit audience in the dashboard); in the
 operator's JSON it is the namespace's `audience` key. A restricted namespace is also
-gated by the restricted-namespace rules: a token that names it and a direct grant.
+gated by the restricted-namespace rules: a direct grant, and a token that names it or
+the person's own sign-in.
 
 Three layouts work:
 
@@ -490,13 +491,22 @@ minimum.
 | `component_risk_snapshot`                    | `computed_at`, `component`                                                                                                                                                                             |
 | `release_items`                              | `release_version`, `issue_number`                                                                                                                                                                      |
 | `release_health_snapshot`                    | `computed_at`, `release_version`                                                                                                                                                                       |
-| `version_history`, `version_history_private` | `commit_sha`, `version`                                                                                                                                                                                |
+| `version_history`, `version_history_private` | `repo`, `commit_sha`, `version`                                                                                                                                                                        |
 | `checks`                                     | `check_name`, `test_name`                                                                                                                                                                              |
 | `cloud_instances`                            | `instance_id`                                                                                                                                                                                          |
 | `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                                                               |
 | `slack_incidents`                            | `incident_id`                                                                                                                                                                                          |
 | `qa_bugs`                                    | `source_id`, `title`, `source`, `created_at`                                                                                                                                                           |
 | `item_aliases`                               | `source_id`, `earlier_source_id`, `moved_at`: one row per earlier `source_id` of a moved item ([item ids](#item-ids))                                                                                  |
+
+For [build history](../code-index/history-and-prs.md#first-build), expose `repo` as a
+string in the same `Org/repo` spelling as the namespace's `repos` list. A source that
+holds runs of just one repository can project a constant in its view or use
+`"repo": {"lit": "acme/widgets"}` in the table's column mapping. A shared table must
+identify the repository on each row. Keep only public runs in `version_history`.
+Add `repo` to a saved mapping or a Loom `store_spec` only after every replica supports
+it. Remove that entry before rolling back to a build that rejects it. See
+[tracker build history during upgrades](../../operations/upgrades.md#tracker-build-history).
 
 `core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
 table are read only through a restricted namespace. `qa_bugs` is one view of

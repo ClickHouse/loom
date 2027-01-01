@@ -4,14 +4,14 @@ registry, the card table and the stats rows the catalogue leg writes (`catalog_s
 The states of the clocks and the items are judged at read from the times and bounds those
 rows keep, so none outlives the refresh that wrote it.
 
-An item of a mirrored source shows under one rule, `catalog_card.visible_item`: in full
-to a reader one of its copies' access lists admits and to a platform admin, by name alone
-to a namespace admin it does not admit, and not at all to anyone else. A mirrored
-source's rows live in its namespace's live mirror. They are read only when the reader is
-an admin or the reader's mirror plan binds the source, after the request is marked, in
-its private scope, and each access list is judged by `ReadPlan.admits`. Every other part
-is computed at read from the registry: nothing read here is written but a namespace's
-document sets, counted in the background when none are fresh (`catalog_sets`).
+An item of a mirrored source shows under one rule, `catalog_card.visible_item`: in full to a
+reader one of its copies' access lists admits, by name alone to a namespace admin it does
+not admit, and not at all to anyone else. A mirrored source's rows live in its namespace's
+live mirror. They are read only when the reader is an admin or the reader's mirror plan
+binds the source, after the request is marked, in its private scope, and each access list is
+judged by `ReadPlan.admits`. Every other part is computed at read from the registry: nothing
+read here is written but a namespace's document sets, counted in the background when none
+are fresh (`catalog_sets`).
 
 An answer is a list of entries in one fixed order (`catalog_fill`): the cards, the
 channels waiting for their notice, the described items, the other items, the summary
@@ -42,7 +42,7 @@ from typing import Any, ClassVar, Literal, Protocol, cast
 
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import request_work
@@ -94,7 +94,14 @@ from server.knowledge.app.catalog_page import Line
 from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.app.catalog_stats import GenerationOf
 from server.knowledge.app.source_access import AccessSet
-from server.knowledge.domain import card_tags, catalog_fill, contract_choice, kinds, modes
+from server.knowledge.domain import (
+    card_tags,
+    catalog_fill,
+    contract_choice,
+    kinds,
+    modes,
+    source_containers,
+)
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     PENDING_NOTICE,
@@ -358,27 +365,23 @@ class Mirrored:
         return _whole_counts(self.stats)
 
 
-def may_count(
-    row: ShownStat, *, mirrored: bool, platform_admin: bool, admitted: frozenset[AccessSet]
-) -> bool:
+def may_count(row: ShownStat, *, mirrored: bool, admitted: frozenset[AccessSet]) -> bool:
     """Whether a reader may count a source's count row, the one rule the catalogue and a
-    source's answers (`source_items_view`) count by: every row of a namespace-wide source,
-    and every row to a platform admin; a mirrored source's row when its access set is one
-    of `admitted`, the sets that admit the reader (`Mirrored.admitted`)."""
-    if not mirrored or platform_admin:
+    source's answers (`source_items_view`) count by: every row of a namespace-wide source; a
+    mirrored source's row when its access set is one of `admitted`, the sets that admit the
+    reader (`Mirrored.admitted`)."""
+    if not mirrored:
         return True
     return (row["namespace"], row["source_id"], row["access_json"]) in admitted
 
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
-    """The caller's admin roles on `namespace`: an unverifiable grant is no grant, and a
-    request narrowed to an audience holds neither role."""
+    """The caller's admin role on `namespace`: an unverifiable grant is no grant, and a
+    request narrowed to an audience holds none."""
     if reach.narrowed():
-        return Viewer(namespace_admin=False, platform_admin=False)
-    return Viewer(
-        namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True,
-        platform_admin=authz.is_platform_admin(auth),
-    )
+        return Viewer(namespace_admin=False)
+    with keeping_unverified():
+        return Viewer(namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True)
 
 
 async def _details(
@@ -474,7 +477,6 @@ async def _mirrored(
         namespace,
         [s.source_id for s in srcs],
         want.kinds,
-        platform_admin=viewer.platform_admin,
         pin=pin,
         shows=admin_of.__contains__,
         op="knowledge",
@@ -488,7 +490,6 @@ async def read_mirrored(
     source_ids: Sequence[str],
     kinds: Sequence[StatKind],
     *,
-    platform_admin: bool,
     pin: datetime | None = None,
     plan: access.ReadPlan | None = None,
     shows: Callable[[str], bool],
@@ -496,14 +497,12 @@ async def read_mirrored(
     code: str,
 ) -> Mirrored:
     """The rows of `kinds`, in the namespace's live mirror, of the mirrored sources
-    `source_ids` the reader may see some of: those the request's mirror plan binds
-    (`plan`, prepared here when none is given) and those `shows` names; and the access
-    sets of the bound sources' count rows that admit the reader (`ReadPlan.admits`), none
-    judged for a platform admin (`platform_admin`), who sees every row. The request is
+    `source_ids` the reader may see some of: those the request's mirror plan binds (`plan`,
+    prepared here when none is given) and those `shows` names; and the access sets of the
+    bound sources' count rows that admit the reader (`ReadPlan.admits`). The request is
     marked before the mirror is read, and nothing read leaves the private scope but the
-    admitted sets. A failed read leaves the mirror's rows out. A failed read and a plan
-    that fails are noted as `code` of `op`, with no error text, which may name the
-    mirror."""
+    admitted sets. A failed read leaves the mirror's rows out. A failed read and a plan that
+    fails are noted as `code` of `op`, with no error text, which may name the mirror."""
     try:
         mirror = await mirrors.live_mirror(org, namespace)
     except Exception:  # noqa: BLE001 — one namespace's mirror lookup must not fail the answer
@@ -532,7 +531,7 @@ async def read_mirrored(
         for r in (stats[sid].counts if sid in stats else ())
     ]
     admitted: frozenset[AccessSet] = frozenset()
-    if sets and not platform_admin:
+    if sets:
         # `admits` tags its statements as the mirror check's: the caller's later
         # statements keep the caller's tag.
         with query_tag(current_query_tag()):
@@ -579,7 +578,7 @@ def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     documents can always be fetched by address."""
     return modes.quality_tier(
         contract_view.rung_of(mode.computed),
-        mirrored=src.access != NAMESPACE_ACCESS,
+        access=src.access,
         fetchable=True,
     )
 
@@ -605,13 +604,15 @@ def _clocks(
     viewer: Viewer,
     now: datetime,
 ) -> ClocksView | None:
-    """All four clocks of the newest clocks row (`found`, judged at read): a
-    namespace-wide source's to every reader, a mirrored source's (its row in the mirror) to
-    a platform admin. Of a mirrored source, a namespace admin (`_item_viewer`) sees the
-    state and bound of the clocks a listing sets, as codes, with no time; and everyone but
-    a platform admin sees its content clock computed from the last sync its namespace row
-    holds, which the source's entry shows them already."""
-    if src.access == NAMESPACE_ACCESS or viewer.platform_admin:
+    """All four clocks of the newest clocks row (`found`, judged at read) of a
+    namespace-wide source, to every reader. Of a mirrored source, a namespace admin
+    (`_item_viewer`) sees the state and bound of the clocks a listing sets, as codes, with
+    no time; and every reader sees its content clock computed from its namespace row: the
+    last sync, which the source's entry shows them already, or its containers' earliest
+    time when earlier (`source_containers.source_synced_through`), a time with no name or
+    id, so the clock reads a lagging container as the card's state and a read's coverage
+    do."""
+    if src.access == NAMESPACE_ACCESS:
         if found is None:
             return None
         return ClocksView(
@@ -620,7 +621,9 @@ def _clocks(
             discoverability=_clock(found.discoverability),
             deletion=_clock(found.deletion),
         )
-    at = parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    at = source_containers.source_synced_through(
+        parsed_time(sync_of_state(dict(detail)).get("last_synced_at")), detail
+    )
     content = catalog_stats.content_clock(at, catalog_stats.bounds_for(src).content_s, now)
     shown = ClocksView(content=_clock(content))
     if viewer.namespace_admin and found is not None:
@@ -641,7 +644,7 @@ def _item_viewer(auth: AuthInfo | None, src: KnowledgeSource, viewer: Viewer) ->
     if viewer.namespace_admin and (
         src.credential_mode == "connected" or not access.admin_reads_listing(auth, src)
     ):
-        return Viewer(namespace_admin=False, platform_admin=viewer.platform_admin)
+        return Viewer(namespace_admin=False)
     return viewer
 
 
@@ -790,12 +793,7 @@ class _Seen:
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row (`may_count`)."""
-        return may_count(
-            row,
-            mirrored=mirrored,
-            platform_admin=self.viewer.platform_admin,
-            admitted=self.admitted,
-        )
+        return may_count(row, mirrored=mirrored, admitted=self.admitted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -882,6 +880,8 @@ def _card(
     `stored`, its card's contract columns, None when they were not read. With
     `include_items` false the items the reader sees are counted in the summary line; a
     follow-mode source's followed channels are counted there too."""
+    # Copies read per reader: a mirrored or an observed source's, and one of an `access`
+    # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored
@@ -1034,8 +1034,7 @@ async def _namespace_cards(
             admin=want.has("rate") and viewer.admin,
             op=OP,
         ),
-        # The spend, to an admin who asked for it: one ledger read for the namespace,
-        # plus one of the mirrors' rows for a platform admin.
+        # The spend, to an admin who asked for it: one ledger read for the namespace.
         catalog_costs.cost_views(
             viewer, org, namespace, srcs if want.has("cost_30d") else [], op=OP
         ),
@@ -1086,7 +1085,6 @@ async def _namespace_cards(
             namespace,
             srcs,
             held,
-            mirror_figures_shown=viewer.platform_admin,
             op=OP,
             sync_block_shown=(),  # a card carries no last good pass
             admitted={card.name: card.documents for card in out.cards},

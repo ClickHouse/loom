@@ -2,9 +2,8 @@ import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type FocusEvent
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { Dialog } from "@clickhouse/click-ui/Dialog";
 import { Icon } from "@clickhouse/click-ui/Icon";
-import { keepOpenOnToasts } from "../Toast";
 import { lastPressed } from "../../lib/clickUiFixes";
-import { focusViewHeading, giveFocusBack, openerUsable } from "../../lib/place";
+import { focusViewHeading, giveFocusBack, openerUsable, viewHeading } from "../../lib/place";
 
 /**
  * Modal — the one dialog: Click UI's Dialog (title, description, padding, focus trap,
@@ -36,6 +35,9 @@ export interface ModalProps {
   /** "dialog" starts on the dialog itself — for a read-only view whose first focusable is
    *  deep in the content. Default: the first field or action. */
   initialFocus?: "first" | "dialog";
+  /** The close button is disabled, and Escape and an overlay press close nothing, for a
+   *  dialog that must stay open until its write answers. */
+  closeDisabled?: boolean;
   onOpenAutoFocus?: ContentProps["onOpenAutoFocus"];
   onCloseAutoFocus?: ContentProps["onCloseAutoFocus"];
   onEscapeKeyDown?: ContentProps["onEscapeKeyDown"];
@@ -91,6 +93,17 @@ function focusBodyOrDialog(e: Event) {
   (first ?? content).focus();
 }
 
+/** A dialog's outside-press handler: true (and the press kept from dismissing it) when the
+ *  press landed on the toasts, which sit over every dialog; a dialog closed by a press on a
+ *  toast, or on the expired session's card, would lose what was typed into it. It loads
+ *  with the dialogs, not with the toasts every page draws. */
+export function keepOpenOnToasts(e: Event): boolean {
+  // Undo can detach the card from the viewport before the dialog handles the press.
+  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport], [data-toast-kind]")) return false;
+  e.preventDefault();
+  return true;
+}
+
 export function Modal({
   open,
   onOpenChange,
@@ -100,6 +113,7 @@ export function Modal({
   className = "",
   layer = "dialog",
   initialFocus = "first",
+  closeDisabled = false,
   onCloseAutoFocus,
   onPointerDownOutside,
   ...handlers
@@ -108,6 +122,7 @@ export function Modal({
   const opener = useRef<HTMLElement | null>(null);
   // The dialog the opener sits in, if any.
   const under = useRef<Element | null>(null);
+  const pageHeading = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
     const active = document.activeElement;
@@ -118,7 +133,12 @@ export function Modal({
     const from = pressed?.isConnected ? pressed : null;
     opener.current = (from && menuButton(from)) ?? from;
     under.current = opener.current?.closest(DIALOG) ?? null;
+    pageHeading.current = viewHeading();
   }, [open]);
+  // A dialog waiting on its write stays open: its caller keeps no close guard of its own.
+  const openChange = (next: boolean) => {
+    if (next || !closeDisabled) onOpenChange(next);
+  };
   const pointerDownOutside: ContentProps["onPointerDownOutside"] = (e) => {
     if (!keepOpenOnToasts(e)) onPointerDownOutside?.(e);
   };
@@ -131,11 +151,17 @@ export function Modal({
     // The opener is gone. When the dialog that held it has left too, that dialog may be
     // closing with this one: its own close is queued and places the focus, so look again
     // after it.
-    if (under.current && !under.current.isConnected) setTimeout(focusWithoutOpener, 0);
-    else focusWithoutOpener();
+    if (under.current && !under.current.isConnected) {
+      // A conditional dialog can unmount while its page still needs focus.
+      // Navigation owns focus once the page changes.
+      const heading = pageHeading.current;
+      setTimeout(() => {
+        if (typeof document !== "undefined" && viewHeading() === heading) focusWithoutOpener();
+      }, 0);
+    } else focusWithoutOpener();
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={openChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className={`fixed inset-0 bg-overlay ${LAYER[layer]}`} />
       </RadixDialog.Portal>
@@ -158,6 +184,7 @@ export function Modal({
           aria-label="Close"
           className="dialog-close absolute top-[var(--click-dialog-space-y)] right-[var(--click-dialog-space-x)]"
           data-modal-close=""
+          disabled={closeDisabled}
         >
           <Icon name="cross" size="lg" aria-hidden="true" />
         </RadixDialog.Close>

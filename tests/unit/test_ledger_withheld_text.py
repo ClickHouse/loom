@@ -435,6 +435,7 @@ _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
         {"source_uri": "notes/door.md", "content": text}
     ],
     ("run.intent", "summary"): lambda text: text,
+    ("assistant.ask", "history"): lambda text: [{"role": "user", "content": text}],
 }
 
 
@@ -448,9 +449,12 @@ def _shaped(op_name: str, field: str, text: str) -> Any:
 # `always` every one (`LEDGER_WITHHELD`: the call cannot tell what the store withholds),
 # and `high` one that reads as high.
 _WITHHELD: list[tuple[str, str, str]] = [
+    ("assistant.ask", "history", "always"),
+    ("assistant.ask", "question", "always"),
     ("blacklist.add", "pattern", "always"),
     ("blacklist.add", "reason", "always"),
     ("conflicts.resolve", "reason", "always"),
+    ("content.screen", "text", "always"),
     ("conversation.append", "content", "high"),
     ("conversation.create", "title", "high"),
     ("conversation.import", "content", "high"),
@@ -618,13 +622,46 @@ _A_NAME = "a name the memory key is made of"
 _A_LABEL = "a label the row carries beside its value: a tag, an entity, a type or a relation"
 _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's id"
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
+_A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
+_ON_THE_SOURCE = (
+    "a part of the source's registration, which no memory row or decision record holds: the"
+    " decisions a switch moves take none of it"
+)
+# The texts an assignment of a source to a worker takes.
+_ASSIGNED = {
+    "audience": _A_SCOPE,
+    "name": _A_SOURCE,
+    **dict.fromkeys(
+        (
+            "collection_wide_ack",
+            "identity_kind",
+            "items[].id",
+            "mailbox_attestations[].address",
+            "mailbox_attestations[].owner",
+            "mailbox_attestations[].purpose",
+            "mailboxes",
+            "modes",
+            "owner_webhook",
+            "profile_digest",
+            "reader",
+            "ref",
+            "selection",
+            "sender_exclusions",
+            "terms.note",
+            "worker_subject",
+        ),
+        _ON_THE_SOURCE,
+    ),
+}
+_A_REASON = "the caller's reason, which the audit row keeps as sent and no row holds"
 _STEP = (
     "the ids and options of the extraction steps, which no memory row or decision record"
     " holds: a step reads its id and `judge` alone"
 )
 _NOT_A_TEXT: dict[str, dict[str, str]] = {
+    "assistant.ask": {"audience": _A_SCOPE, "namespaces": _A_SCOPE, "turn_key": _A_KEY},
     "blacklist.add": {"created_by": _A_WHO},
     "blacklist.sweep": {"pattern_id": _A_KEY},
     "code.refresh": {"consumer": _A_WHO, "expected_head": _A_ADDRESS},
@@ -637,19 +674,39 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "caused_by": _A_KEY,
         "decision_maker": _A_WHO,
         "depends_on": _A_KEY,
+        "evidence[].namespace": _A_SCOPE,
+        "evidence[].source_uri": _A_ADDRESS,
         "files": _A_ADDRESS,
         "influenced_by": _A_KEY,
+        "owner": _A_WHO,
         "source_resource_id": _A_ADDRESS,
         "supersedes": _A_KEY,
         "tags": _A_LABEL,
     },
-    "decision.review": {"memory_id": _A_KEY},
+    "decision.review": {
+        "audience": _A_SCOPE,
+        "if_record_version": _A_KEY,
+        "if_version": _A_KEY,
+        "memory_id": _A_KEY,
+        "proposed_revision_id": _A_KEY,
+    },
     "experiment.record": {
         "audience": _A_SCOPE,
         "depends_on": _A_KEY,
         "memory_key": _A_KEY,
         "tags": _A_LABEL,
         "tests[].key": _A_KEY,
+    },
+    "governance.declassify": {
+        "audience": _A_SCOPE,
+        "drop_namespaces": _A_SCOPE,
+        "filter.run": _A_KEY,
+        "filter.source_class": "a source class, matched as sent against the rows' own",
+        "filter.tags": _A_LABEL,
+        "filter.writer": _A_WHO,
+        "items[].id": _A_KEY,
+        "reason": _A_REASON,
+        "run": _A_KEY,
     },
     "hypothesis.record": {
         "audience": _A_SCOPE,
@@ -660,10 +717,20 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "knowledge.corrections.apply": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.corrections.close": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.restore": {"source_uri": _A_ADDRESS},
+    "knowledge.source.consolidate": {
+        "keep_reason": "why a registration stays a duplicate, stored on its registry row: no"
+        " memory row or decision record holds it",
+        "retiring[].name": _A_SOURCE,
+        "retiring[].namespace": _A_SCOPE,
+        "survivor.name": _A_SOURCE,
+        "survivor.namespace": _A_SCOPE,
+    },
+    "knowledge.source.worker_assign": _ASSIGNED,
+    "knowledge.source.worker_assign_preview": _ASSIGNED,
     "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
     "memory.amend": {
         "memory_key": _A_KEY,
-        "reason": "the caller's reason, which the audit row keeps as sent and no row holds",
+        "reason": _A_REASON,
         "source_trace": _A_ADDRESS,
     },
     "memory.append_batch": {"audience": _A_SCOPE},
@@ -726,8 +793,10 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "confirm_canonical_key": _A_KEY,
         "duplicate_id": _A_KEY,
         "duplicate_key": _A_KEY,
+        "if_match_pair": _A_KEY,
     },
     "memory.delete": {"memory_key": _A_KEY},
+    "memory.delete_unreadable": {"memory_id": _A_KEY},
     "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
     "memory.demote": {"memory_key": _A_KEY},
     "memory.import_curated": {
@@ -757,7 +826,10 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "audience": _A_SCOPE,
         "derived_from": _A_ADDRESS,
         "derived_from_run": _A_KEY,
+        "disclosure.disclose_items": _A_ADDRESS,
+        "disclosure.target": _A_SCOPE,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "files": _A_ADDRESS,
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
@@ -773,7 +845,13 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "promoted_from_candidate_id": _A_KEY,
         "target_key": _A_KEY,
     },
-    "memory.proposal_decide": {"memory_keys": _A_KEY},
+    "memory.proposal_decide": {
+        # Each key of `approved_rows` is a memory key.
+        "approved_rows": _A_KEY,
+        "approved_rows{}.memory_id": _A_KEY,
+        "approved_rows{}.version": _A_KEY,
+        "memory_keys": _A_KEY,
+    },
     "memory.move_to_team": {"memory_key": _A_KEY, "new_key": _A_KEY},
     "memory.redact": {
         "memory_id": _A_KEY,
@@ -788,7 +866,10 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "audience": _A_SCOPE,
         "derived_from": _A_ADDRESS,
         "derived_from_run": _A_KEY,
+        "disclosure.disclose_items": _A_ADDRESS,
+        "disclosure.target": _A_SCOPE,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "files": _A_ADDRESS,
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
@@ -814,18 +895,26 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     },
     "memory.suggest_change": {"if_version": _A_KEY, "memory_id": _A_KEY, "memory_key": _A_KEY},
     "memory.suggestion_decide": {"ids": _A_KEY},
-    "memory.touch": {"memory_key": _A_KEY, "memory_keys": _A_KEY},
+    "memory.touch": {
+        "clear_expiry_at_version": _A_KEY,
+        "memory_key": _A_KEY,
+        "memory_keys": _A_KEY,
+    },
     "memory.unlock": {"memory_key": _A_KEY, "unlocked_by": _A_WHO},
     "memory.unpin": {"memory_key": _A_KEY},
     "memory.update": {
         "concepts": _A_LABEL,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "memory_key": _A_KEY,
         "tags": _A_LABEL,
     },
     "memory.update_by_id": {
         "concepts": _A_LABEL,
+        "disclosure.disclose_items": _A_ADDRESS,
+        "disclosure.target": _A_SCOPE,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "memory_id": _A_KEY,
         "tags": _A_LABEL,
     },
@@ -1450,6 +1539,17 @@ def _audit_subject_of(op_name: str, given: dict[str, Any], sha: str) -> dict[str
     if op.audit_subject is None:
         return input_subject(inp)
     hashes = {name: sha for name in op.output_model.model_fields if name.endswith("sha256")}
+    if op_name == "memory.copy_rule.run":
+        from server.memory.app import copy_rules
+
+        # A preview keeps its subject on the request before the audit builder runs.
+        fields = {**hashes, "rule_id": inp.model_dump()["rule_id"], "dry_run": True}
+        response = _built(op.output_model, fields).model_dump(mode="json")
+        token = copy_rules._RUN_SUBJECT.set(copy_rules._answer_subject(response))
+        try:
+            return op.audit_subject(inp, response)
+        finally:
+            copy_rules._RUN_SUBJECT.reset(token)
     return op.audit_subject(inp, _built(op.output_model, hashes).model_dump(mode="json"))
 
 
@@ -1715,7 +1815,6 @@ _UNSAMPLED = {
     "org.sso.set": "reads the connection its handler wrote",
     "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "
     "names no run and no report",
-    "live.source.set_spec:spec": "counts the operations of the spec, an object",
     "memory.instructions_sync:repo": "refuses a repository that is no repo:<id> tag or "
     "remote URL, and names one by that tag",
 }
@@ -1730,10 +1829,9 @@ _HASHED_ON_PURPOSE = {
     },
     ("grants.accept_invite", "secret"): "the server mints the secret from 32 random bytes "
     "and stores the invitation under its hash",
-    ("knowledge.source.exclude", "add"): "a document's address, by the hash the document's "
-    "audit trail matches (`server/insights/store/audit.py`)",
-    ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
-    "document's audit trail matches",
+    ("knowledge.source.update", "kind_options.terms_attestation.reference"): "where a written "
+    "permission is kept, which the same row holds as sent; the source keeps only the hash, "
+    "which matches it to the row",
 }
 
 
@@ -1964,6 +2062,8 @@ async def test_the_ledger_row_of_a_high_memory_write_reads_back_whole(
         "run_id": "",
         "operation": "memory.set",
         "request_id": "req-1",
+        # No call is bound for the id: the row joins no statement.
+        "call_tag": "",
         "trace_id": "",
         "latency_ms": 12,
         "input_tokens": 0,

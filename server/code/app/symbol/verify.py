@@ -28,6 +28,8 @@ from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.app.symbol.resolve import (
     _FILE_LINE,
     _file_row,
+    _parse_file_symbol,
+    _parse_location,
     _resolve_symbols,
     _seed_ids_of,
     near_misses,
@@ -36,8 +38,8 @@ from server.code.app.symbol.resolve import (
 from server.code.domain.index.verdicts import is_abstain, verify_verdict
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
+from server.code.store.index.symbol_rank import _bare_name
 from server.core.errors import NotFoundError
-from server.observability import degradations
 
 _TEMPLATE_ARGS = re.compile(r"<[^<>]*>")
 
@@ -46,11 +48,65 @@ def _normalize_claim_name(name: str) -> str:
     """`Foo<T>::bar<int>(x)` → `Foo::bar`: reviewers write template arguments
     and call parentheses; the symbol table stores neither."""
     n = name.strip()
+    if _parse_location(n):
+        return n
+    # Parentheses can belong to a directory, as in pages/(admin)/index.ts:load().
+    prefix = ""
+    if _parse_file_symbol(n):
+        path, _, n = n.partition(":")
+        prefix = path + ":"
     for _ in range(3):
         n = _TEMPLATE_ARGS.sub("", n)
     if "(" in n:
         n = n.split("(", 1)[0]
-    return n.strip().rstrip(":")
+    return prefix + n.strip().rstrip(":")
+
+
+def is_call_path_prefix(name: str) -> bool:
+    """A slash can also belong to a qualified name (/.main::Run) or a file constraint."""
+    return (
+        "/" in name
+        and "::" not in name
+        and not _parse_location(name)
+        and not _parse_file_symbol(name)
+    )
+
+
+def reach_seeds(
+    name: str, rows: list[dict[str, Any]], *, calls: bool = False
+) -> tuple[list[str], str]:
+    """A file or line constrains the first hop to the definition's own ids and path."""
+    location = _parse_location(name)
+    if location:
+        rows = rows[:1]
+    path = str(rows[0]["path"]) if location or _parse_file_symbol(name) else ""
+    if calls and not path:
+        return _seed_ids_of(rows), ""
+    ids = (str(sid) for row in rows for sid in row.get("tier_ids") or [row["symbol_id"]])
+    return list(dict.fromkeys(ids)), path
+
+
+def call_definition_ids(row: dict[str, Any]) -> set[tuple[str, str]]:
+    """One definition's own ids. Compiler ids lent by other overloads cannot identify it."""
+    ids = {(str(row["tier"]), str(row["symbol_id"]))}
+    if joined := row.get("tier_ids"):
+        # A joined row lists the compiler id first, once if both tiers share it.
+        ids.update(("treesitter", str(sid)) for sid in joined[1:] or joined)
+    return ids
+
+
+def call_target(name: str, rows: list[dict[str, Any]]) -> tuple[str, set[tuple[str, str]] | None]:
+    """A path prefix has no rows. Only explicit file targets constrain destination ids."""
+    if not rows:
+        return name, None
+    if _parse_location(name):
+        rows = rows[:1]  # The enclosing function can also contain the line.
+    elif not _parse_file_symbol(name):
+        return _normalize_claim_name(name), None
+
+    # The edge path is the caller's. Bind the callee by its own ids.
+    ids = {key for row in rows for key in call_definition_ids(row)}
+    return str(rows[0]["qualified_name"]), ids
 
 
 async def _resolve_claim_symbol(
@@ -63,41 +119,24 @@ async def _resolve_claim_symbol(
     return await _resolve_symbols(repo, org, ns, symbol_id="", name=_normalize_claim_name(name))
 
 
-async def _body_complete(repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]) -> bool:
-    """Do the indexed chunks cover the subject's whole definition span? The
-    span comes from the row that has one (tree-sitter; scip rows are
-    single-line). No span, or a gap in chunk coverage, means an absent name
-    proves nothing. Fail-closed (False) on any error."""
-    spans = [
-        (str(s["path"]), int(s.get("start_line") or 0), int(s.get("end_line") or 0))
-        for s in seeds
-        if int(s.get("end_line") or 0) > int(s.get("start_line") or 0)
-    ]
-    if not spans:
-        return False
-    path, start, end = max(spans, key=lambda t: t[2] - t[1])
-    try:
-        span = await repo.chunk_line_span(org, ns, path, start, end)
-    except Exception as err:  # noqa: BLE001 — an unreadable span proves nothing
-        degradations.partial("code_index", "body_span_unread", err)
-        return False
-    return span is not None and span[0] <= start and span[1] >= end
-
-
 async def _subject_bodies(
     repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
 ) -> tuple[list[str], bool]:
-    """The seeds' definition bodies and whether the chunks cover the definition span, read
-    together."""
-    bodies, covered = await asyncio.gather(
-        asyncio.gather(*(symbol_body(repo, org, ns, s) for s in seeds)),
-        _body_complete(repo, org, ns, seeds),
+    """Only a whole body for every definition supports a negative verdict."""
+    # symbol_body checks every line for gaps and conflicting source. A single
+    # compiler location still cannot establish the extent of a definition.
+    bodies = await asyncio.gather(*(symbol_body(repo, org, ns, s) for s in seeds))
+    complete = (
+        bool(bodies)
+        and all(bodies)
+        and all(0 < int(s.get("start_line") or 0) < int(s.get("end_line") or 0) for s in seeds)
     )
-    return bodies, covered and bool(bodies) and all(bodies)
+    return bodies, complete
 
 
 def _name_in_body(body: str, bare: str) -> bool:
-    return bool(bare) and re.search(r"\b" + re.escape(bare) + r"\b", body) is not None
+    # A name can start or end with a non-word character, as in Job.$run().
+    return bool(bare) and re.search(rf"(?<!\w){re.escape(bare)}(?!\w)", body) is not None
 
 
 async def handle_code_verify(input: CodeVerifyInput) -> CodeVerifyOutput:
@@ -185,6 +224,9 @@ async def bfs_callees(
     want: str,
     want_is_path: bool,
     depth: int,
+    want_ids: set[tuple[str, str]] | None = None,
+    seed_path: str = "",
+    site_groups: dict[tuple[str, str], int] | None = None,
     boundary_frontier: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, int, bool]:
     """Bounded forward BFS over `calls` edges, compiler tier preferred per pair. Returns
@@ -195,11 +237,21 @@ async def bfs_callees(
     confidence for a keyed follow-up read and `sites`, every call site of that (from, to)
     pair the batch held (a pair with several sites is one hop with several places to
     check); the chain is rebuilt through parent pointers, seed first."""
+
+    def site_pair(edge: dict[str, Any]) -> tuple[str | int, str | int]:
+        # Joined endpoints share their sites. The walk itself keeps the recorded ids.
+        src, dst = str(edge["from_symbol_id"]), str(edge["to_symbol_id"])
+        if not site_groups:
+            return src, dst
+        tier = str(edge["tier"])
+        return site_groups.get((tier, src), src), site_groups.get((tier, dst), dst)
+
     parents: dict[str, tuple[str, dict[str, Any]]] = {}
     # every call site of a (from, to) pair the walk saw — the batch already
     # holds them, so a chain row can list the pair's other sites for free
-    sites: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    sites: dict[tuple[str | int, str | int], list[dict[str, Any]]] = {}
     visited: set[str] = set(seed_ids)
+    targets = {sid for _, sid in want_ids or ()}
     frontier = list(seed_ids)
     read_capped = False
     for _hop in range(depth):
@@ -216,12 +268,25 @@ async def bfs_callees(
         # a hop read cut at its limit may have left callees unseen
         read_capped = read_capped or len(raw) >= _BFS_READ_LIMIT
         rows = _prefer_scip_edges(raw)
+        if _hop == 0 and seed_path:
+            rows = [r for r in rows if r["path"] == seed_path]
+        # An id can belong to another file in the other tier. It must neither
+        # supply a guard site nor mark the requested destination visited.
+        if want_ids is not None:
+            rows = [
+                r
+                for r in rows
+                if (sid := str(r["to_symbol_id"])) not in targets
+                or (str(r["tier"]), sid) in want_ids
+            ]
         frontier = []
         # first pass: every site of every pair in the batch, BEFORE the walk
         # can return on a hit halfway through it
         for r in rows:
-            sites.setdefault((str(r["from_symbol_id"]), str(r["to_symbol_id"])), []).append(
+            sites.setdefault(site_pair(r), []).append(
                 {
+                    "from_symbol_id": str(r["from_symbol_id"]),
+                    "to_symbol_id": str(r["to_symbol_id"]),
                     "path": str(r["path"]),
                     "line": int(r["line"] or 0),
                     "tier": str(r["tier"]),
@@ -234,12 +299,13 @@ async def bfs_callees(
                 continue
             visited.add(dst)
             parents[dst] = (str(r["from_symbol_id"]), r)
-            name = str(r["to_qualified_name"])
-            hit = (
-                str(r["path"]).startswith(want.rstrip("/"))
-                if want_is_path
-                else (name == want or name.endswith("::" + want))
-            )
+            if want_ids is not None:
+                hit = dst in targets
+            elif want_is_path:
+                hit = str(r["path"]).startswith(want.rstrip("/"))
+            else:
+                name = str(r["to_qualified_name"])
+                hit = name == want or name.endswith("::" + want)
             if hit:
                 chain: list[dict[str, Any]] = []
                 cur = dst
@@ -256,9 +322,7 @@ async def bfs_callees(
                             "to_symbol_id": str(edge["to_symbol_id"]),
                             "confidence": float(edge.get("confidence") or 0.0),
                             "sites": sorted(
-                                sites.get(
-                                    (str(edge["from_symbol_id"]), str(edge["to_symbol_id"])), []
-                                ),
+                                sites[site_pair(edge)],
                                 key=lambda x: (x["path"], x["line"]),
                             ),
                         }
@@ -424,6 +488,25 @@ async def _symbol_not_found(
     )
 
 
+def _missing_call_reason(bare: str, *, mentioned: bool, scip_subject: bool) -> tuple[str, str]:
+    if mentioned:
+        return (
+            "no_edge_name_mentioned",
+            f"`{bare}` appears in the subject's text but no resolved edge exists — "
+            "macro, template instantiation, lambda body, or dynamic dispatch",
+        )
+    if not scip_subject:
+        return (
+            "no_edge_subject_not_compiler_indexed",
+            "at least one matching definition is not compiler-indexed, so absence is not evidence",
+        )
+    return (
+        "no_edge_body_incomplete",
+        "the check did not cover the complete source of every matching "
+        "definition, so the name's absence proves nothing",
+    )
+
+
 async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> CodeVerifyOutput:
     # The standing blind spots every graph verdict inherits. Stated once, attached to every
     # not_established, so a zero can never be read as "none exists".
@@ -447,8 +530,13 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
     frontier: dict[str, str] = {}
 
     async def _bfs_callees(
-        seed_ids: list[str], *, want: str, want_is_path: bool
+        seeds: list[dict[str, Any]],
+        *,
+        want: str,
+        want_is_path: bool,
+        want_ids: set[tuple[str, str]] | None,
     ) -> tuple[list[dict[str, Any]] | None, int, bool]:
+        seed_ids, seed_path = reach_seeds(input.subject, seeds, calls=input.kind == "calls")
         chain, visited, exhausted = await bfs_callees(
             repo,
             org,
@@ -456,6 +544,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
             seed_ids,
             want=want,
             want_is_path=want_is_path,
+            want_ids=want_ids,
+            seed_path=seed_path,
             depth=input.depth,
             boundary_frontier=frontier,
         )
@@ -473,19 +563,17 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         if not input.object:
             raise NotFoundError(f"{input.kind} needs an object")
         seeds = await _need_symbol(input.subject, "subject")
-        want_is_path = input.kind == "reaches" and "/" in input.object
+        want_is_path = input.kind == "reaches" and is_call_path_prefix(input.object)
         objects: list[dict[str, Any]] = []
         if not want_is_path:
             objects = await _need_symbol(input.object, "object")  # refuse on typos
-        want = input.object if want_is_path else _normalize_claim_name(input.object)
-        # `path:line` objects: match by the resolved name, not the literal
-        if not want_is_path and objects and _FILE_LINE.match(input.object.strip()):
-            want = str(objects[0]["qualified_name"])
+        want, want_ids = call_target(input.object, objects)
         with code_span("verify.edge_lookup", kind=input.kind, depth=input.depth) as sp:
             chain, visited, exhausted = await _bfs_callees(
-                _seed_ids_of(seeds),
+                seeds,
                 want=want,
                 want_is_path=want_is_path,
+                want_ids=want_ids,
             )
             span_attrs(sp, results=visited, edges=len(chain or []))
         if chain is not None:
@@ -503,13 +591,6 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
         # for a macro, template, lambda or dispatch to hide behind. A mention
         # without an edge stays not_established, with the reason.
         if input.kind == "calls" and objects:
-            bare = want.split("::")[-1]
-            with code_span("verify.body_check", seeds=min(len(seeds), 3)) as sp:
-                bodies, complete = await _subject_bodies(repo, org, ns, seeds[:3])
-                mentioned = any(_name_in_body(b, bare) for b in bodies)
-                span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
-            # a parser row of an overload carries its file's compiler ids in `overload_ids`
-            scip_subject = any(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
             # A refutation is about the DIRECT call only: the lexical check reads
             # the subject's own body, which says nothing about intermediates, so
             # the verdict text says "directly" and the transitive absence stays
@@ -529,7 +610,19 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                     "(Class::method or path:line) before treating absence as evidence.",
                     floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
                 )
-            if scip_subject and any(bodies) and complete and not mentioned:
+            # Job.run can appear as job.run() or run() in the caller. Only
+            # the negative proof uses the leaf. The walk still needs the owner.
+            bare = _bare_name(want)
+            checked = seeds[:3]
+            with code_span("verify.body_check", seeds=len(checked)) as sp:
+                bodies, complete = await _subject_bodies(repo, org, ns, checked)
+                complete = complete and len(checked) == len(seeds)
+                mentioned = any(_name_in_body(b, bare) for b in bodies)
+                span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
+            # Borrowed overload ids can lead to an edge. They cannot prove
+            # the compiler covered the definition at the requested line.
+            scip_subject = all(s.get("tier") == "scip" for s in seeds)
+            if scip_subject and complete and not mentioned:
                 return CodeVerifyOutput(
                     verdict="refuted",
                     reason="no_edge_no_mention",
@@ -545,7 +638,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                             "tier": str(s.get("tier") or ""),
                             "body_chars": len(b),
                         }
-                        for s, b in zip(seeds[:3], bodies, strict=False)
+                        for s, b in zip(checked, bodies, strict=True)
                     ],
                 )
             if mentioned or not complete:
@@ -554,37 +647,14 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                     repo,
                     org,
                     ns,
-                    seeds[:3],
+                    checked,
                     objects,
                     bare,
                     floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
                 )
                 if gap is not None:
                     return gap.model_copy(update=sites)
-            if mentioned:
-                reason, why = (
-                    "no_edge_name_mentioned",
-                    (
-                        f"`{bare}` appears in the subject's text but no resolved edge exists — "
-                        "macro, template instantiation, lambda body, or dynamic dispatch"
-                    ),
-                )
-            elif not scip_subject:
-                reason, why = (
-                    "no_edge_subject_not_compiler_indexed",
-                    (
-                        "subject is not compiler-indexed (tree-sitter only), "
-                        "so absence is not evidence"
-                    ),
-                )
-            else:
-                reason, why = (
-                    "no_edge_body_incomplete",
-                    (
-                        "the subject's definition text is not fully indexed, so the name's absence "
-                        "proves nothing"
-                    ),
-                )
+            reason, why = _missing_call_reason(bare, mentioned=mentioned, scip_subject=scip_subject)
             return CodeVerifyOutput(
                 verdict="not_established",
                 reason=reason,
@@ -611,15 +681,14 @@ async def _verify_defines(
     and does not (refuted), or cannot say (not indexed, parse error)."""
     if not input.object:
         raise NotFoundError("defines needs an object symbol")
-    want = input.object.split("::")[-1]
     with code_span("verify.resolve_subject", kind=input.kind):
         for tier in ("scip", "treesitter"):
             for row in await repo.live_symbols_for_path(org, ns, input.subject, tier):
                 qn = str(row["qualified_name"])
-                if str(row["name"]) == want and (
+                if (
                     qn == input.object
                     or qn.endswith("::" + input.object)
-                    or "::" not in input.object
+                    or ("::" not in input.object and str(row["name"]) == input.object)
                 ):
                     return CodeVerifyOutput(
                         verdict="confirmed",

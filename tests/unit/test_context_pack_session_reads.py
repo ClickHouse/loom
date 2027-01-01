@@ -176,7 +176,7 @@ def test_an_own_session_read_keeps_to_its_session(
     assert "fix/a" not in body, "an earlier session's row under own_session"
     (search,) = seen
     assert (search.read_scope, search.user_id, search.session_id) == ("own_session", "u1", "s-b")
-    assert "e.session_id = {rs_session_id:String}" in _read_scope_where(search, {})
+    assert "e.session_id = {session_id:String}" in _read_scope_where(search, {})
     # A session that wrote nothing reads nothing.
     assert (
         "memories"
@@ -265,6 +265,7 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 tags=[],
                 session_id="s-a",
                 created_at=datetime(2026, 9, 1),
+                source_class="asserted",
             )
             for k in keys
         ]

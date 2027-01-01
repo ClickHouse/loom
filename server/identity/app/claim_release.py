@@ -34,11 +34,12 @@ from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError, NamespaceNotFoundError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
+from server.core.principals import subject_in
 from server.identity.app import account_admin, namespace_kinds
 from server.identity.app.namespace_classification import may_administer
 from server.identity.app.registration import namespace_row
 from server.identity.app.restricted_access import note_restricted_access
-from server.identity.domain.account_ties import kept_aliases
+from server.identity.domain.account_ties import cleared_addresses, kept_aliases
 from server.identity.store import grants as grants_repo
 
 log = logging.getLogger(__name__)
@@ -70,8 +71,8 @@ async def claim_release(
     from server.insights.app.admin_routes import admit_org, require_org_admin
 
     info = await require_org_admin(request)
-    await admit_org(info, input.org, "release a claim in")
-    actor_subject = info.subject if info is not None else "local"
+    await admit_org(info, input.org, "release a claim in", platform=False)
+    actor_subject = subject_in(info, input.org) if info is not None else "local"
     not_found = NamespaceNotFoundError(
         f"{quoted_name(input.namespace)} is not claimed in org {quoted_name(input.org)}"
     )
@@ -79,9 +80,9 @@ async def claim_release(
     # name may carry an end user's id: answered like a missing name, as adopt does.
     if is_collection(input.namespace):
         raise not_found
-    # A restricted namespace's admins are its direct grantees, not the org's:
-    # an org admin who could release it would take over what the restricted
-    # gate withholds. Refused exactly like a missing name.
+    # A restricted namespace is released by an org admin's own token, which administers
+    # access on every namespace of its org, or by a caller the restricted gate admits at
+    # admin; anyone else is refused exactly like a missing name.
     if info is not None:
         # The row read here may be newer than the classification snapshot.
         row = await namespace_row(input.org, input.namespace, ch=get_client())
@@ -148,9 +149,10 @@ async def release_claim(
         raise
     if released is None:
         return None
-    out, cutoff, email = released
-    # Outside the claim: the router call is no part of the account's change.
-    await identity_index.account_gone(email, org)
+    out, cutoff, emails = released
+    # Outside the claim: the router calls are no part of the account's change.
+    for email in emails:
+        await identity_index.account_gone(email, org)
     if cutoff is not None:
         # Waited out like a bot replace or disable, so an exchange right after
         # is not refused as revoked; outside the claim, which is not held for it.
@@ -160,9 +162,9 @@ async def release_claim(
 
 async def _release(
     org: str, namespace: str, reason: str, actor_subject: str, ch: CHClient, rewritten: list[bool]
-) -> tuple[ClaimReleaseOutput, datetime | None, str] | None:
-    """The release under the account's claim: its answer, its bots' cutoff and the contact
-    email it cleared."""
+) -> tuple[ClaimReleaseOutput, datetime | None, list[str]] | None:
+    """The release under the account's claim: its answer, its bots' cutoff and the
+    addresses it took off the account."""
     # SELECT * so the release row mirrors EVERY column forward: loom.namespaces is
     # ReplacingMergeTree(updated_at), and an omitted column would reset to its schema
     # default under FINAL (a restricted namespace would read back as standard).
@@ -173,6 +175,7 @@ async def _release(
         return None
 
     previous_owner = existing.get("owner_email", "") or ""
+    emails = cleared_addresses(existing)
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
@@ -262,7 +265,7 @@ async def _release(
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(org)
-    aliases.invalidate(org, [previous_owner, str(existing.get("contact_email") or "")])
+    aliases.invalidate(org, [previous_owner, *emails])
 
     log.info(
         "claim_release: %s released by %s (was owned by %s, %d grants revoked)",
@@ -278,7 +281,7 @@ async def _release(
         previous_owner=previous_owner,
         grants_revoked=grants_count,
     )
-    return out, cutoff, str(existing.get("contact_email") or "")
+    return out, cutoff, emails
 
 
 def _agent_owner(row: dict[str, Any]) -> str:

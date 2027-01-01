@@ -15,15 +15,18 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
 # What `curator.status` computes: the sections a pass counts, the model's opinions on the
-# pending proposals, which a pass stores and never counts, the namespace's daily cost
-# cap with the curator's share of it, and the items under stewardship by state with the
-# inbox of the weekly reminder, which no pass counts, and the drafted answers that wait
-# for review, each beside the question it answers and the passage it quotes.
+# pending proposals, which a pass stores and never counts, the namespace's daily cost cap
+# with the curator's share of it, and the items under stewardship by state with the inbox
+# of the weekly reminder, which no pass counts, and the drafted answers that wait for
+# review: their count, and each one whose cited document the request's label condition
+# keeps, beside the question it answers and the passage it quotes.
 OPINIONS = "opinions"
 BUDGET = "budget"
 STEWARDSHIP = "stewardship"
@@ -156,17 +159,17 @@ def citation_state(doc_sha256: str, head_sha256: str | None) -> str:
     return SOURCE_GONE if head_sha256 is None else SOURCE_CHANGED
 
 
-def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
-    """The ids of the pins to lift, least used first, until the pins left fit the pinned
+def over_budget[T](used_pins: Sequence[tuple[T, int, int]]) -> list[T]:
+    """The pins to lift, least used first, until the pins left fit the pinned
     facts' startup budget. `used_pins` holds each pin with a `used` event as
-    (id, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
+    (pin, tokens, uses): a pin without one is listed as unused, so it counts as lifted.
     Pins of equal use keep the order given."""
     left = sum(tokens for _, tokens, _ in used_pins)
-    lifted: list[str] = []
-    for memory_id, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
+    lifted: list[T] = []
+    for pin, tokens, _ in sorted(used_pins, key=lambda pin: pin[2]):
         if left <= PINNED_BUDGET_TOKENS:
             break
-        lifted.append(memory_id)
+        lifted.append(pin)
         left -= tokens
     return lifted
 
@@ -253,12 +256,33 @@ PASS_ABANDONED_SECONDS = 2 * PASS_SECONDS
 # more to end the step it is in and close its row.
 # not a setting: derived from the supervisor's deadline and PASS_SECONDS
 TICK_START_SECONDS = 900 - PASS_SECONDS - 60
+# A pass's start is its tick's, so a live pass opens its row up to TICK_START_SECONDS
+# after it: an `active` row older than this is dead.
+# not a setting: derived from TICK_START_SECONDS and PASS_ABANDONED_SECONDS
+PASS_DEAD_SECONDS = TICK_START_SECONDS + PASS_ABANDONED_SECONDS
 # not a setting: `curator.status` lists this many findings a section by default
 PASS_SECTION_LIMIT = 20
 # The most characters a pass row's metadata holds. Every viewer of the namespace reads
 # the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000
+# What a caller not served a pass's figures reads of its row's metadata: the mode, which
+# the namespace's setting decided before the pass read a row.
+PASS_KEPT_METADATA: tuple[str, ...] = ("mode",)
+
+
+def pass_figures_served(scope: LabelScope, namespace: str) -> bool:
+    """Whether a caller whose label scope is `scope` is served the figures of a pass over
+    `namespace`, decided by its label state alone, never by a row. The pass has no caller
+    and reads every row of the namespace, a row that carries a removal included, so how
+    it ended, how long it ran, what it counted, the model calls it made and their cost,
+    its opinions and its questions count rows the caller may not be served. They go to a
+    caller whose scope keeps every row of the namespace and of its shadow
+    (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
+    documents count: the pass reads no row of the shadow, yet a caller who misses only a
+    set of the shadow is withheld them too, so both answer by one rule. `curator.status`
+    and the run ledger's reads of a pass row both decide by it."""
+    return label_scope.keeps_every_row(scope, namespace)
 
 
 # ---- the finding counts of a pass (`server/memory/app/finding_counts.py`) --------------
@@ -383,8 +407,10 @@ QUESTION_BLACKLISTED = "blacklisted"
 QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
 QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
-# The material is a document that may be a copy of a rolling source, derived again
-# within its window: no draft derived from it is kept (`rolling.may_be_rolling`).
+# The material is a copy of a rolling source, derived again within its window, or a
+# document whose row is not read: no draft derived from it is kept
+# (`hit_documents.rolling_rows`). Its hash is kept only when the row's own mark decided
+# it, since a source's window may stop binding the copy with the material unchanged.
 QUESTION_ROLLING_SOURCE = "rolling_source"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.
@@ -437,7 +463,8 @@ QUESTION_TITLES: dict[str, str] = {
     QUESTION_REPORT_CLOSED: "The report is no longer open",
 }
 # The codes the draft step records with a hash of the material the question was decided
-# on. Any other code it records is not remembered.
+# on, `rolling_source` only when the row's own mark decided it. Any other code it records
+# is not remembered.
 DRAFT_DECIDED: frozenset[str] = frozenset(
     {
         QUESTION_DRAFTED,
@@ -621,7 +648,7 @@ CORRECTION_TITLES: dict[str, str] = {
     CORRECTION_PRIVATE_SCOPE: "The fact belongs to one user or session",
     CORRECTION_TYPE_NOT_SUPPORTED: "Definitions and procedures are not corrected here",
     CORRECTION_TOO_LONG: "The fact is longer than the curator rewrites",
-    CORRECTION_REPORT_CLOSED: "The report or the fact is gone",
+    CORRECTION_REPORT_CLOSED: "The report is not open or matches no served fact",
     CORRECTION_ATTEMPTS_EXHAUSTED: "Twenty tries were used",
     CORRECTION_WAITING: "Not reached in this pass",
     CORRECTION_UNREADABLE: "The reports could not be read",
@@ -719,12 +746,15 @@ REQUEST_STARTS_WITHIN_SECONDS = 300  # not a setting: the worker's tick
 # Why `curator.opinions_request` passes over a chosen id, which then costs nothing and is
 # not asked about: the first that holds, in this order.
 PASSED_NOT_PENDING = "not_pending"
+# Stored in the derived shadow, which the worker's plain read of the namespace never holds.
+PASSED_LABELLED = "labelled"
 PASSED_SENSITIVE = "sensitive"
 PASSED_SCOPED = "scoped"
 PASSED_NO_TEXT = "no_text"
 PASSED_HAS_OPINION = "has_opinion"
 PASSED_OVER_TITLES: dict[str, str] = {
     PASSED_NOT_PENDING: "Not a pending proposal of this namespace",
+    PASSED_LABELLED: "Stored under a label: the curator asks about none",
     PASSED_SENSITIVE: "Marked or read as sensitive",
     PASSED_SCOPED: "Filed under a user or a session",
     PASSED_NO_TEXT: "Holds no text to ask about",

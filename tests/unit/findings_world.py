@@ -2,18 +2,19 @@
 findings: its relations, its records in a recording ClickHouse fake, the finding lease and
 the in-memory link store of test_item_links_write.
 
-`install` patches them in. The record heads are the newest active record of each key that
-the fake's inserts hold, and each head read and live links read records whether it ran
-with sequential consistency and as a decision statement. `answer_heads` replaces what a
-head read answers (a replica that has not received a write). The lease is free unless its
-name is in `busy`; `on_take` runs as a waiting holder takes it, as the other writer
-finishing first.
+`install` patches them in. A record read answers the newest active record the fake's
+inserts hold in the key's own namespace, unless the request's label scope hides it (its id
+is in `hidden`) and the read is not a write's, and each record read and live links read
+records whether it ran with sequential consistency and as a decision statement.
+`answer_heads` replaces what a record read answers (a replica that has not received a
+write). The lease is free unless its name is in `busy`; `on_take` runs as a waiting holder
+takes it, as the other writer finishing first.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -39,6 +40,15 @@ SCHEMA_ID = "00000000-0000-0000-0000-0000000000f1"
 ISSUE_2, ISSUE_3 = "issue://example/app/2", "issue://example/app/3"
 AGENT = "process:bot"
 PERSON = "human:ana@example.com"
+# A schema's name and how a refusal writes it (`quoted_name`): an ordinary one, one that
+# holds a quote mark, and one whose quoted form is past the bound on a listed name. The
+# last is made of quote marks: a name of plain characters past that bound makes an address
+# over the address bound, which a record write refuses first.
+SCHEMA_NAMES = [
+    pytest.param(SCHEMA, "'finding'", id="ordinary"),
+    pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+    pytest.param("'" * 512, "(name not shown)", id="past-the-bound"),
+]
 LINK_JSON = '{"address_field":"item","relation":"suspected_cause","title_field":"summary"}'
 FIELD_DEFS = [
     {"field_name": "item", "field_type": "string", "required": True, "identity": True},
@@ -70,16 +80,21 @@ RETIRED = relations.index(
 
 
 def record(
-    item: object = ISSUE_2, *, key: str = "", summary: str = "The retry loop drops a page."
+    item: object = ISSUE_2,
+    *,
+    key: str = "",
+    summary: str = "The retry loop drops a page.",
+    schema: str = SCHEMA,
 ) -> MemoryRecordWriteInput:
-    """A finding's record write by the agent, keyed by `key` or by its item."""
+    """A finding's record write by the agent to the schema `schema`, keyed by `key` or by
+    its item."""
     fields = {"summary": RecordFieldInput(value=summary)}
     if item is not None:
         fields["item"] = RecordFieldInput(value=item)  # type: ignore[arg-type]
     return MemoryRecordWriteInput(
         org=ORG,
         namespace=NS,
-        schema_name=SCHEMA,
+        schema_name=schema,
         memory_key=key,
         fields=fields,
         agent="bot",
@@ -106,6 +121,8 @@ class World:
     ch: RecordingCH = field(default_factory=lambda: RecordingCH(strict=False))
     links: Store = field(default_factory=Store)
     link_json: str = LINK_JSON
+    # the name of the namespace's schema
+    schema: str = SCHEMA
     # the schema's status; None: the namespace holds no such schema
     schema_status: str | None = "active"
     open: bool = True
@@ -113,8 +130,10 @@ class World:
     taken: list[str] = field(default_factory=list)
     on_take: list[Callable[[], Any]] = field(default_factory=list)
     superseded: set[str] = field(default_factory=set)
+    # the record ids the request's label scope leaves out
+    hidden: set[str] = field(default_factory=set)
     reads: list[Read] = field(default_factory=list)
-    answer_heads: Callable[[Sequence[tuple[str, str, str]]], dict[Any, RecordHead]] | None = None
+    answer_heads: Callable[[Collection[tuple[str, str, str]]], dict[Any, RecordHead]] | None = None
 
     # --- the records ------------------------------------------------------------------
 
@@ -127,8 +146,10 @@ class World:
             and r["record_id"] not in self.superseded
         ]
 
-    def head(self, key: tuple[str, str, str]) -> RecordHead | None:
-        rows = self.active(key)
+    def head(self, key: tuple[str, str, str], *, for_write: bool = False) -> RecordHead | None:
+        """The key's newest active record in its own namespace that the request may read,
+        or whatever it may read with `for_write`."""
+        rows = [r for r in self.active(key) if for_write or r["record_id"] not in self.hidden]
         if not rows:
             return None
         r = rows[-1]
@@ -140,10 +161,12 @@ class World:
             r["session_id"],
             r["record_json"],
             source_class=r.get("source_class", ""),
+            reach_removed=tuple(r.get("reach_removed") or ()),
         )
 
     def put_head(self, key: tuple[str, str, str], item: str, *, record_id: str) -> None:
-        """A record of `key` naming `item`, written by another call."""
+        """A record of `key` naming `item`, written by another call, under the name `key`
+        holds: a derived shadow's included."""
         self.ch.calls.append(
             _insert(
                 {
@@ -161,7 +184,7 @@ class World:
         )
 
     def owner(self, memory_key: str) -> str:
-        return finding_address(NS, SCHEMA, memory_key)
+        return finding_address(NS, self.schema, memory_key)
 
     def live(self, owner: str) -> list[tuple[str, str, str, str, str]]:
         """The live link rows of `owner`: (asserter, relation, from, basis, authority)."""
@@ -179,11 +202,11 @@ class World:
         return SCHEMA_ID, FIELD_DEFS, {f["field_name"]: f for f in FIELD_DEFS}, self.link_json
 
     async def _schema_row(self, org: str, namespace: str, name: str) -> dict[str, Any] | None:
-        if (namespace, name) != (NS, SCHEMA) or self.schema_status is None:
+        if (namespace, name) != (NS, self.schema) or self.schema_status is None:
             return None
         return {
             "schema_id": SCHEMA_ID,
-            "name": SCHEMA,
+            "name": self.schema,
             "status": self.schema_status,
             "link_json": self.link_json,
         }
@@ -204,6 +227,7 @@ class World:
                         r["created_at"],
                         namespace=name,
                         source_class=r.get("source_class", ""),
+                        user_id=r["user_id"],
                     )
                 )
         return found
@@ -211,13 +235,13 @@ class World:
     async def _supersede(self, org: str, namespace: str, schema: str, key: str, **_: Any) -> None:
         self.superseded |= {r["record_id"] for r in self.active((namespace, schema, key))}
 
-    async def _key_heads(
-        self, org: str, keys: Sequence[tuple[str, str, str]]
+    async def _target_records(
+        self, org: str, refs: Collection[tuple[str, str, str]], *, for_write: bool = False
     ) -> dict[tuple[str, str, str], RecordHead]:
         self.reads.append(Read("heads", ch.sequential_reads_active(), ch.decision_reads_var.get()))
         if self.answer_heads is not None:
-            return self.answer_heads(keys)
-        return {k: h for k in keys if (h := self.head(k)) is not None}
+            return self.answer_heads(refs)
+        return {k: h for k in refs if (h := self.head(k, for_write=for_write)) is not None}
 
     async def _relations(self, org: str, namespace: str) -> relations.RelationIndex:
         return IX
@@ -250,7 +274,7 @@ class World:
         monkeypatch.setattr(records, "_active_schema", self._active_schema)
         monkeypatch.setattr(records_store, "active_records_of_key", self._active_records)
         monkeypatch.setattr(records, "supersede_active_record", self._supersede)
-        monkeypatch.setattr(records, "key_heads", self._key_heads)
+        monkeypatch.setattr(records, "target_records", self._target_records)
         monkeypatch.setattr(records, "schema_row", self._schema_row)
         monkeypatch.setattr(findings, "load_relations", self._relations)
         monkeypatch.setattr(item_links_write, "load_relations", self._relations)

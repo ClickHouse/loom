@@ -9,15 +9,16 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AsyncExitStack, nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
-from server.core.background import gather_or_cancel
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
@@ -25,7 +26,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value_json
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -51,6 +52,7 @@ from server.memory.app import (
     pin_guard,
     restates,
     scan_ceiling,
+    set_chunks,
     suite_holds,
     webhooks,
     write_notes,
@@ -67,6 +69,7 @@ from server.memory.app.bulk_rows import (
     _BulkWriteState,
     _Step,
     advise_branches,
+    entry_outcomes,
     holds_protected,
     settle_steps,
     write_step_results,
@@ -78,7 +81,7 @@ from server.memory.app.bulk_verdicts import (
 )
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
 from server.memory.app.edge_repair import EdgeClose, end_overtaken_edges, record_edges_closes
-from server.memory.app.graph_holders import derives_graph, edge_holders
+from server.memory.app.graph_holders import derives_graph, edge_holders, states_graph_facts
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import (
     bulk_projection_payload,
@@ -109,10 +112,14 @@ from server.memory.domain.conflicts import (
     conflict_date,
     kept_versions,
 )
+from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -136,7 +143,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow, identity_of, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -155,6 +162,9 @@ detect_updates_override: ContextVar[bool | None] = ContextVar(
     "detect_updates_override", default=None
 )
 last_value_updates_linked: ContextVar[int] = ContextVar("last_value_updates_linked", default=0)
+
+# The long values of one batch whose chunks embed at once.
+_CHUNK_WRITES_AT_ONCE: Final = 4  # not a setting: one request's share of the embedder
 
 
 def value_updates_enabled(request_value: bool | None = None) -> bool:
@@ -191,7 +201,12 @@ async def _kept_scope_holders(
         if fact_scope.is_scoped(row.tags) and not states_scope:
             kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
+        ch,
+        writer,
+        {key for key, _ in kept},
+        {scope for _, scope in kept},
+        others=True,
+        held_now=pin_guard.entries_held,
     )
 
 
@@ -205,24 +220,32 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     revisions as new writes, so a failed read refuses the batch before anything is written,
     retryably: a coded store error passes as it is (503 `POSTGRES_UNAVAILABLE` or
     `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
-    `BACKEND_UNAVAILABLE`."""
+    `BACKEND_UNAVAILABLE`. A pass after a refused one (`BatchRetry.protected`) reads each
+    key under its other name too: one whose place there a memory a person stands behind
+    holds (`protection.held_apart`) is skipped as one held here is. An append reads each
+    key under both names, the target's and its derived shadow's, since a head under either
+    refuses it (`_require_whole_append`). The pinned rows are the target's alone, those of
+    an unlabelled row (`conflict_candidates.pinned_key_holders`): the batch stores no
+    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does."""
     import server.memory.store as memory_repo
 
-    writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
+    writer = identity_of(input)
     judged = protection_gate.judges()
+    keys: list[IdentityKey] = [
+        (input.org, input.namespace, input.agent, input.user_id, input.session_id, e.memory_key)
+        for e in input.entries
+    ]
+    beside = [other_name(k) for k in keys] if state.retry.protected or state.strict_append else []
     try:
         # Full rows (a revision carries every column forward), with sequential
-        # consistency: the answer decides skip, pin and version per entry. Under
-        # Postgres a deleted head comes in the same read: a write goes above it too.
+        # consistency: the answer decides skip, pin and version per entry. A deleted head
+        # comes in the same read: a write goes above it too.
         reads: list[Any] = await gather_or_cancel(
             memory_repo.memory_rows_by_identity_keys(
-                [
-                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                    for k in (entry.memory_key for entry in input.entries)
-                ],
+                [*keys, *beside],
                 ch=ch,
                 sequential=True,
-                include_tombstoned=pg.enabled(),
+                include_tombstoned=True,
             ),
             conflict_candidates.pinned_key_holders(
                 ch,
@@ -230,9 +253,13 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
                 others=True,
+                held_now=pin_guard.entries_held,
             ),
         )
         held, state.pinned_holders = reads
+        for k in keys if state.retry.protected and not state.strict_append else ():
+            if protection.held_apart(held.get(k), held.pop(other_name(k), None)):
+                state.retry.protected.add(k[5])
         state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
@@ -249,6 +276,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     new_keys = {entry.memory_key for entry in input.entries} - rows.keys()
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
+    if any(map(is_sweep_tombstone, state.deleted_heads.values())):
+        blacklist_guard.read_again()
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
     # A head the caller's label scope leaves out restates no value: its key holds "",
     # which no entry's hash equals, so its lock and pin refuse every entry they would
@@ -298,14 +327,16 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     rows = []
     for entry in input.entries:
         value = json.dumps(entry.value)
-        value_json = value if isinstance(entry.value, dict) else "{}"
-        rows.append(
-            {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
-        )
+        column = json_column(entry.value, value)
+        rows.append({**scope, "memory_key": entry.memory_key, "value": value, "value_json": column})
+    # A head the caller's label scope leaves out counts as none: an entry that passed for
+    # saying what it says would tell the caller its text.
+    label = await label_scope.scope(input.org, [input.namespace])
+    served = {k: r for k, r in state.existing_rows.items() if label_scope.admits(r, label)}
     # Every entry carries its value, so the hash of a `high` entry is served.
     state.checks_held = {
         (h.memory_key, h.content_sha256): suite_holds.held_entry(h, value_carried=True)
-        for h in await suite_holds.held_now(rows, state.existing_rows, ch=ch)
+        for h in await suite_holds.held_now(rows, served, ch=ch)
     }
 
 
@@ -315,10 +346,10 @@ async def _bulk_identity_dupes(
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
     any key) whose current version has one of `statuses` (live by default), is not past its
     end (`memory_stage.row_ended`) and holds an entry's exact bytes; a row judged alone (a
-    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper holds
-    the bytes under its own scope key (`fact_scope.scope_key`), which an entry must share.
-    Empty when the scope is not `identity` or the read failed, which is noted
-    (`memory: identity_dedup_unchecked`)."""
+    definition, requirement, hypothesis, experiment or proven query) is never a keeper,
+    and a keeper holds the bytes under its own scope key (`fact_scope.scope_key`), which
+    an entry must share. Empty when the scope is not `identity` or the read failed, which
+    is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -346,9 +377,13 @@ async def _bulk_identity_dupes(
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
-            # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # A keeper is a row the entry is judged beside (`label_scope.beside_write`).
+            label = label_scope.beside_write(
+                await label_scope.scope(input.org, [input.namespace]), 0
+            )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -376,7 +411,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -392,13 +427,11 @@ async def _bulk_identity_dupes(
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
                 """
-            # A keeper is a row of the batch's own namespace: the entry is reinforced
-            # there, and a readable shadow's row carries labels the entry would not.
-            _rows = [
-                r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
-                if r["namespace"] == input.namespace
-            ]
+            # The condition reads the batch's own namespace alone, where the entry is
+            # reinforced: a shadow's row carries labels the entry would not.
+            _rows = await ch.query_all(
+                label_scope.fill(sql, label, params, table="loom.memory"), params=params
+            )
             if pg.enabled():
                 # Every keeper found is checked against its head on the authority; the
                 # same keeper wins whichever read found it (ClickHouse's order).
@@ -741,8 +774,54 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
             row["conflict_checked_at"] = OWED_MARK
 
 
+# Each existing key needs a renewed lease through the insert. Past this
+# limit leave both records live for the usual resolver pass.
+_MAX_SIBLING_LOCKS = 16  # not a setting: simultaneous lease renewals in one write
+
+
+async def _unsettled_siblings(
+    ch: Any,
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    pairs: list[tuple[int, int]],
+    locks: AsyncExitStack,
+) -> list[tuple[int, int]]:
+    """An exception applies to siblings too. Check existing keys under the
+    same locks as Allow both, through the batch insert."""
+    from server.memory.app.conflict_resolver import hold_review_keys
+    from server.memory.domain.conflicts import pair_exempts
+
+    if not pairs:
+        return []
+    rows = state.memory_rows
+    keys = {i: str(rows[i]["memory_key"]) for pair in pairs for i in pair}
+    held = [state.existing_rows[k] for k in set(keys.values()) if k in state.existing_rows]
+    if len(held) > _MAX_SIBLING_LOCKS:
+        return []
+    await hold_review_keys(locks, input.org, input.namespace, held)
+    ordered = [(i, j) if keys[i] <= keys[j] else (j, i) for i, j in pairs]
+    allowed = await conflicts_store.allowlist_pairs(
+        input.org, input.namespace, [(keys[i], keys[j]) for i, j in ordered], ch=ch
+    )
+    if not allowed:
+        return pairs
+    hashes: dict[int, str] = {}
+
+    def digest(i: int) -> str:
+        if i not in hashes:
+            hashes[i] = sha256_value_json(str(rows[i]["value"]))
+        return hashes[i]
+
+    pending = []
+    for original, (i, j) in zip(pairs, ordered, strict=True):
+        exception = allowed.get((keys[i], keys[j]))
+        if exception is None or not pair_exempts(exception, digest(i), digest(j)):
+            pending.append(original)
+    return pending
+
+
 async def _bulk_intra_batch_pairs(
-    ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
+    ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, locks: AsyncExitStack
 ) -> list[tuple[str, str]]:
     """Phase 9: under `newest_wins`, stamp the earlier row of each templated
     pair inside the batch as superseded (before the insert); returns the
@@ -781,6 +860,7 @@ async def _bulk_intra_batch_pairs(
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
+                _ib = await _unsettled_siblings(ch, input, state, _ib, locks)
                 # An earlier row whose standing is above the later one's, or under whose key
                 # a protected memory is stored, is not retired: the pair goes to review once
                 # the rows are in.
@@ -897,6 +977,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
+            state.landed = True
         await _land_batch(ch, state, committed, retire)
 
 
@@ -934,7 +1015,7 @@ async def _land_batch(
 
     def mark_inserted() -> None:
         nonlocal inserted
-        inserted = True
+        inserted = state.landed = True
 
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
@@ -976,14 +1057,16 @@ async def _insert_batch(
     in that order. The caller announces acknowledged rows even if an insert raises."""
     import server.memory.store as memory_repo
 
-    timers = {
-        identity_key(row): state.existing_rows.get(str(row["memory_key"]))
+    read_heads = {
+        identity_key(row): state.existing_rows.get(key) or state.deleted_heads.get(key)
         for row in state.memory_rows
+        for key in [str(row["memory_key"])]
     }
     await memory_repo.insert_memory_versions(
         state.memory_rows,
         ch=ch,
-        timer_sources=timers,
+        read_heads=read_heads,
+        starts_over=True,
         on_send=on_send,
         on_inserted=on_inserted,
     )
@@ -1020,7 +1103,9 @@ async def _commit_batch(
 
     `retire`: keys whose replaced vectors the locked head cannot show (a winner left
     without its type's vector, a key the batch embedded earlier, a failed lookup); they
-    owe OLD_VECTORS. The commit adds any row over an embedded head itself."""
+    owe OLD_VECTORS. The commit adds any row over an embedded head itself. An append holds
+    each key to having no head under either name, the target's and its derived shadow's
+    (`_fresh_append_head`)."""
 
     if state.strict_append:
         _require_append_authority()
@@ -1037,6 +1122,7 @@ async def _commit_batch(
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
     first = state.memory_rows[0]
     writer = str(first["user_id"])
+    label = None
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
         # batch of unsearchable rows, or only rows whose verdict reads no peer
@@ -1044,13 +1130,20 @@ async def _commit_batch(
         generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
+        # The batch stores no labelled row: its verdicts read their peers as an unlabelled write.
+        label = await pg_admission.peer_scope(first["org"], first["namespace"], 0)
         admission = Admission(
             generations=dict(state.generations),
             recheck=recheck,
             gap_check=pg_admission.batch_gap_check(
-                entries, peer_ids=state.peer_ids, user_id=writer
+                entries, peer_ids=state.peer_ids, user_id=writer, label=label
             ),
         )
+    if state.strict_append:
+        # Each key under its other name too: a head there refuses the append, and a commit
+        # there between the judgement and the write makes the commit judge again.
+        others = tuple(other_name(identity_key(r)) for r in state.memory_rows)
+        admission.head_keys = admission.absent_keys = others
     deadline = state.retry.start()
     while True:
         try:
@@ -1066,6 +1159,8 @@ async def _commit_batch(
             if state.retry.passed() or isinstance(moved, PeerErased):
                 raise  # out of rounds, or a linked peer erased: back to the verdicts
             pg_admission.restart_on_policy(moved.generations)
+            # With no entry the admission holds the policy alone, whose move restarts it above.
+            assert label is not None
             # Not cleared on this process's vectors: measure the gap on ClickHouse's.
             clear = await pg_admission.gap_is_clear(
                 captured=admission.generations,
@@ -1075,6 +1170,7 @@ async def _commit_batch(
                 entries=entries,
                 peer_ids=state.peer_ids,
                 user_id=writer,
+                label=label,
                 deadline=deadline,
             )
             if clear is None:
@@ -1196,7 +1292,6 @@ async def _bulk_post_insert_links(
     # Value-update supersession (memory.app.value_updates). Runs after the
     # insert so the new row's id exists for the cross-link; fail-open; off by
     # default.
-    _n_value_links = 0
     _value_links: list[Any] = []
     _live_rows = _value_update_rows(state.memory_rows)
     if _live_rows and value_updates_enabled(input.detect_updates):
@@ -1216,11 +1311,11 @@ async def _bulk_post_insert_links(
                 min_cosine=float(settings.memory_extract_value_updates_min_cosine),
                 ch=ch,
             )
-            _n_value_links = len(_report.links)
+            state.value_updates_linked = len(_report.links)
             _value_links = list(_report.follow_links)
         except Exception as e:  # noqa: BLE001 — never block an ingest
             log.warning("bulk_set: value-update linking failed (non-fatal): %s", e)
-    last_value_updates_linked.set(_n_value_links)
+    last_value_updates_linked.set(state.value_updates_linked)
     return _value_links
 
 
@@ -1383,8 +1478,15 @@ async def _bulk_settle_verdicts(
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
     # row itself is not rewritten or re-embedded.
     if state.reinforce:
+        # Each row's evidence is recorded under the name it is stored in. An identity
+        # duplicate's keeper is a row of the batch's namespace, the one name it is read in
+        # (`_bulk_identity_dupes`).
         merged, duplicated, restated = await _evidence_due(
-            ch, input, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
+            ch,
+            input,
+            plan.reinforced,
+            [(input.namespace, i) for i in state.identity_dup_ids],
+            state.restated,
         )
         await _record_evidence(input, merged, "auto_reinforce bump")
         await _record_evidence(input, duplicated, "identity-dedup reinforcement")
@@ -1392,42 +1494,46 @@ async def _bulk_settle_verdicts(
 
 
 async def _evidence_due(
-    ch: Any, input: MemoryBulkSetInput, *id_lists: list[str]
-) -> list[list[str]]:
-    """The ids of each list that take an `evidence` event: every one as listed, unless
-    the batch is an OKF import's (every entry's trace is one, `is_okf_trace`). An import
-    sends its bundle again on every run, so it reinforces a row once: each id once
-    across the lists, and none that already holds such an event of the batch's agent. A
-    batch with nothing to record, or that is not an import's, sends no statement."""
-    if not any(id_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
-        return list(id_lists)
+    ch: Any, input: MemoryBulkSetInput, *row_lists: list[tuple[str, str]]
+) -> list[list[tuple[str, str]]]:
+    """The rows of each list, each (the name it is stored in, its memory id), that take an
+    `evidence` event: every one as listed, unless the batch is an OKF import's (every
+    entry's trace is one, `is_okf_trace`). An import sends its bundle again on every run,
+    so it reinforces a row once: each row once across the lists, and none that already
+    holds such an event of the batch's agent under its name and id. A batch with nothing
+    to record, or that is not an import's, sends no statement."""
+    if not any(row_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
+        return list(row_lists)
     from server.memory.store.usage import evidence_recorded_by
 
-    wanted = [i for ids in id_lists for i in ids]
+    wanted = [row for rows in row_lists for row in rows]
     try:
-        seen = await evidence_recorded_by(input.org, input.namespace, wanted, input.agent, ch=ch)
+        seen = await evidence_recorded_by(input.org, wanted, input.agent, ch=ch)
     except Exception as e:  # noqa: BLE001 — a usage bump; the write stands
         # Unread, an import records none: recording would add one event on every run.
         log.warning("bulk_set: evidence read failed, none recorded (non-fatal): %s", e)
-        return [[] for _ in id_lists]
-    due: list[list[str]] = []
-    for ids in id_lists:
-        fresh = [i for i in dict.fromkeys(ids) if i not in seen]
+        return [[] for _ in row_lists]
+    due: list[list[tuple[str, str]]] = []
+    for rows in row_lists:
+        fresh = [row for row in dict.fromkeys(rows) if row not in seen]
         seen.update(fresh)
         due.append(fresh)
     return due
 
 
-async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], what: str) -> None:
-    """One `evidence` usage event per id, each fail-open."""
+async def _record_evidence(
+    input: MemoryBulkSetInput, rows: list[tuple[str, str]], what: str
+) -> None:
+    """One `evidence` usage event per row, each (the name it is stored in, its memory id),
+    under that name, each fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in memory_ids:
+    for namespace, memory_id in rows:
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=input.org,
-                namespace=input.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=input.agent,
@@ -1439,11 +1545,13 @@ async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], wha
 async def _bulk_settle_then_audit(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
-    """Settle the verdicts, then write the audit row: a conflict whose mark did not land
-    is clear in the response, and the audit counts what the response says."""
+    """Settle the verdicts, then count the entries and write the audit row: a conflict
+    whose mark did not land is clear in the response, and the counter and the audit count
+    what the response says."""
     try:
         await _bulk_settle_verdicts(ch, input, state, plan)
     finally:
+        _bulk_record_write_metrics(state)
         await _bulk_audit(input, state, plan)
 
 
@@ -1462,8 +1570,12 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
-    """Phase 12: one `loom.memory.writes` tick per entry outcome."""
+def _bulk_record_write_metrics(state: _BulkWriteState, *, lost: bool = False) -> None:
+    """One `loom.memory.writes` tick per entry, under the outcome of its settled result
+    (`entry_outcomes`); none for a batch counted before."""
+    if state.counted:
+        return
+    state.counted = True
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1472,28 +1584,8 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        # `skipped_unchanged` is a byte-identical restatement, the same shape `merged` means
-        # on the point-write path, so use the same outcome rather than inventing a second name.
-        for outcome, count in (
-            ("created", state.n_created),
-            ("updated", state.n_updated),
-            ("blacklisted", len(state.skipped_blacklisted)),
-            (
-                "rejected",
-                len(state.skipped_pinned)
-                + len(state.skipped_locked)
-                + len(state.skipped_review_required),
-            ),
-            ("protected", len(state.skipped_protected)),
-            # NOT the point path's `merged` (a canonical-form conflict merge).
-            # This is a byte-identical restatement, so it gets its own label
-            # rather than being indistinguishable in the same series.
-            ("unchanged", state.skipped_unchanged),
-            # The same bytes live under this identity already.
-            ("deduplicated", len(state.identity_duplicates)),
-        ):
-            for _ in range(count):
-                record_memory_write(outcome=outcome)
+        for outcome in entry_outcomes(state, lost=lost):
+            record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
 
@@ -1545,8 +1637,6 @@ async def _bulk_run_projections(
     # An entry whose key landed superseded writes no current graph facts; the input and
     # its results are filtered together (the writers zip them), and so is the replay.
     p_input, p_results = _projected(input, state)
-    for result in p_results:
-        result._states_facts = True  # its ontology notes say what was stored
     # The edges leg also sees the high rows, with their declared entities only.
     e_input, e_results = _projected(input, state, declared_high=True)
     await _drop_undeclared_of_rows_made_high(input, state)
@@ -1606,8 +1696,8 @@ async def _bulk_run_projections(
         ),
         lambda: _bulk_resolve_entities(ch, e_input, p_input),
     ]
-    if state.entity_types:
-        _legs.append(lambda: _write_types(ch, p_input, p_results, state))
+    if any(e._types is not None for e in input.entries):
+        _legs.append(lambda: _write_types(ch, input, state))
     await asyncio.gather(*(leg() for leg in _legs))
     # A revised value drops the walks remembered before it, as memory.set does.
     for row in state.memory_rows:
@@ -1631,18 +1721,51 @@ async def _bulk_run_projections(
         await reconcile_row_facts(p_input, revised, reopen=False, op="memory.bulk_set", ch=ch)
 
 
-async def _write_types(
-    ch: Any,
-    input: MemoryBulkSetInput,
-    results: list[Any],
-    state: _BulkWriteState,
-) -> None:
-    """The entity types leg, on the triples leg's input: a type is read from a row's
-    text, so a 'high' row gets none; a row made 'high' later keeps its type rows, which
-    the read skips as it skips the row's triples. No replay record: a failure loses that
-    write's votes only, and an entity keeps its type while another live row gives it."""
+def _mark_stated_facts(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """Mark each result whose row states its facts (`_states_facts`): `_bulk_output`
+    answers its notes and `_write_types` types its row. That is a row whose triples the
+    batch writes (`_projected`; a proposal's, which count once it is accepted), or the
+    stored row an entry that sent `entity_types` restated unchanged, as memory.set types the
+    live row it restates. Called once the memory rows are inserted, it counts their
+    resolved pairs in `state.types_resolved` before `_write_types` inserts their type rows,
+    so a failed type insert keeps the count and is noted instead."""
+    _, projected = _projected(input, state)
+    for result in projected:
+        result._states_facts = True
+    for entry, result in zip(input.entries, state.results, strict=True):
+        stored = state.existing_rows.get(result.memory_key)
+        if (
+            not result._states_facts
+            and entry.entity_types is not None
+            and entry._types is not None
+            and result.memory_key in state.unchanged
+            and stored is not None
+            and states_graph_facts(stored.model_dump())
+        ):
+            result._states_facts = True
+    state.types_resolved = sum(
+        len(entry._types or {})
+        for entry, result in zip(input.entries, state.results, strict=True)
+        if result._states_facts and entry.entity_types is not None
+    )
+
+
+async def _write_types(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """The type rows of each row whose facts an entry states (`_mark_stated_facts`): the
+    row it wrote, or the stored row it restated unchanged. No replay record: a failure
+    loses that write's votes only, and an entity keeps its type while another live row
+    gives it."""
+    typed: list[tuple[_BulkSetEntry, str, str]] = []
+    for entry, result in zip(input.entries, state.results, strict=True):
+        if not result._states_facts:
+            continue
+        if result.version:  # the row it wrote
+            typed.append((entry, result.memory_id, value_sha256(entry)))
+        else:  # unchanged: the stored row it restated
+            typed.append((entry, *state.unchanged[result.memory_key]))
     try:
-        await write_entity_types(input, results, state.entity_types, ch=ch)
+        at = to_naive_utc(state.now_utc)  # as the stored typings read back
+        await write_entity_types(input, typed, state.existing_rows, typed_at=at, ch=ch)
     except Exception as e:  # noqa: BLE001 — a type only labels an entity; the write stands
         degradations.partial("memory.bulk_set", "entity_types_dropped", e)
         log.warning("entity_types write failed (non-fatal): %s", e)
@@ -1768,16 +1891,70 @@ def _fresh_append_head(_key: Any, head: dict[str, Any] | None) -> None:
 
 
 async def handle_memory_append_batch(input: MemoryAppendBatchInput) -> MemoryBulkSetOutput:
+    """Append the entries whole, or refuse the batch when an entry's check refuses one.
+    Its keys are new and the request's per-item reads are read once, so every entry takes
+    the one outcome they settle (`_append_attribution`), answered on each written row and
+    once in `applied`: a batch they attribute is stored whole in the target's derived
+    shadow, labelled with their items or kept for its person or its writer
+    (`_append_apart`), and its keys are fresh under both names."""
     _require_append_authority()
     keys = [entry.memory_key for entry in input.entries]
     if len(set(keys)) != len(keys):
         raise ValidationError("memory.append_batch requires distinct keys")
+    attribution = await _append_attribution(input)
+    label = attribution.label
+    entries = [_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries]
+    for entry in entries:
+        entry._label = label  # every row's, which the batch's audit row records
     batch = MemoryBulkSetInput(
-        **input.model_dump(exclude={"entries"}),
-        entries=[_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries],
+        **input.model_dump(exclude={"entries", "user_id"}),
+        user_id=attribution.user_id,
+        entries=entries,
         detect_updates=False,
     )
-    return await handle_memory_bulk_set(batch, reinforce=False, strict_append=True)
+    out = await handle_memory_bulk_set(batch, reinforce=False, strict_append=True)
+    # Every written row is stored: an append that would store fewer is refused whole.
+    answered = labels.row_fields(label, stored=True)
+    out.written = [result.model_copy(update=answered) for result in out.written]
+    out.applied = labels.per_item_applied([label])
+    return out
+
+
+async def _append_attribution(input: MemoryAppendBatchInput) -> labels.Attribution:
+    """The label every row of an append stores and the user the rows are stored under,
+    settled once by the request's per-item reads (`labels.attribution_of`), which refuse
+    the whole batch there, before any check."""
+    with labels.one_call():
+        ctx = labels.WriteContext.current(
+            input.org,
+            input.namespace,
+            "memory.append_batch",
+            user_id=input.user_id,
+            requested=input.per_item_outcome,
+        )
+        return await labels.attribution_of(ctx)
+
+
+async def _append_apart(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """An append its per-item reads attribute, its rows moved apart from the target's
+    readers right before the commit: into the target's derived shadow with the label they
+    settled (`labels.store_namespace`, `labels.label_columns`), each noted for the
+    request's audit rows, after that label's item set and label set are stored
+    (`labels.record_write`), so a batch refused before then stores neither; a pass its
+    commit sends back stores them, and counts the outcome, again. Nothing for an append
+    they do not attribute."""
+    label = input.entries[0]._label  # the batch's, on every entry (`handle_memory_append_batch`)
+    assert label is not None
+    if not labels.carries_label(label):
+        return
+    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    stored = {
+        "namespace": labels.store_namespace(input.namespace, label),
+        **labels.label_columns(label),
+    }
+    for row in state.memory_rows:
+        row.update(stored)
+        audit_label.note(row)
 
 
 def _require_whole_append(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -1801,44 +1978,63 @@ async def handle_memory_bulk_set(
     conflict_check_cap: int | None = None,
     reinforce: bool = True,
     strict_append: bool = False,
-    entity_types: dict[str, dict[str, str]] | None = None,
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
-    as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
-    type}, the types an extraction gave the entries (`entity_type_rows`). Each entry's
-    ontology notes are read before the batch writes anything, or taken from the entry an
-    extraction noted, and answered and counted on its result once its row states its
-    facts. A dry run states none, so it reads none."""
+    as memory.set flags its write. Each entry's ontology notes, and the types its row is
+    given (`_BulkSetEntry._types`), are read once a pass has read its keys' stored rows,
+    before it writes anything (`_entry_notes`), and the notes answered and counted on its
+    result once its row states its facts (`_bulk_output`). A dry run states none, so it
+    reads none."""
     if any(e.stage or e.only_for or any(map(is_reserved, e.tags)) for e in input.entries):
         said = [as_said(e, input.session_id) for e in input.entries]
         input = input.model_copy(update={"entries": said})
-    notes = [] if dry_run else await _entry_notes(input)
     out = await _write_batch(
         input,
         dry_run=dry_run,
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
-        entity_types=entity_types or {},
+        chunk_long_values=chunk_long_values,
     )
-    if any(notes):
-        # One result per entry, in order (`_bulk_output`).
-        for result, entry_notes in zip(out.written, notes, strict=True):
-            if entry_notes and result._states_facts:
-                result.ontology_notes = write_notes.answered(entry_notes)
     if not dry_run and any(r.memory_id for r in out.written):
         scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
 
-async def _entry_notes(input: MemoryBulkSetInput) -> Sequence[Sequence[Note]]:
+async def _entry_notes(
+    input: MemoryBulkSetInput, state: _BulkWriteState
+) -> Sequence[Sequence[Note]]:
     """Each entry's ontology notes, in order: those an extraction gave every entry with
-    its types (`pipeline._fact_notes`), else read from the namespace's vocabulary."""
+    its types (`pipeline._fact_notes`), else read from the namespace's vocabulary, which
+    also gives each entry that sent `entity_types` the types it stores, judged against the
+    entities it names (`_named_entities`)."""
     if all(e._notes is not None for e in input.entries):
         return [e._notes or () for e in input.entries]
-    return await write_notes.for_writes(
-        input.org, input.namespace, [e.relations for e in input.entries]
-    )
+    stated = [
+        write_notes.Stated(e.relations, e.entity_types, _named_entities(e, state))
+        for e in input.entries
+    ]
+    noted = await write_notes.for_writes(input.org, input.namespace, stated)
+    for entry, (_, types) in zip(input.entries, noted, strict=True):
+        if entry.entity_types is not None:
+            entry._types = types
+    return [notes for notes, _ in noted]
+
+
+def _named_entities(entry: _BulkSetEntry, state: _BulkWriteState) -> Sequence[str]:
+    """The entities an entry's `entity_types` are judged against: those it sends, else,
+    when it restates the value its key's stored row holds, that row's, which the value
+    keeps, as memory.set's (`write._set_read_notes`)."""
+    held = state.existing_rows.get(entry.memory_key)
+    if (
+        entry.entities
+        or entry.entity_types is None
+        or held is None
+        or state.existing_sha.get(entry.memory_key) != value_sha256(entry)
+    ):
+        return entry.entities
+    return public_entities(held.entities)
 
 
 async def _write_batch(
@@ -1848,7 +2044,7 @@ async def _write_batch(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool,
-    entity_types: dict[str, dict[str, str]],
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
@@ -1857,13 +2053,19 @@ async def _write_batch(
       rows that would land; no row is inserted.
     - `conflict_check_cap`: overrides `bulk_conflict_check_max_entries`.
     - `reinforce=False`: no `evidence` event for a restatement, merge or identity duplicate.
+    - `chunk_long_values`: a stored value whose stored JSON, where a non-ASCII character
+      takes six, runs past the excerpt's room (`set_chunks.planned`) is also cut into
+      verbatim chunks, as memory.set cuts its own, and each result says what its row's
+      chunk step did, or on a dry run would do (`_answer_chunks`).
 
     Under the Postgres authority the batch's verdicts are checked again at its
     commit; a batch whose scope or keys changed meanwhile starts over, reusing its
     vectors and contexts: until LOOM_PG_ADMISSION_DEADLINE_MS for a moved namespace, at
-    most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. Under
-    either authority a commit refused for a memory protected meanwhile starts over without
-    that key, in the same number of passes."""
+    most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. On
+    ClickHouse one with a key a blacklist sweep deleted after the pass read it starts over in
+    the same number of passes, so every entry is checked against the patterns again. Under
+    either authority a commit refused for a protected memory starts over without that key,
+    in the same number of passes past the first such refusal."""
     if strict_append:
         _require_append_authority()
     once = functools.partial(
@@ -1872,26 +2074,26 @@ async def _write_batch(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
-        entity_types=entity_types,
+        chunk_long_values=chunk_long_values,
     )
     from server.settings import settings
 
-    embedder = None if strict_append else ReusedVectors(get_embedder())
+    embedder = None if strict_append else ReusedVectors(get_embedder)
     retry = BatchRetry()
     head_moves = 0
     spent = blacklist_guard.regex_work_spent()
-    while True:
+    while head_moves < settings.pg_admission_rounds:
         blacklist_guard.rewind_regex_work(spent)
         try:
             with protection.unanswered():
                 return await once(input, embedder, retry)
-        except (HeadMoved, protection.MemoryProtectedError) as e:
-            if isinstance(e, protection.MemoryProtectedError):
-                # Protected since the pass read its head or the rule: the next one skips it.
-                retry.protected.add(str(e.extra["memory_key"]))
+        except protection.MemoryProtectedError as e:
+            # Protected since the pass read its head or the rule, or held under the key's
+            # other name, which only the pass after a first refusal reads: that one is free.
+            head_moves += bool(retry.protected)
+            retry.protected.add(str(e.extra["memory_key"]))
+        except HeadMoved:
             head_moves += 1
-            if head_moves >= settings.pg_admission_rounds:
-                break
         except AdmissionMoved:
             if retry.passed():
                 break
@@ -1909,7 +2111,7 @@ async def _bulk_set_once(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool = False,
-    entity_types: dict[str, dict[str, str]],
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     ch = get_client()
     # The write names its phases on the response.
@@ -1922,19 +2124,28 @@ async def _bulk_set_once(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        chunk_long_values=chunk_long_values,
         states_scope=input._states_scope,
         extracted=input._extracted,
-        entity_types=entity_types,
     )
     if pg.enabled():
         # The verdicts below must see every commit through these generations (`catch_up`, below).
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     rules = await _bulk_review(ch, input, state)
     # The commit check of this pass reads the rules no second time.
-    with review_policy.known(rules):
-        return await _bulk_phases(
-            ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
-        )
+    try:
+        with review_policy.known(rules):
+            return await _bulk_phases(
+                ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
+            )
+    except (protection.MemoryProtectedError, HeadMoved, AdmissionMoved):
+        raise  # starts the batch over (`_write_batch`): the next pass counts
+    except Exception as e:
+        # By their results once the rows are in, whatever failed after them, the release of
+        # a lock included; `error` when the commit's answer was lost, since they may be in.
+        if state.landed or pg.may_have_committed(e):
+            _bulk_record_write_metrics(state, lost=not state.landed)
+        raise
 
 
 async def _bulk_review(
@@ -1947,8 +2158,8 @@ async def _bulk_review(
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.
 
-    Under Postgres a moved head or admission starts the batch over with a new state, so
-    each pass reads all of this again: nothing that must happen once belongs here."""
+    A moved head or admission starts the batch over with a new state, so each pass reads
+    all of this again: nothing that must happen once belongs here."""
     import server.memory.store as memory_repo
 
     if input._propose and not state.strict_append:
@@ -1989,6 +2200,8 @@ async def _bulk_phases(
     """The phases of a pass once the review rule's outcome is known."""
     strict_append = state.strict_append
     await _bulk_existing_lookup(ch, input, state)
+    if not dry_run:  # a dry run states nothing, so it reads no note
+        state.notes = await _entry_notes(input, state)
     await _bulk_suite_holds(ch, input, state)
 
     # A capture its writer reviews also folds into a waiting row of this identity that
@@ -2020,34 +2233,38 @@ async def _bulk_phases(
         # The rows the insert would send: its commit refuses the batch for one value its
         # writer deleted, which no phase before it reads.
         await refusals.check_rows(ch, state.memory_rows)
+        _answer_chunks(state, _long_values(state))
         _bulk_clock.finish()
         return _bulk_output(input, state, plan, _bulk_work)
     # After the verdicts: settling the batch moves entries to unchanged or pinned.
     _bulk_log_skips(state)
 
     _intra_pairs: list[tuple[str, str]] = []
-    # A batch of proposals marks and supersedes no row, its own included.
-    if not strict_append and not state.review:
-        await _bulk_mark_same_key(ch, input, state)
-        _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
+    async with AsyncExitStack() as review_locks:
+        if strict_append:
+            await _append_apart(input, state)
+        elif not state.review:  # Proposals mark and supersede no row.
+            await _bulk_mark_same_key(ch, input, state)
+            _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
-    try:
-        await _bulk_insert(ch, state)
-    except ChecksRequiredError as e:
-        # The call carried every entry's value, so the hash of a `high` entry is its own.
-        e.mark_value_carried()
-        raise
+        input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
+        try:
+            await _bulk_insert(ch, state)
+        except ChecksRequiredError as e:
+            # The call carried every entry's value, so the hash of a `high` entry is its own.
+            e.mark_value_carried()
+            raise
+        state.landed = True  # of a batch with no row to insert too
     _bulk_clock.mark("insert")
+    if not strict_append:  # an append states no graph fact
+        _mark_stated_facts(input, state)
     try:
-        await _bulk_follow_ups(
-            ch,
-            input,
+        await _beside_chunks(
             state,
-            plan,
-            embedder,
-            entity_embeddings,
-            _intra_pairs,
-            _bulk_clock,
+            ch,
+            _bulk_follow_ups(
+                ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
+            ),
         )
     except Exception as e:
         _raise_unpublished(state, e)
@@ -2060,20 +2277,103 @@ async def _bulk_phases(
             state.memory_rows,
             [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
         )
-    if state.unpublished is not None:
-        raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(input, state, plan, _bulk_work)
+    return pg_lease.answered(_bulk_output(input, state, plan, _bulk_work), state.unpublished)
+
+
+# A stored row whose value the chunk step cuts, that value, and what the step does with it.
+type _LongValue = tuple[dict[str, Any], Any, SetChunks]
+
+
+def _long_values(state: _BulkWriteState) -> list[_LongValue]:
+    """With `chunk_long_values`, the rows the batch stores, or on a dry run would store,
+    whose value the chunk step cuts into chunks (`set_chunks.planned`). Of a key the batch
+    writes twice, only the last row counts: the key's chunks are its value's."""
+    if not state.chunk_long_values:
+        return []
+    long: list[_LongValue] = []
+    for row in kept_versions(state.memory_rows).values():
+        value = json.loads(row["value"])
+        if (plan := set_chunks.planned(row, value)).chunked:
+            long.append((row, value, plan))
+    return long
+
+
+def _answer_chunks(
+    state: _BulkWriteState, long: list[_LongValue], done: list[SetChunks] | None = None
+) -> None:
+    """Each result of a row of `long` says what the row's chunk step did with its value
+    (`done`, one per row), or on a dry run (`done` None) would do."""
+    if done is None:
+        done = [plan for _, _, plan in long]
+    by_row = {
+        (str(row["memory_key"]), int(row["version"])): chunks
+        for (row, _, _), chunks in zip(long, done, strict=True)
+    }
+    for result in state.results:
+        if (chunks := by_row.get((result.memory_key, result.version))) is not None:
+            result._set_chunks = chunks
+
+
+async def _beside_chunks(state: _BulkWriteState, ch: Any, follow_ups: Awaitable[None]) -> None:
+    """`follow_ups`, with a long value's chunks written beside them, as memory.set writes
+    its own: a failed follow-up is raised once the chunks are in, and a cancelled one
+    cancels them. The follow-ups run in the request's task, not a task of their own: the
+    caller reads a context variable they set (`last_value_updates_linked`)."""
+    long = _long_values(state)
+    if not long:
+        await follow_ups
+        return
+    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch))
+    try:
+        await follow_ups
+    except asyncio.CancelledError:
+        # The request is gone (its client left, a shutdown): its chunk writes are cancelled
+        # with it, and waited for only until they stop.
+        chunk_writes.cancel()
+        await asyncio.gather(chunk_writes, return_exceptions=True)
+        raise
+    finally:
+        if not chunk_writes.cancelled():
+            _answer_chunks(state, long, await chunk_writes)
+
+
+async def _write_long_value_chunks(long: list[_LongValue], ch: Any) -> list[SetChunks]:
+    """The verbatim chunks of each stored row of `long` (`_long_values`), written once the
+    row is in and never as a condition of it, as memory.set writes its own
+    (`set_chunks.write_set_chunks_fail_open`, which fetches the embedder itself, so this
+    never raises), over the row's label columns; returns what each row's step did."""
+    written = await bounded_gather(
+        _CHUNK_WRITES_AT_ONCE,
+        [
+            set_chunks.write_set_chunks_fail_open(
+                SimpleNamespace(**{**row, "value": value}), head=row, ch=ch
+            )
+            for row, value, _ in long
+        ],
+    )
+    return [plan.stored(n) for (_, _, plan), n in zip(long, written, strict=True)]
 
 
 def _bulk_output(
     input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan, work: dict[str, Any]
 ) -> MemoryBulkSetOutput:
-    """The response: each entry's result, the verdict lists and the write's phase times."""
+    """The response: each entry's result, with its notes once its row states its facts,
+    the verdict lists and the write's phase times."""
     advise_branches(state, input.entries)
     _answer_retired(input, state)
+    if any(state.notes):
+        # One result per entry, in order.
+        for result, notes in zip(state.results, state.notes, strict=True):
+            if notes and result._states_facts:
+                if not result.version:
+                    # An unchanged entry wrote no row, so no triple (`_projected`), only
+                    # its types: a relation note would say what was not.
+                    notes = [n for n in notes if n.kind == "entity_type"]
+                result.ontology_notes = write_notes.answered(notes)
     return MemoryBulkSetOutput(
         written=state.results,
+        value_updates_linked=state.value_updates_linked,
         retyped=state.retyped,
         skipped_pinned=state.skipped_pinned,
         skipped_protected=state.skipped_protected,
@@ -2095,6 +2395,11 @@ def _bulk_output(
             dict.fromkeys(
                 str(r["memory_key"]) for r in state.memory_rows if r.get("status") == "proposed"
             )
+        ),
+        # Proof a server applied `entries[].entity_types`, which one a release behind drops
+        # unnamed: absent when no entry sent them.
+        types_resolved=(
+            state.types_resolved if any(e.entity_types is not None for e in input.entries) else None
         ),
         stage_ms=dict(work.get("stage_ms", {})),
     )
@@ -2122,7 +2427,6 @@ async def _bulk_follow_ups(
         # A batch of proposals changes no row but its own: nothing is retired, superseded
         # or linked, and the triple plane has no retirement to follow.
         last_value_updates_linked.set(0)
-        _bulk_record_write_metrics(state)
         await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
         clock.mark("projections")
         return
@@ -2135,8 +2439,6 @@ async def _bulk_follow_ups(
     same_key_pairs = [(f.loser, f.winner) for f in same_key_follows]
 
     clock.mark("value_updates")
-
-    _bulk_record_write_metrics(state)
 
     await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
     clock.mark("projections")
@@ -2276,6 +2578,7 @@ async def _bulk_conflict_verdicts(
         async with sem:
             try:
                 out[idx] = await check_on_commit(
+                    unlabelled_verdict=True,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
                     resolved_duplicate_threshold=dup_threshold,
@@ -2313,13 +2616,27 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts, the label fields of the stored entries a labelled write computed a
-    label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation) of the first
+    `labels.AUDITED_ENTRIES` stored rows, the writer, the verdict counts, the label fields
+    of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
+    label of each stored row it counts that is labelled (`audit_label.subject_field`), so
+    the row is served only to a reader of every row its `count` counts. Best-effort; never
+    fails the write.
+
+    The row is listed to every reader of the namespace its rows' labels admit, while a
+    peer may carry a removal entry that lapses later or goes unread for a reader at list
+    time. So `merged` and `rejected_pinned`, whose entries no stored row records, name no
+    merge or refusal that turns on such a peer: the rows read that carry none reach
+    another verdict alone (`BulkVerdictPlan.file`), and that reader is told of the entry
+    as of one never sent. `duplicates` and `conflicted` count every stored duplicate and
+    conflict, whatever peer decided it: a reader served the row is served each counted
+    row's `status` or, for a proposal whose conflict mark landed (which keeps `proposed`),
+    its flag in `memory.proposals`' `flagged_total`. Its labels stay those of the rows it
+    wrote, so its writer is served it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    if not memory_rows and not plan.merged and not plan.rejected_pinned:
+    merged, rejected = plan.audited_merged, plan.audited_rejected_pinned
+    if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
     try:
@@ -2337,14 +2654,14 @@ async def _audit_bulk_write(
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),
-                "merged": plan.merged[:50],
-                "rejected_pinned": plan.rejected_pinned[:50],
+                "merged": merged[:50],
+                "rejected_pinned": rejected[:50],
                 "duplicates": len(plan.duplicates),
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
-                # The stored rows' labels, of the rows the subject names.
-                **audit_label.subject_field(*named),
+                # The labels of every stored row `count` counts, named or not.
+                **audit_label.subject_field(*memory_rows),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

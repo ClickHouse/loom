@@ -17,8 +17,8 @@ from urllib.parse import quote
 
 import pytest
 
-from server.auth import machines
 from server.clients import recording
+from server.core import instances
 from server.knowledge.app import extractors, ingest_jobs, source_probes, source_sync
 from server.observability import metrics, otel, pg_pipeline
 from tests.fixtures.recording_store import SCOPES, VTT, RecordingStore
@@ -239,7 +239,7 @@ def test_nothing_a_transcribing_turn_tells_or_queues_holds_meeting_text(
     monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest)
     monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
     monkeypatch.setattr(ingest_jobs, "submit", submit)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
     monkeypatch.setattr(extractors, "media_route", media_route)
     world.sources = [_scoped(transcribe=True, transcripts="cloud")]
     store.add_meeting(

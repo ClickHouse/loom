@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.operations.arguments import PerItemInput
@@ -83,7 +83,9 @@ class ProfileRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     own sections.
     """
 
-    format: str = "xml"  # "xml" | "markdown"
+    # `xml` wraps each section in a `<section label=...>` tag; `markdown` puts it under a
+    # `## <label>` heading.
+    format: Literal["xml", "markdown"] = "xml"
     labels: list[str] | None = Field(
         default=None, fail_fast=True
     )  # if set, render only these labels in this order
@@ -105,6 +107,10 @@ class ProfileRenderOutput(AudienceEcho):
     total_chars: int
     # The rendered sections' labels, in render order.
     labels: list[str] = []
+    # Request options served differently from how they were asked: the `include_per_item`
+    # entry, with how many per-item documents the sections the render left out carry and
+    # the caller's own sections with per-item entries it served.
+    applied: list[Applied] = Field(default_factory=list)
 
 
 class ProfileMutationOutput(BaseModel):

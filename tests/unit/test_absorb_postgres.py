@@ -44,12 +44,18 @@ def _pg_org_tables() -> dict[str, str]:
 def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     classes = [set(cp.CARRIED), set(cp.DRAINED), set(cp.LEFT_BEHIND), set(cp.REBUILT)]
     erased = {t.table for t in org_scope.PG_ORG_BATCHES} | set(org_scope.PG_ORG_KEPT)
-    erased |= {org_scope.PG_ORG_PUBLISHED}
+    erased |= {org_scope.PG_ORG_PUBLISHED, *org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT}
     assert set().union(*classes) == {t.removeprefix("loom.") for t in erased}
     assert set().union(*classes) == set(_pg_org_tables())
     assert sum(len(c) for c in classes) == len(set().union(*classes)), "a table has two classes"
     for reason in [*cp.DRAINED.values(), *cp.LEFT_BEHIND.values(), *cp.REBUILT.values()]:
         assert len(reason) >= 20, reason
+
+
+def test_an_absorb_leaves_the_sources_embedding_routes_behind_on_both_stores() -> None:
+    assert "org_embedding_endpoints" in cc.NOT_CARRIED
+    assert "org_embedding_endpoints" in cp.LEFT_BEHIND
+    assert "org_embedding_endpoints" not in cp.sealed_columns()
 
 
 def test_the_hourly_tables_are_the_carried_tables_partitioned_by_an_hour() -> None:
@@ -529,6 +535,10 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     monkeypatch.setattr(ia._Landing, "_track_orgs", lambda self, done, committed, say: None)
     # The check of the source before the commit and the landing has a case of its own.
     monkeypatch.setattr(ia._Landing, "refuse_taken_meanwhile", lambda self: None)
+    checked_orgs: list[list[str]] = []
+    monkeypatch.setattr(
+        ia._Landing, "_refuse_new_erasures", lambda self: checked_orgs.append(self.source_orgs)
+    )
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     monkeypatch.setattr(cc, "absorb_all", lambda a: seen.append(a) or cc.AbsorbReport())
     monkeypatch.setattr(
@@ -547,6 +557,7 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []
     landing.run(request, {}, {}, lines.append, lambda: False)
+    assert checked_orgs == ([] if postgres else [["globex"]])
     # The SLI roll-up first, in a pass while the source serves too.
     sli, a = seen
     assert sli == ("sli", ("team_telemetry", "loom_telemetry"))
@@ -560,7 +571,11 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     if not postgres:
         from server.cli import absorb_revocations
 
-        monkeypatch.setattr(absorb_revocations, "carry_ch", lambda *args: 2)
+        monkeypatch.setattr(
+            absorb_revocations,
+            "carry_ch",
+            lambda *args, new_org: 2 if not new_org else pytest.fail("unexpected rename"),
+        )
         a.commit()
         assert lines[-1] == "  ✓ revoked_tokens: 2 revocation(s) of the orgs and their bots"
 
@@ -1034,3 +1049,42 @@ def test_a_postgres_that_refuses_the_connection_is_refused_as_one_out_of_reach(
     monkeypatch.setattr(move_pg, "connect", opened)
     with pytest.raises(asyncpg.UndefinedTableError):
         instance_absorb._on_one("postgresql://pg/loom", None, "the source's Postgres", read)
+
+
+@pytest.mark.parametrize(("rows", "refused"), [((0, 0), False), ((2, 77), True)])
+async def test_a_rerun_reads_a_table_the_earlier_build_did_not_record_as_empty(
+    monkeypatch: pytest.MonkeyPatch, rows: tuple[int, int], refused: bool
+) -> None:
+    """Fails when a rerun of an absorb committed by a build that did not carry a table
+    refuses though the source holds no row of it, or passes though it holds rows the copy
+    left out."""
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (3, 9), "publication_requests": rows}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    names = ["memory", "publication_requests"]
+    if refused:
+        with pytest.raises(cp.Diverged, match="did not carry.*: publication_requests"):
+            await cp._copied_before(None, {}, names, ["acme"], before)
+        return
+    report = await cp._copied_before(None, {}, names, ["acme"], before)
+    assert report.copied_before and report.tables == {"memory": 3}
+
+
+async def test_a_rerun_names_a_changed_table_before_one_the_copy_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rerun whose source changed a recorded table and holds rows of one the
+    copy left out sends the operator to the earlier build, which refuses the change too."""
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (4, 11), "publication_requests": (2, 77)}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+    names = ["memory", "publication_requests"]
+    with pytest.raises(cp.Diverged, match="changed since.*: memory. The orgs") as refused:
+        await cp._copied_before(None, {}, names, ["acme"], before)
+    assert "Finish the absorb" not in str(refused.value)

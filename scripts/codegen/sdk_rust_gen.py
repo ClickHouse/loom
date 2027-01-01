@@ -57,6 +57,10 @@ MODEL_NAMES = {
     "_MemorySearchHit": "MemorySearchHit",
     "_SearchHit": "KnowledgeSearchHit",
 }
+# Shared request models no struct is named after: each op that takes one has a struct
+# named after the op. A struct's `send` calls one op, so a name that sent another op is
+# never reused: code that still names it fails to compile instead of calling a new op.
+RETIRED_REQUEST_NAMES = frozenset({"TaskReasonInput"})
 
 # These numeric types and string labels are part of the crate's public API.
 FIELD_TYPES = {
@@ -106,16 +110,21 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "AssistantAskOutputScreenWithheld",
         "CatalogCardState",
         "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
+        "ChartDroppedReason",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
+        "GapKind",
+        "GapReason",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
@@ -124,6 +133,7 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
         "KnowledgeSourceRepositoryStateStatus",
+        "KnowledgeSourceRevalidationLastPass",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
         "ProbeOutStatus",
@@ -861,14 +871,15 @@ def operation_type(op: Any, *, request: bool) -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     model = op.input_model if request else op.output_model
+    name = type_name(model.__name__)
     if request:
         owner = next(item for item in ALL_OPERATIONS if item.input_model is model)
-        if owner.name != op.name:
+        if owner.name != op.name or name in RETIRED_REQUEST_NAMES:
             return pascal(op.name.replace(".", "_")) + "Input"
-    return type_name(model.__name__)
+    return name
 
 
-def build(selected: tuple[str, ...] | None = None) -> str:
+def wire_sources(selected: tuple[str, ...] | None = None) -> tuple[str, str]:
     em = Emitter()
     operations = selected_operations(selected)
     roots = {operation_type(op, request=request) for op in operations for request in (False, True)}
@@ -968,18 +979,22 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         + "\n];\n"
         + "\n\n".join(em.declarations.values())
         + "\n"
-        + "\n".join(em.defaults.values())
-        + "\n"
     )
-    return rustfmt(text)
+    return text, "\n".join(em.defaults.values()) + "\n"
 
 
-def build_client(*, blocking: bool = False, selected: tuple[str, ...] | None = None) -> str:
+def build(selected: tuple[str, ...] | None = None) -> str:
+    """An --out preview stands alone, including its default functions."""
+    models, defaults = wire_sources(selected)
+    return rustfmt(models + defaults)
+
+
+def build_client(*, blocking: bool = False) -> str:
     prefix = "" if blocking else "async "
     wait = "" if blocking else ".await"
     target = "crate::blocking::Client" if blocking else "crate::Client"
     methods = []
-    for op in selected_operations(selected):
+    for op in selected_operations():
         method = rust_ident(op.name.replace(".", "_"))
         request = "crate::" + operation_type(op, request=True)
         response = "crate::" + operation_type(op, request=False)
@@ -1028,9 +1043,9 @@ def schema_sample(schema: dict[str, Any], definitions: dict[str, Any]) -> Any:
     )
 
 
-def build_contract_tests(selected: tuple[str, ...] | None = None) -> str:
+def build_contract_tests() -> str:
     tests = []
-    for op in selected_operations(selected):
+    for op in selected_operations():
         lines = []
         for request, model in [(True, op.input_model), (False, op.output_model)]:
             schema = schema_for(model, request=request)
@@ -1080,17 +1095,20 @@ def main(argv: list[str] | None = None) -> int:
         return GeneratedFile(target, COMMAND + " --fixtures").sync(
             build_fixture(), check=args.check
         )
-    selected = tuple(args.ops) if args.ops is not None else None
-    artifacts = [(args.out or TARGET, build(selected))]
-    if args.out is None:
-        artifacts += [
-            (ROOT / "sdk/rust/src/operations.rs", build_client(selected=selected)),
-            (
-                ROOT / "sdk/rust/src/blocking_operations.rs",
-                build_client(blocking=True, selected=selected),
-            ),
-            (ROOT / "sdk/rust/tests/registry_contracts.rs", build_contract_tests(selected)),
-        ]
+    if args.out is not None:
+        selected = tuple(args.ops) if args.ops is not None else None
+        return GeneratedFile(args.out, COMMAND).sync(build(selected), check=args.check)
+    models, defaults = wire_sources()
+    artifacts = [
+        (TARGET, rustfmt(models + '\ninclude!("wire_defaults.rs");\n')),
+        (
+            TARGET.with_name("wire_defaults.rs"),
+            rustfmt(f"// Generated by {COMMAND}; do not edit.\n" + defaults),
+        ),
+        (ROOT / "sdk/rust/src/operations.rs", build_client()),
+        (ROOT / "sdk/rust/src/blocking_operations.rs", build_client(blocking=True)),
+        (ROOT / "sdk/rust/tests/registry_contracts.rs", build_contract_tests()),
+    ]
     return max(
         GeneratedFile(path, COMMAND).sync(text, check=args.check) for path, text in artifacts
     )

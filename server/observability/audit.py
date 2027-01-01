@@ -33,7 +33,7 @@ from server.core.logging_config import request_id_var
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
-from server.operations.base import LedgerWithheld
+from server.operations.base import LedgerWithheld, Operation
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -573,6 +573,19 @@ def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 
+def op_subject(op: Operation, input_obj: Any, response_body: Any) -> dict[str, Any]:
+    """The subject of the audit row `op` writes once it answers: the op's `audit_subject`,
+    else the validated input with its text values as their length (`input_subject`); {}
+    when either fails (the row is still written)."""
+    try:
+        if op.audit_subject:
+            return op.audit_subject(input_obj, response_body)
+        subject = input_subject(input_obj)
+    except Exception:  # noqa: BLE001 — a subject that cannot be built still gets an audit row
+        return {}
+    return subject if isinstance(subject, dict) else {}
+
+
 def audit_row(
     event_type: str,
     org: str,
@@ -646,8 +659,12 @@ def row_matches_hash(row: dict[str, Any]) -> bool:
     `verify_audit_hashes()`, the audit_verifier worker, and `loom compliance verify-chain` all
     call this. `ts` may be a datetime or an already-canonical string.
     """
+    return stored_row_hash(row) == _to_str(row["row_hash"]).rstrip("\x00")
+
+
+def stored_row_hash(row: dict[str, Any]) -> str:
+    """Compute the hash from the stored fields, including the exact subject text."""
     ts_str = _ts_canonical_form(row["ts"]) if isinstance(row["ts"], datetime) else str(row["ts"])
-    stored = _to_str(row["row_hash"]).rstrip("\x00")
     canonical = {
         "ts": ts_str,
         "event_type": row["event_type"],
@@ -657,7 +674,7 @@ def row_matches_hash(row: dict[str, Any]) -> bool:
         "subject": row["subject"],
         "request_id": row["request_id"],
     }
-    return _row_hash(canonical) == stored
+    return _row_hash(canonical)
 
 
 async def verify_audit_hashes(

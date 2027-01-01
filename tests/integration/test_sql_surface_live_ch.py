@@ -22,6 +22,7 @@ import pytest
 from loom import Agent
 
 from server.cli.sql_access import _login_check
+from server.code.app.index import repo_registry
 from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.ch_names import database
@@ -50,6 +51,9 @@ _T = datetime(2026, 1, 2, tzinfo=UTC)
 
 @pytest.fixture
 async def ch() -> AsyncIterator[Any]:
+    # The grant command starts before the first registry read. A snapshot another
+    # test loaded would count its registered repositories as operator configuration.
+    repo_registry.reset_for_tests()
     client = get_client()
     await client.connect()
     yield client
@@ -521,7 +525,7 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
         "loom.agent_runs",
         [
             _run(org, ns, "r1", "pass")
-            for ns in ("open", "private", "hr", "code", mirror, code_store, "open~derived")
+            for ns in ("open", "private", "hr", "code", mirror, code_store, "open~derived", "_org")
         ]
         + [_run(other, "open", "r1", "pass")],
         column_names=_RUN,
@@ -529,8 +533,8 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
     try:
         every = await _lead(ch, wide, Scope(org, ("*",)))
         named = await _lead(ch, narrow, Scope(org, ("open",)))
-        # A reserved name (a mirror, a code store, a derived shadow) never shows, whatever
-        # the grant; another org never does.
+        # A reserved name (a mirror, a code store, a derived shadow, the org layer) never
+        # shows, whatever the grant; another org never does.
         assert _rows(every, _RUNS) == [(ns, "r1") for ns in ("code", "hr", "open", "private")]
         # A grant by name admits that namespace alone.
         assert _rows(named, _RUNS) == [("open", "r1")]

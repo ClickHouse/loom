@@ -10,7 +10,6 @@ under the Postgres authority, whose head read is one function."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,6 +30,7 @@ from server.memory.app import decision_extract, decision_trust, handlers, id_nam
 from server.memory.app import update as memory_update
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import pg_memory
+from server.memory.store.rows import _hydrate
 from server.observability import audit
 from server.operations.base import Role
 
@@ -191,8 +191,8 @@ async def test_the_extractors_tag_write_lands_in_the_namespace_of_the_row_it_rea
     the id and the value the write's hash matches, or reports the row deleted where `x`
     alone holds the id."""
     world.state(state)
-    row = SimpleNamespace(org="o", namespace="x", memory_id=MID, char_limit=None, value=VALUE)
-    assert await decision_extract._set_tags(row, TAGS) == ""  # type: ignore[arg-type]
+    row = _hydrate(_head("x"))
+    assert await decision_extract._set_tags(row, TAGS, label=None) == ""
     assert world.written == [("x", TAGS)]
     assert world.read == ["x"] and world.asked == [("x", Role.WRITER)]
 
@@ -212,7 +212,13 @@ async def test_a_correction_plan_reads_the_row_it_revises_in_its_own_namespace(
     target = {"memory_id": MID, "version": 3, "content_sha256": sha}
     item = {"action": "revise", "target": target, "value": VALUE}
     current, moved = await correction_plan._existing(plan, item)
-    assert current == {"value": VALUE, "version": 3, "content_sha256": sha}
+    # The stored row names no class, so the plan reads it as `imported`.
+    assert current == {
+        "value": VALUE,
+        "version": 3,
+        "content_sha256": sha,
+        "source_class": "imported",
+    }
     assert moved is False
     assert world.read == ["x"]
 

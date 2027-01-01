@@ -6,13 +6,14 @@ on a table with no deleted head; a rescan the statement timeout cuts there is a 
 failure, not a failed pass; two copies of a pass at once delete no live row, and a row
 one skipped goes at the next rescan; the horizon and statistics reads see what vacuum
 sees, without a grant; the swept tables carry their vacuum settings, one migration file
-each.
+each; a session counts a day of a bound as 24 hours whatever zone its database names.
 Each test runs in a database of its own (`_pg_database`); needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -20,15 +21,16 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from server.core import election_fence, leases, pg
+from server.core import election_fence, idempotency, leases, pg
 from server.core.schema import pg_migrate
+from server.knowledge.store import pg_jobs
 from server.knowledge.workers import pg_retention_sweep as knowledge_worker
 from server.memory.workers import pg_retention_sweep as memory_worker
 from server.observability import pg_pipeline
@@ -77,6 +79,20 @@ async def _pass(worker: Any, cursor: str = "") -> tuple[Any, pass_context.PassCo
         pass_context.clear()
 
 
+def _first_batches_together(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> None:
+    """Hold the first batch of the sweep `module.name` until two passes are at theirs, so
+    neither sweeps the whole table before the other starts."""
+    real, both, seen = getattr(module, name), asyncio.Barrier(2), itertools.count()
+
+    async def swept(*args: Any) -> Any:
+        if next(seen) < 2:
+            async with asyncio.timeout(60):
+                await both.wait()
+        return await real(*args)
+
+    monkeypatch.setattr(module, name, swept)
+
+
 async def _until_idle(worker: Any, cursor: str = "") -> tuple[dict[str, int], str]:
     deleted: dict[str, int] = {}
     for _ in range(20):
@@ -122,6 +138,8 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "swept_conversation_states_jobs": 0,
             "swept_shared_jobs": 0,
             "swept_record_jobs": 0,
+            "expired_run_reads": 0,
+            "expired_run_read_items": 0,
         }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
@@ -268,9 +286,12 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             assert run.deleted["expired_keys"] == 2_000
             second = list(seen)
             age, batch = second[0], second[1]
+            seen_all = first + second
         finally:
             await holder.close()
-        assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        # Each statement also reads which orgs another cell holds: by `tenancy_not_held` or by
+        # a scan of the small table, as the planner chooses.
+        assert all(e.indexes - {"tenancy_not_held"} == {"idempotency_expiry"} for e in seen_all)
         assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
         assert first_age.args == (None,) and first_batches[0].args[1] is None
@@ -397,6 +418,8 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
             "'live' || g, 's://a', 'done', now(), now(), now() - interval '1 day', '-', 1, '{}' "
             "FROM generate_series(1, 50) g"
         )
+        _first_batches_together(monkeypatch, idempotency, "sweep_expired")
+        _first_batches_together(monkeypatch, pg_jobs, "expire")
         # Two copies of each pass at once, as a lease handover can run them: a deadlock
         # or a lock wait past the statement timeout fails a pass.
         runs = await asyncio.gather(
@@ -405,6 +428,7 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
             _pass(knowledge_worker),
             _pass(knowledge_worker),
         )
+        assert all(r.rescans_failed == 0 for r, _ in runs)
         deleted = sum(r.deleted["expired_keys"] for r, _ in runs[:2])
         jobs = sum(r.deleted["expired_jobs"] for r, _ in runs[2:])
         # Each copy deleted rows, so neither swept the whole table alone.
@@ -617,3 +641,50 @@ async def test_a_migrate_behind_a_vacuums_lock_fails_at_that_file_and_resumes(
         assert (await pg_migrate.migrate(connect=_connect))[0] == "026_idempotency_vacuum.sql"
     finally:
         await drop_database(admin_dsn, name)
+
+
+# Noon UTC of a day on which the clocks of Europe/Berlin went forward: one day back from
+# it on that zone's calendar is 23 hours.
+_NOON = datetime(2026, 3, 29, 12, tzinfo=UTC)
+
+
+async def _a_day_before_noon(conn: Any) -> list[datetime]:
+    """`_NOON` less one day, in each form a statement writes a bound of days."""
+    return [
+        await conn.fetchval("SELECT $1::timestamptz - make_interval(days => 1)", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - interval '1 day'", _NOON),
+        await conn.fetchval("SELECT $1::timestamptz - $2::interval", _NOON, timedelta(days=1)),
+    ]
+
+
+async def test_a_session_counts_a_day_of_a_bound_as_24_hours_whatever_zone_its_database_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a session Loom opens takes its time zone from the database: a pooled
+    connection, a dedicated session, the migration session and the listen session each
+    start in UTC, where a day of an interval is 24 hours and a time renders with offset
+    `+00`, and a dedicated session stays there after RESET ALL."""
+    import asyncpg
+
+    async with _authority(monkeypatch) as (dsn, admin):
+        await admin.execute(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET TimeZone = %L', "
+            "current_database(), 'Europe/Berlin'); END $$"
+        )
+        # The premise, on a session that names no zone: it takes the database's, and a
+        # day there is a calendar day of that zone.
+        plain = await asyncpg.connect(dsn)
+        try:
+            assert await plain.fetchval("SHOW TimeZone") == "Europe/Berlin"
+            assert await _a_day_before_noon(plain) == [datetime(2026, 3, 28, 13, tzinfo=UTC)] * 3
+        finally:
+            await plain.close()
+        for opened in (pg.connection, pg.dedicated, pg.migration_session, pg.listen_session):
+            async with opened() as conn:
+                assert await conn.fetchval("SHOW TimeZone") == "UTC", opened.__name__
+                assert await _a_day_before_noon(conn) == [datetime(2026, 3, 28, 12, tzinfo=UTC)] * 3
+                shown = await conn.fetchval("SELECT $1::timestamptz::text", _NOON)
+                assert shown == "2026-03-29 12:00:00+00", opened.__name__
+                if opened is pg.dedicated:
+                    await conn.execute("RESET ALL")
+                    assert await conn.fetchval("SHOW TimeZone") == "UTC"

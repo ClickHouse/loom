@@ -55,7 +55,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from loom import Agent, LoomError
+from loom import Agent, LoomError, NotAppliedError
 
 MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
@@ -240,6 +240,7 @@ NEEDS: dict[str, list[str]] = {
         "memory_type",
         "if_match_sha256",
         "proposed",
+        "labels",
     ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
@@ -549,29 +550,35 @@ class Stop(Exception):
 @dataclass(frozen=True)
 class Answer:
     """One call as it ended: the body of a 200, or the status and code of an error.
-    `status` is 0 when no response arrived or the client could not read the one that
-    did, and `code` then says which."""
+    `status` is 0 when no response arrived, the client could not read the one that
+    did, or the SDK refused a 2xx answer that did not apply a sent field
+    (`not_applied` names them), and `code` then says which."""
 
     data: dict[str, Any]
     status: int
     code: str = ""
     request_id: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
+    # The fields a `NotAppliedError` names: sent fields the 2xx answer did not apply.
+    not_applied: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, error: LoomError) -> Answer:
         """An SDK error, as `run` and `cleanup` both hold and print it. An error below
-        400 is an answer the SDK could not read, such as a proxy's page under a 200: the
-        server may have acted, as when no response arrives. The code is the server's
-        own: the SDK names a class for a status that carries none."""
+        400 is an answer the SDK could not read, such as a proxy's page under a 200, or
+        a 2xx it refused for a sent field the server did not apply: the server may have
+        acted, as when no response arrives. The code is the server's own: the SDK names
+        a class for a status that carries none."""
         status = error.status if error.status >= 400 else 0
         code = str(error.detail.get("code") or ("" if status else error.code))
-        return cls({}, status, code, error.request_id, dict(error.detail))
+        fields = error.fields if isinstance(error, NotAppliedError) else ()
+        return cls({}, status, code, error.request_id, dict(error.detail), fields)
 
     @property
     def refused(self) -> bool:
         """Whether the call ended in a refusal, a 4xx: the server did nothing for it.
-        After a 5xx, no response, or an answer the client could not read, it may have acted."""
+        After a 5xx, no response, or an answer the client could not read or refused, it
+        may have acted."""
         return 400 <= self.status < 500
 
     @property
@@ -1650,9 +1657,11 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        wrote = await self.call(
-            REPORTER, "memory.set", namespace=self.own, memory_key=PERSONAL_KEY, value=personal
-        )
+        # The one read of the reporter, a service account, so far is preflight's
+        # `namespace.list_mine`, which lists the team namespace: a bot's write declares
+        # what it read, so the request names it.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": [self.team]}
+        wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)
@@ -1706,9 +1715,12 @@ class Factory:
             observation = self.fixture["curation.json"][OBSERVATION]
             closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
             self.held.reflected = self.held.reflected or number == 1
+        # Under the run, the reflection's readers follow from what the run read. Without the
+        # label they follow from all the token read, the reporter's own namespace included.
         ended = await self.send(
             REPORTER,
             "run.complete",
+            label_run=label,
             session_id=session,
             run_id=run_id,
             status="completed",
@@ -3099,6 +3111,7 @@ async def request_erasure(
     every later pass from asking again. A refusal removes the entry and is raised."""
     name = agent.namespace
     entry = {"namespace": name, "erasure_id": "", "status": REQUESTED, "residue_count": None}
+    entry["counts_withheld"] = False
     record["erasures"].append(entry)
     write_result(path, record)
     body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
@@ -3113,9 +3126,19 @@ async def request_erasure(
         write_result(path, record)
         raise
     entry.update(erasure_id=str(receipt["erasure_id"]))
-    entry.update(status=receipt.get("status"), residue_count=receipt.get("residue_count"))
+    entry.update(receipt_fields(receipt))
     write_result(path, record)
     return entry
+
+
+def receipt_fields(answer: dict[str, Any]) -> dict[str, Any]:
+    """An erasure entry's status and residue count from an answer about the erasure. The
+    answer withholds a namespace erasure's counts from a caller with a principal
+    (`counts_withheld`), so the entry records that, with no residue count, rather than
+    the answer's 0."""
+    withheld = bool(answer.get("counts_withheld"))
+    residue = None if withheld else answer.get("residue_count")
+    return {"status": answer.get("status"), "residue_count": residue, "counts_withheld": withheld}
 
 
 async def requested(agent: Agent) -> dict[str, Any] | None:
@@ -3134,7 +3157,8 @@ async def requested(agent: Agent) -> dict[str, Any] | None:
 
 async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
     """Erase the namespace of `agent`, or follow the erasure the file records for it,
-    until it stops running. Returns whether it completed with no residue. Raises
+    until it stops running. Returns whether it completed with no residue: a completed
+    erasure left none, and a residue count the answer withholds is not read. Raises
     LoomError when the request is refused, or a read is refused or gets no usable
     answer."""
     name = agent.namespace
@@ -3150,7 +3174,7 @@ async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str)
             say(f"{name}: erasure.list shows no erasure of it and none is asked again; {again}")
             return False
         entry.update(erasure_id=str(row["erasure_id"]))
-        entry.update(status=row.get("status"), residue_count=row.get("residue_count"))
+        entry.update(receipt_fields(row))
         write_result(path, record)
     found = False
 
@@ -3161,14 +3185,15 @@ async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str)
         # not hold it yet: it replaces nothing the file records.
         if got.get("found"):
             found = True
-            entry.update(status=got.get("status"), residue_count=got.get("residue_count"))
+            entry.update(receipt_fields(got))
         return found and entry["status"] != "in_progress"
 
     await poll(ended, bool, ERASURE_READS, ERASURE_POLL_S)
     write_result(path, record)
     shown = entry["status"] if found else "not found by erasure.status"
     say(f"{name}: erasure {entry['erasure_id']} {shown}")
-    return found and (entry["status"], entry["residue_count"]) == ("completed", 0)
+    counted = entry.get("counts_withheld") or entry["residue_count"] == 0
+    return found and entry["status"] == "completed" and bool(counted)
 
 
 async def marked(agent: Agent, marker: str) -> bool | None:

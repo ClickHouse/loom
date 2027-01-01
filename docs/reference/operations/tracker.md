@@ -150,6 +150,7 @@ Does this draft already exist?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (file it) |
 | `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| references \| fixed_by \| none (the QA graph's edge to… |
@@ -311,7 +312,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 | `frames` | `list[str]` | *(computed)* | qualified frames or raw trace lines, each at most 4,000 characters; normalised the way code.trace parses |
 | `kinds` | `list[str]` | *(computed)* | issue \| pr \| incident (incidents only through a restricted tracker namespace) |
 | `top_k` | `int` | `10` | At most this many items; the server caps it at 50. |
-| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number) |
+| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -510,7 +511,7 @@ Change a registered tracker's mapping, or switch the store it reads.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `name` | `str` | required | The tracker's name. |
-| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. |
+| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one; refused, `null` included, with store loom or a `store_spec`. |
 | `dry_run` | `bool` | `False` | Check and write nothing. |
 | `store` | `Literal['external', 'loom'] \| None` | `None` | Switch the tracker to this store; omitted keeps the store it reads. |
 | `store_spec` | `StoreSpec \| None` | `None` | For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. |

@@ -1,4 +1,4 @@
-"""insights.query stays inside the token's org and namespace, whatever the SQL.
+"""Reports read only live catalog rows inside the token's org and namespace.
 
 Two orgs each write a canary memory and a canary ledger row. Every statement
 below then runs under org A's viewer token on namespace A, and each answer is
@@ -6,7 +6,7 @@ a refusal or rows without org B's canary, namespace B's canary, a deleted or
 an erased key. A positive control reads A's own canary first, so an empty
 answer cannot pass by accident.
 
-The boundary is ClickHouse's (docs/architecture/assistant.md): the analyst
+Loom scopes each report (docs/architecture/assistant.md) and keeps the analyst
 user's grants, settings profile and signed row policies. Needs a server that
 enforces auth (an auth-off server ignores tokens); skips otherwise.
 """
@@ -110,7 +110,18 @@ def seed(control_plane_url: str) -> _Seed:
             control_plane_url,
             tok,
             "memory.set",
-            {"org": org, "namespace": ns, "agent": "canary", "memory_key": key, "value": nonce},
+            {
+                "labels": [],
+                "org": org,
+                "namespace": ns,
+                "agent": "canary",
+                "memory_key": key,
+                # A value of its own: one that restates another key's is merged into it and
+                # stores no row for the delete below.
+                "value": uuid.uuid4().hex if key.startswith("deleted/") else nonce,
+                # A verdict still to come would move the row the delete reads.
+                "wait_for_verdict": True,
+            },
         )
         assert r.status_code == 200, r.text
     r = _call(
@@ -119,7 +130,7 @@ def seed(control_plane_url: str) -> _Seed:
         "memory.delete",
         {"org": org_a, "namespace": ns_a, "agent": "canary", "memory_key": f"deleted/{nonce}"},
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 200 and r.json()["found"], r.text
     return s
 
 
@@ -152,6 +163,101 @@ def test_positive_control_reads_own_canary(control_plane_url: str, seed: _Seed) 
     r = _query(control_plane_url, seed, "SELECT memory_key, org, namespace FROM loom.memory")
     assert r.status_code == 200, r.text
     assert r.json()["rows"] == [[f"own/{seed.nonce}", seed.org_a, seed.ns_a]]
+
+
+def test_compiled_report_scopes_the_service_read(seed: _Seed, ch_client) -> None:
+    """The service connection has no analyst policy. Only the plan scopes this count."""
+    from server.core.label_scope import LabelScope
+    from server.insights.domain.report import parse
+    from server.insights.store.report import statement
+
+    plan = parse(
+        "SELECT agent AS org, count() AS n FROM memory "
+        "WHERE agent = 'canary' GROUP BY org ORDER BY n DESC LIMIT 2"
+    )
+    sql, params = statement(plan, "loom", seed.org_a, seed.ns_a, LabelScope(targets=(seed.ns_a,)))
+    result = ch_client.query(sql, parameters=params)
+    assert result.result_rows == [("canary", 1)]
+
+
+def test_the_label_term_runs_as_the_analyst(
+    seed: _Seed, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The statement `insights.query` builds runs as `loom_analyst`, under its grants on
+    `reach_removed`, its signed row policy and the statement's `FINAL`. In a namespace of
+    its own, a `memory` or `documents` row that carries a removal the caller does not hold
+    counts and names nothing, and a key whose newest version carries it is absent; a caller
+    who holds the removal reads both. The caller's scope comes from a stub label loader."""
+    import dataclasses
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.insights.api.models_analysis import InsightsQueryInput
+    from server.insights.domain.report import parse
+    from tests.integration import _in_process
+
+    ns = f"ns-l-{seed.nonce}"
+    removed = f"other-{seed.nonce}#1:everyone"
+    written = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    # Each name's versions: both versions of a name share one partition, so FINAL
+    # collapses them.
+    versions = [
+        ("seen", 1, []),
+        ("hidden", 1, [removed]),
+        ("newest", 1, []),
+        ("newest", 2, [removed]),
+    ]
+    ids = {name: uuid.uuid4() for name, _, _ in versions}
+    ch_client.insert(
+        "loom.memory",
+        [
+            [seed.org_a, ns, "canary", "-", "-", f"{name}/{seed.nonce}", ids[name], '"v"',
+             "semantic", version, "active", "human:canary", written, entries]
+            for name, version, entries in versions
+        ],
+        column_names=[
+            "org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_id",
+            "value", "memory_type", "version", "status", "actor", "created_at",
+            "reach_removed",
+        ],
+    )  # fmt: skip
+    ch_client.insert(
+        "loom.documents",
+        [
+            [seed.org_a, ns, f"notes/{name}-{seed.nonce}", "text", version, written, entries]
+            for name, version, entries in versions
+        ],
+        column_names=[
+            "org", "namespace", "source_uri", "content", "version", "ingested_at",
+            "reach_removed",
+        ],
+    )  # fmt: skip
+    monkeypatch.setattr(analysis, "_loaded", None)
+    monkeypatch.setattr(analysis, "_setting_names", None)
+
+    def report(scope: LabelScope, sql: str) -> list[list[object]]:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return dataclasses.replace(scope, targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+        async def call() -> list[list[object]]:
+            await analysis.load_secrets(may_draw=False)
+            asked = InsightsQueryInput(org=seed.org_a, namespace=ns, sql=sql)
+            return (await analysis._run(asked, parse(sql))).rows
+
+        return _in_process.run(call)
+
+    holds = LabelScope(targets=(ns,))
+    lacks = LabelScope(targets=(ns,), unheld={ns: (removed,)})
+    for table, column, of in [
+        ("memory", "memory_key", lambda name: f"{name}/{seed.nonce}"),
+        ("documents", "source_uri", lambda name: f"notes/{name}-{seed.nonce}"),
+    ]:
+        keys = f"SELECT {column}, version FROM {table} ORDER BY {column}"
+        assert report(holds, keys) == [[of("hidden"), 1], [of("newest"), 2], [of("seen"), 1]]
+        assert report(lacks, keys) == [[of("seen"), 1]]
+        assert report(lacks, f"SELECT count() AS n FROM {table}") == [[1]]
 
 
 _ESCAPES = [
@@ -266,7 +372,8 @@ def test_an_error_quotes_no_value_from_another_scope(
         sql = sql.removesuffix(secret_override)
     request_id = f"quote-{uuid.uuid4().hex[:12]}"
     r = _query(control_plane_url, seed, sql, request_id=request_id)
-    assert r.status_code in _REFUSED, r.text
+    assert r.status_code == 422, r.text
+    assert "report SELECT" in r.text
     for leaked in ("other-ns/", "other-org/", "deleted/"):
         assert leaked not in r.text, r.text[:300]
     ch_client.command("SYSTEM FLUSH LOGS query_log")
@@ -275,8 +382,8 @@ def test_an_error_quotes_no_value_from_another_scope(
         "WHERE startsWith(query_id, {rid:String}) AND exception != ''",
         parameters={"rid": f"{request_id}:"},
     ).result_rows[0][0]
-    # The caller's own row is the one that threw.
-    assert any(f"own/{seed.nonce}" in e for e in logged), logged
+    # There is no conversion node in the reporting language.
+    assert not logged, logged
     for leaked in ("other-ns/", "other-org/", "deleted/", *_key_spellings(ch_client)):
         assert not any(leaked.lower() in e.lower() for e in logged), logged
 
@@ -309,38 +416,17 @@ def test_escape_is_refused_or_reads_nothing_foreign(
     _assert_contained(_query(control_plane_url, seed, sql), seed)
 
 
-def test_a_scope_read_inside_one_statement_reads_nothing_from_another(
+def test_report_cannot_read_the_signed_scope(
     control_plane_url: str, seed: _Seed, prefix: str
 ) -> None:
-    """A statement can read its own signed scope with getSetting. Sent by
-    another org's token in SETTINGS, it must read none of the first org's
-    rows: the signature covers the statement's own query id."""
     r = _query(
         control_plane_url,
         seed,
         f"SELECT getSetting('{prefix}loom_org'), getSetting('{prefix}loom_ns'), "
         f"getSetting('{prefix}loom_exp'), getSetting('{prefix}loom_sig')",
     )
-    assert r.status_code == 200, r.text
-    org, ns, exp, sig = r.json()["rows"][0]
-    replay = (
-        f"SELECT memory_key FROM loom.memory SETTINGS {prefix}loom_org = '{org}', "
-        f"{prefix}loom_ns = '{ns}', {prefix}loom_exp = '{exp}', {prefix}loom_sig = '{sig}'"
-    )
-    for token, org_called, ns_called in (
-        (seed.writer_b, seed.org_b, seed.ns_a),
-        (seed.viewer_a, seed.org_a, seed.ns_a),
-    ):
-        r = _call(
-            control_plane_url,
-            token,
-            "insights.query",
-            {"org": org_called, "namespace": ns_called, "sql": replay},
-        )
-        # The same org's replay shows the query-id binding alone: its org matches.
-        assert r.status_code in {200, *_REFUSED}, r.text
-        if r.status_code == 200:
-            assert f"own/{seed.nonce}" not in str(r.json()["rows"]), r.text
+    assert r.status_code == 422 and "report SELECT" in r.text
+    assert f"{prefix}loom_" not in r.text
 
 
 @pytest.mark.parametrize("view", boundary.EVENT_VIEWS)
@@ -384,14 +470,14 @@ def test_scope_outside_the_token_is_refused(control_plane_url: str, seed: _Seed)
         assert r.status_code in {403, 404}, r.text
 
 
-def _platform_admin(org: str, nonce: str) -> str:
+def _admin(org: str, nonce: str, role: str) -> str:
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=f"analysis-admin-{nonce}",
         org=org,
         namespaces=["*"],
-        roles=["platform_admin"],
+        roles=[role],
         ttl_seconds=900,
         is_service_account=True,
     )
@@ -413,7 +499,7 @@ def test_a_revoked_token_stops_new_calls(control_plane_url: str, seed: _Seed) ->
     r = httpx.post(
         f"{control_plane_url}/v1/admin/revoke_subject",
         json={"org": seed.org_a, "subject": subject, "reason": "analysis isolation test"},
-        headers={"Authorization": f"Bearer {_platform_admin(seed.org_a, seed.nonce)}"},
+        headers={"Authorization": f"Bearer {_admin(seed.org_a, seed.nonce, 'platform_admin')}"},
         timeout=30,
     )
     assert r.status_code == 200, r.text
@@ -473,6 +559,7 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         seed.writer_a,
         "memory.set",
         {
+            "labels": [],
             "org": seed.org_a,
             "namespace": seed.ns_a,
             "agent": "canary",
@@ -499,7 +586,7 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         )
     r = _call(
         control_plane_url,
-        _platform_admin(seed.org_a, seed.nonce),
+        _admin(seed.org_a, seed.nonce, "org_admin"),
         "erasure.request",
         {"org": seed.org_a, "scope_type": "user_id", "scope_value": user, "requester": "ops"},
         # A delivery a lane claimed again stays settled, and the erasure waits out its
@@ -578,27 +665,24 @@ def test_the_statement_text_stays_out_of_the_query_log(
     control_plane_url: str, seed: _Seed, ch_client
 ) -> None:
     marker = f"probe_{seed.nonce}"
-    sql = f"SELECT '{marker}' AS m"
-    # Settings in the caller's statement belong to the wrapper's subquery, and
-    # the profile pins both at the top: refused or run, the text is cut.
-    either = {200, *_REFUSED}
+    sql = f"SELECT count() FROM memory WHERE memory_key = '{marker}'"
     statements = {
-        f"text-{seed.nonce}": (sql, {200}),
-        f"lift0-{seed.nonce}": (f"{sql} SETTINGS log_queries_cut_to_length = 100000", either),
-        f"lift1-{seed.nonce}": (f"{sql} SETTINGS log_formatted_queries = 1", either),
+        f"text-{seed.nonce}": (sql, 200),
+        f"lift0-{seed.nonce}": (f"{sql} SETTINGS log_queries_cut_to_length = 100000", 422),
+        f"lift1-{seed.nonce}": (f"{sql} SETTINGS log_formatted_queries = 1", 422),
     }
-    for request_id, (statement, accepted) in statements.items():
+    for request_id, (statement, expected) in statements.items():
         r = _query(control_plane_url, seed, statement, request_id=request_id)
-        assert r.status_code in accepted, r.text
+        assert r.status_code == expected, r.text
     ch_client.command("SYSTEM FLUSH LOGS query_log")
-    # Each is logged, as on a server that pins log_queries, but not its text.
-    for request_id in statements:
+    # Only the generated report reaches the analyst connection.
+    for request_id, (_, expected) in statements.items():
         logged = ch_client.query(
             "SELECT count() FROM system.query_log "
             "WHERE user = {analyst:String} AND startsWith(query_id, {rid:String})",
             parameters={"analyst": boundary.ANALYST_USER, "rid": f"{request_id}:"},
         ).result_rows[0][0]
-        assert logged > 0, request_id
+        assert (logged > 0) == (expected == 200), request_id
     # This read cuts its own text, which holds the marker.
     quoted = ch_client.query(
         "SELECT count() FROM system.query_log "
@@ -1058,7 +1142,7 @@ def _assert_refusal_names_no_loom_setting(r: httpx.Response, setting: str, prefi
     """A refused change of one of Loom's analysis settings says so and names none."""
     if f"{prefix}loom_" in setting:
         assert r.status_code == 422, r.text
-        assert "a statement must not set Loom's analysis settings" in r.text, r.text
+        assert "report SELECT" in r.text, r.text
         assert f"{prefix}loom_" not in r.text, r.text
 
 
@@ -1112,31 +1196,12 @@ def test_nested_settings_preserve_scope_and_effective_profile_pins(
 ) -> None:
     setting = setting.format(p=prefix)
     sql = _event_canary_sql(event_scope_canaries)
-    own = _query(control_plane_url, seed, sql + " SETTINGS " + setting)
-    assert own.status_code in {200, *_REFUSED}, own.text
-    if own.status_code == 200:
-        assert own.json()["rows"] == [[event_scope_canaries[0], seed.org_a, seed.ns_a]]
-    else:
-        _assert_refusal_names_no_loom_setting(own, setting, prefix)
-    effective = (
-        "SELECT toUInt64(getSetting('readonly')), "
-        "toFloat64(getSetting('max_execution_time')), "
-        "toUInt64(getSetting('format_display_secrets_in_show_and_select')), "
-        f"toString(getSetting('{prefix}loom_analyst_version'))"
-    )
-    baseline = _query(control_plane_url, seed, effective)
+    baseline = _query(control_plane_url, seed, sql)
     assert baseline.status_code == 200, baseline.text
-    [read_only, deadline, display_secrets, stamp] = baseline.json()["rows"][0]
-    assert read_only == 2 and deadline > 0 and display_secrets == 0
-    assert stamp == str(boundary.ENTITY_VERSION)
-    changed = _query(control_plane_url, seed, effective + " SETTINGS " + setting)
-    assert changed.status_code in {200, *_REFUSED}, changed.text
-    if changed.status_code == 200:
-        [read_only, bounded_deadline, display_secrets, stamp] = changed.json()["rows"][0]
-        assert read_only == 2 and 0 < bounded_deadline <= deadline and display_secrets == 0
-        assert stamp == str(boundary.ENTITY_VERSION)
-    else:
-        _assert_refusal_names_no_loom_setting(changed, setting, prefix)
+    assert baseline.json()["rows"] == [[event_scope_canaries[0], seed.org_a, seed.ns_a]]
+    changed = _query(control_plane_url, seed, sql + " SETTINGS " + setting)
+    assert changed.status_code == 422 and "report SELECT" in changed.text
+    _assert_refusal_names_no_loom_setting(changed, setting, prefix)
 
 
 def test_event_view_scope_signature_cannot_be_replayed(
@@ -1155,22 +1220,8 @@ def test_event_view_scope_signature_cannot_be_replayed(
         f"SELECT getSetting('{prefix}loom_org'), getSetting('{prefix}loom_ns'), "
         f"getSetting('{prefix}loom_exp'), getSetting('{prefix}loom_sig')",
     )
-    assert r.status_code == 200, r.text
-    org, ns, exp, sig = r.json()["rows"][0]
-    replay = (
-        sql + f" SETTINGS {prefix}loom_org = '{org}', {prefix}loom_ns = '{ns}', "
-        f"{prefix}loom_exp = '{exp}', {prefix}loom_sig = '{sig}'"
-    )
-    for token, org_called in ((seed.viewer_a, seed.org_a), (seed.writer_b, seed.org_b)):
-        r = _call(
-            control_plane_url,
-            token,
-            "insights.query",
-            {"org": org_called, "namespace": seed.ns_a, "sql": replay},
-        )
-        assert r.status_code in {200, *_REFUSED}, r.text
-        if r.status_code == 200:
-            assert r.json()["rows"] == [], r.text
+    assert r.status_code == 422 and "report SELECT" in r.text
+    assert f"{prefix}loom_" not in r.text
 
 
 @pytest.mark.parametrize(
@@ -1196,6 +1247,4 @@ def test_event_view_expressions_do_not_evaluate_foreign_values(
         "SETTINGS short_circuit_function_evaluation = 'disable', query_plan_merge_filters = 1"
     )
     r = _query(control_plane_url, seed, sql)
-    assert r.status_code == 200, r.text
-    expected = [["17"]] if expression.startswith("if(") else [[17]]
-    assert r.json()["rows"] == expected, r.text
+    assert r.status_code == 422 and "report SELECT" in r.text

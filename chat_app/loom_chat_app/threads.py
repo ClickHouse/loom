@@ -1,8 +1,8 @@
 """Questions and thread history in one plain rendering, and the lines a follow-up adds.
 
-Every adapter writes a message's text with the helpers here, so the core reads one form
-whatever the platform: a conversation reference as `#name (id C1)`, a link as
-`label (url)`, an attachment as `[attachment: name]`. A follow-up sends the newest
+Every adapter writes a message's text with the helpers here and `ir.link_text`, so the
+core reads one form whatever the platform: a conversation reference as `#name (id C1)`,
+a link as `label (url)`, an attachment as `[attachment: name]`. A follow-up sends the newest
 `threads.history_messages` messages of its thread before its question, each cut to
 Loom's bound on one message and labelled with who said it. The labels are untrusted
 text the model reads, never identity. The store holds no text, so the thread is read
@@ -48,11 +48,6 @@ def cut(text: str, limit: int = limits.MAX_MESSAGE_CHARS) -> str:
 def ref_text(name: str, ref_id: str) -> str:
     """A conversation reference: `#general (id C1)`, or `#(id C1)` with no name."""
     return f"#{name} (id {ref_id})" if name else f"#(id {ref_id})"
-
-
-def link_text(label: str, url: str) -> str:
-    """A link: `label (url)`, or the URL alone when the label is empty or the URL."""
-    return url if label in ("", url) else f"{label} ({url})"
 
 
 def attachment_text(name: str) -> str:
@@ -118,6 +113,21 @@ def _item(m: ThreadMessage, speaker: Speaker) -> dict[str, str]:
     return item
 
 
+def _said_before(
+    thread: Sequence[ThreadMessage], question: ThreadMessage, requester: str, lead: str | None
+) -> list[tuple[ThreadMessage, Speaker]]:
+    """The thread's messages with text sent before `question`, each with who said it, but
+    the app's posts other than its answers and the message `lead` names, which the
+    history already starts with (None for none)."""
+    said: list[tuple[ThreadMessage, Speaker]] = []
+    for m in thread:
+        if m.sent_at >= question.sent_at or m.ref.key in (question.ref.key, lead):
+            continue
+        if m.text.strip() and (speaker := _speaker(m, requester)) is not None:
+            said.append((m, speaker))
+    return said
+
+
 async def _read_again(adapter: Adapter, ref: MessageRef) -> ThreadMessage | None:
     """The message as it reads now; None when it is gone or the app can no longer read
     it, such as after it was removed from the conversation."""
@@ -155,21 +165,12 @@ async def history(
             origin_pair.append((root, "assistant"))
     kept_origin = [(m, s) for m, s in origin_pair if m.text.strip()][-limit:]
     truncated = len(thread) >= THREAD_MAX and thread[-1].sent_at < question.sent_at
-    picked = (
-        []
-        if truncated
-        else [
-            (m, speaker)
-            for m in thread
-            if m.sent_at < question.sent_at
-            and m.ref.key != question.ref.key
-            and not (origin is not None and m.ref.key == turn.thread_key)  # it leads
-            and m.text.strip()
-            and (speaker := _speaker(m, turn.requester)) is not None
-        ]
-    )
+    lead = turn.thread_key if origin is not None else None
+    picked = [] if truncated else _said_before(thread, question, turn.requester, lead)
+    # The newest of them that fit beside the origin pair, which never takes more than
+    # `limit`.
     room = limit - len(kept_origin)
-    chosen = kept_origin + (picked[-room:] if room else [])
+    chosen = kept_origin + picked[max(len(picked) - room, 0) :]
     items = [_item(m, s) for m, s in chosen]
     over = sum(1 for m, _ in chosen if len(m.text) > limits.MAX_MESSAGE_CHARS)
     metrics.HISTORY_SENT.record(len(items))
@@ -189,7 +190,7 @@ async def history(
 
 async def late_line(
     adapter: Adapter, turn: Turn, *, now: datetime, after_s: int
-) -> tuple[ir.Node, ...]:
+) -> tuple[ir.Block, ...]:
     """The line an answer starts with once it comes more than `after_s` after its
     question: how many messages anyone but the app posted since, where the question was
     asked; () when it is on time, none were, or the count failed. An edit asks when
@@ -211,10 +212,12 @@ async def late_line(
     return inventory.document(entry, {"n": str(n)}).nodes
 
 
-def delivery_header(question: str, link: str) -> tuple[ir.Node, ...]:
-    """The lines an answer delivered to the asker's direct conversation starts with: the
-    question, cut to `DM_HEADER_CHARS` on one line, and a link to it."""
+def delivery_header(question: str, link: str) -> tuple[ir.Block, ...]:
+    """The blocks an answer delivered to the asker's direct conversation starts with: the
+    question, cut to `DM_HEADER_CHARS` on one line, as a quote, and a link to it."""
     quoted = _one_line(question)
     if len(quoted) > limits.DM_HEADER_CHARS:
         quoted = quoted[: limits.DM_HEADER_CHARS] + "…"
-    return inventory.document("dm_header", {"question": quoted, "link": link}).nodes
+    asked = inventory.text("dm_header", {"question": quoted})
+    label = inventory.text("dm_header_link", {})
+    return ir.Quote((ir.Paragraph((ir.Text(asked),)),)), ir.Paragraph((ir.Link(label, link),))

@@ -6,7 +6,7 @@ import asyncio
 import functools
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -17,6 +17,9 @@ from server.memory.app import bulk_set, set_commit, update
 from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
 from tests.unit.test_memory_verify import _row
+
+# The input of a memory.set that revises no row (`MemorySetInput._revises`).
+_UNREVISED = SimpleNamespace(_revises=None)
 
 
 @pytest.mark.asyncio
@@ -57,15 +60,34 @@ async def test_contended_value_write_publishes_no_embedding(
     with pytest.raises(FenceUnavailableError):
         if operation == "set":
             await set_commit._insert_row_and_vector(
-                SimpleNamespace(memory_row=memory, embedder=SimpleNamespace(dim=4)), ch, embedding
+                SimpleNamespace(
+                    input=_UNREVISED,
+                    memory_row=memory,
+                    head=None,
+                    existing=None,
+                    embedder=SimpleNamespace(dim=4),
+                ),
+                ch,
+                embedding,
             )
         elif operation == "set_high":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(
+                    input=_UNREVISED, memory_row=memory, head=None, existing=None, inserted=False
+                ),
+                ch,
+                high=True,
             )
         elif operation == "bulk_high":
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={source.memory_key: source},
+                ),
+                None,
+                {},
             )
         elif operation in ("update", "update_retire", "update_high"):
             await update._land_inserted(
@@ -76,10 +98,17 @@ async def test_contended_value_write_publishes_no_embedding(
                 retire_vectors=operation == "update_retire",
                 high=operation == "update_high",
                 record=revision,
+                on_sent=lambda: None,
+                on_confirmed=lambda: None,
             )
         else:
             await bulk_set._insert_batch(
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[embedding]), ch
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[embedding],
+                    existing_rows={source.memory_key: source},
+                ),
+                ch,
             )
     assert inserted == {}, "a refused write must never be searchable"
     retire.assert_not_awaited()
@@ -116,6 +145,8 @@ async def test_cancelled_admission_leaves_search_data_live(monkeypatch):
             retire_vectors=True,
             high=True,
             record=AsyncMock(),
+            on_sent=lambda: None,
+            on_confirmed=lambda: None,
         )
     )
     await entered.wait()
@@ -141,11 +172,24 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
         async def insert(self, *args, **kw):
             raise TimeoutError("the memory insert may have committed")
 
+    sent, confirmed = Mock(), Mock()
     with pytest.raises(TimeoutError):
         await update._land_inserted(
-            source, memory, [], LostAnswer(), retire_vectors=True, high=True, record=AsyncMock()
+            source,
+            memory,
+            [],
+            LostAnswer(),
+            retire_vectors=True,
+            high=True,
+            record=AsyncMock(),
+            on_sent=sent,
+            on_confirmed=confirmed,
         )
     fence.assert_awaited_once_with([(identity_key(source), memory["version"])], ch=ANY)
+    # The revision's second retirement of a kept row's links runs on it too, and records
+    # the row as not confirmed in.
+    sent.assert_called_once_with()
+    confirmed.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -190,11 +234,18 @@ async def test_high_write_cancelled_during_holder_release_still_fences_search(
     ch = CH()
     call = (
         set_commit._land_plain_row(
-            SimpleNamespace(memory_row=memory, existing=source), ch, high=True
+            SimpleNamespace(input=_UNREVISED, memory_row=memory, head=source, existing=source),
+            ch,
+            high=True,
         )
         if operation == "set"
         else bulk_set._land_batch(
-            ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            ch,
+            SimpleNamespace(
+                memory_rows=[memory], embedding_rows=[], existing_rows={source.memory_key: source}
+            ),
+            None,
+            {},
         )
     )
     task = asyncio.create_task(call)
@@ -234,11 +285,22 @@ async def test_cancelled_high_send_fences_and_preserves_the_cancellation(monkeyp
     with pytest.raises(asyncio.CancelledError) as caught:
         if operation == "set":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(
+                    input=_UNREVISED, memory_row=memory, head=None, existing=None, inserted=False
+                ),
+                ch,
+                high=True,
             )
         else:
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={memory["memory_key"]: _row()},
+                ),
+                None,
+                {},
             )
     assert caught.value is original
     fence.assert_awaited_once_with([(identity_key(memory), memory["version"])], ch=ch)
@@ -371,7 +433,15 @@ async def test_acknowledged_point_write_records_after_release_cancellation(
         )
     else:
         call = update._land_inserted(
-            source, memory, [], ch, retire_vectors=False, high=False, record=revision
+            source,
+            memory,
+            [],
+            ch,
+            retire_vectors=False,
+            high=False,
+            record=revision,
+            on_sent=lambda: None,
+            on_confirmed=lambda: None,
         )
     task = asyncio.create_task(call)
     await releasing.wait()
@@ -456,10 +526,11 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     committed.assert_not_called()
     announced.assert_not_awaited()
     assert mirror_calls == []
-    retry = await restore._restore_live(request, restored, ch=ch)
+    head = _hydrate(restored)
+    retry = await restore._restore_live(request, head, ch=ch)
     assert retry.restored and retry.from_status == "tombstoned"
     assert mirror_calls == [True]
-    assert not (await restore._restore_live(request, restored, ch=ch)).restored
+    assert not (await restore._restore_live(request, head, ch=ch)).restored
 
 
 @pytest.mark.asyncio
@@ -549,7 +620,14 @@ async def test_bulk_embedding_failure_still_announces_acknowledged_memory(monkey
     monkeypatch.setattr(bulk_set, "_bulk_announce", announced)
     with pytest.raises(failure) as caught:
         await bulk_set._land_batch(
-            CH(), SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            CH(),
+            SimpleNamespace(
+                memory_rows=[memory],
+                embedding_rows=[],
+                existing_rows={memory["memory_key"]: _row()},
+            ),
+            None,
+            {},
         )
     assert caught.value is original
     assert inserted == [memory]
@@ -591,7 +669,9 @@ async def test_bulk_followup_finishes_under_repeated_cancellation(monkeypatch, c
         bulk_set._land_batch(
             CH(),
             SimpleNamespace(
-                memory_rows=[store.build_memory_version_row(_row())], embedding_rows=[]
+                memory_rows=[store.build_memory_version_row(_row())],
+                embedding_rows=[],
+                existing_rows={_row().memory_key: _row()},
             ),
             None,
             {},

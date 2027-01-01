@@ -15,9 +15,16 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import decision_reads, decision_settings, own_write_reads
+from server.core.ascii_case import ascii_lower
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    own_write_reads,
+    uncounted_in_request,
+)
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.pg_registry import equals, equals_any, exactly, folded
+from server.core.per_item_scope import LIMIT_NAMES
+from server.core.pg_registry import each_spelling, equals, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
@@ -149,6 +156,20 @@ async def directory_columns(
     return {str(r["namespace"]): dict(r) for r in rows}
 
 
+async def mining_uploads(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """(org, namespace) of every active namespace whose uploads are mined
+    (`mine_uploads`), in order: a scan of the registry, which holds a row a namespace, a
+    page at a time in Postgres."""
+    if pg.enabled():
+        rows = [r async for r in pg_registry.walk((), "mine_uploads AND active")]
+    else:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT org, namespace FROM loom.namespaces FINAL "
+            "WHERE mine_uploads AND active ORDER BY org, namespace"
+        )
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
 async def lifecycle_rows(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
@@ -187,21 +208,25 @@ async def answer_defaults(
 ) -> dict[str, list[str]]:
     """{namespace: its stored default answer set} of each of `namespaces` that has a
     directory row."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
     columns = ("namespace", "assistant_default_namespaces")
-    if pg.enabled():
-        rows = await pg_registry.select(
-            columns, "org = $1 AND namespace = ANY($2::text[])", org, names
-        )
-    else:
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
-            params={"org": org, "ns": names, "n": len(names)},
-        )
-    return {str(r["namespace"]): list(r["assistant_default_namespaces"] or []) for r in rows}
+    rows = await directory_columns(org, namespaces, columns, ch=ch)
+    return {ns: list(r["assistant_default_namespaces"] or []) for ns, r in rows.items()}
+
+
+async def per_item_limits(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, str]]:
+    """{namespace: {limit name: its stored value}} of the per-item limits (`LIMIT_NAMES`)
+    of each of `namespaces` that has a directory row, read from a replica that has every
+    change of it. Its answer decides whether a read serves per-item content."""
+    rows = await directory_columns(
+        org,
+        namespaces,
+        ("namespace", *LIMIT_NAMES),
+        settings={"select_sequential_consistency": 1, **decision_settings()},
+        ch=ch,
+    )
+    return {ns: {name: str(r[name] or "") for name in LIMIT_NAMES} for ns, r in rows.items()}
 
 
 async def unclaimed_rows(
@@ -297,6 +322,49 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
     return None if row is None else str(row["owner_email"])
 
 
+async def owned_by(
+    org: str, owners: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(namespace, owner) of every row of `org`, in any state, owned under one of `owners`
+    exactly as stored, in namespace order: what a person's removal erases is read from it.
+    Read past a row another replica just wrote."""
+    wanted = sorted(set(owners))
+    if not wanted:
+        return []
+    if pg.enabled():
+        # ASCII letters folded on both sides, as `folded` folds the column the owner index
+        # keys; then matched exactly below.
+        folded_owners = pg.storable(sorted({ascii_lower(o) for o in wanted}))
+        rows = await pg.fetch_rows(_PG_OWNED_BY, org, folded_owners)
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT namespace, owner_email FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND owner_email IN {owners:Array(String)}
+                ORDER BY namespace
+                """,
+                params={"org": org, "owners": wanted},
+            )
+    return [
+        (str(r["namespace"]), str(r["owner_email"])) for r in rows if r["owner_email"] in wanted
+    ]
+
+
+# `owned_by` on the registry's head: per folded owner (`each_spelling`), one probe of the
+# folded owner index.
+_PG_OWNED_BY = f"""
+SELECT n.namespace, n.owner_email
+FROM {each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.namespace, n.owner_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND {equals(folded("n.owner_email"), "s.spelling")}
+    OFFSET 0
+) AS n
+ORDER BY n.namespace
+"""
+
+
 async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:
     """Whether a password account of `org` signs in with `email` (its `contact_email`, one
     per account in the org), in any case. Read past an account another replica just made."""
@@ -326,31 +394,46 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     before the person signed in). Only an account's row holds an email
     (`self_signup.provision_account`), so an agent is left out; and an unverified email
     names nobody, so a sign-up that typed another person's address gets none of their mail.
-    One email per address, in address order."""
+    One email per address, in address order.
+
+    It reads the addresses of the admins a join mails (none of them the caller) and of the
+    admins a source's removal mails, or the caller's own address for an org deletion's
+    receipt. Inside a request it is private work and the request counts none of it: under
+    ClickHouse-only the statement reads every account of the org and the org's SSO links
+    (`VERIFIED_EMAIL_SQL`), and under the Postgres authority, for a join or a source's
+    removal it reads other admins' addresses. A failure still raises."""
     subs = [s.lower() for s in subjects]
     if pg.enabled():
-        rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
+        with uncounted_in_request():
+            rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
         return [str(r["email"]) for r in rows]
-    rows = await (ch or _default_client()).query_all(
-        """
+    sql = """
         SELECT any(contact_email) AS email FROM loom.namespaces FINAL
         WHERE org = {org:String} AND active AND contact_email != ''
           AND (lower(owner_email) IN {subs:Array(String)}
                OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
         GROUP BY lower(contact_email)
         ORDER BY lower(contact_email)
-        """.replace("{verified}", VERIFIED_EMAIL_SQL),
-        params={"org": org, "subs": subs},
-    )
+        """.replace("{verified}", VERIFIED_EMAIL_SQL)
+    with uncounted_in_request():
+        rows = await (ch or _default_client()).query_all(sql, params={"org": org, "subs": subs})
     return [str(r["email"]) for r in rows]
 
 
-# `login_emails` on the registry's and the links' heads.
+# `login_emails` on the registry's and the links' heads: per spelling (`each_spelling`), one
+# probe of each folded index.
 _PG_LOGIN_EMAILS = f"""
-SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
-WHERE n.org = $1 AND n.active AND n.contact_email <> ''
-  AND ({equals_any(folded("n.owner_email"), "$2::text[]")}
-       OR ({equals_any(folded("n.contact_email"), "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}))
+SELECT min(n.contact_email) AS email
+FROM {each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.owner_email"), "s.spelling")}
+    UNION ALL
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.contact_email"), "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}
+) AS n
 GROUP BY {folded("n.contact_email")}
 ORDER BY {folded("n.contact_email")}
 """

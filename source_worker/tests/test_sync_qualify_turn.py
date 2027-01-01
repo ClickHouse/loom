@@ -1,8 +1,8 @@
 """A qualification turn of a mirrored source whose `qualify` names an access probe: once the
 harness passes `document_permissions`, the turn puts that probe, alone and with the
 access list the claim named, before its listing; keeps it out of the absence check; and
-its last commit says whether the put was stored. Every claim lists `qualify_canary` and
-`qualify_revision` among its `features`."""
+its last commit says whether the put was stored. Every claim lists `qualify_canary`,
+`qualify_revision` and `mail_members` among its `features`."""
 
 from __future__ import annotations
 
@@ -88,6 +88,10 @@ def _report(word: str = "proven", *, read_upstream: bool = False) -> Any:
                 "checks": [],
                 "ran_at": "2026-03-10T12:00:00+00:00",
             }
+
+        def proves(self, proven: str) -> bool:
+            results = self.wire()["results"]
+            return any(r["word"] == proven and r["outcome"] == "proven" for r in results)
 
     async def qualify(subject: Any, **_: Any) -> Any:
         if read_upstream:
@@ -242,7 +246,10 @@ async def test_no_probe_for_a_report_that_does_not_pass_the_word_or_a_namespace_
     assert "canary_put" not in plain.sent("commit")[-1]
 
 
-async def test_every_claim_lists_qualify_canary_and_qualify_revision() -> None:
+async def test_every_claim_lists_the_turn_protocol_words_this_worker_runs() -> None:
+    """Fails when a claim leaves out `mail_members`, where the server would write a mirrored
+    mail source's threads with no member check and answer none of its statuses, or
+    `batch_past_refusals`, where a batch would end at each entry refused for itself."""
     sent: list[dict[str, Any]] = []
 
     def serve(request: httpx.Request) -> httpx.Response:
@@ -261,5 +268,10 @@ async def test_every_claim_lists_qualify_canary_and_qualify_revision() -> None:
     )
     await loom.claim(["pages"], ["d" * 64])
     [arguments] = sent
-    assert arguments["features"] == ["qualify_canary", "qualify_revision"]
+    assert arguments["features"] == [
+        "qualify_canary",
+        "qualify_revision",
+        "mail_members",
+        "batch_past_refusals",
+    ]
     _CLAIM.validate(arguments)

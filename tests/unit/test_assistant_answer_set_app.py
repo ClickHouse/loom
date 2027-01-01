@@ -19,9 +19,10 @@ import pytest
 from server.assistant.app import answer_set, ledger_facts, routes, runtime
 from server.assistant.domain import outcomes
 from server.assistant.domain.answer_set import AnswerSet, assemble
-from server.auth import authz, machines, reach
+from server.auth import authz, reach
 from server.auth.context import set_current_auth
-from server.core import request_work
+from server.core import instances, request_work
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -177,12 +178,14 @@ def test_the_wires_bound_is_the_ceiling_of_the_namespace_limit() -> None:
 def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The stored default answer sets, by namespace; `defaults[NS] = None` makes the
     read fail, and an exception there is raised as it is. Each read is counted under the
-    key `"reads"`."""
+    key `"reads"`, and whether the last one read with sequential consistency under
+    `"sequential"`."""
     held: dict[str, Any] = {"reads": 0}
 
     async def stored(org: str, namespace: str) -> list[str]:
         assert org == ORG
         held["reads"] += 1
+        held["sequential"] = sequential_reads_active()
         value = held.get(namespace, [])
         if value is None:
             raise ConnectionError("the registry could not be read")
@@ -204,6 +207,16 @@ def test_a_request_that_names_no_namespaces_reads_the_default_set_within_reach(
     sets = assemble(names, readable, audience="")
     assert (sets.namespaces, sets.unread_count) == ((NS, "docs-public"), 2)
     assert defaults["reads"] == 1
+
+
+def test_the_default_set_is_read_as_an_admin_last_wrote_it(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    """Fails when an answer reads the default set without sequential consistency, so that
+    a replica behind an admin's change still serves the members the admin removed."""
+    defaults[NS] = ["docs-public"]
+    assert _resolved(None)[0] == (NS, "docs-public")
+    assert defaults["sequential"] is True
 
 
 def test_a_request_that_names_a_set_never_reads_the_default(
@@ -280,8 +293,8 @@ def test_the_chat_route_reads_the_default_set_when_it_names_no_namespaces(
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The live fleet's heartbeats at the audience migration (`_fleet.heartbeats`), read
-    through `machines.fleet_at_cached` when a reach is resolved."""
-    monkeypatch.setattr(machines, "get_client", lambda: object())
+    through `instances.fleet_at_cached` when a reach is resolved."""
+    monkeypatch.setattr(instances, "get_client", lambda: object())
     return heartbeats(monkeypatch, reach.AUDIENCE_MIGRATION)
 
 
@@ -388,10 +401,67 @@ def test_the_chat_route_answers_for_the_audience_once_every_replica_reads_it(
         [NS],
         0,
     )
-    # The token carries the audience, and reads no mirror under it: none is admitted.
+    # The token carries the audience. The mirror admission runs over the readable names
+    # as for an answer to the asker alone, so the answer is marked; its token reads no
+    # mirror for a caller that declares no session protection.
     assert world.minted.aud_principal == "group:g"
-    assert world.delegated["answer_mirrors"] is False and world.source_queries == 0
-    assert "mirrored" not in body
+    assert world.mirror_reads == [[NS]] and body["mirrored"] is True
+    assert world.delegated["answer_mirrors"] is False
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_an_answer_for_an_audience_admits_mirrors_as_one_for_the_asker(
+    world: Any, protected: bool
+) -> None:
+    """Fails when an answer under a group audience skips the mirror admission, reads it
+    over other names than the readable ones, or mints a token that reads mirrors for a
+    caller that declares no session protection. Which copies the token reads under the
+    audience is the read plan's call at each tool call, not the answer's."""
+    from server.auth.session_protection import request_declaration
+
+    world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
+    headers = [(b"x-loom-session-protection", b"v1")] if protected else []
+
+    async def run() -> runtime.Ticket:
+        request_work.begin()
+        with request_declaration({"headers": headers}):
+            ticket = await runtime.open_answer(
+                _caller(), ORG, NS, answer_reach=dataclasses.replace(GROUP, recorded=True)
+            )
+        ticket.release()
+        return ticket
+
+    ticket = asyncio.run(run())
+    assert world.mirror_reads == [[NS]]
+    assert ticket.mirrored and world.minted.aud_principal == "group:g"
+    assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
+    assert runtime._running == {}
+
+
+def test_an_unread_mirror_admission_refuses_an_answer_for_an_audience_marked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror admission that cannot be read lets an answer under an audience
+    go on as an ordinary one, or refuses it unmarked."""
+    from server.knowledge.app import source_access
+
+    async def unread(*_: Any) -> bool:
+        raise ConnectionError("the source registry is down")
+
+    monkeypatch.setattr(source_access, "has_active_per_item_sources", unread)
+
+    async def run() -> request_work.RequestWork:
+        bag = request_work.begin()
+        with pytest.raises(BackendUnavailableError) as refused:
+            await runtime.open_answer(
+                _caller(), ORG, NS, answer_reach=dataclasses.replace(GROUP, recorded=True)
+            )
+        assert "could not be checked" in refused.value.message
+        return bag
+
+    bag = asyncio.run(run())
+    assert bag.mirror_marked
+    assert "minted" not in world.delegated and runtime._running == {}
 
 
 def test_assistant_ask_answers_for_the_audience_through_the_op_gate(
@@ -528,7 +598,9 @@ def test_an_answer_token_from_a_consented_delegation_keeps_its_bot_consent_and_a
     )
     names = ("a", "docs-public", "secret")
     token, read = asyncio.run(
-        runtime.answer_token(parent, "o", names, list(names), answer_reach=answer_reach)
+        runtime.answer_token(
+            parent, "o", names, list(names), answer_reach=answer_reach, jti=runtime.answer_jti()
+        )
     )
     answer = verify_token(token)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", consent)
@@ -559,7 +631,7 @@ def test_a_home_the_delegation_cannot_carry_refuses_alike_whatever_else_it_carri
     )
     names = ("secret", *carried)
     with pytest.raises(AuthInsufficientError) as refused:
-        asyncio.run(runtime.answer_token(parent, "o", names, list(names)))
+        asyncio.run(runtime.answer_token(parent, "o", names, list(names), jti=runtime.answer_jti()))
     assert refused.value.extra["reason"] == "no_read"
     assert refused.value.message == "the caller cannot read 'secret' in 'o'"
 

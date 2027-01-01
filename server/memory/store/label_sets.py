@@ -40,6 +40,16 @@ WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND (removed_namespace, incarnation, rule) IN {{keys:Array(Tuple(String, UInt64, String))}}
 LIMIT {_ENTRIES_MAX}
 """
+# The item set each live label set asked by (shadow, id) carries: a primary-key read, one
+# row per key at most.
+_ITEMS_CARRIED_SQL: Final = f"""
+SELECT namespace, label_set_id, item_set_id, item_count
+FROM {SETS} FINAL
+WHERE org = {{org:String}}
+  AND (namespace, label_set_id) IN {{keys:Array(Tuple(String, UInt64))}}
+  AND removed = 0
+LIMIT {{limit:UInt32}}
+"""
 # The live label sets of any shadow that carry one of the item sets asked: few per org,
 # read in the org's range.
 _CARRYING_SQL: Final = f"""
@@ -102,6 +112,25 @@ async def insert_set(
         "item_count": item_count,
     }
     await ch.get_client().insert(SETS, [row], settings=sequential_quorum_insert_settings())
+
+
+async def items_carried(
+    org: str, keys: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], tuple[int, int]]:
+    """For each live label set of `keys` (shadow, label set id), the item set it carries
+    (0 for none) and that set's size, read with sequential consistency, one statement per
+    part of the keys that fits a form field. A key no live set holds answers none."""
+    out: dict[tuple[str, int], tuple[int, int]] = {}
+    with ch.query_tag("labels.items_carried"), ch.sequential_reads():
+        for part in ch_params.chunks(sorted(set(keys))):
+            params = {"org": org, "keys": part, "limit": len(part)}
+            rows = await ch.get_client().query_all(
+                _ITEMS_CARRIED_SQL, params, settings=ch.decision_settings()
+            )
+            for r in rows:
+                key = (str(r["namespace"]), int(r["label_set_id"]))
+                out[key] = (int(r["item_set_id"]), int(r["item_count"]))
+    return out
 
 
 async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int, int]]:
@@ -186,28 +215,52 @@ async def insert_removals(
 
 
 # Every table whose rows carry removal entries: the heads, their versions, the rows beside
-# them and the derived rows. `loom reconcile` reads them all, and the label upkeep's count
-# all but those it names (`label_removals.counted_tables`).
+# them, the derived rows, the drafts, whose publish stores theirs on a document, the
+# asked changes and the copy of each document's label columns (its label head). `loom
+# reconcile` reads them all, and the label upkeep's count all but those it names
+# (`label_removals.counted_tables`), so an entry an open draft carries stays live.
 CARRYING_TABLES: Final = frozenset(
     {
         *label_scope.LABELLED_TABLES,
         *label_scope.LABELLED_HISTORY,
         *label_scope.DEPENDENT_TABLES,
         *label_scope.CARRYING_DERIVED,
+        "loom.document_drafts",
+        # A reader is shown an asked change only when its scope admits every ask's label.
+        "loom.memory_change_requests",
+        # The held rows' label term judges a held row by this copy.
+        "loom.document_label_heads",
+        # Held values go with their document at erasure. Each keeps the removals of
+        # the version whose screening decision it records, even after a later write.
+        "loom.knowledge_held_items",
     }
+)
+# The removal entries a decision purge recorded of a purged decision's head, under the
+# name that held it (`decision_sources.purged_label`), by which the cascade counts admit
+# the decision.
+_PURGED_LABELS: Final = (
+    "SELECT org, purged_label.namespace AS label_namespace, "
+    "arrayJoin(purged_label.reach_removed) AS entry FROM loom.decision_sources "
+    "WHERE notEmpty(purged_label.reach_removed)"
 )
 
 
 async def carried_removals() -> list[tuple[str, str, str]]:
     """Each distinct (org, namespace, removal entry) a stored row of any version carries,
-    in every carrying table: what the summary must hold for the rows to be read as they
-    were written. An operator's read of the whole store (`loom reconcile`), and a decision
-    statement: an entry it misses leaves a row it carries readable by every reader its
-    removal leaves out."""
+    in every carrying table, or a purged decision's recorded label (`_PURGED_LABELS`):
+    what the summary must hold for the rows to be read as they were written. An
+    operator's read of the whole store (`loom reconcile`), and a decision statement: an
+    entry it misses leaves a row it carries readable by every reader its removal leaves
+    out."""
     rows = " UNION DISTINCT ".join(
-        f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
-        "WHERE notEmpty(reach_removed)"
-        for t in sorted(CARRYING_TABLES)
+        [
+            *(
+                f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
+                "WHERE notEmpty(reach_removed)"
+                for t in sorted(CARRYING_TABLES)
+            ),
+            _PURGED_LABELS,
+        ]
     )
     with ch.query_tag("labels.carried_removals"), ch.sequential_reads():
         found: Iterable[dict[str, Any]] = await ch.get_client().query_all(

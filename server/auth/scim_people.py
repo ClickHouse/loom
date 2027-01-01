@@ -180,7 +180,8 @@ async def refuses_subject(
         except _Refused:
             return True
         except Exception as e:  # an unchecked identity never admits a person
-            raise login.SignInUnavailable from e
+            why = f"the identity check failed ({type(e).__name__})"
+            raise login.SignInUnavailable(why) from e
 
     return await authz.remembered(key, read)
 
@@ -197,12 +198,17 @@ WHERE n.org = $1 AND n.active
   AND ({pg_registry.equals(_OWNER, "$2")}
        OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
 LIMIT 2"""
+# One probe per address (`pg_registry.each_spelling`).
 _PG_HOLDER = f"""SELECT DISTINCT
     CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
     octet_length({_OWNER}) > $3::bigint AS oversized
-FROM loom.namespaces AS n
-WHERE n.org = $1 AND n.active
-  AND {pg_registry.equals_any(_CONTACT, "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}
+FROM {pg_registry.each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.owner_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active
+      AND {pg_registry.equals(_CONTACT, "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}
+    OFFSET 0
+) AS n
 LIMIT 2"""
 _WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
 _PG_CONTACTS = f"""SELECT count(*) AS account_count,

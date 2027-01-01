@@ -34,6 +34,7 @@ from server.auth.directory import directory
 from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.errors import OrgNotFoundError, OrgSuspendedError
+from server.core.listed_names import quoted_name
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
 if TYPE_CHECKING:
@@ -236,7 +237,9 @@ async def jit_provision_for_email(
         ) as held:
             if not held:
                 log.warning("oidc jit: sign-up of %r in %s still running elsewhere", ident, org)
-                raise login.SignInUnavailable
+                raise login.SignInUnavailable(
+                    "the sign-up of this address is still running elsewhere"
+                )
             return await _provision_jit(
                 org,
                 ident,
@@ -248,9 +251,14 @@ async def jit_provision_for_email(
             )
     except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except pg.STORE_NOT_NOW as e:  # retryable, an expected outage: one line, no traceback
+        log.warning(
+            "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable(f"the store did not answer ({type(e).__name__})") from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"the sign-up failed ({type(e).__name__})") from e
 
 
 async def finish_unfinished_account(email: str, *, org: str = "", platform_org: str = "") -> None:
@@ -279,9 +287,14 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         await _finish_provisioning(org, await accounts_naming(org, ident))
     except (OrgSuspendedError, OrgNotFoundError):
         raise
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except pg.STORE_NOT_NOW as e:
+        log.warning(
+            "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
+        )
+        raise login.SignInUnavailable(f"the store did not answer ({type(e).__name__})") from e
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"finishing the account failed ({type(e).__name__})") from e
 
 
 @pg_registry.landing()
@@ -338,6 +351,10 @@ async def _provision_jit(
 
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
+    if await org_admins.absorb_brings(org):  # sign in once it lands
+        raise login.SignInUnavailable(
+            f"an absorb begun here brings org {quoted_name(org)}, not landed yet"
+        )
     if owner:
         # The admin row first, as an owner claim's redeem writes it: an account without one
         # would never be made the org's admin again. A failed account write keeps it, since

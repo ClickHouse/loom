@@ -18,16 +18,23 @@ from loom_chat_app.adapters.base import (
     MessageRef,
     PlatformRateLimited,
     Posted,
+    Prompt,
     Target,
     ThreadRef,
 )
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
-from loom_chat_app.renderer import ir
+from loom_chat_app.renderer import ir, markdown
 
 Handler = Callable[[httpx.Request], httpx.Response]
 OWN_BOT = "B-own"
-METADATA = {"type": "loom_answer", "run_id": "run-1", "turn_id": "turn-1", "part": "answer"}
+METADATA = {
+    "type": "loom_answer",
+    "run_id": "run-1",
+    "turn_id": "turn-1",
+    "part": "answer",
+    "seq": "1/1",
+}
 
 
 class Api:
@@ -67,8 +74,9 @@ def adapter(api: Api) -> SlackAdapter:
 
 
 def answer(text: str) -> ir.Rendered:
-    vars = {"answer": text, "omitted": "", "sources": "[1] Deploy handbook (Mar 2026)"}
-    return inventory.render(adapter(Api()), "answer", vars)
+    blocks = tuple(markdown.parse(text, []))
+    [rendered] = inventory.render_parts(adapter(Api()), "answer", [blocks], {"answer": text})
+    return rendered
 
 
 async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() -> None:
@@ -80,13 +88,18 @@ async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() ->
     [body] = api.sent("chat.postMessage")
     assert body["channel"] == "D1" and body["thread_ts"] == "171.1"
     assert (body["unfurl_links"], body["unfurl_media"]) == (False, False)
+    assert (body["parse"], body["link_names"]) == ("none", False)
     assert body["metadata"] == {
         "event_type": "loom_answer",
-        "event_payload": {"run_id": "run-1", "turn_id": "turn-1", "part": "answer"},
+        "event_payload": {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"},
     }
     assert body["blocks"][0] == {
-        "type": "markdown",
-        "text": "Ask &lt;!channel&gt; or &lt;@U123&gt; &amp; co.",
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "Ask &lt;!channel&gt; or &lt;@U123&gt; &amp; co.",
+            "verbatim": True,
+        },
     }
     assert "<" not in json.dumps(body)
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
@@ -105,7 +118,7 @@ async def test_a_post_of_anything_but_an_inventory_answer_is_refused() -> None:
     payload = answer("Deploys freeze on Fridays.")
     with pytest.raises(ValueError, match="loom_answer"):
         await platform.post(Target("D1", ""), payload, metadata={**METADATA, "type": "other"})
-    unsealed = blocks.render(inventory.document("answer", inventory.load()["answer"].example))
+    unsealed = blocks.render(ir.Document("answer", "thread", (), {}))
     with pytest.raises(TypeError):
         await platform.post(Target("D1", ""), unsealed, metadata=METADATA)  # type: ignore[arg-type]
     assert api.requests == []
@@ -377,21 +390,22 @@ async def test_a_directory_past_the_page_bound_fails_its_read(
     assert len(api.sent("users.list")) == 2
 
 
-def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:
-    line = "a" * 99 + "\n"
-    doc = inventory.document("answer", {"answer": line * 200, "omitted": "", "sources": ""})
-    payload = blocks.render(doc)
-    [markdown] = payload.body["blocks"]
-    assert len(markdown["text"]) <= blocks.MARKDOWN_MAX
-    assert markdown["text"].endswith("a") and payload.omitted == 20_000 - len(markdown["text"])
+def _paragraph(text: str) -> ir.Document:
+    return ir.Document("answer", "thread", (ir.Paragraph((ir.Text(text),)),), {})
 
 
-def test_an_escaped_answer_is_measured_after_escaping() -> None:
+def test_a_block_over_the_platform_s_limit_is_cut_and_counted() -> None:
+    # The splitter keeps every block within the limit; the renderer still guards it.
+    payload = blocks.render(_paragraph("a" * 3500))
+    [section] = payload.body["blocks"]
+    assert len(section["text"]["text"]) == blocks.TEXT_MAX and payload.omitted == 500
+
+
+def test_an_escaped_block_is_measured_after_escaping() -> None:
     # The cut falls inside an escaped character, which is dropped whole.
-    doc = inventory.document("answer", {"answer": "a" + "<" * 3000, "omitted": "", "sources": ""})
-    payload = blocks.render(doc)
-    text = payload.body["blocks"][0]["text"]
-    assert len(text) <= blocks.MARKDOWN_MAX and text.endswith("&lt;")
+    payload = blocks.render(_paragraph("a" + "<" * 1000))
+    text = payload.body["blocks"][0]["text"]["text"]
+    assert len(text) <= blocks.TEXT_MAX and text.endswith("&lt;")
     assert payload.omitted > 0
 
 
@@ -720,7 +734,7 @@ async def test_an_update_shows_a_payload_in_place_and_a_delete_removes_the_post(
     assert (body["channel"], body["ts"], body["text"]) == ("C1", "171.2", "Searching…")
     assert "metadata" not in body  # the post keeps its own
     assert body["blocks"] == [
-        {"type": "section", "text": {"type": "plain_text", "text": "Searching…", "emoji": False}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "Searching…", "verbatim": True}},
         {"type": "actions", "elements": [STOP_BUTTON]},
     ]
     assert api.sent("chat.delete") == [{"channel": "C1", "ts": "171.2"}]
@@ -876,3 +890,66 @@ async def test_the_connection_yields_the_app_s_button_clicks(
     seen = [event async for event in connection._connection()]
     assert [(e.kind, e.action, e.delivery_tag) for e in seen] == [("action", "stop", "env-1")]
     assert socket.sent == [{"envelope_id": "env-2"}]
+
+
+@pytest.mark.parametrize(("tab", "kind"), [("home", "home_opened"), ("messages", None)])
+def test_opening_the_home_tab_maps_to_a_home_open_and_another_tab_to_nothing(
+    tab: str, kind: str | None
+) -> None:
+    opened = {"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": tab}
+    event = events.to_event({"team_id": "T1", "event": opened}, "env-1")
+    if kind is None:
+        assert event is None
+        return
+    assert event is not None
+    assert (event.kind, event.workspace, event.requester, event.conversation) == (
+        kind,
+        "T1",
+        "U1",
+        "",
+    )
+    assert event.delivery_tag == "env-1"
+
+
+def test_a_new_conversation_in_the_agent_view_maps_to_its_thread_and_who_started_it() -> None:
+    started = {
+        "type": "assistant_thread_started",
+        "assistant_thread": {"user_id": "U1", "channel_id": "D1", "thread_ts": "171.1"},
+    }
+    event = events.to_event({"team_id": "T1", "event": started}, "env-1")
+    assert event is not None
+    assert (event.kind, event.conversation, event.thread_key, event.requester) == (
+        "conversation_started",
+        "D1",
+        "171.1",
+        "U1",
+    )
+    nameless = {"type": "assistant_thread_started", "assistant_thread": {"user_id": "U1"}}
+    assert events.to_event({"team_id": "T1", "event": nameless}, "env-2") is None
+
+
+async def test_a_home_view_is_published_for_its_person_with_no_text_fallback() -> None:
+    api = Api(**{"views.publish": [ok()]})
+    platform = adapter(api)
+    vars = {"welcome": "Ask *me*.", "note": "Answers are unavailable right now."}
+    await platform.publish_home("U1", inventory.render(platform, "home_limited", vars))
+    [body] = api.sent("views.publish")
+    assert body["user_id"] == "U1"
+    assert body["view"]["type"] == "home"
+    assert set(body["view"]) == {"type", "blocks"}
+    assert "Answers are unavailable right now." in json.dumps(body["view"]["blocks"])
+    with pytest.raises(ValueError, match="rendered for home"):
+        await platform.publish_home("U1", inventory.render(platform, "welcome", vars))
+
+
+async def test_the_suggested_prompts_go_to_the_new_conversation_s_thread() -> None:
+    api = Api(**{"assistant.threads.setSuggestedPrompts": [ok()]})
+    prompts = [Prompt(title=f"Prompt {n}", message=f"Question {n}?") for n in range(4)]
+    await adapter(api).set_prompts(ThreadRef("D1", "171.1"), prompts)
+    assert api.sent("assistant.threads.setSuggestedPrompts") == [
+        {
+            "channel_id": "D1",
+            "thread_ts": "171.1",
+            "prompts": [{"title": f"Prompt {n}", "message": f"Question {n}?"} for n in range(4)],
+        }
+    ]

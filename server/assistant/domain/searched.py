@@ -12,7 +12,7 @@ receipts are the app layer's (`server.assistant.app.tools.Receipt`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import reduce
 from typing import Any, Final, Protocol
@@ -31,7 +31,9 @@ from server.core.read_envelope import (
     SourceState,
     TrimmedReason,
     WithheldReason,
+    audience_marked,
     coverage_notes,
+    coverage_withhold,
     finish_coverage,
     larger,
 )
@@ -195,12 +197,26 @@ def _utc(value: Any) -> datetime | None:
 
 
 def coverage_union(
-    receipts: Iterable[ReceiptView], extra_legs: Sequence[LegCoverage] = ()
+    receipts: Iterable[ReceiptView],
+    extra_legs: Sequence[LegCoverage] = (),
+    *,
+    audience_withheld: int = 0,
+    label_withheld: int = 0,
+    audience_legs: Collection[str] = (),
+    narrowed: bool = False,
 ) -> Coverage | None:
     """The union of the present-time coverage blocks of the `UNION_OPS` receipts, in the
     summary view, with `extra_legs`, the legs the answer reports that no receipt holds (a
     live request refused for load, the live sources the request left out), each one more
-    entry of its leg; None with neither a block that reads as `Coverage` nor a leg.
+    entry of its leg, `audience_withheld`, the items of tool results withheld whole for the
+    answer's audience, counted under `audience`, and `label_withheld`, the rows its tool
+    reads left out for a label the asker reads and the audience does not, counted under
+    `label`; None with no block that reads as `Coverage`, no leg and nothing withheld.
+    `audience_legs`: the legs the answer's audience kept part of the asker's reach from,
+    each read partly searched for the audience where it was searched whole
+    (`audience_marked`) and skipped for it where no block or extra leg holds it.
+    `narrowed`: the answer was read for an audience, so the summary names neither what it
+    withheld for the audience nor a leg read partly or skipped for it (`finish_coverage`).
 
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
     its reason and details, the hits summed and the longest time; its namespaces join
@@ -218,7 +234,8 @@ def coverage_union(
     are kept when every block holds the same one. A block that was not complete keeps
     the union incomplete."""
     blocks = [c for r in receipts if r.op in UNION_OPS and (c := _block(r.result)) is not None]
-    if not blocks and not extra_legs:
+    withheld_apart = audience_withheld > 0 or label_withheld > 0
+    if not blocks and not extra_legs and not audience_legs and not withheld_apart:
         return None
     legs: dict[str, LegCoverage] = {}
     sources: dict[str, list[SourceCoverage]] = {}
@@ -229,6 +246,13 @@ def coverage_union(
     for leg in (*(leg for block in blocks for leg in block.legs), *extra_legs):
         held = legs.get(leg.leg)
         legs[leg.leg] = leg if held is None else _leg(held, leg)
+    for name in audience_legs:
+        held = legs.get(name)
+        legs[name] = (
+            LegCoverage(leg=name, state="skipped", reason="audience")
+            if held is None
+            else audience_marked(held, True)
+        )
     for block in blocks:
         for name, listed in _by_name(block.sources).items():
             sources[name] = _sources(sources.get(name, []), listed)
@@ -253,6 +277,8 @@ def coverage_union(
         source_notes_more=_most(b.source_notes_more for b in blocks),
         summary="",
     )
+    coverage_withhold(union, "audience", audience_withheld)
+    coverage_withhold(union, "label", label_withheld)
     coverage_notes(union, notes)
     return finish_coverage(
         union,
@@ -261,6 +287,7 @@ def coverage_union(
         # Not a past-time read: a false `past_complete` keeps the union incomplete when a
         # block was, even for a part that block's summary view cut.
         past_complete=False if any(not b.complete for b in blocks) else None,
+        narrowed=narrowed,
     )
 
 

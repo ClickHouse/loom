@@ -47,13 +47,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -107,13 +109,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": true,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -125,7 +129,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -265,7 +270,8 @@
               "applicable": false
             }
           ]
-        }
+        },
+        "progress": null
       },
       {
         "type": "source",
@@ -306,13 +312,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -358,13 +366,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": false,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -376,7 +386,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -425,7 +436,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "repository_sets": [
@@ -461,7 +473,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "pushed_sets": [
@@ -523,13 +536,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": "no_report"
+            "reason": "no_report",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -583,13 +598,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": true,
               "proven": false,
               "proven_at": null,
-              "reason": "no_report"
+              "reason": "no_report",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -601,7 +618,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -650,13 +668,15 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2026-12-01T09:30:00Z",
-                "reason": ""
+                "reason": "",
+                "enumeration_complete": null
               },
               "list_changes": {
                 "declared": true,
                 "proven": false,
                 "proven_at": null,
-                "reason": "no_report"
+                "reason": "no_report",
+                "enumeration_complete": null
               }
             },
             "link_pattern": {
@@ -804,7 +824,8 @@
               "applicable": true
             }
           ]
-        }
+        },
+        "progress": null
       },
       {
         "type": "source",
@@ -845,13 +866,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -909,13 +932,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": false,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -927,7 +952,8 @@
           "terms": {
             "storage": "bounded",
             "bounded_days": 30,
-            "note": "Copies kept 30 days."
+            "note": "Copies kept 30 days.",
+            "outside_bodies": null
           },
           "credential_mode": "service",
           "data_sets": [
@@ -1013,7 +1039,8 @@
         },
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "repository_sets": [
@@ -1049,7 +1076,8 @@
         "cost_30d": null,
         "live": null,
         "composite": null,
-        "mode_advice": null
+        "mode_advice": null,
+        "progress": null
       }
     ],
     "pushed_sets": [
@@ -1166,7 +1194,8 @@
       "ad_hoc_sql": false
     },
     "composite": null,
-    "mode_advice": null
+    "mode_advice": null,
+    "progress": null
   },
   "composite": {
     "type": "composite",
@@ -1200,7 +1229,7 @@
     "cost_30d": null,
     "live": null,
     "composite": {
-      "digest": "c122e1712d68da12ce1c78673daadce90b62c673870bc3624e73b34f21b32792",
+      "digest": "0bf1e9883e2a3c57c8540a3676cc660fd9cfe900d04f5212d89bd0a4b756036d",
       "params": {
         "type": "object",
         "properties": {
@@ -1238,6 +1267,7 @@
         }
       ]
     },
-    "mode_advice": null
+    "mode_advice": null,
+    "progress": null
   }
 }

@@ -62,9 +62,9 @@ pub enum ErrorKind {
     /// `VALIDATION_FAILED`, or HTTP 400 or 422 without a known code.
     Validation,
     /// `VALIDATION_FAILED` whose reason refuses a write for the label the server would
-    /// store it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    /// `label_too_wide`): nothing was stored. [`ApiError::namespaces`] names the
-    /// namespaces the write read.
+    /// store it under: nothing was stored. [`ApiError::namespaces`] names the namespaces
+    /// the write read; empty for a refusal that names none, such as a per-item or
+    /// disclosure refusal.
     LabelRefused,
     /// `AUTH_INVALID`, `AUTH_INSUFFICIENT`, or HTTP 401 or 403 without a known code.
     Auth,
@@ -81,13 +81,15 @@ pub enum ErrorKind {
     /// `IDEMPOTENT_CONFLICT`: an Idempotency-Key was reused with a different body.
     IdempotentConflict,
     /// `WRONG_CELL`: the org lives in another cell of the deployment. Nothing
-    /// was written; [`ApiError::org`] and [`ApiError::cell`] name where to call.
+    /// was written; [`ApiError::org`], [`ApiError::cell`] and [`ApiError::host`] name
+    /// where to call, and [`ApiError::reason`] why the org is not here.
     WrongCell,
     /// HTTP 429.
     RateLimited,
     /// `IDEMPOTENT_IN_PROGRESS`: the first request with this key still runs.
     IdempotentInProgress,
-    /// HTTP 5xx.
+    /// HTTP 5xx, `ORG_MOVING` (the org is moving between cells: resend after the
+    /// server's Retry-After) among them.
     BackendUnavailable,
     /// Any other code on any other status, such as `OVERRIDE_NOT_STORED` or 423 `LOCKED`.
     Other,
@@ -148,7 +150,8 @@ impl ErrorKind {
             | "OVERLOADED"
             | "BACKEND_TIMEOUT"
             | "SCHEMA_PENDING"
-            | "CODED_WIDTH_MISMATCH" => Self::BackendUnavailable,
+            | "CODED_WIDTH_MISMATCH"
+            | "ORG_MOVING" => Self::BackendUnavailable,
             _ => match status {
                 400 | 422 => Self::Validation,
                 401 | 403 => Self::Auth,
@@ -213,7 +216,13 @@ pub struct ApiError {
 
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The methods resolve the class in effect; the fields show what the server sent.
+        // The methods resolve the class in effect; the fields show what the server sent,
+        // but a consent link, which goes to the person the call acts for alone: `unwrap`
+        // and a `main` that returns the error print this to standard error.
+        let mut detail = self.detail.clone();
+        if let Some(link) = detail.get_mut("consent_link") {
+            *link = Value::from("<redacted>");
+        }
         f.debug_struct("ApiError")
             .field("status", &self.status)
             .field("code", &self.code)
@@ -223,7 +232,7 @@ impl fmt::Debug for ApiError {
             .field("retry_after_s", &self.retry_after_s)
             .field("retry_after", &self.retry_after)
             .field("request_id", &self.request_id)
-            .field("detail", &self.detail)
+            .field("detail", &detail)
             .finish()
     }
 }
@@ -310,7 +319,10 @@ impl ApiError {
     }
 
     /// The server's `detail.reason`: which refusal of its code this is, the word to
-    /// branch on. `None` when the body names none.
+    /// branch on. Of a [`ErrorKind::WrongCell`] answer it says why the org is not here:
+    /// `moved` (it moved to the cell [`ApiError::cell`] names), `incoming` (it is moving
+    /// here and that cell still serves it), or empty when no move is why. `None` when the
+    /// body names none.
     pub fn reason(&self) -> Option<&str> {
         self.detail.get("reason").and_then(Value::as_str)
     }
@@ -376,6 +388,12 @@ impl ApiError {
     /// for every other class and when the server named none.
     pub fn cell(&self) -> Option<&str> {
         self.detail_of(ErrorKind::WrongCell, "cell")
+    }
+
+    /// The host to call for the org of a [`ErrorKind::WrongCell`] answer; `None`
+    /// for every other class and when the server named none.
+    pub fn host(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::WrongCell, "host")
     }
 
     /// The SDK's class for a body that names none: a code it never retries
@@ -896,6 +914,11 @@ mod tests {
         assert_eq!(refused.reason(), Some("delegation_required"));
         assert_eq!(refused.consent_link(), Some(link));
         assert!(!refused.to_string().contains(link));
+        let debugged = format!("{refused:?}");
+        assert!(
+            !debugged.contains(link) && debugged.contains("<redacted>"),
+            "{debugged}"
+        );
         assert!(refused.namespaces().is_empty());
 
         let label = api(
@@ -1078,6 +1101,20 @@ mod tests {
             json!({"code": "PRECONDITION_FAILED", "org": "acme", "cell": "eu"}),
         );
         assert_eq!((home.org(), home.cell()), (None, None));
+        let moved = api(
+            409,
+            json!({"code": "WRONG_CELL", "host": "acme.example.com", "reason": "moved"}),
+        );
+        assert_eq!(
+            (moved.host(), moved.reason()),
+            (Some("acme.example.com"), Some("moved"))
+        );
+        let moving = api(
+            503,
+            json!({"code": "ORG_MOVING", "org": "acme", "state": "moving"}),
+        );
+        assert_eq!(moving.kind(), ErrorKind::BackendUnavailable);
+        assert!(moving.retryable());
 
         let mut error = api(503, json!({"code": "OVERLOADED"}));
         error.mark_maybe_applied(false);

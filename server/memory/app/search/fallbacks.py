@@ -15,7 +15,8 @@ from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
-from server.memory.app.search.verdict import gate_order
+from server.memory.app.search.verdict import _gate_top_sim, gate_order
+from server.memory.domain.context_block import seat_promoted
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
 from server.observability import degradations
@@ -70,7 +71,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
     retrievals skip."""
     input = ctx.input
     final_hits = ctx.final_hits
-    _iter_top_sim = (1.0 - gate_order(final_hits)[0].distance) if final_hits else 0.0
+    _iter_top_sim = _gate_top_sim(gate_order(final_hits)) or 0.0
     if not (
         getattr(input, "recipe", "") == "quality"
         and 0.35 <= _iter_top_sim <= 0.65
@@ -144,6 +145,8 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
+            if ctx.type_scope is not None and retry_out.type_check is not None:
+                ctx.type_scope.add_pass(retry_out.type_check)
             if getattr(input, "quality_filter", False):
                 # Each pass kept its own hint, and the first pass's may be parked for the
                 # next page: one stored hint is left across the window and the tail.
@@ -151,7 +154,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                     final_hits, ctx.page_tail, input.namespace, ctx.actual_work
                 )
             final_hits.sort(key=hit_sort_key)
-            ctx.final_hits = final_hits[: input.top_k]
+            ctx.final_hits = seat_promoted(final_hits, input.top_k)[: input.top_k]
         except VectorInputTooLargeError:
             raise
         except Exception as e:  # noqa: BLE001 — the first pass's hits answer without the retry's

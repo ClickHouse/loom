@@ -19,9 +19,19 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "Agent.methods": {
+    "automatic_read": [
+      "op",
+      "body",
+      "user_id",
+      "session_id",
+      "run_id",
+      "agent_id",
+      "timeout_s"
+    ],
     "call": [
       "op",
       "body",
@@ -128,7 +138,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -151,7 +162,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "clients": {
     "account": {
@@ -192,6 +204,10 @@
           "namespaces",
           "audience",
           "live",
+          "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -213,6 +229,10 @@
           "namespaces",
           "audience",
           "live",
+          "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -237,8 +257,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -250,6 +269,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit"
         ],
         "reads_page": [
@@ -262,6 +282,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit",
           "cursor"
         ]
@@ -364,6 +385,14 @@
               "body",
               "options"
             ],
+            "feedback_close": [
+              "body",
+              "options"
+            ],
+            "feedback_list": [
+              "body",
+              "options"
+            ],
             "feedback_submit": [
               "body",
               "options"
@@ -374,6 +403,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -648,6 +681,10 @@
               "body",
               "options"
             ],
+            "repo_update": [
+              "body",
+              "options"
+            ],
             "repos": [
               "body",
               "options"
@@ -807,6 +844,23 @@
             ]
           }
         },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "context": {
           "class": "ContextOps",
           "methods": {
@@ -952,6 +1006,10 @@
               "options"
             ],
             "precedents": [
+              "body",
+              "options"
+            ],
+            "purge_orphaned": [
               "body",
               "options"
             ],
@@ -1107,6 +1165,19 @@
               "options"
             ],
             "traverse": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "governance": {
+          "class": "GovernanceOps",
+          "methods": {
+            "declassify": [
+              "body",
+              "options"
+            ],
+            "labelled_list": [
               "body",
               "options"
             ]
@@ -1530,6 +1601,10 @@
               "body",
               "options"
             ],
+            "source_consolidate": [
+              "body",
+              "options"
+            ],
             "source_exclude": [
               "body",
               "options"
@@ -1563,6 +1638,10 @@
               "options"
             ],
             "source_parse_links": [
+              "body",
+              "options"
+            ],
+            "source_presenter_set": [
               "body",
               "options"
             ],
@@ -1686,6 +1765,14 @@
               "body",
               "options"
             ],
+            "suites_decision_label": [
+              "body",
+              "options"
+            ],
+            "suites_decision_sample": [
+              "body",
+              "options"
+            ],
             "suites_dismiss_drafts": [
               "body",
               "options"
@@ -1719,6 +1806,10 @@
               "options"
             ],
             "upsert": [
+              "body",
+              "options"
+            ],
+            "vector_search_report": [
               "body",
               "options"
             ],
@@ -1925,6 +2016,10 @@
               "body",
               "options"
             ],
+            "delete_unreadable": [
+              "body",
+              "options"
+            ],
             "delete_version": [
               "body",
               "options"
@@ -2070,6 +2165,14 @@
               "options"
             ],
             "provenance": [
+              "body",
+              "options"
+            ],
+            "publish_decline": [
+              "body",
+              "options"
+            ],
+            "publish_request": [
               "body",
               "options"
             ],
@@ -2252,6 +2355,10 @@
         "namespace": {
           "class": "NamespaceOps",
           "methods": {
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "audit": [
               "body",
               "options"
@@ -2332,11 +2439,19 @@
               "body",
               "options"
             ],
+            "list_ontology_starters": [
+              "body",
+              "options"
+            ],
             "mark_seen": [
               "body",
               "options"
             ],
             "ontology_verbs": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
               "body",
               "options"
             ],
@@ -2459,6 +2574,10 @@
               "body",
               "options"
             ],
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2480,6 +2599,14 @@
               "options"
             ],
             "domain_verify": [
+              "body",
+              "options"
+            ],
+            "embedding_endpoint": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -2507,7 +2634,35 @@
               "body",
               "options"
             ],
+            "list_ontology": [
+              "body",
+              "options"
+            ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
+            "public_grants": [
+              "body",
+              "options"
+            ],
+            "register_ontology": [
               "body",
               "options"
             ],
@@ -2523,11 +2678,23 @@
               "body",
               "options"
             ],
+            "set_embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "set_identity_source": [
               "body",
               "options"
             ],
+            "set_inherited_ontology": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -2565,6 +2732,10 @@
               "options"
             ],
             "alias_remove": [
+              "body",
+              "options"
+            ],
+            "remove": [
               "body",
               "options"
             ]
@@ -3077,6 +3248,10 @@
               "body",
               "options"
             ],
+            "compact": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -3211,11 +3386,24 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension",
+          "include_links"
+        ],
+        "file_selection": [
+          "query",
+          "namespace",
+          "sources"
+        ],
         "files": [
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",
@@ -3351,6 +3539,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",
@@ -3480,6 +3669,8 @@
           "situation",
           "token_budget",
           "top_k",
+          "snippet_chars",
+          "overflow_pointers",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -3534,6 +3725,7 @@
           "ref",
           "window",
           "max_chars",
+          "mode",
           "include_messages",
           "limit",
           "offset",
@@ -3599,7 +3791,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -3622,20 +3819,30 @@
           "files",
           "source_resource_id",
           "source_class",
-          "answered_via"
+          "answered_via",
+          "owner",
+          "due",
+          "evidence"
         ],
         "review": [
           "memory_id",
           "action",
           "if_match_sha256",
+          "if_version",
+          "if_record_version",
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -3787,13 +3994,25 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
+              "body"
+            ],
+            "embedding_endpoint_set": [
               "body"
             ],
             "events_tail": [
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [
@@ -3872,6 +4091,9 @@
               "body"
             ],
             "validate_model_configuration": [
+              "body"
+            ],
+            "vector_search_report": [
               "body"
             ],
             "workers_status": [
@@ -3967,7 +4189,8 @@
         "suppressions_remove": [
           "namespace",
           "entry_id",
-          "confirm"
+          "confirm",
+          "address"
         ]
       }
     },
@@ -4092,6 +4315,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4111,6 +4338,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4139,6 +4367,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4171,7 +4400,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -4191,6 +4423,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4270,6 +4503,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",
@@ -4464,7 +4700,8 @@
           "canonical_id",
           "duplicate_id",
           "decision",
-          "confirm_canonical_key"
+          "confirm_canonical_key",
+          "if_match_pair"
         ],
         "delete": [
           "memory_key",
@@ -4503,13 +4740,16 @@
           "stated_dates_only",
           "if_version",
           "fields",
-          "follow"
+          "follow",
+          "with_entity_types"
         ],
         "get_by_id": [
           "memory_id",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",
@@ -4560,7 +4800,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",
@@ -4613,6 +4858,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "proposed",
           "citations",
@@ -4699,6 +4945,7 @@
           "auto_touch",
           "namespace_scope",
           "bodies",
+          "snippet_chars",
           "body_budget_tokens",
           "recipe",
           "hyde",
@@ -4720,6 +4967,7 @@
           "stated_dates_only",
           "since",
           "until",
+          "entity_type",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -4768,6 +5016,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "wait_for_verdict",
           "proposed",
@@ -4782,6 +5031,7 @@
           "messages",
           "extra_tags",
           "max_tokens",
+          "extract_profile",
           "user_id",
           "session_id",
           "run_id",
@@ -4846,6 +5096,7 @@
           "reason",
           "entities",
           "relations",
+          "entity_types",
           "revive",
           "run_id"
         ],
@@ -4858,6 +5109,7 @@
           "concepts",
           "entities",
           "relations",
+          "entity_types",
           "revive"
         ],
         "verify": [
@@ -4905,8 +5157,12 @@
               "agent_id",
               "valid_at",
               "valid_to",
+              "ttl_seconds",
               "namespace",
-              "if_record_version"
+              "if_record_version",
+              "derived_from_run",
+              "labels",
+              "derived_from_complete"
             ]
           }
         },
@@ -5624,6 +5880,9 @@
           "addition",
           "block_key",
           "separator",
+          "on_overflow",
+          "compact_summary",
+          "ttl_seconds",
           "user_id",
           "session_id",
           "run_id",
@@ -5640,6 +5899,21 @@
           "user_id",
           "session_id",
           "agent_id"
+        ],
+        "compact": [
+          "block_key",
+          "replace_prefix_chars",
+          "target_text",
+          "keep_tail_chars",
+          "summary",
+          "ttl_seconds",
+          "user_id",
+          "session_id",
+          "run_id",
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "delete": [
           "block_key",
@@ -5699,11 +5973,15 @@
     }
   },
   "loom.__all__": [
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantCompletion",
     "AssistantHistoryUsed",
     "AssistantNotChecked",
@@ -5717,25 +5995,36 @@
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
     "DelegatedToken",
     "DelegationClient",
     "DelegationRequired",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",
+    "ISSUE_THREAD_MEDIA_TYPE",
+    "ISSUE_THREAD_PUT",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

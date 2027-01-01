@@ -36,7 +36,7 @@ from typing import Any
 
 from server.auth import aliases, authz, revocation, sharing
 from server.auth.single_user import acting_subject, single_user_person
-from server.core import audit_label, label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
@@ -48,7 +48,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.principals import GROUP
+from server.core.principals import GROUP, actor_for
 from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
@@ -76,7 +76,11 @@ from server.memory.app.verify import current_content_sha256, handle_memory_verif
 from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
 from server.memory.store import stewardship as store
-from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
+from server.memory.store.reads import (
+    label_heads_by_identity_keys,
+    live_revisions,
+    revision_scope,
+)
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.operations.base import Role
@@ -150,7 +154,10 @@ async def _memory_heads(
     two reads is judged as the head read finds it."""
     if not targets:
         return {}, set()
-    async with pg_validation.published_reads(org, [namespace]):
+    # every name `live_revisions` reads a head under, a shadow of the caller's own rows too
+    label = await revision_scope(org, namespace)
+    names = label_scope.read_names(label, table="loom.memory")
+    async with pg_validation.published_reads(org, names, scope=label):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
         heads, hidden = await _heads_once(org, namespace, targets, held)
@@ -231,7 +238,7 @@ async def _label_rows(
     org: str, namespace: str, targets: Sequence[HeadKey]
 ) -> dict[IdentityKey, dict[str, Any]]:
     """Each memory target's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres): one statement
     for the targets."""
     names = naming.key_names(namespace)
@@ -262,10 +269,9 @@ async def _note_memories(
 ) -> None:
     """Note each memory target's rows that the caller's label scope admits, of those its
     head is judged by (`_judged`), for the request's audit rows that name its key
-    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`):
-    `live_revisions` reads no label column, and a target it serves no row for, which reads
-    `missing`, is judged by a tombstone or, under Postgres, a shadow head that carries a
-    label too. A target the scope hides has no such row."""
+    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`).
+    This includes a deleted key's tombstone. The head read notes the exact version
+    it served as well, in case publication overtook this snapshot."""
     judged = [row for t in targets for row in _judged(held, org, namespace, t)]
     await audit_label.note_admitted(org, namespace, *judged)
 
@@ -283,6 +289,8 @@ async def _heads_once(
         memory_ids=[],
         identities=[(agent, "-", "-", key) for agent, key in targets],
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
+        include_expired=False,
+        noted=held is not None,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
     unread = [t for t in targets if t not in by_target]
@@ -302,38 +310,34 @@ async def _unserved(
     """Of `unread`, the targets `live_revisions` served no row for, those whose head is
     unsettled and those the caller's label scope hides; any other is absent. Both are
     told from the key's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres), each judged
-    by the label scope `live_revisions` reads under (`label_scope.admits`). A key is
+    by the label scope `live_revisions` reads under (`revision_scope`, on loom.memory, so
+    the caller's own row of a set read on its writer's rows alone is admitted). A key is
     hidden when it has a live row and the scope admits none, or, with no live row, when
     the scope does not admit its newest deleted one: a tombstone carries the label of
     the row it replaced, so a memory deleted or renamed stays hidden from a caller who
-    could not read it. Under the Postgres authority a key whose admitted live head is
-    under the namespace's own name is unsettled: a write that commits after the wait for
-    ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
-    version of the key or none, and `live_revisions` drops a row that is not the
-    authority's head. An admitted head of the shadow is not: `live_revisions` judges
-    each row against the authority's head under the namespace's own name, so it serves
-    no shadow row there, and the head would never settle. `held` is the label rows the
-    call already read (`_label_rows`); else they are read here, for `unread` alone."""
+    could not read it. Under Postgres a committed head can still be waiting for
+    publication under either name of the key. An expired head is no longer reviewable.
+    If the caller can read a current head,
+    read again before asking the caller to retry. The call may already have read the
+    label rows into `held`. Otherwise read them here for `unread` alone."""
     if not unread:
         return [], set()
     if held is None:
         held = await _label_rows(org, namespace, unread)
     if not held:
         return [], set()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await revision_scope(org, namespace)
     trailing: list[HeadKey] = []
     hidden: set[HeadKey] = set()
     for target in unread:
         judged = _judged(held, org, namespace, target)
-        if judged and not any(label_scope.admits(r, scope) for r in judged):
+        admitted = [r for r in judged if label_scope.admits(r, scope, table="loom.memory")]
+        if judged and not admitted:
             hidden.add(target)
         elif pg.enabled() and any(
-            r["tombstoned_at"] is None
-            and r["namespace"] == namespace
-            and label_scope.admits(r, scope)
-            for r in judged
+            r["tombstoned_at"] is None and not r["expired"] for r in admitted
         ):
             trailing.append(target)
     return trailing, hidden
@@ -361,8 +365,15 @@ class _Standing:
     """Whether each named steward of `org` can still act: its direct grant on the
     namespace, the revocation list (the org's own SCIM's too), and the org's groups that
     have a member. The list is this process's, at whatever age it has, and no age is
-    judged here: the reminder pass holds before its first read and a request with a token
-    was checked against the same list; any other caller reads it at any age."""
+    judged here: a request with a token was checked against the same list, and any other
+    caller reads it at any age. Of the work that belongs to no request, the reminder pass
+    posts who should act and holds before its first read while the list is unread or
+    older than a token check trusts (`reminders.run`); the curator's finding counts
+    (`finding_counts`) and a card's probe of a `knowledge.list` example that sets `stale`
+    or `mine` (`catalog_probe`) derive the standing too and store the number of items
+    whose review waits for a person and the example's outcome, never a steward, a problem
+    or the account that should act. Such work that stores or posts one of those tests
+    `revocation.token_state_fresh` where it starts."""
 
     org: str
     roles: dict[str, Role | None]
@@ -546,7 +557,16 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     reads the plain filter, so it counts what a reader of no label who holds every
     removal would: it leaves out an item stored in the namespace's derived shadow, which
     a reader of its label is listed, and counts one whose row carries a removal, which a
-    caller who lacks it is not."""
+    caller who lacks it is not. The items are read whatever their targets the scope
+    admits, and the targets' reads follow them, so the request's scope of the namespace
+    decides the request's store figures before the items are read
+    (`request_work.withhold_store_parts_under`), as `_target_events` decides them: the
+    scope's condition reads a label column wherever that of a memory's head read does
+    (`revision_scope`) or a document's (`documents.judged_scope`, which keeps the version
+    an open publication request lets in). A scope that reads a label column for that
+    version alone holds the figures back whatever this replica's org check has seen, so a
+    hidden item is timed as no item, whichever kind its target is."""
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:
@@ -671,9 +691,9 @@ def is_mine(item: StewardshipItem, spellings: frozenset[str]) -> bool:
 
 
 async def caller_spellings(org: str) -> frozenset[str]:
-    """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
+    """The caller's subject in `org` (`acting_subject`) and its other spellings, lower-cased;
     empty for a caller with none."""
-    subject = acting_subject()
+    subject = acting_subject(org)
     if not subject:
         return frozenset()
     return frozenset(aliases.lowered(await aliases.subject_aliases(org, subject)))
@@ -692,13 +712,13 @@ async def _read_target(
     heads: dict[_Target, rules.Head] | None = None,
 ) -> StewardshipGetOutput:
     """One target's item and newest reviews, from the target's own rows and the
-    namespace row, read by their key prefixes. `assumed` stands as the target's newest
-    assignment: the row an assign appends after this read, and its dry run does not.
+    namespace row, read by their key prefixes (`_target_events`). `assumed` stands as the
+    target's newest assignment: the row an assign appends after this read, and its dry
+    run does not.
     `heads` is the target's head as the call already read it (`_heads`). A target whose
     head the caller's label scope hides answers as one with no item, before anything
     more is read of it."""
-    with own_write_reads():
-        rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
+    rows = await _target_events(org, namespace, target, rules.REVIEWS_SHOWN)
     own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = assumed or next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     if assigned is None:
@@ -738,6 +758,25 @@ async def _read_target(
     )
 
 
+async def _target_events(
+    org: str, namespace: str, target: _Target, per_event: int
+) -> list[dict[str, Any]]:
+    """`store.target_events` for the target a call addresses, with the request's store
+    figures decided first by the request's scope of the namespace
+    (`request_work.withhold_store_parts_under`), whatever the read finds. Its condition
+    reads a label column wherever that of the head read that follows does: a memory's
+    (`revision_scope`, the same less the versions an open publication request lets in) or
+    a document's (`documents.judged_scope`). A target whose head the scope hides answers
+    as one nobody assigned, but only an assigned target's head is read, and that read
+    holds the figures back, so an answer that kept them after a read of these rows alone
+    would tell an assigned hidden target from a key nobody assigned. The read also takes
+    the target's granule whole, with the rows of any target sorted beside it, so the
+    figures would tell a hidden target's rows there from none."""
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
+    with own_write_reads():
+        return await store.target_events(org, namespace, *target, per_event)
+
+
 def _target(
     input: StewardshipGetInput | StewardshipAssignInput | StewardshipReviewInput,
 ) -> _Target:
@@ -772,8 +811,7 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     _refuse_malformed(input)
     await require_fleet()
     org, ns = input.org, input.namespace
-    with own_write_reads():
-        rows = await store.target_events(org, ns, *target, 1)
+    rows = await _target_events(org, ns, target, 1)
     stored = next(
         (
             _event_assignment(r)
@@ -956,8 +994,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     actor = _reviewer_actor()
     await require_fleet()
     org, ns, key = input.org, input.namespace, target[1]
-    with own_write_reads():
-        rows = await store.target_events(org, ns, *target, 1)
+    rows = await _target_events(org, ns, target, 1)
     own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     unassigned = (
@@ -1020,7 +1057,7 @@ def _reviewer_actor() -> str:
     if person() is not None:
         return label_actor()
     if you := single_user_person():
-        return trust.fold_principal(trust.actor_for(you, is_service_account=False))
+        return trust.fold_principal(actor_for(you, is_service_account=False))
     raise AuthInsufficientError("A review needs an authenticated person.")
 
 
@@ -1050,7 +1087,7 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
         org=input.org, namespace=input.namespace, agent=agent, user_id="-", session_id="-"
     )
     row = await memory_repo.get_by_key(
-        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        identity, key, fresh=True, strong=True, scope=WHOLE_NAMESPACE, include_expired=False
     )
     if row is None:
         raise ValidationError(_UNAVAILABLE.format(key=key))

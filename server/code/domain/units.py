@@ -42,6 +42,8 @@ CHARS_PER_TOKEN: dict[str, float] = {
     "yaml": 2.8,
     "default": 4.0,
 }
+# Keep the size bound in integer arithmetic even for very large budgets.
+_MAX_CHARS_PER_TOKEN = math.ceil(max(CHARS_PER_TOKEN.values()))
 _KIND_BY_EXT: dict[str, str] = {
     "sql": "sql",
     "sh": "sh",
@@ -501,14 +503,29 @@ def remaining_token_budget(token_budget: int, spent: int) -> int:
     return max(1, token_budget - spent) if token_budget else 0
 
 
+def _body_within(unit: CodeUnit, limit: int) -> tuple[CodeUnit, int] | None:
+    whole = _without_repeated_context(unit)
+    # Even before JSON escaping and metadata, this body cannot fit at any rate.
+    if len(whole.body) >= (limit + 1) * _MAX_CHARS_PER_TOKEN:
+        return None
+    cost = estimate_unit_tokens(whole)
+    return (whole, cost) if cost <= limit else None
+
+
 def budget_units(
-    units: list[CodeUnit], token_budget: int, *, bodies: str = "auto"
+    units: list[CodeUnit],
+    token_budget: int,
+    *,
+    bodies: str = "auto",
+    preferred_body: int | None = None,
+    body_group: tuple[int, ...] = (),
 ) -> tuple[list[CodeUnit], int]:
     """Two-pass budget fill; zero means unlimited. Returns (units, tokens_used).
 
     Pass 1 reserves HEAD room (signature + doc + pointer) for as many ranked units as
     fit, so every requested slot is represented at least elided. Pass 2 spends the
-    remainder on whole bodies by rank. A single pass would break off entirely once fat
+    remainder on whole bodies by rank, with a named call and its supporting
+    code ahead of outlines when requested. A single pass would break off entirely once fat
     top bodies exhausted the budget — an agent asking for 10 results would silently get
     6, losing the tail pointers (a rank-7 correct answer dropped for want of its
     ~40-token head while rank-3's 1.5K-token body was kept).
@@ -519,32 +536,58 @@ def budget_units(
     default for survey-shaped queries where the agent will only ever open one of the k
     results.
     """
-    # A head is the unit as its elided card would serve — pointer, next
-    # hint, JSON envelope included — so the reservation is the wire cost.
-    # Bodyless cards already carry the pointer the caller will receive.
-    if bodies != "none":
-        units = [_without_repeated_context(u) for u in units]
-    heads = [estimate_unit_tokens(_card_of(u) if u.body else u) for u in units]
-    kept = 0
-    reserved = 0
-    for h in heads:
-        if token_budget and reserved + h > token_budget:
-            break
-        reserved += h
-        kept += 1
+    if not token_budget and bodies != "none":
+        served = [_without_repeated_context(u) for u in units]
+        return served, sum(estimate_unit_tokens(u) for u in served)
 
-    used = reserved
+    # Reserve the exact cards we would send. Unserved bodies need no processing.
     out: list[CodeUnit] = []
-    for u, _h in zip(units[:kept], heads[:kept], strict=True):
-        body_cost = estimate_unit_tokens(u) - _h if u.body else 0
-        if not u.body:
-            out.append(u)  # bodyless (symbol units): whole, not "elided"
-        elif bodies != "none" and (not token_budget or used + body_cost <= token_budget):
-            out.append(u)
-            used += body_cost
-        else:
-            out.append(_card_of(u))
+    candidates: list[tuple[int, CodeUnit, int]] = []
+    used = 0
+    for unit in units:
+        card = _card_of(unit) if unit.body else unit
+        cost = estimate_unit_tokens(card)
+        if token_budget and used + cost > token_budget:
+            break
+        if unit.body and bodies != "none":
+            candidates.append((len(out), unit, cost))
+        out.append(card)
+        used += cost
+
+    # A short definition can cost less than its card. Account for all
+    # such savings before deciding whether the whole group fits. The named
+    # call can still qualify on its own if its helpers are too long.
+    single = (preferred_body,) if preferred_body is not None else ()
+    for group in (body_group, single):
+        if not group:
+            continue
+        proposed = used
+        selected = {}
+        for index, unit, reserved in candidates:
+            if choice := _body_within(unit, token_budget if index in group else reserved):
+                selected[index], cost = choice
+                proposed += cost - reserved
+        if proposed <= token_budget and all(i in selected for i in group):
+            for index, unit in selected.items():
+                out[index] = unit
+            used = proposed
+            candidates = [c for c in candidates if c[0] not in selected]
+            candidates.sort(key=lambda c: c[1].kind == "class_skeleton")
+            break
+    for index, unit, reserved in candidates:
+        if choice := _body_within(unit, token_budget - used + reserved):
+            out[index], cost = choice
+            used += cost - reserved
     return out, used
+
+
+def whole_for_card(card: CodeUnit, ranked: CodeUnit) -> CodeUnit | None:
+    """The same search hit before elision, when it still makes exactly this card."""
+    if not card.elided or not card.unit_id or ranked.elided or not ranked.body:
+        return None
+    if ranked.granularity != "unit" or ranked.kind != "function" or _card_of(ranked) != card:
+        return None
+    return _without_repeated_context(ranked)
 
 
 def _card_of(u: CodeUnit) -> CodeUnit:

@@ -11,7 +11,11 @@ so the schema takes no `required`.
 
 Pure: `parse` checks a schema at `profile_schema.set`, `parse_stored` reads the
 stored one, `conform` checks a model's answer against it before the profile is
-written, `project` reshapes a stored profile to the schema as it now is.
+written, `project` reshapes a stored profile to the schema as it now is. A
+refusal writes a caller's words within a bound: a property name that is no
+field name and the keywords a schema may not hold as an answer lists names
+(`quoted_name`, `quoted_names`), a `type` cut as an error's text is
+(`record_constraints.quoted_value`).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core.errors import ValidationError
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.ttl_cache import memo
 from server.memory.domain import record_constraints
 from server.memory.domain.record_values import FIELD_RE, coerce_record_value
@@ -131,16 +136,38 @@ def _bad(message: str) -> ValidationError:
     return ValidationError(f"profile schema: {message}")
 
 
+def _unsupported(keywords: list[str]) -> str:
+    """What a refusal says of the keywords a schema may not hold. They are the caller's:
+    listed together as an answer lists names (`quoted_names`), or counted."""
+    named = "unsupported keyword" if len(keywords) == 1 else "unsupported keywords"
+    listed = quoted_names(keywords)
+    return f"{len(keywords)} {named}" if listed is None else f"{named} [{listed}]"
+
+
+def _stored_bytes(schema: dict[str, Any]) -> int:
+    """The size of the schema as stored, in UTF-8 bytes. A schema that holds a lone
+    surrogate has none and is refused: a JSON body can carry half of a surrogate pair, in
+    a name or a value at any depth."""
+    try:
+        return len(stored_form(schema).encode())
+    except UnicodeEncodeError:
+        # The error holds the schema's text, so the refusal does not chain it.
+        raise _bad(
+            "holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+        ) from None
+
+
 def _scalar_spec(
     where: str, spec: dict[str, Any], allowed: set[str], *, stored: bool
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, Any], ...]]:
     """(type, enum, constraints) of a scalar property or an array's items."""
     unknown = sorted(set(spec) - allowed)
     if unknown:
-        raise _bad(f"{where}: unsupported keyword(s) {unknown}")
+        raise _bad(f"{where}: {_unsupported(unknown)}")
     kind = spec.get("type")
     if kind not in SCALAR_TYPES:
-        raise _bad(f"{where}: type must be one of {list(SCALAR_TYPES)} or array, got {kind!r}")
+        got = record_constraints.quoted_value(kind)
+        raise _bad(f"{where}: type must be one of {list(SCALAR_TYPES)} or array, got {got}")
     enum: tuple[str, ...] = ()
     if "enum" in spec:
         values = spec["enum"]
@@ -167,11 +194,11 @@ def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     `record_constraints.validate_shape` takes it."""
     if not isinstance(schema, dict):
         raise _bad("must be a JSON object")
-    if len(stored_form(schema).encode()) > MAX_SCHEMA_BYTES:
+    if _stored_bytes(schema) > MAX_SCHEMA_BYTES:
         raise _bad(f"larger than {MAX_SCHEMA_BYTES} bytes")
     unknown = sorted(set(schema) - _SCHEMA_KEYS)
     if unknown:
-        raise _bad(f"unsupported keyword(s) {unknown}")
+        raise _bad(_unsupported(unknown))
     if schema.get("type") != "object":
         raise _bad('type must be "object"')
     if schema.get("additionalProperties", False) is not False:
@@ -184,7 +211,7 @@ def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     out: list[ProfileProperty] = []
     for name, spec in props.items():
         if not FIELD_RE.fullmatch(name):
-            raise _bad(f"property name {name!r} must match {FIELD_RE.pattern}")
+            raise _bad(f"property name {quoted_name(name)} must match {FIELD_RE.pattern}")
         if not isinstance(spec, dict):
             raise _bad(f"property {name!r} must be an object")
         description = spec.get("description")
@@ -195,7 +222,7 @@ def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
         if spec.get("type") == "array":
             unknown = sorted(set(spec) - _ARRAY_KEYS)
             if unknown:
-                raise _bad(f"property {name!r}: unsupported keyword(s) {unknown}")
+                raise _bad(f"property {name!r}: {_unsupported(unknown)}")
             items = spec.get("items")
             if not isinstance(items, dict):
                 raise _bad(f"property {name!r}: an array declares its items")

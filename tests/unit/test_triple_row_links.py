@@ -12,6 +12,7 @@ from server.core.ch_writes import async_insert_settings
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
 from server.memory.app.projections import write_entity_triples
+from server.memory.app.write_notes import Noted
 from server.settings import settings
 
 # What ClickHouse reads back as a fact's newest open row when it has none.
@@ -273,7 +274,13 @@ async def test_a_merge_states_its_relations_without_reconciling_the_row(monkeypa
         relations=[("user", "live_in", "rome")],
     )
     w = SimpleNamespace(
-        input=write, retyped_from="", version=1, new_sha="h", memory_id="new", stored_apart=False
+        input=write,
+        retyped_from="",
+        version=1,
+        new_sha="h",
+        memory_id="new",
+        stored_apart=False,
+        noted=Noted([], None),
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])

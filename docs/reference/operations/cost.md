@@ -56,7 +56,7 @@ This namespace's daily upstream spend against its cap.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `user_id` | `str \| None` | The selected logical end user, or None for namespace and org totals. |
-| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is a platform admin without namespace-role restrictions. |
+| `spent_24h_usd` | `float \| None` | Upstream spend in USD over the current hour and the 24 before it (org-wide: the last 24 hours); user mode returns null unless the caller is an org admin of the org. |
 | `cap_usd` | `float` | Effective namespace or named-user cap: namespace override, else server default. 0.0 means uncapped; org-wide rollups are always uncapped. |
 | `cap_source` | `Literal['namespace', 'global', 'namespace_user', 'global_user', 'uncapped', 'org']` | `namespace` / `global` for namespace caps, `namespace_user` / `global_user` for user caps, `uncapped` when disabled, or `org` for an org-wide rollup. |
 | `over_cap` | `bool` | True when real spend reaches the selected cap, even if withheld; false org-wide. |
@@ -110,7 +110,7 @@ Cost rollup over a date window.
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each event's UTC day. |
 | `to_date` | `date` | required | Inclusive upper bound |
-| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id', 'bot', 'source', 'idp_group']]` | *(computed)* | Dimensions to GROUP BY. |
+| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id', 'bot', 'source', 'idp_group', 'removal']]` | *(computed)* | Dimensions to GROUP BY. |
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |

@@ -30,9 +30,12 @@ async def rewrite(
     turn_map: TurnMap | None = None,
 ) -> bool:
     """Write `row` again with `content`, `description` and `metadata` over the version
-    read, as the sync writes it: its title, tags and access list kept, its source class
-    and review route the sync's, a discussion's copy embedded on the discussion path,
-    its stored vectors reused. `hidden` and `turn_map` are on `content`; None carries
+    read, as the sync writes it: its title, tags and access list kept, its review route
+    the sync's, a discussion's copy embedded on the discussion path, its stored vectors
+    reused. It is stamped `imported`, as the sync's writes declare, and is an internal
+    rewrite: one that changes the copy's text, or is over a copy that stores no class
+    Loom knows, stores `imported`, and one that keeps the text keeps the class the copy
+    stores (`writes._stored_class`). `hidden` and `turn_map` are on `content`; None carries
     the head's when the text is the same. A write whose publication waits is committed:
     the publication worker publishes it. Whether it landed: False when another write
     moved the head since the read, which derived the copy. Raises as the write path
@@ -70,10 +73,11 @@ async def rewrite(
 def passes_later(e: BaseException) -> bool:
     """Whether a rewrite's failure may pass at a later try rather than refuse the copy's
     text: the store unable to answer now (`retry_may_pass`, a statement past its deadline
-    included), or a dependency that did not answer, as a background pass reads it
-    (`failures.dependency_of`: the embedder, the legal holds, Postgres). A refusal only an
-    operator's fix ends, such as a provider's or a migration not applied, is charged to
-    the copy, as a sync charges it to its item."""
+    included), or a failure that names a dependency (`failures.dependency_of`: the
+    embedder, the legal holds, Postgres). The re-strip charges every such failure to the
+    copy unless the dependency it names is confirmed down (`boilerplate.restrip`). A
+    refusal only an operator's fix ends, such as a provider's or a migration not
+    applied, is charged to the copy, as a sync charges it to its item."""
     return retry_may_pass(e) or failures.dependency_of(e) is not None
 
 

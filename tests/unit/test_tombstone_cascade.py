@@ -14,6 +14,9 @@ Three surfaces are pinned:
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +24,8 @@ import pytest
 
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.rows import next_version
 from tests.unit.memory_store import heads_from
 
 
@@ -123,12 +128,54 @@ async def test_cascade_writes_tombstoned_version_and_mirrors_embeddings(
     assert cascade_spy["mirror_versions"] == [ov["version"] for ov in cascade_spy["overrides"]]
 
 
+async def test_a_write_drawn_while_the_rows_are_read_or_judged_outranks_the_tombstones(
+    cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cascade draws its version once it has read a row, or once `skip_on` is
+    free to judge it: the vector of a memory rewritten meanwhile would be retired with its
+    old text's. The heads it lands over are the ones read before the judge ran."""
+    written: list[int] = []
+    read_heads = lifecycle.heads_by_ids_for_write
+    free = threading.Event()
+
+    async def read(*args: Any, **kw: Any) -> Any:
+        heads = await read_heads(*args, **kw)
+        written.append(next_version())  # a write of a row this read has passed
+        asyncio.get_running_loop().call_soon(let_go)
+        return heads
+
+    def let_go() -> None:
+        written.append(next_version())  # one that lands while the judge is not free
+        free.set()
+
+    def skip(_head: Any) -> bool:
+        written.append(next_version())  # one that lands as the row is judged
+        return False
+
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
+    with ThreadPoolExecutor(max_workers=1) as judge:
+        judge.submit(free.wait, 10)
+        tombstoned = await memory_repo.tombstone_cascade_by_ids(
+            "o",
+            ["m1", "m2"],
+            when=datetime(2026, 9, 12),
+            ch=object(),
+            namespace="ns",
+            skip=skip,
+            skip_on=judge,
+        )
+    assert [t["memory_id"] for t in tombstoned] == ["m1", "m2"]
+    assert len(written) == 4
+    assert max(t["version"] for t in tombstoned) < min(written)
+    assert [head.version for head in cascade_spy["expected_heads"].values()] == [1, 1]
+
+
 @pytest.mark.asyncio
 async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head(
     cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tombstones of a call share one version, drawn once every row is read; a head
-    read above it (written on a replica whose clock is ahead) is tombstoned just above it."""
+    """The tombstones of a call share one version, drawn before the read; a head read above
+    it (written since, or on a replica whose clock is ahead) is tombstoned just above it."""
     draws: list[int] = []
 
     def draw() -> int:
@@ -136,7 +183,7 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         return draws[-1]
 
     async def read(mid: str, **_: Any) -> memory_repo.MemoryRow:
-        assert draws == []  # drawn once every row is read, so a write before it sorts below
+        assert draws == [100]  # drawn before the read, so a write drawn during it stays
         row = _row(mid, f"k-{mid}")
         if mid == "newer":
             return row.model_copy(update={"version": 500})
@@ -213,6 +260,75 @@ async def test_tombstone_by_id_goes_through_the_cascade(cascade_spy: dict[str, A
 
 
 @pytest.mark.asyncio
+async def test_a_delete_by_id_lands_only_over_the_heads_it_judged(
+    cascade_spy: dict[str, Any],
+) -> None:
+    """Fails when the tombstones carry no head to be checked against, or one the call did
+    not judge: the insert would then land over a row written since."""
+    judged: list[Any] = []
+
+    def skip(head: Any) -> bool:
+        judged.append(head)
+        return head.memory_id == "m2"
+
+    done = await memory_repo.tombstone_cascade_by_ids(
+        "o",
+        ["m1", "m2"],
+        when=datetime(2026, 9, 12),
+        ch=object(),
+        namespace="ns",
+        skip=skip,
+    )
+    assert [t["memory_id"] for t in done] == ["m1"] and len(judged) == 2
+    assert list(cascade_spy["expected_heads"].values()) == [judged[0]]
+
+
+def _moves(monkeypatch: pytest.MonkeyPatch, times: int) -> list[int]:
+    """The insert refuses the first `times` tries, as over a head that moved since it was
+    read; returns the tries made."""
+    insert, tries = lifecycle.insert_memory_versions, [0]
+
+    async def contended(*args: Any, **kw: Any) -> Any:
+        tries[0] += 1
+        if tries[0] <= times:
+            raise AdmissionContendedError("the memory changed while it was read")
+        return await insert(*args, **kw)
+
+    monkeypatch.setattr(lifecycle, "insert_memory_versions", contended)
+    return tries
+
+
+@pytest.mark.asyncio
+async def test_a_delete_by_id_of_a_row_rewritten_meanwhile_returns_nothing(
+    cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delete by id answers a row that a write replaced before the tombstone
+    landed, or gives up without judging the row again."""
+    tries = _moves(monkeypatch, 1)
+    done = await memory_repo.tombstone_by_id(
+        "o", "m1", namespace="ns", ch=object(), skip=lambda _head: tries[0] == 1
+    )
+    assert done == [] and tries == [1]
+    assert cascade_spy["versions"] == [] and cascade_spy["mirrored"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moves", [1, 2, 3])
+async def test_a_delete_by_id_judges_a_moved_head_again_a_bounded_number_of_times(
+    cascade_spy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, moves: int
+) -> None:
+    tries = _moves(monkeypatch, moves)
+    delete = memory_repo.tombstone_by_id("o", "m1", namespace="ns", ch=object())
+    if moves < lifecycle.CONTENDED_TRIES:
+        assert [t["memory_id"] for t in await delete] == ["m1"]
+        assert cascade_spy["versions"] == ["m1"] and tries == [moves + 1]
+    else:
+        with pytest.raises(AdmissionContendedError):
+            await delete
+        assert cascade_spy["versions"] == [] and tries == [lifecycle.CONTENDED_TRIES]
+
+
+@pytest.mark.asyncio
 async def test_a_contract_tombstones_and_activates_in_one_exact_insert(
     cascade_spy: dict[str, Any],
 ) -> None:
@@ -223,7 +339,7 @@ async def test_a_contract_tombstones_and_activates_in_one_exact_insert(
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="conflicts.resolve:contract by bob",
         when=when,
         ch=object(),
@@ -231,6 +347,7 @@ async def test_a_contract_tombstones_and_activates_in_one_exact_insert(
     assert [t["memory_id"] for t in tombstoned or []] == ["m1"]
     assert cascade_spy["versions"] == ["m1", "m2"]  # one insert, both sides
     lost, kept = cascade_spy["overrides"]
+    assert kept["conflict_with"] == ["m1"]
     assert lost["source_trace"].endswith("| conflicts.resolve:contract by bob")
     assert (lost["status"], kept["status"], kept["tombstoned_at"]) == ("tombstoned", "active", None)
     assert len(cascade_spy["mirrored"]) == 1  # the tombstone; an active flip is not mirrored
@@ -251,7 +368,7 @@ async def test_a_revise_supersedes_the_loser_behind_the_winner_in_one_exact_inse
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="resolve:revise:reason:bob",
         when=when,
         superseded_by="m2",
@@ -259,6 +376,7 @@ async def test_a_revise_supersedes_the_loser_behind_the_winner_in_one_exact_inse
     )
     assert cascade_spy["versions"] == ["m1", "m2"]  # one insert, both sides
     lost, kept = cascade_spy["overrides"]
+    assert kept["conflict_with"] == ["m1"]
     # The change the webhook event names carries the version that retired the row.
     assert [(r["memory_id"], r["version"]) for r in retired or []] == [("m1", lost["version"])]
     assert (lost["status"], lost["superseded_by"], lost["invalid_at"]) == ("superseded", "m2", when)
@@ -288,7 +406,7 @@ async def test_conflicts_settle_is_whole_or_not_made(
         "o",
         namespace="ns",
         retire=retire,
-        activate=activate,
+        survivors={mid: ("active", []) for mid in activate},
         audit_note="note",
         when=datetime(2026, 9, 12),
         superseded_by=superseded_by,
@@ -314,7 +432,7 @@ async def test_conflicts_settle_refuses_a_row_whose_side_it_cannot_tell(
             "o",
             namespace="ns",
             retire=retire,
-            activate=activate,
+            survivors={mid: ("active", []) for mid in activate},
             audit_note="note",
             when=datetime(2026, 9, 12),
             superseded_by=superseded_by,
@@ -334,7 +452,7 @@ async def test_conflicts_settle_leaves_the_write_unmade_when_a_head_is_skipped(
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="note",
         when=datetime(2026, 9, 12),
         superseded_by=superseded_by,

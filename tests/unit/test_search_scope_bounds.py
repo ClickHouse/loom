@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import tenant_slots
+from server.core import tenant_pool, tenant_slots
 from server.core.errors import RateLimitedError
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import scan_ceiling
@@ -23,6 +23,7 @@ from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_search_fakes import install_search_fakes
+from tests.unit.principals import acting_as, principal
 
 
 @pytest.fixture(autouse=True)
@@ -405,7 +406,7 @@ def test_a_failing_scan_releases_its_slot() -> None:
 
 
 def test_a_scan_outside_a_request_is_not_capped() -> None:
-    """A worker's search (source sync's decision mining, the curator) runs outside any
+    """A worker's search (the decision mining worker, the curator) runs outside any
     request, so a busy org never makes a worker give up its pass."""
     with tenant_slots.vector_scan("acme"), tenant_slots.vector_scan("acme"):
         with tenant_slots.vector_scan("acme"):
@@ -905,7 +906,14 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
             held.append(dict(tenant_slots._VECTOR_SCANS))
             return []
 
-    common = {"org": "o", "namespace": "n", "agent": "a", "user_id": None}
+    common: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+    }
     with tenant_slots.hold("o"):
         await derived.fetch_current_state_observation(
             _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
@@ -971,6 +979,7 @@ async def test_the_anchor_and_key_match_pools_scan_on_the_requests_slot(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1040,6 +1049,7 @@ async def test_a_refused_pool_read_drops_its_namespace_alone(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1101,6 +1111,7 @@ async def test_digest_descent_scans_on_the_slot_and_the_key_component_pass_does_
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1221,6 +1232,19 @@ async def test_a_code_asks_memory_enrichment_takes_the_asking_orgs_slot(
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize(
+    ("caller", "charged"),
+    [(None, "target"), (principal(org="*"), "target"), (principal(org="asker"), "asker")],
+    ids=["auth off", "a token of every org", "a token of one org"],
+)
+def test_a_code_asks_enrichment_is_charged_to_the_tokens_own_org(caller: Any, charged: str) -> None:
+    """The verified caller's org, or the org the ask reads when the token has no one org."""
+    from server.code.app import answers
+
+    with acting_as(caller):
+        assert answers._asking_org("target") == charged
+
+
 async def test_a_writes_read_of_the_rows_it_may_restate_is_not_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1265,6 +1289,7 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
     """The fact leg fails: the chunk, lexical and record legs beside it are cancelled before
     the slot goes back, so no scan runs on uncounted."""
     from server.memory.app.retrieval import search as retrieval_search
+    from server.memory.app.retrieval.pool import SetRowsAhead
     from server.memory.domain.search_types import SearchQuery
 
     stopped = asyncio.Event()
@@ -1292,8 +1317,9 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
         execution_planes=("fact", "chunk"),
     )
     monkeypatch.setattr(retrieval_search, "_search_memory_chunks", chunks)
+    no_ch: Any = None  # every leg that would read is replaced or fails first
     with pytest.raises(RuntimeError, match="fact leg failed"):
-        await retrieval_search._gather_legs(None, q, {}, failing())  # type: ignore[arg-type]
+        await retrieval_search._gather_legs(no_ch, q, {}, failing(), SetRowsAhead())
     assert stopped.is_set()
 
 
@@ -1309,7 +1335,11 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def count(org: str, namespace: str, *, ch: Any = None) -> int:
         state["calls"] += 1
-        state["read_as"] = (ch_mod.query_tag_var.get(), ch_mod.quota_key_var.get())
+        state["read_as"] = (
+            ch_mod.query_tag_var.get(),
+            ch_mod.quota_key_var.get(),
+            tenant_pool.current_key(),
+        )
         state["in_request"] = tenant_slots._REQUEST_SCANS.get() is not None
         if state["fail"]:
             raise RuntimeError("clickhouse down")
@@ -1339,14 +1369,15 @@ def _flagged() -> bool:
 async def test_the_count_is_read_as_the_org_s_own_and_not_the_writing_request_s(
     counts: dict[str, Any],
 ) -> None:
-    # one count serves every writer of the namespace: none of their tags or keys is on it
+    # one count serves every writer of the namespace: none of their tags or keys is on it,
+    # and it counts under the org's tenant key, not under `-` with every other org's
     tag = ch_mod.query_tag_var.set("memory.set")
     key = ch_mod.quota_key_var.set("o:alice")
     try:
         with tenant_slots.hold("o"):
             scan_ceiling.flag_write("o", "n")
         await _refreshed()
-        assert counts["read_as"] == ("memory.scan_ceiling_count", "o:")
+        assert counts["read_as"] == ("memory.scan_ceiling_count", "o:", "o")
         assert counts["in_request"] is False  # nor in the writing request's scan count
         # the request's own stay as they were
         assert ch_mod.query_tag_var.get() == "memory.set"
@@ -1597,14 +1628,14 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
-        entity_types={"k": {"billing api": "service"}},
+        chunk_long_values=True,
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
-        "entity_types": {"k": {"billing api": "service"}},
+        "chunk_long_values": True,
     }
 
 
@@ -2126,6 +2157,109 @@ async def test_the_ops_handlers_refuse_and_http_answers_422(
     detail = r.json()["detail"]
     assert detail["code"] == "SCOPE_TOO_LARGE" and detail["field"] == "read_scope"
     assert detail["vector_rows"] == 5000 and detail["ceiling"] == 1000
+
+
+# Scopes of "ns" that leave out rows of the namespace itself: a removal the caller does not
+# hold, removals that could not be read, and a read of the readable shadows alone.
+_HIDING = {
+    "unheld": {"unheld": {"ns": ("ns#1",)}},
+    "summary_unread": {"summary_unread": True},
+    "shadows_only": {"shadows_only": True},
+}
+# Scopes that read every row of the namespace itself: the plain filter, and one that reads
+# a single label set of its shadow, whose rows the count does not take.
+_WHOLE = {"plain": {}, "shadow_set": {"shadows": {"ns~derived": (1,)}}}
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]) -> None:
+    """Install a label scope loader that answers `fields` for every request."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _refused(ceiling: SimpleNamespace, name: str, rows: int) -> tuple[str, dict[str, Any]]:
+    """The message and detail of the op's refusal with `rows` vector rows kept."""
+    from server.core.errors import ScopeTooLargeError
+
+    await _keep(ceiling.counts, rows)
+    with pytest.raises(ScopeTooLargeError) as caught:
+        if name == "memory.search":
+            await _op_search(_whole())
+        else:
+            await _trace()
+    return caught.value.message, caught.value.to_detail()
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("hiding", sorted(_HIDING))
+async def test_a_refusal_under_a_scope_that_leaves_rows_out_names_no_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, hiding: str
+) -> None:
+    """The count takes every vector row of the namespace, those the caller is not served
+    included: its refusal is the same whether 499 of them are hidden or none is."""
+    _scoped(monkeypatch, _HIDING[hiding])
+    served_alone = await _refused(ceiling, name, 1001)
+    beside_hidden = await _refused(ceiling, name, 1500)
+    assert served_alone == beside_hidden
+    message, detail = served_alone
+    assert "vector_rows" not in detail
+    assert detail == {
+        "code": "SCOPE_TOO_LARGE",
+        "message": message,
+        "field": "read_scope",
+        "ceiling": 1000,
+    }
+    assert "1,000" in message and "1,001" not in message and "1,500" not in message
+
+
+def _unloadable(failure: str) -> Exception:
+    """What a scope load raises when the org's label state, or a grant, cannot be read."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core.errors import BackendUnavailableError
+
+    if failure == "label_state":
+        return LabelStateUnavailable()
+    return BackendUnavailableError("grants could not be read; retry shortly", operation="grant_map")
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("failure", ["label_state", "grants"])
+async def test_a_refusal_whose_scope_cannot_be_loaded_is_the_same_422_with_no_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, failure: str
+) -> None:
+    """A scope that cannot be read may leave rows out: the count is withheld, and the
+    answer stays the refusal no resend changes, never a retryable 503."""
+    from server.core import label_scope
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> Any:
+        raise _unloadable(failure)
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    served_alone = await _refused(ceiling, name, 1001)
+    beside_hidden = await _refused(ceiling, name, 1500)
+    assert served_alone == beside_hidden
+    message, detail = served_alone
+    assert detail == {
+        "code": "SCOPE_TOO_LARGE",
+        "message": message,
+        "field": "read_scope",
+        "ceiling": 1000,
+    }
+
+
+@pytest.mark.parametrize("name", ["memory.search", "memory.search_trace"])
+@pytest.mark.parametrize("whole", sorted(_WHOLE))
+async def test_a_refusal_of_a_caller_who_reads_the_namespace_whole_names_its_count(
+    ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, whole: str
+) -> None:
+    _scoped(monkeypatch, _WHOLE[whole])
+    _, detail = await _refused(ceiling, name, 1500)
+    assert detail["vector_rows"] == 1500 and detail["ceiling"] == 1000
 
 
 def test_the_python_sdk_reads_it_as_a_validation_error_and_does_not_retry_it() -> None:

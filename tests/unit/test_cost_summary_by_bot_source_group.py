@@ -1,6 +1,7 @@
 """cost.summary groups the ledger by `bot`, by `source` (the registered source a row's
-`args['source_id']` names, with its name) and by `idp_group` (each identity-provider group
-the caller is in now). A call counts in each of its caller's groups, so those rows
+`args['source_id']` names, with its name), by `removal` (the privacy removal a row's
+`args['removal_id']` names) and by `idp_group` (each identity-provider group the caller is
+in now). A call counts in each of its caller's groups, so those rows
 overlap and the totals count it once; under the Postgres authority the groups are the
 head's. The statements run on clickhouse-local against the production table definitions."""
 
@@ -37,6 +38,7 @@ HEAD_MEMBERSHIPS = (
 )
 DOCS_ID = "5f0c1d2e-0000-4000-8000-000000000001"
 OTHER_ID = "5f0c1d2e-0000-4000-8000-000000000002"
+REMOVAL_ID = "7a0c1d2e-0000-4000-8000-0000000000aa"
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -136,6 +138,30 @@ def test_by_source_a_row_names_its_source_and_an_unknown_one_reads_empty(
     }
     assert named == [("acme", sorted(["", DOCS_ID, OTHER_ID]), "team-a")]
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_removal_a_rederivation_books_to_its_source_and_removal(
+    monkeypatch: pytest.MonkeyPatch, named: list[tuple[str, list[str], str | None]]
+) -> None:
+    rederive = event_row(
+        ts=NOW,
+        operation="worker.decision_rederive",
+        kind="worker",
+        request_id="st_" + "b" * 32,
+        args={"source_id": DOCS_ID, "removal_id": REMOVAL_ID},
+        upstream_cost_usd=0.25,
+    )
+    ch = LocalCH(*_setup(), insert_sql("loom.agent_events", [rederive]))
+    out = _summary(monkeypatch, ["source", "removal"], ch)
+    by = {(r.source, r.removal): (r.ops, r.cost_usd, r.source_name) for r in out.rows}
+    assert by == {
+        (DOCS_ID, REMOVAL_ID): (1, 0.25, "design-docs"),
+        (DOCS_ID, ""): (1, 0.5, "design-docs"),
+        (OTHER_ID, ""): (1, 0.0, ""),
+        ("", ""): (3, 0.4375, ""),
+    }
+    assert (out.total_ops, out.total_cost_usd) == (6, 1.1875)
 
 
 @sql_test
@@ -500,3 +526,41 @@ def test_source_names_keep_the_sources_the_summary_reads(monkeypatch: pytest.Mon
     scope = OrgScopeFilter(accessible=True, where="", params={})
     org_wide = asyncio.run(source_names.names_of("acme", [DOCS_ID], namespace=None, scope=scope))
     assert org_wide == {OTHER_ID: "elsewhere"}
+
+
+def test_a_namespace_s_uploads_are_named_as_uploaded_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the id the mining worker books a namespace's uploads to has no name, is
+    named in a summary that does not read its namespace, or a mining row's namespace names
+    an id that namespace's uploads do not take."""
+    from server.knowledge.domain import mining
+
+    team_a, team_b = (
+        mining.uploads_source_id("acme", "team-a"),
+        mining.uploads_source_id("acme", "team-b"),
+    )
+    read: list[list[str]] = []
+
+    async def names_by_id(org: str, ids: list[str]) -> list[tuple[str, str, str]]:
+        return [(DOCS_ID, "team-a", "design-docs")]
+
+    async def namespaces_of(org: str, ids: list[str]) -> dict[str, str]:
+        read.append(ids)
+        # team-b's row names team-a: no uploads id of team-a, so it is not named.
+        return {team_a: "team-a", team_b: "team-a"}
+
+    async def admitted(scope: OrgScopeFilter, namespaces: list[str]) -> list[str]:
+        return [ns for ns in namespaces if ns == "team-a"]
+
+    monkeypatch.setattr(source_names.store, "names_by_id", names_by_id)
+    monkeypatch.setattr(source_names.mining_store, "namespaces_of", namespaces_of)
+    monkeypatch.setattr(source_names, "admitted", admitted)
+    ids = [DOCS_ID, team_a, team_b, OTHER_ID]
+    one = asyncio.run(source_names.names_of("acme", ids, namespace="team-a", scope=None))
+    assert one == {DOCS_ID: "design-docs", team_a: "Uploaded files in team-a"}
+    # A summary of one namespace computes its uploads id and reads no mining row.
+    assert read == []
+    scope = OrgScopeFilter(accessible=True, where="", params={})
+    org_wide = asyncio.run(source_names.names_of("acme", ids, namespace=None, scope=scope))
+    assert org_wide == {DOCS_ID: "design-docs", team_a: "Uploaded files in team-a"}
+    # Only the ids that may be an uploads id are read: the registered ones are random.
+    assert read == [sorted([team_a, team_b])]

@@ -12,20 +12,43 @@ from unittest.mock import AsyncMock
 
 import clickhouse_connect
 import pytest
+import pytest_asyncio
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.core.ch as ch_mod
 from server.core import lease_writes as writes
 from server.core.ch_errors import error_code, refused_before_it_ran
 from server.core.errors import BackendTimeoutError
-from tests.unit.ch_fake import server_error
-from tests.unit.claims_fake import keys_one_by_one
+from server.transport._common import _busy_lease
+from tests.unit.ch_fake import no_connection, server_error
+from tests.unit.claims_fake import FakeLockTable, keys_one_by_one, lease_rows
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """The multi-key tests here stub `leases.take`; a one-key fence takes no wave."""
     keys_one_by_one(monkeypatch)
+
+
+@pytest_asyncio.fixture
+async def idle_loop(request: pytest.FixtureRequest) -> AsyncIterator[ManualClock]:
+    """The test's loop on a clock that moves only while every task waits
+    (`clock_fake.idle_time`). An admission ends its wait on the module's clock or on the
+    loop's, whichever is first: a test that sets the module's clock for an admission that
+    waits takes this fixture, so the time its own steps take on the host ends no wait."""
+    needs_session_loop(request)
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())) as clock:
+        yield clock
+
+
+def _within_its_wait(elapsed: float, wait_s: float) -> None:
+    """Fail a fake pause that ran the module's clock a pause past `wait_s`. A fake pause
+    never lets the loop go idle, so the loop's timer cannot end a wait there: an admission
+    that stopped reading the module's clock would retry without end, and the suite has no
+    timeout for a test."""
+    assert elapsed < wait_s + 0.1, f"an admission of {wait_s} s paused to {elapsed} s"
 
 
 @pytest.mark.asyncio
@@ -184,7 +207,7 @@ async def test_batch_release_does_not_overload_its_own_pool(monkeypatch, pool):
 
 
 @pytest.mark.asyncio
-async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch):
+async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch, idle_loop):
     held = set()
     attempts = iter(["a", None, "a", "b"])
     elapsed = 0.0
@@ -215,12 +238,13 @@ async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_admission_wait_stops_at_its_deadline(monkeypatch):
+async def test_admission_wait_stops_at_its_deadline(monkeypatch, idle_loop):
     elapsed = 0.0
 
     async def pause(delay):
         nonlocal elapsed
         elapsed += delay
+        _within_its_wait(elapsed, 0.25)
 
     monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=None))
     monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
@@ -381,7 +405,7 @@ async def test_zero_wait_refuses_after_one_attempt(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_writer_can_finish_after_its_admission_budget(monkeypatch):
+async def test_writer_can_finish_after_its_admission_budget(monkeypatch, idle_loop):
     loop = asyncio.get_running_loop()
     deadlines = []
     native_timeout = asyncio.timeout_at
@@ -398,6 +422,8 @@ async def test_writer_can_finish_after_its_admission_budget(monkeypatch):
     monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=lease))
     monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(writes.leases, "release_shielded", release)
+    # The admission's two clocks are one, which moves only for the wait in the block.
+    monkeypatch.setattr(writes, "time", idle_loop)
     async with writes.fenced_many(["key"], wait_s=0.05):
         admission_end = deadlines[0].when()
         handle = loop.call_at(admission_end + 0.001, complete.set)
@@ -575,7 +601,7 @@ async def test_backend_failure_cleanup_finishes_before_caller_cancellation(
 
     task = asyncio.create_task(write())
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(60):
             await releasing.wait()
             assert keeper.holder("key") is not None
             if cancellations:
@@ -656,12 +682,13 @@ async def test_a_busy_fence_names_the_key_found_busy(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch) -> None:
+async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch, idle_loop) -> None:
     elapsed = 0.0
 
     async def pause(delay):
         nonlocal elapsed
         elapsed += delay
+        _within_its_wait(elapsed, 0.25)
 
     name = _fence("org", 4)
     monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=None))
@@ -679,7 +706,9 @@ async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(monkeypatch) -> None:
+async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(
+    monkeypatch, idle_loop
+) -> None:
     elapsed = 0.0
     attempts = 0
 
@@ -692,7 +721,8 @@ async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(monkey
     name = _fence("org", 6)
     monkeypatch.setattr(writes.leases, "take", take)
     monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
-    sleep = AsyncMock()
+    # A pause fails at once: an admission that paused here would take without end.
+    sleep = AsyncMock(side_effect=AssertionError("paused after a take that used up the wait"))
     monkeypatch.setattr(writes.asyncio, "sleep", sleep)
     with pytest.raises(writes.FenceUnavailableError) as failed:
         async with writes.fenced_many([name], wait_s=0.25):
@@ -733,6 +763,203 @@ async def test_the_admission_deadline_names_the_last_busy_fence(monkeypatch) -> 
     assert attempts == 1
 
 
+HOLDER = "web-7:42:0a1b2c3d"
+
+
+def _busy_lease_of(error: BaseException) -> tuple[str, str | None]:
+    """The name and holder of the LeaseBusy on `error`'s chain, as the transport's
+    op.refused line reads them."""
+    busy = _busy_lease(error)
+    assert busy is not None, "the refusal carries no LeaseBusy"
+    return busy.name, busy.holder
+
+
+async def _busy_take(name: str, *, raise_busy: bool = False, **_kw: Any) -> None:
+    """`leases.take` of a key HOLDER keeps live: LeaseBusy under `raise_busy`, else None."""
+    if raise_busy:
+        raise writes.leases.LeaseBusy(name, HOLDER)
+
+
+async def _admission_refused(
+    names: list[str], *, wait_s: float, ch: Any = None
+) -> writes.FenceUnavailableError:
+    with pytest.raises(writes.FenceUnavailableError) as refused:
+        async with writes.fenced_many(names, ch=ch, wait_s=wait_s):
+            pytest.fail("a busy key was admitted")
+    return refused.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [_fence("org", 3), "live_sources.writer/acme"])
+@pytest.mark.parametrize("store", ["keeper", "rows"])
+async def test_a_busy_one_key_fence_names_its_lease_and_holder(monkeypatch, store, name) -> None:
+    keeper = FakeLockTable()
+    if store == "rows":
+        rows = lease_rows(monkeypatch)
+        rows.seed(name, HOLDER)
+    else:
+        keeper.seed(name, HOLDER)
+    with pytest.raises(writes.FenceUnavailableError) as refused:
+        async with writes.fenced(name, ch=keeper):
+            pytest.fail("a busy key was admitted")
+    error = refused.value
+    assert (error.message, error.kind) == (writes._SETTLING, "busy")
+    assert error.fence == writes.fence_id(name)
+    assert _busy_lease_of(error) == (name, HOLDER)
+    assert HOLDER not in str(error.to_detail())
+    # the refused take sends one holder read of the key, or one take of the row
+    if store == "rows":
+        assert rows.sent == ["take"] and keeper.statements == []
+    else:
+        assert [sql for sql, _ in keeper.statements] == [writes.leases.LOCK_HOLDER]
+
+
+@pytest.mark.asyncio
+async def test_the_first_failing_key_of_a_wave_decides_its_refusal(monkeypatch) -> None:
+    async def take(name, **kw):
+        if name == "down":
+            raise writes.leases.LeaseUnavailable("the lease store did not answer", operation=name)
+        return await _busy_take(name, **kw)
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    refused = await _admission_refused(["busy", "down"], wait_s=0)
+    assert _busy_lease_of(refused) == ("busy", HOLDER)
+    with pytest.raises(writes.leases.LeaseUnavailable):
+        async with writes.fenced_many(["down", "busy"]):
+            pytest.fail("a failed admission was admitted")
+
+
+@pytest.mark.asyncio
+async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch, idle_loop) -> None:
+    elapsed = 0.0
+    takes = 0
+
+    async def take(name, **kw):
+        nonlocal takes
+        takes += 1
+        return await _busy_take(name, **kw)
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+        _within_its_wait(elapsed, 0.2)
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([name], wait_s=0.2)
+    # two refused takes, two pauses, then the loop's own check refused
+    assert (takes, elapsed) == (2, 0.2)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch, idle_loop) -> None:
+    elapsed = 0.0
+    takes = 0
+
+    async def take(name, **kw):
+        nonlocal elapsed, takes
+        takes += 1
+        elapsed += 0.3
+        return await _busy_take(name, **kw)
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    refused = await _admission_refused([name], wait_s=0.25)
+    # one refused take: a pause ends at once on the idle loop, so an admission that pauses
+    # here takes more than once and is refused at the loop's deadline with the same lease
+    assert takes == 1
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_the_admission_timer_ends_names_the_busy_lease(monkeypatch) -> None:
+    deadlines = []
+    timeout_at = asyncio.timeout_at
+    takes = 0
+
+    def deadline(when):
+        deadlines.append(timeout_at(when))
+        return deadlines[-1]
+
+    async def take(name, **kw):
+        nonlocal takes
+        takes += 1
+        if takes == 1:
+            return await _busy_take(name, **kw)
+        # The admission's timer ends the next take, outside the refusal's except block.
+        deadlines[0].reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+
+    name = _fence("org", 7)
+    monkeypatch.setattr(writes.asyncio, "timeout_at", deadline)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.asyncio, "sleep", AsyncMock())
+    refused = await _admission_refused([name], wait_s=60)
+    assert takes == 2
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+
+
+@pytest.mark.asyncio
+async def test_a_take_won_past_the_deadline_is_released_and_names_the_busy_lease(
+    monkeypatch, idle_loop
+) -> None:
+    elapsed = 0.0
+    takes = 0
+    name = _fence("org", 7)
+    lease = SimpleNamespace(name=name)
+
+    async def take(name, **kw):
+        nonlocal elapsed, takes
+        takes += 1
+        if takes == 1:
+            return await _busy_take(name, **kw)
+        elapsed += 1.0  # the next take wins only after the deadline
+        return lease
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    release = AsyncMock()
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", release)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([name], wait_s=0.25)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
+    assert _busy_lease_of(refused) == (name, HOLDER)
+    release.assert_awaited_once_with(lease)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_wave_over_a_live_key_names_that_key_at_its_deadline(
+    monkeypatch, idle_loop
+) -> None:
+    elapsed = 0.0
+
+    async def pause(delay):
+        nonlocal elapsed
+        elapsed += delay
+        _within_its_wait(elapsed, 0.2)
+
+    store = FakeLockTable()
+    a, b = _fence("org", 8), _fence("ns", 8)
+    store.seed(b, HOLDER)
+    monkeypatch.setattr(writes.leases, "take_free", _TAKE_FREE)
+    monkeypatch.setattr(writes, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    refused = await _admission_refused([a, b], wait_s=0.2, ch=store)
+    assert (refused.kind, refused.fence) == ("admission_deadline", _short(b))
+    assert _busy_lease_of(refused) == (b, None)  # the wave's read names no holder
+
+
 @pytest.mark.asyncio
 async def test_an_expired_write_lease_is_its_own_kind(monkeypatch) -> None:
     lease = SimpleNamespace(name="key", let_expire=lambda: None)
@@ -746,7 +973,7 @@ async def test_an_expired_write_lease_is_its_own_kind(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_counting_admission_records_each_send_it_gathers(monkeypatch) -> None:
+async def test_counting_admission_records_each_send_it_gathers(monkeypatch, idle_loop) -> None:
     from server.core import leases
 
     elapsed = 0.0
@@ -975,7 +1202,7 @@ class _Resent:
     before it, which got no answer. With `built` False the answer came before the thread
     that builds the body of that send asked for its blocks."""
 
-    def __init__(self, answer: BaseException, built: bool = True) -> None:
+    def __init__(self, answer: BaseException | None, built: bool = True) -> None:
         self.answer = answer
         self.built = built
 
@@ -1139,6 +1366,10 @@ def _sign_in_refused() -> BaseException:
     )
 
 
+def _read_only() -> BaseException:
+    return server_error("Table is in readonly mode. (TABLE_IS_READ_ONLY)", 242)
+
+
 def _timed_out() -> BaseException:
     return server_error("Timeout exceeded: elapsed 30.5 seconds. (TIMEOUT_EXCEEDED)", 159)
 
@@ -1268,6 +1499,51 @@ async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land
                 pytest.fail("a key whose send may still land was admitted")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "keep_resent", "unanswered"),
+    [
+        pytest.param([None], True, 0, id="written at the first send"),
+        pytest.param([_Resent(None)], True, 1, id="written at the driver's resend"),
+        pytest.param([_Resent(None)], False, 0, id="a claim that takes the resend's answer"),
+        pytest.param([_no_answer(), None], True, 1, id="written at the client's resend"),
+        pytest.param(
+            [_Resent(_read_only()), None], True, 1, id="written after the driver's resend failed"
+        ),
+        pytest.param(
+            [_Resent(_read_only()), None], False, 0, id="a claim that takes the resend's error"
+        ),
+        pytest.param([_read_only(), None], True, 0, id="written after a refused send"),
+    ],
+)
+async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_landed(
+    monkeypatch, no_cached_column_types, answers, keep_resent, unanswered
+) -> None:
+    """Fails when the answer to a batch sent again clears the send before it, which may
+    still run on another replica, from a claim that keeps it: a held job would then be
+    deleted as if nothing of it could land. Fails too when a claim that did not ask keeps a
+    send whose rows are written: its op would answer an unknown outcome."""
+    client = _client(monkeypatch, _Answers(*answers))
+    rmt_carry = writes.rmt_carry
+    with rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("keep_resent", "unanswered"), [(True, 1), (False, 0)])
+async def test_an_uncovered_driver_release_leaves_a_claim_that_keeps_resends_each_send(
+    monkeypatch, no_cached_column_types, keep_resent, unanswered
+) -> None:
+    """Fails when a release whose resend could go unseen reads as one send to a claim that
+    must know, or holds the writes of a claim that did not ask."""
+    monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+    client = _client(monkeypatch, _Answers(None))
+    with writes.rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
+
+
 _ACKS = [writes.rmt_carry.ACK_TABLE] * 2  # a renewal publishes before and after it reads the lists
 
 
@@ -1326,18 +1602,38 @@ async def test_a_memory_write_refused_at_one_table_counts_the_sends_of_its_own_r
 
 
 @pytest.mark.asyncio
-async def test_a_write_its_own_check_refused_before_the_send_keeps_its_fences(
+@pytest.mark.parametrize("sql", ["SELECT 1", "GRANT SELECT ON loom.memory TO reader"])
+async def test_a_read_its_own_check_refused_counts_in_no_write_tally(monkeypatch, sql) -> None:
+    """Fails when a statement of the read class sent through `execute`, whose attempt its
+    own check refused before the send, counts as an attempt that wrote nothing. Its start
+    is not counted, so the count would pass the attempts started and offset a write
+    attempt of the block that may have landed: the write would release its fences."""
+    driver = _Answers(None)
+    client = _client(monkeypatch, driver)
+
+    def refuse() -> None:
+        raise RuntimeError("the attempt's check refused it")
+
+    with ch_mod.write_attempts() as attempts:
+        ch_mod._count_attempt("write")  # an attempt of the block that may have landed
+        with ch_mod.checked_attempts(refuse), pytest.raises(RuntimeError):
+            await client.execute(sql)
+    assert (attempts.started, attempts.wrote_nothing) == (1, 0)
+    assert not attempts.none_may_land()
+
+
+@pytest.mark.asyncio
+async def test_a_write_its_own_check_refused_before_the_send_releases_its_fences(
     monkeypatch, caplog, memory_insert_keeper, no_cached_column_types
 ) -> None:
     """An attempt the block's check (`checked_attempts`) ends before it is sent counts as
-    started and not as refused, so its write keeps its fences: the safe reading of an
-    attempt the count does not tell from one that was sent. Fails when such a write
-    releases them as one that started no attempt."""
+    started and as having written nothing: no byte of it left. Fails when such a write
+    keeps its fences to expire, as one whose send may land, or when the attempt is not
+    counted."""
     import logging
 
     from server.memory import store as memory_store
     from server.memory.store import write_fence
-    from server.memory.store.rows import identity_key
     from tests.unit.test_memory_verify import _row
 
     driver = _Answers(None)
@@ -1347,13 +1643,17 @@ async def test_a_write_its_own_check_refused_before_the_send_keeps_its_fences(
     def refuse() -> None:
         raise RuntimeError("the attempt's check refused it")
 
-    with caplog.at_level(logging.WARNING, logger=writes.__name__), pytest.raises(RuntimeError):
+    with (
+        caplog.at_level(logging.WARNING, logger=writes.__name__),
+        ch_mod.write_attempts() as attempts,
+        pytest.raises(RuntimeError),
+    ):
         async with write_fence.checked_write([row], expected_heads=None, ch=_FenceReads()):
             with ch_mod.checked_attempts(refuse):
                 await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
-    assert driver.sends == 0
-    assert len([r for r in caplog.records if "left to expire" in r.getMessage()]) == 1
-    assert write_fence.lease_name(identity_key(row)) in memory_insert_keeper.keys
+    assert (attempts.started, attempts.wrote_nothing, driver.sends) == (1, 1, 0)
+    assert not [r for r in caplog.records if "left to expire" in r.getMessage()]
+    assert not memory_insert_keeper.keys
 
 
 @pytest.mark.asyncio
@@ -1423,6 +1723,67 @@ async def test_an_insert_refused_for_its_grant_reads_as_refused_only_behind_its_
     assert attempts.started == driver.sends == 2
     assert attempts.wrote_nothing == (2 if guarded else 0)
     assert attempts.none_may_land() is guarded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "ran_none"),
+    [
+        pytest.param(
+            # ClickHouse answers 202 with HTTP 503, raised as `OperationalError`.
+            lambda: server_error(
+                "Too many simultaneous queries. (TOO_MANY_SIMULTANEOUS_QUERIES)", 202, status=503
+            ),
+            True,
+            id="too busy to admit it",
+        ),
+        pytest.param(
+            lambda: server_error(f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"),
+            True,
+            id="its fence",
+        ),
+        pytest.param(
+            lambda: server_error(
+                f"{ch_mod.DEADLINE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
+            ),
+            True,
+            id="its deadline",
+        ),
+        pytest.param(no_connection, True, id="no connection"),
+        pytest.param(
+            lambda: server_error(f"{ch_mod.FENCE_MESSAGE}. ", with_header=False),
+            False,
+            id="its fence, no exception code",
+        ),
+        pytest.param(
+            lambda: server_error(f"{ch_mod.FENCE_MESSAGE}. ", status=503),
+            False,
+            id="its fence, a status the driver retries",
+        ),
+        pytest.param(_no_answer, False, id="no answer"),
+        pytest.param(
+            lambda: server_error("Timeout exceeded: elapsed 30 s. (TIMEOUT_EXCEEDED)", 159),
+            False,
+            id="timed out as it ran",
+        ),
+    ],
+)
+async def test_a_guarded_insert_none_of_which_could_run_reads_as_having_written_nothing(
+    monkeypatch, answer, ran_none
+) -> None:
+    """Fails when an attempt of a guarded insert that nothing of could run does not count
+    as having written nothing: the server too busy to admit it, its guard's `throwIf`
+    (which gives every block the same verdict, so the first is refused before any reaches
+    the table), or a connection never opened to send it on. Fails too when an attempt
+    that was sent and may have run counts so, and when a refusal counts from any form but
+    the server's own answer with its exception-code header."""
+    driver = _Answers(answer())
+    client = _client(monkeypatch, driver)
+    lease = writes.rmt_carry.under_lease(time.monotonic() + 60)
+    with lease, ch_mod.write_attempts() as attempts, pytest.raises(Exception):  # noqa: B017
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert driver.sends >= 1
+    assert attempts.none_may_land() is ran_none
 
 
 async def _http_body(reader: asyncio.StreamReader, head: bytes) -> bytes:

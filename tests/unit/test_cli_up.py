@@ -594,7 +594,7 @@ def test_up_auth_on_mints_through_the_container_and_prints_token(root: Path, sta
     assert "EYJ.TOKEN" in out and up.TOKEN_FILE in out
     # `_shell_words` double-quotes the URL (it carries `?`) and the header
     assert (
-        'claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" '
+        'claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" '
         '-H "Authorization: Bearer EYJ.TOKEN" -s user'
     ) in out
     assert 'api_key=os.environ["LOOM_API_KEY"]' in out
@@ -798,13 +798,10 @@ def test_the_install_command_of_the_connect_block_stores_no_other_token(
     # Auth on, and a run given no `--token` resolves the minted one.
     config.write_text(json.dumps({"url": "https://loom.test", "token": "minted"}))
     assert shlex.split(_other_clients("http://localhost:8888", capsys, "minted")) == install
-    # Single-user mode mints no token and `loom install` stores one: the reader supplies it.
+    # Single-user mode mints no token, and `loom install` needs none for it.
     config.unlink()
-    assert shlex.split(_other_clients("http://localhost:7777", capsys)) == [
-        "loom",
-        "install",
-        *placeholder,
-    ]
+    assert _other_clients("http://localhost:7777", capsys) == "loom install"
+    # A token saved for another server would be stored for this one.
     (tmp_path / ".loom" / "token").write_text("another\n")
     assert shlex.split(_other_clients("http://localhost:7777", capsys)) == [
         "loom",
@@ -822,8 +819,12 @@ def test_snippets_carry_the_identity_tuple() -> None:
         "agent": "quickstart",
         "memory_key": "deploy_window",
         "value": "Tue and Thu only; never Friday.",
+        "labels": [],
     }
     assert "Authorization" in up._curl_snippet("http://h:1", "dev", "local", with_token=True)
+    # The minted token is a bot's: its first write declares content from outside Loom.
+    sdk = up._sdk_snippet("http://h:1", "dev", "local", with_token=True)
+    assert "labels=[])" in sdk and 'api_key=os.environ["LOOM_API_KEY"]' in sdk
 
 
 def test_a_mint_that_never_answers_is_an_error_not_a_hang(monkeypatch: pytest.MonkeyPatch) -> None:

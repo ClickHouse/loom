@@ -220,6 +220,272 @@ async def test_duplicate_is_replaced_by_its_canonical_in_its_slot(truth: SimpleN
 
 
 @pytest.mark.asyncio
+async def test_a_canonical_cannot_inherit_a_verified_phrase(truth: SimpleNamespace) -> None:
+    from server.memory.app.search.ranking import _apply_global_fusion, _pin_identifiers
+
+    truth.status = {"dup_a": _dup("c-1"), "b": _ACTIVE}
+    truth.canon = {"c-1": _canon("canon_a")}
+    hit = _hit("dup_a", rank=0.13)
+    hit.verified = True
+    hit.content_excerpt = "For a spike in inbound logs, compare the tables."
+    ctx = _ctx([_hit("b", rank=0.7), hit], query="spike in inbound logs")
+    _apply_global_fusion(ctx)
+    _pin_identifiers(ctx)
+    assert ctx.all_hits[0].score_components["named_match"] == 1.0
+    await sd.hide_pool_duplicates(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["b", "canon_a"]
+    seated = ctx.all_hits[1]
+    assert seated.rank_score == pytest.approx(0.13)
+    assert seated.score_components["rank_score"] == pytest.approx(seated.rank_score)
+    assert "identifier_lift" not in seated.score_components
+    assert seated.memory_key == "canon_a" and not seated.verified
+    assert "named_match" not in seated.score_components
+    assert "identifier_match" not in seated.score_components
+    assert "named_match" in hit.score_components
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("similarity", "noise", "k"),
+    [
+        (0.12, "", 1),
+        (0.31, "", 1),
+        (0.65, "", 1),
+        (0.90, "canonical", 1),
+        (0.90, "canonical", 2),
+        (0.90, "copy", 1),
+        (0.90, "copy", 2),
+        (0.90, "both", 1),
+        (0.90, "both", 2),
+    ],
+)
+async def test_a_substitute_uses_its_own_tags_and_relevance_at_the_cutoff(
+    monkeypatch: pytest.MonkeyPatch, truth: SimpleNamespace, similarity: float, noise: str, k: int
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app.loom_search import fanout
+    from server.memory.app.search import handle_memory_search, handler, overlay, pg_validation
+    from server.memory.domain.search_types import SearchHit
+    from tests.unit._memory_search_pkg import patch_handler_name
+    from tests.unit._search_plan import search_plan
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    key = "accounts/review"
+    env = install_search_fakes(monkeypatch)
+
+    # The index holds the current versions in this fixture.
+    async def fresh(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [False] * len(hits)
+
+    monkeypatch.setattr(overlay, "admit", AsyncMock(return_value=({}, False)))
+    monkeypatch.setattr(pg_validation, "stale_flags", fresh)
+    truth.status = {key: _dup("c-1")}
+    truth.canon = {"c-1": _canon("canonical", "Inspect the payment journal first.")}
+
+    def tags(name: str) -> list[str]:
+        noisy = (name == key and noise in ("copy", "both")) or (
+            name == "canonical" and noise in ("canonical", "both")
+        )
+        return ["noise"] if noisy else []
+
+    truth.canon["c-1"]["tags"] = tags("canonical")
+    env.hits_by_ns["ns"] = [
+        SearchHit(
+            memory_key=name,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=1 - score,
+            rank_score=score - (1000 if tags(name) else 0),
+            version=1,
+            identity=("a", "-", "s1"),
+            session_id="s1",
+            content_sha256=name,
+            tags=tags(name),
+            status="active",
+        )
+        for name, text, score in [
+            ("guide", "Review payment history before the reconciliation step.", 0.75),
+            (key, "A second copy of the instructions.", similarity),
+        ]
+    ]
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {
+            k: {
+                "version": 7 if k[-1] == "canonical" else 1,
+                "status": "active",
+                "tags": tags(k[-1]),
+            }
+            for k in keys
+        }
+
+    credited: list[str] = []
+
+    async def touch(ctx: Any, decision: Any) -> None:
+        credited.extend(h.memory_key for h in ctx.final_hits)
+
+    patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
+    monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
+    plan = await search_plan(org="o", namespace="ns", query=key, top_k=k)
+    request = fanout._memory_input(plan)
+    if noise:
+        request.demote_tags = ["noise"]
+    response = await handle_memory_search(request)
+    assert truth.canon_calls >= 1
+    answer = fanout._served_memory(plan, fanout._searched("memory", response))
+    expected = ["canonical", "guide"] if noise == "copy" else ["guide", "canonical"]
+    assert [hit.memory_key for hit in response.results] == expected[:k]
+    assert [r["memory_key"] for r in answer.section["results"]] == expected[:k]
+    assert credited == expected[:k]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_fields", "canonical"),
+    [
+        ({"exclude_keys": ["canonical"]}, {}),
+        ({"user_id": "u"}, {}),
+        ({"session_id": "s1"}, {"session_id": "different"}),
+        ({"session_ids": ["s1", "s2"]}, {"session_id": "s3"}),
+        ({"memory_type": "semantic"}, {"memory_type": "procedural"}),
+        ({}, {"memory_type": "reflection"}),
+        ({"agent": "a"}, {"agent": "b"}),
+        ({"run_id": "run-x"}, {"run_id": "run-y"}),
+    ],
+)
+async def test_the_canonical_must_match_the_search(
+    truth: SimpleNamespace,
+    request_fields: dict[str, Any],
+    canonical: dict[str, str],
+) -> None:
+    truth.status = {"dup_a": _dup("c-1"), "keep": _ACTIVE}
+    truth.canon = {"c-1": {**_canon("canonical"), **canonical}}
+    ctx = _ctx([_hit("dup_a", rank=0.9), _hit("keep", rank=0.7)], **request_fields)
+    await sd.hide_pool_duplicates(ctx)
+    assert [h.memory_key for h in ctx.all_hits] == ["keep"]
+    assert ctx.actual_work["duplicates_hidden"] == 1
+    assert ctx.actual_work["duplicates_resolved"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", ["live", "rescinded", "missing", "soft", "unavailable"])
+async def test_check_the_canonical_category_in_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch, truth: SimpleNamespace, link: str
+) -> None:
+    from server.memory.store import categories
+
+    truth.status = {"dup_a": _dup("c-1")}
+    truth.canon = {"c-1": {**_canon("canonical"), "run_id": "r"}}
+    calls = []
+
+    async def registered(org: str, namespace: str, names: list[str]) -> dict[str, str]:
+        calls.append((org, namespace, names))
+        if link == "unavailable":
+            raise TimeoutError
+        return {"reports": "c"} if link != "missing" else {}
+
+    async def links(org: str, ns: str, keys: list[str]) -> dict[tuple[str, str], bool]:
+        return {(k, "c"): link == "live" and ns == "other" for k in keys}
+
+    monkeypatch.setattr(categories, "registered_ids", registered)
+    monkeypatch.setattr(categories, "link_states", links)
+    ctx = _ctx(
+        [_hit("dup_a", rank=0.9, ns="other")],
+        run_id="r",
+        session_id="s1",
+        user_id="-",
+        memory_type="semantic",
+        agent="*",
+        category="reports",
+        category_soft=link == "soft",
+    )
+    await sd.hide_pool_duplicates(ctx)
+    assert calls == ([] if link == "soft" else [("o", "other", ["reports"])])
+    assert [h.memory_key for h in ctx.all_hits] == (
+        ["canonical"] if link in {"live", "soft"} else []
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", [False, True])
+async def test_a_duplicate_read_by_path_only_cannot_restore_an_excluded_key(
+    truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, excluded: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app.search import handler, key_match, overlay, pg_validation
+    from tests.unit._memory_search_pkg import patch_handler_name
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    key = "accounts/review"
+    env = install_search_fakes(monkeypatch)
+    env.hits_by_ns["ns"] = []
+
+    async def fresh(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [False] * len(hits)
+
+    async def heads(keys: Any) -> dict[Any, Any]:
+        return {k: {"version": 7, "status": "active", "tags": ["speaker:author"]} for k in keys}
+
+    async def read(*_: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "memory_key": key,
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "s1",
+                "version": 1,
+                "status": "active",
+                "similarity": 0.81,
+                "tags": ["speaker:writer", "about:other"],
+                "temporal_anchor": "2024-04-06",
+                "temporal_confidence": 0.61,
+                "source_resource_id": "discarded-source",
+                "content_excerpt": "A second copy of the instructions.",
+            }
+        ]
+
+    monkeypatch.setattr(overlay, "admit", AsyncMock(return_value=({}, False)))
+    monkeypatch.setattr(pg_validation, "stale_flags", fresh)
+    monkeypatch.setattr(key_match, "_named_rows", read)
+    patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
+    truth.status = {key: _dup("c-1")}
+    truth.canon = {
+        "c-1": {
+            **_canon("canonical", "We inspected the payment journal yesterday."),
+            "tags": ["speaker:author"],
+            "temporal_anchor": "2025-04-06 02:00:00",
+            "temporal_confidence": 0.98,
+            "source_resource_id": "canonical-source",
+        }
+    }
+    out = await handler.handle_memory_search_op(
+        MemorySearchInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query=key,
+            top_k=2,
+            include_tags=True,
+            exclude_keys=["canonical" if excluded else "other"],
+        )
+    )
+    assert truth.canon_calls
+    assert [h.memory_key for h in out.results] == ([] if excluded else ["canonical"])
+    if not excluded:
+        (hit,) = out.results
+        assert hit.tags == ["speaker:author"]
+        assert hit.speaker == "author"
+        assert not hit.about_other
+        assert hit.source_resource_id == "canonical-source"
+        assert hit.temporal_anchor == "2025-04-06 02:00:00"
+        assert hit.temporal_confidence == pytest.approx(0.98)
+
+
+@pytest.mark.asyncio
 async def test_a_seated_canonical_carries_its_own_content_hash(
     truth: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -620,7 +886,7 @@ def collapse_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def embedding_mirror_for_keys(
         org: str, ns: str, keys: list[str], *, ch: Any = None
     ) -> list[dict]:
-        return [r for r in e.mirror if r["memory_key"] in keys]
+        return [r for r in e.mirror if r["namespace"] == ns and r["memory_key"] in keys]
 
     async def restamp_embedding_rows(
         rows: list[dict], *, status: str, version: int, ch: Any = None
@@ -638,6 +904,7 @@ def collapse_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _pair(key: str, cid: str, session: str = "-") -> dict[str, Any]:
     return {
         "memory_id": f"id-{key}",
+        "namespace": "n",
         "memory_key": key,
         "agent": "a",
         "user_id": "-",
@@ -648,6 +915,7 @@ def _pair(key: str, cid: str, session: str = "-") -> dict[str, Any]:
 
 def _mirror(key: str, status: str, session: str = "-") -> dict[str, Any]:
     return {
+        "namespace": "n",
         "memory_key": key,
         "agent": "a",
         "user_id": "-",
@@ -698,6 +966,232 @@ async def test_collapse_counts_pairs_orphans_and_stale_mirror_rows_and_writes_on
         MemoryDedupCollapseInput(org="o", namespace="n", prefix="finding_")
     )
     assert collapse_env.prefix == "finding_" and (out.pairs, out.orphans) == (1, 1)
+
+
+_SHADOW = "n~derived"
+_READ_SET, _HIDDEN_SET = 7, 9
+_CANON_ID, _SHARED_ID, _BOTH_ID, _TWICE_ID = (
+    f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3, 4)
+)
+_DUP = {"duplicate_of": _CANON_ID}
+
+
+def _stored(table: str, ns: str, key: str, status: str, agent: str = "a", **cols: Any) -> str:
+    """One row of `table` under identity (`agent`, '-', '-') at version 1."""
+    names = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "status"]
+    values = ["o", ns, agent, "-", "-", key, status]
+    for name, value in cols.items():
+        names.append(name)
+        values.append(value)
+    rendered = ", ".join(f"'{v}'" if isinstance(v, str) else str(v) for v in values)
+    return f"INSERT INTO loom.{table} ({', '.join(names)}, version) VALUES ({rendered}, 1)"
+
+
+def _memory(ns: str, key: str, status: str, **cols: Any) -> str:
+    return _stored("memory", ns, key, status, memory_type="semantic", **cols)
+
+
+def _document(
+    ns: str,
+    key: str,
+    label: int = 0,
+    model: str = "m",
+    agent: str = "a",
+    removed: tuple[str, ...] = (),
+) -> str:
+    return _stored(
+        "memory_embeddings",
+        ns,
+        key,
+        "active",
+        agent,
+        label_set_id=label,
+        embedding_model=model,
+        reach_removed=list(removed),
+    )
+
+
+class _CountedCH(LocalCH):
+    """A `LocalCH` that counts each statement on the request's work as the server's client
+    does, one row and 100 bytes for each row it answers: `request_work.note_ch_summary`
+    counts nothing under private work."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        from server.core import request_work
+
+        rows = await super().query_all(sql, params, **kw)
+        request_work.note_ch_summary(
+            {"read_rows": len(rows), "read_bytes": 100 * len(rows), "elapsed_ns": 1000}
+        )
+        return rows
+
+
+async def _collapse(
+    monkeypatch: pytest.MonkeyPatch, *rows: str
+) -> tuple[Any, Any, list[tuple[str, str, str, str]], tuple[int, int, int]]:
+    """`memory.dedup_collapse` of 'n' over `rows` and the canonical every duplicate names,
+    dry and then not, under a label scope that reads `_READ_SET` in the shadow: both
+    answers, each restamped document's (namespace, agent, key, model), sorted, and the dry
+    pass's counted statements, rows and bytes (`Server-Timing` and the ledger row)."""
+    from server.core import label_scope, pg, request_work
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app.dedup import handle_memory_dedup_collapse
+    from tests.unit.clickhouse_local import ddl_less_vector_codec
+
+    ch = _CountedCH(
+        ddl("memory"),
+        ddl_less_vector_codec("memory_embeddings"),
+        _memory("n", "canon", "active", memory_id=_CANON_ID),
+        _document("n", "canon"),
+        *rows,
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_SHADOW: (_READ_SET,)})
+
+    restamped: list[tuple[str, str, str, str]] = []
+
+    async def restamp(rows: list[dict], *, status: str, version: int, ch: Any = None) -> int:
+        restamped.extend(
+            (r["namespace"], r["agent"], r["memory_key"], r["embedding_model"]) for r in rows
+        )
+        return len(rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr("server.memory.store.dedup._default_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.embeddings._default_client", lambda: ch)
+    monkeypatch.setattr(memory_repo, "restamp_embedding_rows", restamp)
+
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        dry = await handle_memory_dedup_collapse(MemoryDedupCollapseInput(org="o", namespace="n"))
+    assert restamped == []
+    out = await handle_memory_dedup_collapse(
+        MemoryDedupCollapseInput(org="o", namespace="n", dry_run=False)
+    )
+    work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+    return dry, out, sorted(restamped), work
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_collapse_restamps_each_duplicates_mirror_under_the_name_that_stores_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled duplicate is stored in the derived shadow, and a kept version there shares
+    the identity and id of the shared row of the target. The pass restamps each duplicate's
+    search document under the name that stores the duplicate: the kept duplicate's in the
+    shadow, never the active shared row's at the same identity, and both when the shared row
+    is a duplicate too. A shadow row the caller cannot read is no pair, so no count or
+    restamp names it."""
+    dry, out, restamped, _ = await _collapse(
+        monkeypatch,
+        # The shared row and its kept version, a duplicate the caller reads.
+        _memory("n", "k", "active", memory_id=_SHARED_ID),
+        _document("n", "k"),
+        _memory(_SHADOW, "k", "duplicate", memory_id=_SHARED_ID, label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "k", _READ_SET),
+        # A shared row and its kept version, both duplicates the caller reads.
+        _memory("n", "both", "duplicate", memory_id=_BOTH_ID, **_DUP),
+        _document("n", "both"),
+        _memory(_SHADOW, "both", "duplicate", memory_id=_BOTH_ID, label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "both", _READ_SET),
+        # A labelled duplicate whose key the target does not hold.
+        _memory(_SHADOW, "labelled", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "labelled", _READ_SET),
+        # A duplicate of the target, beside a kept version the caller cannot read.
+        _memory("n", "plain", "duplicate", **_DUP),
+        _document("n", "plain"),
+        _memory(_SHADOW, "plain", "active", label_set_id=_HIDDEN_SET),
+        _document(_SHADOW, "plain", _HIDDEN_SET),
+        # A duplicate the caller cannot read.
+        _memory(_SHADOW, "hidden", "duplicate", label_set_id=_HIDDEN_SET, **_DUP),
+        _document(_SHADOW, "hidden", _HIDDEN_SET),
+    )
+    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, restamped) == (
+        5,
+        5,
+        0,
+        5,
+        [
+            ("n", "a", "both", "m"),
+            ("n", "a", "plain", "m"),
+            (_SHADOW, "a", "both", "m"),
+            (_SHADOW, "a", "k", "m"),
+            (_SHADOW, "a", "labelled", "m"),
+        ],
+    )
+    assert out.restamped == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_collapse_restamps_every_stored_duplicate_and_only_documents_of_the_row_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two keys of one name that hold one id (a namespace restored into itself under another
+    agent) are two duplicates, and each one's document is restamped. A key keeps a document
+    per embedding model, and a rewrite replaces only its own model's: another model's
+    document of an earlier version keeps that version's label set. One under a set the
+    caller does not read is neither counted nor restamped; one under the set of the row
+    read is."""
+    dry, out, restamped, _ = await _collapse(
+        monkeypatch,
+        _memory("n", "twice", "duplicate", agent="a", memory_id=_TWICE_ID, **_DUP),
+        _document("n", "twice", agent="a"),
+        _memory("n", "twice", "duplicate", agent="b", memory_id=_TWICE_ID, **_DUP),
+        _document("n", "twice", agent="b"),
+        # Rewritten under the read set; the old model's document is of the hidden version.
+        _memory(_SHADOW, "k", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "k", _READ_SET),
+        _document(_SHADOW, "k", _HIDDEN_SET, model="old"),
+        # The old model's document of a version under the read set.
+        _memory(_SHADOW, "other", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "other", _READ_SET),
+        _document(_SHADOW, "other", _READ_SET, model="old"),
+        # The old model's document of a version that carried a removal its row does not.
+        _memory("n", "removed", "duplicate", **_DUP),
+        _document("n", "removed"),
+        _document("n", "removed", model="old", removed=("n#0:default_label",)),
+    )
+    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, restamped) == (
+        5,
+        5,
+        0,
+        6,
+        [
+            ("n", "a", "removed", "m"),
+            ("n", "a", "twice", "m"),
+            ("n", "b", "twice", "m"),
+            (_SHADOW, "a", "k", "m"),
+            (_SHADOW, "a", "other", "m"),
+            (_SHADOW, "a", "other", "old"),
+        ],
+    )
+    assert out.restamped == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_hidden_document_at_the_key_changes_no_counted_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mirror reads take every live document at a duplicate's key, those of a version
+    the caller does not read included, so they run as private work: the pass's counted
+    statements, rows and bytes (`Server-Timing` and the ledger row), and its answer, are the
+    same with and without such a document at the key."""
+    duplicate = (
+        _memory(_SHADOW, "k", "duplicate", label_set_id=_READ_SET, **_DUP),
+        _document(_SHADOW, "k", _READ_SET),
+    )
+    hidden = _document(_SHADOW, "k", _HIDDEN_SET, model="old")
+    dry_without, _, restamped_without, work_without = await _collapse(monkeypatch, *duplicate)
+    dry_beside, _, restamped_beside, work_beside = await _collapse(monkeypatch, *duplicate, hidden)
+    assert work_beside == work_without
+    assert dry_beside == dry_without
+    assert restamped_beside == restamped_without == [(_SHADOW, "a", "k", "m")]
 
 
 def test_collapse_is_a_writer_op_hidden_from_mcp() -> None:

@@ -49,6 +49,7 @@ from server.code.app.symbol.diff import (
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S, _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
+    CallerReads,
     _expand_impact,
     _hop_counts,
     _overlay_added_rows,
@@ -93,7 +94,7 @@ from server.code.domain.index.verdicts import (
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
-from server.code.domain.spread import round_robin_by_file
+from server.code.domain.spread import spread_in_order
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
@@ -187,14 +188,9 @@ def _cap_touched(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]
         return rows, 0
     source = [r for r in rows if not is_test_path(r["path"])]
     tests = [r for r in rows if is_test_path(r["path"])]
-    kept = _spread(source, TOUCHED_ROWS)
-    return kept + _spread(tests, TOUCHED_ROWS - len(kept)), len(source) - len(kept)
-
-
-def _spread(rows: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
-    """`n` of `rows`, picked by `round_robin_by_file` and listed in their order."""
-    picked = round_robin_by_file(range(len(rows)), lambda i: rows[i]["path"])[:n]
-    return [rows[i] for i in sorted(picked)]
+    kept = spread_in_order(source, TOUCHED_ROWS, lambda r: r["path"])
+    rest = spread_in_order(tests, TOUCHED_ROWS - len(kept), lambda r: r["path"])
+    return kept + rest, len(source) - len(kept)
 
 
 async def _impact_inputs(
@@ -663,13 +659,16 @@ async def _test_links(
     ns: str,
     seeds: list[dict[str, Any]],
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    callers: CallerReads,
 ) -> tuple[list[dict[str, Any]], Links]:
     """(the definitions the request touches as code.test_gate reads them, their test
     links). The diff shape hands over its touched definitions (`gate_rows`); the symbol
     shape touches the resolved seeds. The links are walked at code.test_gate's default
     depth whatever depth the radius is asked at, so `impacted_tests` is that answer."""
     if gate_rows is None:
-        found, _, links = await definition_links(repo, org, ns, seeds, depth=LINK_DEPTH)
+        found, _, links = await definition_links(
+            repo, org, ns, seeds, depth=LINK_DEPTH, callers=callers
+        )
         return found, links
     touched, definitions = gate_rows
     links = await link_tests(
@@ -681,6 +680,7 @@ async def _test_links(
         depth=LINK_DEPTH,
         read_limit=READ_LIMIT,
         neighbors=settings.code_test_neighbor_rows,
+        callers=callers,
     )
     return touched, links
 
@@ -722,7 +722,6 @@ async def _impact(
     co_change_missing: list[dict[str, Any]] = []
     dispatch_n = 0
     dispatch_rows: list[dict[str, Any]] = []
-    seeds: list[dict[str, Any]] = []
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
     placement_causes: list[str] = []
@@ -744,6 +743,7 @@ async def _impact(
     else:
         known_paths, bare_paths = list(seed_paths), []
     with code_span("impact.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
+        callers = CallerReads(repo, org, ns)
         # Declined calls, compiler coverage, pending repairs and test links can all
         # be read alongside the walk for either request shape.
         (
@@ -755,9 +755,7 @@ async def _impact(
             (linked_rows, links),
         ) = await asyncio.gather(
             _expand_impact(
-                repo,
-                org,
-                ns,
+                callers,
                 seed_ids,
                 input.depth,
                 # a page larger than the read cap needs a larger read
@@ -772,7 +770,7 @@ async def _impact(
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
             else _false(),
-            _test_links(repo, org, ns, seeds, gate_rows),
+            _test_links(repo, org, ns, seeds, gate_rows, callers),
         )
         span_attrs(sp, results=len(impacted))
     by_hop_counts = _hop_counts(impacted)

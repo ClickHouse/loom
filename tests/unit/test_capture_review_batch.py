@@ -25,6 +25,7 @@ from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import proposals as proposals_repo
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.test_extraction_stored_apart import project
 
 _KEPT = "Deploys run on Tuesdays."
 _DROPPED = "Standup moves to ten."
@@ -117,6 +118,7 @@ async def test_a_batch_not_held_is_served_and_dedups_against_live_rows_only(
 
 
 @pytest.mark.parametrize("propose", [True, False])
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
     monkeypatch: pytest.MonkeyPatch, propose: bool
 ) -> None:
@@ -155,7 +157,7 @@ async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
         lambda org, ns, stage, reason, **kw: dropped.append((stage, reason, kw["item"])),
     )
     state = WorkflowState(org="o", namespace="n", agent="a", session_id="s1", propose=propose)
-    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)], {})
+    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)])
 
     assert [(b._propose, b._extracted) for b in sent] == [(propose, True)]
     assert state.refused == [{"memory_key": "standup_time", "verdict": REJECTED_BEFORE}]
@@ -185,14 +187,16 @@ async def test_raw_turn_chunks_name_no_waiting_parent(monkeypatch: pytest.Monkey
         org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": _KEPT}]
     )
     state = WorkflowState(
-        written=[{"memory_key": "served"}, {"memory_key": "waiting"}], proposed=["waiting"]
+        written=[{"memory_key": "served", "version": 1}, {"memory_key": "waiting", "version": 1}],
+        proposed=["waiting"],
     )
-    await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
+    turns = handler._Turns(request)
+    await project(request, [{"role": "user", "content": _KEPT}], state, [], turns)
     assert parents == [["served"]]
     # A repeat folded into a waiting capture wrote no row: its result is not in `proposed`.
     parents.clear()
     state = WorkflowState(propose=True, written=[{"memory_key": "deploy_day", "version": 0}])
-    await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
+    await project(request, [{"role": "user", "content": _KEPT}], state, [], turns)
     assert parents == [[]]
 
 

@@ -6,7 +6,7 @@ The key is the sha256 of the embedding input (`chunking.embed_input_digest`), th
 row's `embed_input_sha256`, read under the write's own org, namespace, model and width: no
 namespace, org or model reuses another's vector, and a retired, erased or held chunk's
 vector is never read. The vectors are read from the namespace's coded copy, and from the
-chunks of a readable shadow, which has none (`vector_copy.holds`).
+chunks of a readable shadow, whose copy may lack one (`vector_copy.complete`).
 The lookup reads first the write's own addresses that hold a document, which answers a
 re-send, a revision, an edit and a re-chunk, then the namespace for the few inputs still
 missing (a text moved to another address), where that read stays under
@@ -34,6 +34,7 @@ from server.knowledge.domain.sources import same_address_copies
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_repo
 from server.knowledge.store import vector_copy as copy_repo
+from server.llm import embedding_route
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ async def embed_reusing(
     source_uris: Sequence[str],
     copies_of: Sequence[str],
     path: ReusePath,
-    reuse: bool = True,
+    reuse: bool | Sequence[bool] = True,
 ) -> Embedded:
     """A vector per text by `embedder`, each input the namespace's live chunks hold under
     `embedder.model_name` reused. `source_uris`: the addresses the write stores these
@@ -110,25 +111,33 @@ async def embed_reusing(
     namespace's other mirrored sources keep of those items are read with `source_uris`,
     and outside one nothing more is. Then at most `PROBE_MAX` digests still missing are
     read namespace-wide, in a namespace small enough for that read, and more are embedded
-    without it. `reuse=False` embeds every input (a writer that must re-derive). Identical
-    inputs are embedded once. The embedder's errors propagate; its answer ends a hold of
-    it (`dependency_holds.answered`)."""
+    without it. `reuse` says whether a stored vector may stand for an input, of every
+    input at once (False for a writer that must re-derive) or of each in turn: an input it
+    is False for is embedded, with every input of the same text. Identical inputs are
+    embedded once, by the org's embedding route when it carries the namespace's text. The
+    embedder's errors propagate; the deployment embedder's answer ends a hold of it
+    (`dependency_holds.answered`)."""
     if not texts:
         return Embedded([], 0, 0)
     digests = [embed_input_digest(t) for t in texts]
+    each = [reuse] * len(digests) if isinstance(reuse, bool) else reuse
+    anew = {d for d, r in zip(digests, each, strict=True) if not r}
+    reusable = [d for d in digests if d not in anew]
     stored = (
-        await _lookup(org, namespace, embedder, digests, source_uris, copies_of, path)
-        if reuse
+        await _lookup(org, namespace, embedder, reusable, source_uris, copies_of, path)
+        if reusable
         else {}
     )
     missing = list(dict.fromkeys(d for d in digests if d not in stored))
     vectors = dict(stored)
     if missing:
         text_of = dict(zip(digests, texts, strict=True))
-        fresh = await embedder.embed_many([text_of[d] for d in missing])
-        # The embedder answered: a hold of it ends. A write whose vectors were all reused
-        # asked it nothing, so it ends none.
-        dependency_holds.answered("embedder")
+        with embedding_route.storing(org, namespace), embedding_route.noting() as routed:
+            fresh = await embedder.embed_many([text_of[d] for d in missing])
+        # The deployment's embedder answered: a hold of it ends. A write whose vectors were
+        # all reused, or that its org's route embedded, asked it nothing, so it ends none.
+        if not routed:
+            dependency_holds.answered("embedder")
         vectors.update(zip(missing, fresh, strict=True))
     reused = sum(d in stored for d in digests)
     if (counted := _tally.get()) is not None:
@@ -154,7 +163,7 @@ async def _lookup(
     failed = False
     try:
         # A readable shadow keeps its chunks' vectors; every other namespace's are its copy's.
-        from_copy = vector_copy.holds(namespace)
+        from_copy = vector_copy.complete(namespace)
         listed = set(source_uris)
         if copies_of and is_mirror_name(namespace):
             # The other sources' copies are read in the statement of the write's own

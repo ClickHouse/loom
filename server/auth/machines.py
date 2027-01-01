@@ -13,14 +13,20 @@ another lifetime (`expires_in`) up to that maximum:
   for this run, accepted only from exactly the registered issuer, for its
   audience, with every listed claim matching (RFC 8693 token exchange).
 
-Disabling one (`loom bot disable`) refuses every later proof and revokes the
-tokens it already has. One registered `--platform-admin` names no namespace:
-each of its tokens holds the platform_admin role, which spans every org.
+Disabling one (`loom bot disable`) refuses every later proof and revokes the tokens it
+already has. One registered `--platform-admin` names no namespace: each of its tokens holds
+the platform_admin role alone, an operations role that reaches the platform routes and ops
+and no namespace.
 
 Under the Postgres authority the bots are rows of the Postgres table
 (`server.auth.pg_machines`, schemas/pg_migrations/090_service_accounts.sql), copied
 from ClickHouse at the upgrade's boot (`copy_step`); ClickHouse-only keeps the
-ClickHouse table.
+ClickHouse table. It sorts by `name` alone, so a read of one bot by name takes in the rest
+of its granule, other orgs' bots, and a read of the bots that name a namespace takes in
+every org's: inside a request those reads are private work (`ch.uncounted_in_request`),
+whatever request makes them: the read of a bot's row (`_stored`, behind `get`), its newest
+version before a save (`_save`) and the bots naming a namespace (`naming`). The saves stay
+counted. Postgres reads them by key, the bots naming a namespace within its org.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -38,11 +45,10 @@ import jwt
 from server.auth import bot_flags, pg_machines
 from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
-from server.core.ch import get_client, own_write_reads
+from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
+from server.core.ch import get_client, own_write_reads, uncounted_in_request
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -110,8 +116,8 @@ class Machine(FlagColumns):
     # The longest token a proof may be issued when the request asks for one
     # (`expires_in`); without one it gets an hour, or this when shorter.
     max_access_token_s: int
-    # Its tokens carry the platform_admin role, which spans every org; such a
-    # bot names no namespace and tells no agents apart (`account_admin.bot_from`).
+    # Its tokens carry the platform_admin role alone, which reaches no namespace; such a bot
+    # names none and tells no agents apart (`account_admin.bot_from`).
     platform_admin: bool
 
 
@@ -131,53 +137,20 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later. An unread
-    fleet answers False, so what it gates refuses."""
-    return await fleet_state(ch, migration) is True
+    """Every live replica, in every deployment, runs `migration` or later
+    (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
+    return await instances.fleet_state(ch, migration) is True
 
 
-async def fleet_state(ch: Any, migration: int) -> bool | None:
-    """Whether every live replica, in every deployment, runs `migration` or later; None
-    when the heartbeats cannot be read or name no live replica. For a caller that must
-    tell a fleet that cannot be read from one that is behind: one that decides what to
-    retire."""
-    from server.core import instances
-
-    try:
-        live = await instances.read_live(ch, all_deployments=True)
-        return instances.every_row_at(live, migration) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
-
-
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
-FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
-
-
-async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
-    process; None, a fleet that cannot be read, is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is not None:
-            _fleet.put(migration, ready)
-    return ready
-
-
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
-    return await fleet_state_cached(migration) is True
-
-
-def rollout_refusal() -> OverloadedError:
+def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
     """The refusal of a call that waits for every live replica to run a migration: 503
-    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds."""
-    return OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
+    `stored_nothing`: the caller asks before it writes anything, so the refusal names
+    `retryable: true`; any other names no `retryable`, and the transport decides it."""
+    named = {"retryable": True} if stored_nothing else {}
+    return OverloadedError(
+        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
+    )
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
@@ -188,9 +161,10 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 async def require_fleet_cached(migration: int) -> None:
-    """`require_fleet` on `fleet_at_cached`'s answer, for a gate asked on every request."""
-    if not await fleet_at_cached(migration):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
+    every request."""
+    if not await instances.fleet_at_cached(migration):
+        raise rollout_refusal()
 
 
 class Refused(Exception):
@@ -250,12 +224,56 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
     if pg.enabled():
         return await pg_machines.get(name, active_only=active_only)
     active = " AND active = 1" if active_only else ""
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         row: dict[str, Any] | None = await (ch or get_client()).query_one(
             f"SELECT * FROM {TABLE} FINAL WHERE name = {{name:String}}{active}",
             params={"name": name},
         )
     return row
+
+
+async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    if pg.enabled():
+        return await pg_machines.orgs_of(names)
+    with own_write_reads():
+        rows = await (ch or get_client()).query_all(
+            f"SELECT name, org FROM {TABLE} FINAL WHERE name IN {{names:Array(String)}}",
+            params={"names": list(names)},
+        )
+    return {str(r["name"]): str(r["org"]) for r in rows}
+
+
+async def by_client_id_url(org: str, url: str) -> Machine | None:
+    """The active bot of `org` registered as the public client whose client ID URL is
+    exactly `url`, read as of every write that landed; None for none, and for two, which
+    no create leaves (`account_admin.create_bot`), so a person is refused rather than bound
+    to either. Another org's registration of the same URL is never read."""
+    if pg.enabled():
+        rows = await pg_machines.by_client_id_url(org, url)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+                "AND client_id_url = {url:String} AND active = 1 AND public_client "
+                "ORDER BY name LIMIT 2",
+                params={"org": org, "url": url},
+            )
+    return _machine(rows[0]) if len(rows) == 1 else None
+
+
+async def client_id_url_registered(url: str) -> bool:
+    """Whether an active public client of any org is registered under the client ID URL
+    `url`: the authorization endpoint fetches no document for a URL no org registered."""
+    if pg.enabled():
+        return await pg_machines.client_id_url_registered(url)
+    with own_write_reads():
+        row = await get_client().query_one(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE client_id_url = {{url:String}} "
+            "AND active = 1 AND public_client LIMIT 1",
+            params={"url": url},
+        )
+    return row is not None
 
 
 def _machine(row: dict[str, Any]) -> Machine:
@@ -347,7 +365,7 @@ async def naming(
         return await pg_machines.naming(org, namespace, active_only=active_only)
     ch = ch or get_client()
     active = " AND active = 1" if active_only else ""
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         rows = await ch.query_all(
             f"SELECT name FROM {TABLE} FINAL WHERE org = {{org:String}}{active} "
             "AND arrayExists(r -> r.1 = {ns:String}, ns_roles)",
@@ -453,7 +471,8 @@ async def _save(row: dict[str, Any], *, ch: Any, replaces: str | None) -> None:
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
-    version = await next_version(ch, TABLE, {"name": name})
+    with uncounted_in_request():
+        version = await next_version(ch, TABLE, {"name": name})
     forget_ended("bot", name)
     try:
         await ch.insert(TABLE, [{**row, "version": version}])

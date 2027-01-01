@@ -93,7 +93,7 @@ from server.knowledge.domain.source_profile import (
 from server.knowledge.domain.sources import (
     DERIVE_ALIAS_REPAIR_KEY,
     DERIVE_ALIASES_KEY,
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
@@ -192,9 +192,9 @@ class _Rows:
             self.keyed[(org, ns, key)] = self.by_id[(org, key)] = r["detail"]
 
     def of(self, src: KnowledgeSource, key: str) -> dict[str, Any]:
-        """A row of `src`: under its namespace, or a mirrored source's, keyed by its id,
-        under whichever mirror holds it."""
-        if src.access == MIRRORED_ACCESS:
+        """A row of `src`: under its namespace, or for a source whose copies live in the
+        mirror (`MIRROR_ACCESS`), keyed by its id, under whichever mirror holds it."""
+        if src.access in MIRROR_ACCESS:
             return self.by_id.get((src.org, key), {})
         return self.keyed.get((src.org, src.namespace, key), {})
 
@@ -716,7 +716,8 @@ class _Page:
         reason, as a failed key rewrite counts one: the page neither wrote nor derived
         it, so it is tried again first next pass until the lap gives it up. The re-strip
         marked its record `pending`, so once given up the sync's catch-up of any source
-        kind strips it at a later turn."""
+        kind strips it at a later turn: FAILED_RETRY_S after its last try when its failure
+        was its own (`boilerplate.restrip`)."""
         for uri, reason in restrips.later.items():
             self.st.note_failure(uri, revisions.get(uri, 0), reason)
             self.unsettled.add(uri)
@@ -1125,13 +1126,13 @@ async def _file_org(a: _AliasOrg) -> None:
 
 async def _homes(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, str]:
     """Where each of the governed `sources`' copies and rows live, by name (`home`; a
-    mirrored source whose row names no mirror, its namespace's live mirror, read once for
-    them all); a source with none is left out."""
-    unhomed = sorted({s.namespace for s in sources if s.access == MIRRORED_ACCESS and not s.mirror})
+    source whose copies live in the mirror and whose row names none, its namespace's live
+    mirror, read once for them all); a source with none is left out."""
+    unhomed = sorted({s.namespace for s in sources if s.access in MIRROR_ACCESS and not s.mirror})
     found = await mirrors.live_mirrors(org, unhomed) if unhomed else {}
     out: dict[str, str] = {}
     for s in sources:
-        if s.access == MIRRORED_ACCESS and not s.mirror:
+        if s.access in MIRROR_ACCESS and not s.mirror:
             at = found.get(s.namespace, "")
         else:
             at = home(s)[0]
@@ -1227,7 +1228,7 @@ async def set_derivation(
     try:
         stored = await source_profile.read(src)
     except ProfileUnreadable as e:
-        raise source_profile.unreadable_refusal(e) from e
+        raise source_profile.unreadable_refusal(e.row) from e
     if (links := await source_profile.kind_gate(src.kind)) is None:
         raise rollout_refusal()
     wanted = _wanted(

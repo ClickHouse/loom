@@ -14,10 +14,20 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
-from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
+from server.auth import (
+    agents,
+    authz,
+    bot_flags,
+    client_metadata,
+    machines,
+    namespace_rows,
+    revocation,
+    sso_links,
+)
 from server.auth.grant_claims import (
     account_change,
     bot_change,
+    public_client_change,
     to_its_end_within_claims,
     trusts_change,
 )
@@ -35,6 +45,7 @@ from server.core.principals import (
     READS_AS_LABEL_RULE,
     READS_AS_MAX_LABELS,
     account_address_refusal,
+    is_public,
 )
 from server.core.shielded import drain_waits_for, to_its_end
 from server.identity.app import bot_view
@@ -241,7 +252,9 @@ async def link_plan(
     now, the grants under it to carry to the subject revoked (its revoked ones,
     or all of them when it names another account or another principal,
     `elsewhere`: another account's verified email, or an address that spells
-    another subject, `account_address_refusal`).
+    another subject, `account_address_refusal`). A row under `public` is the public
+    principal's: none is read as the grant of an account whose stored address is
+    `public`, and none is carried to an account stored under that handle.
     Raises ValueError when it cannot take `email`. `admit` is awaited for the org of
     another account that names `email`: the refusal names that account where its org
     admits the caller, and the address alone where it refuses."""
@@ -294,7 +307,8 @@ async def link_plan(
                 f"sign-in made it?): `loom claim-release {taken}` first; its memories stay "
                 "behind in it, and grants made to it must be made again"
             )
-        grants = await _grants_under(org, was)
+        # The rows under an address `public` are the public principal's, never the account's.
+        grants = [] if is_public(was) else await _grants_under(org, was)
     pending = [g for g in grants if unended(g) and g["status"] == "pending"]
     live = [g for g in grants if unended(g)]
     was_linked = elsewhere = False
@@ -333,9 +347,14 @@ async def link_plan(
     # Each revoked or expired row under the old address capped this account's tokens while
     # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
-    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
+    # None goes to an account stored under the handle `public`: a row written there would
+    # be the public principal's. The cap the old address's rows put on that account's
+    # tokens ends with the tie.
+    owner = str(row["owner_email"])
+    carried = [g for g in grants if elsewhere or not unended(g)]
+    revoked = carried if was and not is_public(owner) else []
     if revoked:
-        mine = await _namespaces_granted(org, str(row["owner_email"]))
+        mine = await _namespaces_granted(org, owner)
         # Where the subject has a row of its own it caps its tokens already.
         revoked = [g for g in revoked if g["namespace"] not in mine]
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
@@ -556,6 +575,8 @@ def bot_from(
     companion_writer: str = "",
     declares_derivation: bool = False,
     isolates_contexts: bool = False,
+    public_client: bool = False,
+    client_id_url: str = "",
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -577,7 +598,10 @@ def bot_from(
     its writes; `declares_derivation` says the bot declares what each write derives
     from; `isolates_contexts` says the bot's host keeps the people and audiences it reads
     for apart, so each write is attributed to the per-item reads of its own delegating
-    person and audience alone."""
+    person and audience alone. A `public_client` is a client on a person's device that
+    holds no key: it is named by its `client_id_url`, the https URL of its client ID
+    metadata document (server/auth/client_metadata.py), and reads as each person who
+    signs in and approves it, never as itself."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -623,8 +647,13 @@ def bot_from(
         raise ValueError(
             f"max_access_token_s is {machines.MIN_TOKEN_TTL} to {machines.MAX_TOKEN_TTL} seconds"
         )
-    if not (trust or public_key_pem):
-        raise ValueError("give the bot a public key or a CI trust")
+    _proof_checked(
+        public_client,
+        client_id_url,
+        proof=bool(public_key_pem or trust),
+        reads_as_itself=bool(agent_claim or platform_admin),
+        grants_only=grants_only,
+    )
     _check_flags(
         platform_admin=platform_admin,
         read_only=read_only,
@@ -648,7 +677,10 @@ def bot_from(
         grants_only=grants_only,
     )
     groups = _audience_groups_checked(
-        audience_groups or [], platform_admin=platform_admin, agent_claim=agent_claim
+        audience_groups or [],
+        platform_admin=platform_admin,
+        agent_claim=agent_claim,
+        public_client=public_client,
     )
     companion_writer = _companion_named(name, companion_writer)
     if agent_claim:
@@ -686,6 +718,8 @@ def bot_from(
                 declares_derivation=declares_derivation,
                 isolates_contexts=isolates_contexts,
                 delegation=delegation,
+                public_client=public_client,
+                client_id_url=client_id_url,
                 redirect_uris=tuple(uris),
                 reads_as=tuple(labels_checked(reads_as or [])),
                 audience_groups=tuple(groups),
@@ -707,7 +741,7 @@ def labels_checked(labels: list[str]) -> list[str]:
 
 
 def _audience_groups_checked(
-    groups: list[str], *, platform_admin: bool, agent_claim: str
+    groups: list[str], *, platform_admin: bool, agent_claim: str, public_client: bool
 ) -> list[str]:
     """The bot's audience groups when each is a `group:<id>` principal, given once, and the
     bot has a token of its own in one org; ValueError otherwise."""
@@ -724,6 +758,11 @@ def _audience_groups_checked(
         raise ValueError(
             "audience groups are checked with the bot's own token, which a trust whose "
             "agents each get their own subject does not have"
+        )
+    if groups and public_client:
+        raise ValueError(
+            "audience groups are checked with the bot's own token, which a public client "
+            "does not have: it reads only as the people who approve it"
         )
     return groups
 
@@ -779,6 +818,34 @@ def _delegation_checked(
     return uris
 
 
+def _proof_checked(
+    public_client: bool,
+    client_id_url: str,
+    *,
+    proof: bool,
+    reads_as_itself: bool,
+    grants_only: bool,
+) -> None:
+    """A bot proves itself with a key or a CI trust (`proof`), or is a public client that
+    holds neither: one named by a client ID URL (`client_metadata.check_url`), with no agent
+    claim or platform role either, which only a bot that reads as itself has
+    (`reads_as_itself`). A client ID URL is a public client's. ValueError otherwise."""
+    if not public_client:
+        if client_id_url:
+            raise ValueError("a client ID URL names a public client: give it with public_client")
+        if not proof:
+            raise ValueError("give the bot a public key or a CI trust")
+        return
+    if not client_id_url:
+        raise ValueError("a public client needs the https URL of its metadata document")
+    if client_metadata.check_url(client_id_url, issuer="") is not None:
+        raise ValueError(f"client_id_url: {client_metadata.URL_RULE}")
+    if proof or reads_as_itself:
+        raise ValueError("a public client holds no key and no trust")
+    if grants_only:
+        raise ValueError("a grants-only bot reads no content, so it cannot read as a person")
+
+
 def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
     """Refuse a replace that would leave unset a flag or attribute the saved bot carries:
     the caller passes it again, or clears it on purpose (`clear_flags`)."""
@@ -816,26 +883,34 @@ def _check_flags(
         raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
 
+def _reads_as_people(row: machines.Machine) -> str:
+    """How the bot reads as people: `consented` (delegation), `public_client`, or ''."""
+    flags = bot_flags.from_row(row)
+    return flags.delegation or ("public_client" if flags.public_client else "")
+
+
 async def _refuse_unended_consents(
     existing: machines.Machine | None, bot: machines.Machine, *, active: bool
 ) -> None:
     """Refuse a save while people's consents to the bot are not ended in an org it changes:
-    the org of a delegating bot it moves, creates again after a disable or saves without
-    delegation, and the org it turns delegation on in. A save that keeps the active bot
-    delegating in its org keeps them. A disable revokes them, so no consent applies to a
-    delegation turned on after it, one build N-1 cleared included."""
+    the org of a bot that reads as people (`_reads_as_people`) it moves, creates again
+    after a disable or saves reading as people another way or not at all, and the org it
+    starts reading as people in. A save that keeps the active bot reading as people the
+    same way in its org keeps them. A disable revokes them, so no consent applies to a bot
+    that reads as people after it, one build N-1 cleared included."""
     from server.auth import consent
 
     name, org = bot["name"], bot["org"]
-    delegated = existing is not None and bool(bot_flags.from_row(existing).delegation)
-    left = existing["org"] if existing is not None and delegated else ""
-    if left == org and active and bot["delegation"]:
+    reads = _reads_as_people(bot)
+    was = _reads_as_people(existing) if existing is not None else ""
+    left = existing["org"] if existing is not None and was else ""
+    if left == org and active and reads == was:
         return
-    for checked in dict.fromkeys(o for o in (left, org if bot["delegation"] else "") if o):
+    for checked in dict.fromkeys(o for o in (left, org if reads else "") if o):
         if not await consent.unended(checked, name, limit=1):
             continue
         there = existing is not None and existing["org"] == checked
-        how = "" if there else f"create it in org {checked!r} without delegation, "
+        how = "" if there else f"create it in org {checked!r} without delegation or public_client, "
         raise ValueError(
             f"people's consents to bot {name!r} in org {checked!r} are not all revoked: "
             f"{how}disable it, which revokes them, then create it"
@@ -945,7 +1020,12 @@ async def create_bot(
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
     as `loom bot create` takes it (`bot_flags.dropped`). A bot that keeps contexts apart
     (`isolates_contexts`) waits until every replica records per-item reads
-    (`label_scope.PER_ITEM_MIGRATION`): 503 `rollout_incomplete` before."""
+    (`label_scope.PER_ITEM_MIGRATION`): 503 `rollout_incomplete` before.
+
+    A public client is saved once its client ID metadata document is fetched and verified
+    (`client_metadata.resolve`, ClientMetadataRefused otherwise), and while no other active
+    bot of its org registers its client ID URL (ClientIdUrlTaken, naming that bot); another
+    org may register the same URL."""
     from server.core.ch import get_client
 
     name = bot["name"]
@@ -983,6 +1063,12 @@ async def create_bot(
         )
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
+    if bot["public_client"]:
+        # Read before any claim is held, and refused (ClientMetadataRefused) with nothing
+        # saved: a document Loom cannot fetch or verify registers no client.
+        await client_metadata.resolve(
+            bot["client_id_url"], issuer=client_metadata.deployment_issuer()
+        )
     with drain_waits_for(f"bot-create {name}"):  # its cutoff starts once its claims are released
         existing = await _save_checked(
             bot,
@@ -1002,6 +1088,19 @@ async def create_bot(
     return existing
 
 
+async def _hold_bot_namespaces(held: AsyncExitStack, bot: machines.Machine) -> None:
+    """Hold each namespace from its check through the save, in grant order.
+    A release in between could leave the bot naming a namespace it dropped."""
+    from server.identity.store import namespaces
+
+    org = bot["org"]
+    for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
+        await held.enter_async_context(account_change(org, ns))
+    missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
+    if missing:
+        raise ValueError(f"no namespace {', '.join(missing)} in org {org!r}; register it first")
+
+
 async def _save_checked(
     bot: machines.Machine,
     *,
@@ -1018,8 +1117,6 @@ async def _save_checked(
     bound running out once it answered is no failure. A cancellation once it answered, or
     a save that raised (it may have landed), is finished here, failing closed: the old
     tokens cut off whatever the save did, the rows written for a save that answered."""
-    from server.identity.store import namespaces
-
     name, org = bot["name"], bot["org"]
     saving = saved = False
 
@@ -1030,18 +1127,14 @@ async def _save_checked(
 
     try:
         async with AsyncExitStack() as held:
-            # Each namespace held from its check to the save (in grant_claims'
-            # order): a release finishing between them would leave the bot naming
-            # a namespace it had dropped from every bot.
-            for ns in sorted({ns for ns, _ in bot["ns_roles"]}):
-                await held.enter_async_context(account_change(org, ns))
-            missing = [ns for ns, _ in bot["ns_roles"] if not await namespaces.is_active(org, ns)]
-            if missing:
-                raise ValueError(
-                    f"no namespace {', '.join(missing)} in org {org!r}; register it first"
-                )
+            await _hold_bot_namespaces(held, bot)
             if bot["issuer"]:  # its checks against the other trusts and its save, at once
                 await held.enter_async_context(trusts_change())
+            if bot["public_client"]:  # one bot of the org registers a client ID URL
+                await held.enter_async_context(public_client_change(org, bot["client_id_url"]))
+                registered = await machines.by_client_id_url(org, bot["client_id_url"])
+                if registered is not None and registered["name"] != name:
+                    raise client_metadata.ClientIdUrlTaken(registered["name"])
             await held.enter_async_context(bot_change(name))
             live = await machines.get(name)
             if live is not None and not replace:
@@ -1297,23 +1390,26 @@ async def listed_bots(
     use and unmapped answers, each per-namespace field cut to the reader's org-wide view;
     a platform admin's roles are the registry's as saved. A decision or a view that cannot
     be read in one org raises (503), never a partial list."""
+    platform = authz.is_platform_admin(info)
     flags = {r["name"]: bot_flags.from_row(r) for r in rows}
     reads = await _org_reads(info, _by_org(rows), flags)
-    return [_listed_bot(info, r, flags[r["name"]], reads[r["org"]]) for r in rows]
+    return [_listed_bot(r, flags[r["name"]], reads[r["org"]], platform) for r in rows]
 
 
 async def registry_bots(
-    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]], *, platform: bool
 ) -> list[dict[str, Any]]:
     """The registry fields alone of each bot `listed_bots` lists, cut as it cuts them: each
-    org's view is the one read, and no mapping source, use or unmapped answer is. A view
-    that cannot be read in one org raises (503), never a partial list."""
+    org's view is the one read, and no mapping source, use or unmapped answer is. With
+    `platform`, each bot's roles are the registry's, as a platform admin's listing shows
+    them; else they are cut to the view. A view that cannot be read in one org raises
+    (503), never a partial list."""
     by_org = _by_org(rows)
     views = await bounded_gather(
         _ORG_READS_AT_ONCE, [bot_view.view_for(info, org) for org in by_org]
     )
     view_of = dict(zip(by_org, views, strict=True))
-    return [_registry_bot(info, r, bot_flags.from_row(r), view_of[r["org"]]) for r in rows]
+    return [_registry_bot(r, bot_flags.from_row(r), view_of[r["org"]], platform) for r in rows]
 
 
 def _by_org(rows: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -1396,10 +1492,11 @@ async def _answers_unmapped(
 
 
 def _registry_bot(
-    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, view: OrgWideView | None
+    r: dict[str, Any], flags: bot_flags.BotFlags, view: OrgWideView | None, platform: bool
 ) -> dict[str, Any]:
-    """One bot's registry fields, its roles cut to the reader's view."""
-    roles = bot_view.roles_in_view(info, r["ns_roles"], view)
+    """One bot's registry fields, its roles cut to the reader's view, or the registry's with
+    `platform` (`bot_view.roles_in_view`)."""
+    roles = bot_view.roles_in_view(r["ns_roles"], view, platform=platform)
     return {
         "name": r["name"],
         "org": r["org"],
@@ -1419,17 +1516,19 @@ def _registry_bot(
         "label": bot_flags.label(flags),
         "audience_groups": list(flags.audience_groups),
         "redirect_uris": list(flags.redirect_uris),
+        "public_client": flags.public_client,
+        "client_id_url": flags.client_id_url,
         "quota": _quota_out(r["org"], r["name"]),
         "updated_by": r["updated_by"],
     }
 
 
 def _listed_bot(
-    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead
+    r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead, platform: bool
 ) -> dict[str, Any]:
     """One listed bot: its registry fields, then what its org's reads show of it."""
     return {
-        **_registry_bot(info, r, flags, read.view),
+        **_registry_bot(r, flags, read.view, platform),
         "reads_as": read.mapped.for_labels(flags.reads_as),
         "reads_as_complete": read.mapped.complete,
         # A bot with no ledger row in the reader's view over the window used nothing.

@@ -330,10 +330,12 @@ correctness, judge errors and reader tokens. The reader has no tools, so the arm
 what the delivered text changes in an answer, not tool calls. The paid arm refuses to
 start when its worst case exceeds what `--max-usd` leaves, and starts only after the free
 report is written and every free gate passed. Its verdict sets the exit code (1 on `fail`,
-3 when `withheld` or `unresolved`), so the arm prints its verdict on every run, as the
-block for a published pair and as the reason for a withheld one, and the harness takes
-no `--gate`. `--agent --dry-run` prints its calls and worst-case spend. Run the paid arm
-only on the owner's request.
+3 when `withheld`, `unresolved` or `advisory`), so the arm prints its verdict on every
+run, as the block for a published pair and as the reason for a withheld one, and the
+harness takes no `--gate`. Without a passing `--trust-snapshot` of its judge's
+fingerprint the verdict reads `advisory`
+([the judge's trust](./methodology.md#the-judges-trust)). `--agent --dry-run` prints its
+calls and worst-case spend. Run the paid arm only on the owner's request.
 
 ## 1. Prepare a server with real providers
 
@@ -489,6 +491,225 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+The read surface has two tiers. The regression tier is free and runs on every pull
+request: `tests/integration/test_read_surface_regression.py`, in the integration job
+under the fake embedder, searches the synthetic corpus of
+`bench/fixtures/read_surface_regression.jsonl` with `knowledge.search` and
+`search.query`. It fails when a search loses an expected identifier hit, returns a decoy
+(a text that holds the identifier only inside a longer one) as a hit or in `alternates`,
+returns a document outside its filter, shows two copies of one text as two hits, or
+returns another organization's document, and it lists every such case in one failure.
+Its identifier cases are judged by the identifier rule the [parity replay](#parity-replay)
+gates on, with decoys gated: anything but `pass` fails. The release tier is paid and
+runs on request: a judged run, such as the [claim verifier](#claim-verifier)'s, recorded
+as a regression suite result set of `tier: release` that names its judge
+([release-tier results](../features/regression-suites.md#release-tier-results)).
+
+A judged gate's verdict stands only under a passing trust snapshot of its judge's
+fingerprint ([judge trust](./methodology.md#judge-trust)); without one it reads
+`advisory`, with the statistical verdict beside it. Measure the judge against people's
+labels, then pass the snapshot, and the thresholds it must reach, to the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+  --judgments bench/out/judgments.jsonl --labels bench/out/answer_labels.jsonl \
+  --trust-thresholds bench/out/trust_thresholds.json --out bench/out/trust_snapshot.json
+PYTHONPATH=$PWD .venv/bin/python bench/locomo_qa.py --compare A.csv B.csv --gate \
+  --trust-snapshot bench/out/trust_snapshot.json \
+  --trust-thresholds bench/out/trust_thresholds.json
+```
+
+`--labels-from loom --namespace <ns>` reads people's labels from Loom in place of
+`--labels`. Each judgments line is one answer: `answer_id` (the id people's labels
+name), `item_id`, `cohort`, `judge` (the fingerprint), `repeat_labels` (two or more),
+`usd` and `budget_usd`. No harness in `bench/` writes this file: write it from a run of
+the judge over the labelled answers, in the shape of
+`bench/fixtures/judge_trust/judgments.jsonl`. The command prints `PASSING`, or `FAILING`
+with each figure that misses, and exits 2 with nothing written when its inputs cannot
+measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passing
+snapshot. A `read_surface.py` plan states the thresholds
+(`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
+
+#### Claim verifier
+
+`bench/claim_verifier.py` judges two arms' answers claim by claim, reading Loom's
+documents through the `context` MCP listing ([claim verifier](./methodology.md#claim-verifier)).
+`run` pays two models for every answer and repeat, so it runs on request only, under
+`--max-spend-usd`; it refuses before any model request when an input, a model, the token
+or the listing does not fit the judge spec. Run it after a rollout completes, so every
+replica serves the listing the spec pins.
+
+1. Copy `bench/fixtures/judge_trust/judge_spec.json` and set `reach` to the org and
+   namespaces the verifier reads.
+2. Mint a viewer token with exactly that reach, for a subject that holds no grant in the
+   org: a token also reads, at the grant's role, where its subject holds a grant, and
+   `run` refuses a token that reads a namespace the spec does not declare or holds more
+   than viewer anywhere. A repository the org lets every member read stays readable under
+   any token of the org.
+
+   ```bash
+   loom mint-token --subject verifier --org <org> --namespaces <ns> --roles viewer
+   ```
+
+3. Pin the digest of the three read tools this checkout serves as
+   `verifier_toolset_sha256`:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py toolset
+   ```
+
+4. Judge, then gate:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --items items.jsonl --answers answers.jsonl \
+     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --out bench/out/claims
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec spec.json \
+     --items items.jsonl --judgments bench/out/claims/judgments.jsonl --a base --b change \
+     --trust-snapshot bench/out/trust_snapshot.json
+   ```
+
+Each `--items` line is `{id, cohort, question, gold}`, and no id is listed twice. A
+person wrote or verified the gold of each item an answer names
+([gold](./methodology.md#gold-a-person-wrote-or-verified)); an item no answer names is not
+judged. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+`arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
+reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
+answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
+answer with its repeat labels, each claim's decision and citations and no answer text, and
+`run.json` with the spend and the counts by reason. The gate clusters by item, so over
+fewer than 50 items its verdict reads the [few-cluster rule](./methodology.md#few-clusters).
+`gate` always prints the verdict block, and exits 0 on pass, 1 on fail, 3 on any other
+verdict and 2 when it refuses: rows of two judges, rows whose judge is not the one
+`--spec` and `--scoring` describe, an arm that judges one item and trial twice, rows of a
+`--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
+or names an item `--items` lacks.
+
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial of either compared arm that broke before an answer, so an item whose
+every trial broke in both arms counts in its cohort as in the pooled gate. A cohort of 30
+items or more (`min_units` in `bench/goal_report.py`) prints its own verdict block. A
+smaller one is reported: it prints the block's run health and intervals, the
+judge-calibrated one and the one over stable items included, and no verdict. Only the
+pooled verdict sets the exit code. `--by` reads an item's cohort both from its judgments
+and from `--items`, so the two must agree: a judgments line without a cohort refuses, and
+so does one whose cohort differs from its item's in `--items`, as when `--items` is not
+the file that was judged. With `--from-run`, such an item would otherwise count in two
+cohorts: its judgments in theirs, its trials that broke before an answer in the one
+`--items` names.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
+read (`read_surface.py run --items`), which is then the `--items` file of `run` and `gate`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --items items.jsonl --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. Two kinds of trial are left out and printed apart:
+
+- The trials of an item whose gold no person wrote or verified, such as one a read-surface
+  run plans without gold, printed once per item with the reason. No answer names the item,
+  so `run` does not read its gold.
+- The trials that broke before an answer, printed with their reasons. Given the run
+  folder as `--from-run`, the gate counts each as a broken run of its arm, under
+  `--gate-failure-limit`, as the run's own gate does. Without it the gate withholds a
+  comparison in which one arm lacks an item and trial the other answered
+  ([run health](./methodology.md#run-health)).
+
+The command exits 2 with nothing written when `--items`, the plan or `trials.jsonl`
+cannot be read, a trial's item is not in `--items`, a transcript is missing or does not
+hold a trial's messages, its answer does not hash to the trial's `answer_sha256`, or a
+trial makes no valid `--answers` line, such as one whose answer is over 20,000
+characters. It does not read `proofs.json`: gate only arms whose proof passed.
+
+A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
+identity the checker reports) and a second family to ask after it (`second_family`); the
+scoring file holds the thresholds below which a tier abstains and the risk level they were
+chosen at ([the cascade](./methodology.md#the-cascade)). The checker is a service the
+operator runs, reached at `--grounding-url` or `$BENCH_GROUNDING_URL`:
+
+```text
+POST <url>  {"pairs": [{"id": "w0", "claim": "...", "passage": "..."}, ...]}
+200         {"checker": "<identity>", "scores": [{"id": "w0", "support": 0.93}, ...]}
+```
+
+`{"pairs": []}` asks only its identity, which the preflight compares with the spec's. A
+scoring answer that names another checker is a checker failure, and its claims go on to
+the verifier. A support is a number from 0 to 1 for each id sent. The requests carry claim
+text and passages of the gold documents, so the checker runs where the corpus may be read.
+
+The thresholds are chosen on answers people labelled, in this order. The scoring file's
+`holdout` splits them in two before anything is judged: `{"seed": 0, "share": 0.5}` holds
+out half of them, chosen by a hash of each answer id. The thresholds are chosen on one
+half and trust is measured on the other, so each labelled answer is judged once.
+
+1. Copy `bench/rubrics/claim_verifier/scoring.json` to `calibration.json` with its
+   `holdout` set, then judge the labelled answers outside the held-out half once each
+   with every tier on every claim. `--record-confidence` refuses a scoring file with no
+   `holdout`. The thresholds mode reads the first repeat only, so a second would be paid
+   for and never read:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --scoring calibration.json --items items.jsonl \
+     --answers labelled.jsonl --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --repeats 1 \
+     --record-confidence --out bench/out/confidence
+   ```
+
+2. Choose each tier's threshold at a risk level on those answers. `--spec` and `--scoring`
+   are the judge of step 1. An answer whose judgment erred gives no point, and a share of
+   them above `--failure-limit` refuses:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode thresholds \
+     --judgments bench/out/confidence/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --alpha <risk level> --spec spec.json \
+     --scoring calibration.json --scoring-out scoring.json
+   ```
+
+3. Judge the held-out answers with the new scoring, whose fingerprint is a new judge's:
+   `run --scoring scoring.json --held-out --out bench/out/held_out`, with `--full-cascade`
+   when the spec names a checker. `--held-out` judges only the answers step 1 left out,
+   the ones the snapshot reads.
+4. Measure the snapshot, which reads only the held-out half:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+     --judgments bench/out/held_out/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --spec spec.json --scoring scoring.json \
+     --out bench/out/trust_snapshot.json
+   ```
+
+5. Judge the arms with `run --scoring scoring.json`, then gate them with
+   `gate --scoring scoring.json --trust-snapshot bench/out/trust_snapshot.json`.
+
+`run` prints the coverage, the share of operative claims some tier decided, and the gate
+prints it per arm. An arm whose undecided answers exceed `--gate-undecided-limit` (0.10 by
+default) is withheld ([run health](./methodology.md#run-health)).
+
+`suite-body` writes the judgments of the arm that ran a candidate as the body of a
+release-tier regression suite result set, which names the judge's fingerprint, and calls
+no model. Each item is a case of the suite under its own id:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
+  --judgments bench/out/claims/judgments.jsonl --arm change --suite finance --revision 5 \
+  --memory-key billing/refund-window --content-sha256 <content_sha256> \
+  --model <model id> --out bench/out/claims/results.json
+loom suites submit bench/out/claims/results.json --namespace <ns> --apply
+```
+
+It exits 2 with nothing written when the rows name no judge or two, when they judge one
+item and trial twice, or when the file holds several arms and `--arm` names none
+([release-tier results](../features/regression-suites.md#release-tier-results)).
+
 ### Replaying a ranking-neutral change
 
 A change that claims not to move ranking replays `memory.search` on main and on the
@@ -634,10 +855,64 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+People's labels on a namespace's assistant answers export to a file of labels with
+`--labels-from loom`, which reads `assistant.feedback.list` as an admin of the namespace
+and makes no model call:
+
+```bash
+LOOM_BASE_URL=http://localhost:7777 LOOM_API_KEY=<admin token> LOOM_ORG=<org> \
+  .venv/bin/python bench/judge_calibration.py --labels-from loom --namespace <ns> \
+  --since <ISO date> --labels-out bench/out/answer_labels.jsonl
+```
+
+Each line is one person's latest label of one answer: `answer_id` (the run id),
+`label`, `labeler` and `labeler_kind`. Withdrawn labels and labels from automation or the
+online judge are left out. `labeler` is a pseudonym, the first 16 hex characters of an
+HMAC-SHA256 of the stored labeler key under a random key drawn for the export and kept
+nowhere. The file keeps labelers apart without holding a key an erasure could not reach,
+and nobody can recompute a person's pseudonym from their email; the same person gets a
+different pseudonym in each export. Without `--since` the export reads the list's default
+30 days.
+
+`relied_on_sweep.py` compares and gates each [query kind](./methodology.md#per-query-kind)
+with enough questions beside the overall bound, and `--op search.query` sweeps
+`search.query` in place of `memory.search`, ranking each section's hits within the
+section; a gold key's rank is its best in any section. That op has no evaluation-read
+field: a read that names a consumer, by its token's `consumer` claim or a `consumer`
+field in an arm, may credit recall to the memory rows it serves, and a read that names
+none credits none. A server setting, such as a fusion weight, changes between runs
+rather than within one: sweep once before the change and once after, then gate the two
+saved reports, paired by question, with no server. Start the second sweep once
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
+`loom settings set`, as for [`retrieval_gate.py`](#document-search): until its next
+re-read a replica answers under the previous value.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_before.json
+loom settings set <setting> <value>
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_after.json
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
+  --compare-runs /tmp/sweep_before.json /tmp/sweep_after.json --min-lb 0
+```
+
+Each report records `questions_sha256`, the digest of every question's query, gold keys
+and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
+`--compare-runs` exits 2 when the two digests differ, when the reports read another
+`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them or a
+baseline row lacks its `ranks`; the path the dataset was read from is not compared. A
+report records no setting value, so nothing refuses a pair the change never reached: two
+sweeps under one value give deltas of 0, which pass a negative `--min-lb`.
+
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
-has an item with no result or more broken runs than `--gate-failure-limit` allows.
-`--gate` adds the statistical verdict block.
+has an item with no result, more broken runs than `--gate-failure-limit` allows or more
+undecided items than `--gate-undecided-limit` allows.
+`--gate` adds the statistical verdict block. A judged verdict reads `advisory` unless
+`--trust-snapshot` names a passing snapshot of its judge
+([release and regression gates](#release-and-regression-gates)).
 
 ### Document search
 
@@ -824,6 +1099,155 @@ gate passes when the default finds every baseline hit still upstream, and
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --classes identifier_only,identifier_with_meaning --identifier-gate \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
+```
+
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a first write of it cuts;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
+
+`--sign-codes DIMS` on `beir_knowledge.py` reads the same windows and vectors and asks
+whether a content shard's stored form keeps the scan's nearest windows. Each window's
+DIMS-prefix becomes the int8 vector of record and its sign code, as a writer stores them,
+and the harness prints two recall@10 figures with the gate's verdict
+(`bench/sign_codes.py`): the exact int8 scan against the exact float scan, and the best
+1,000 windows by code score rescored by int8 against the exact int8 scan. It exits 0 only
+when both pass, and writes its report to `--out`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --sign-codes 1024 --out /tmp/sign_codes_scifact.json
+```
+
+The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
+
+#### Self-hosted embedder cost
+
+`bench/embedder_cost.py` asks what a self-hosted content embedder costs a million tokens on
+its GPU, and how fast it embeds a search's query. A model needs this check and the
+answer-quality comparison to pass before content namespaces embed with it by default ([the
+content embedder](../architecture/content-shards.md#the-content-embedder)). It sends to the
+endpoint the content settings name, through the content embedder's client
+(`content_embedder`), and asks no Loom server. It runs two phases:
+
+- ingest: a BEIR dataset's windows, cut as a write cuts them, each sent once in batch calls
+  and nothing else, `--concurrency` of them in flight, enough that the server's queue never
+  empties;
+- queries: `--queries` of the dataset's test queries, single-text embeds at random gaps,
+  `--queries-a-second` of them a second on average, as searches arrive, with no batch call
+  in flight, each timed to its vector. Each query is due at a time counted from the phase's
+  start, so a late wakeup delays only that query. The rate is required: the content searches
+  a second the replica that serves queries takes at its region's peak, since a lighter load
+  measures its best case.
+
+The phases run apart because the chart's server keeps one first-in, first-out queue. A query
+sent while batch calls keep the GPU busy waits for the batch it is running and every input
+queued before it: at 400,000 tokens a second one batch of 16,384 tokens takes 41 ms. So a
+GPU busy enough to meet the cost line cannot also answer queries within 30 ms, and the query
+phase measures the server with nothing else queued, as a replica that serves only queries
+answers them.
+
+The harness sends from one event loop, which caps the rate it can drive, so the report
+records the share of each phase's time it spent on its own CPU (`ingest_cpu_share`,
+`query_cpu_share`) and the queries a second it sent (`queries_a_second_offered`). Above 0.8
+the harness, not the server, may have set that phase's figure: its rate is a floor of the
+server's and its p99 a ceiling, so the phase can pass the run but not fail it. Queries sent
+below 95% of `--queries-a-second` came from a loop that fell behind: the server took a
+lighter load than asked and each query's time carries the loop's lag, so their p99 can do
+neither.
+
+Tokens are Loom's count of the windows sent, the unit the provider bills, with the
+endpoint's own count beside it. The ingest phase's tokens a second price a million tokens at
+`--gpu-hour-usd`, for one server on one GPU (`--gpus 1`), as the chart runs each replica.
+The price counts the GPU that embeds: a replica that serves only queries is a fixed cost for
+its region rather than a cost a token, so the price leaves it out. The verdict, in this
+order:
+
+- `provider`: above the provider's small model's price a million tokens in Loom's table
+  (`--provider-model`), so content's default embedder stays the provider;
+- `slow`: a query p99 above 30 ms, whatever the price;
+- `reprice`: above `--line-usd` a million tokens, with a query p99 at or below 30 ms, so the
+  self-hosted cost line is repriced at the measured figure;
+- `pass`: at or below the line, with a query p99 at or below 30 ms.
+
+`provider` and `slow` stand whatever the other phase's figure, and `reprice` only with a p99
+that passed. Otherwise a miss on a figure only the harness may have set, or queries sent
+short of the rate, is `harness` instead, no verdict: run it again from a faster core. The
+price, the line and the query rate come from the cost model, so the command names them, with
+the model's parameter count and the server's `--max-batch-tokens`, which the report records.
+
+Run the server the chart's `contentEmbedder` runs, its image by digest with the chart's
+model, port and batch arguments, on a GPU host, and the harness from a checkout on the same
+host. The chart's NetworkPolicy admits only the release's web and workers pods, Loom's image
+carries none of `bench/`'s harnesses, and a port-forward would add its tunnel to every timed
+query. A GPU run needs `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` at the chart's
+`maxInputTokens`, the model's context, as the Loom pods get it ([content
+embedder](../operations/kubernetes.md#content-embedder)): windows are cut within it, and
+without it the server would cut a longer window that Loom still counts in full.
+
+```bash
+docker run -d --gpus device=0 -p 127.0.0.1:8080:8080 -e API_KEY=<key> \
+  <contentEmbedder.image.repository>@<contentEmbedder.image.digest> \
+  --model-id <model> --revision <revision> --served-model-name <model>@<revision> \
+  --port 8080 --max-batch-tokens 16384
+export LOOM_CONTENT_EMBEDDING_PROVIDER=compatible
+export LOOM_CONTENT_EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1
+export LOOM_CONTENT_EMBEDDING_MODEL=<model>@<revision>
+export LOOM_CONTENT_EMBEDDING_API_KEY=<key>
+export LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS=<contentEmbedder.maxInputTokens>
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch fiqa
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/fiqa \
+  --parameters <count> --batch-tokens 16384 --gpus 1 --gpu-hour-usd <price> \
+  --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
+```
+
+It exits 0 when the run passes, 4 on `reprice`, 3 on `harness`, 2 when it refuses the
+command or the content settings, before it sends anything, and 1 on any other outcome or a
+crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
+`--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
+width and that the harness counts and times them, exits 0 when they do, and gives no
+verdict, since a CPU's rate says nothing of a GPU's. The report's `correct` is always true,
+since a short or failed answer ends the run before it writes one: a CPU run's report is rung
+`L`'s embedder section ([content scale ladder](#content-scale-ladder)). `--windows N` sends
+only the first N windows: the rate is steady, so a sample that keeps the GPU busy for some
+minutes measures it. A CPU serves a light load, such as the first 60 windows and 20
+queries in a few minutes:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+  --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+  --batch 4 --queries 20 --queries-a-second 0.5
 ```
 
 ### Windows per content class
@@ -1500,9 +1924,10 @@ Once every pair is measured, remove the harness ClickHouse and its data:
 `bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
-private ClickHouse the run may load, and at a server from source with auth on,
+private ClickHouse the run may load. Start a dedicated server from source with auth on,
 background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
-`LOOM_EMBEDDING_DIM=3072`:
+`LOOM_EMBEDDING_DIM=3072`. Set `LOOM_CH_ANALYSIS_ENABLED=true` on that server for
+the `insights.query` calls in the mix.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1573,6 +1998,260 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+#### Restart hook
+
+`--restart-command` takes the same form in the load mix and in the
+[class run](#documents-class-run): a shell command, written by the operator, that
+restarts one ClickHouse replica and exits 0 once it answers again. Each `{replica}` in
+it is replaced by the replica's name, shell-quoted, and the result runs through a shell.
+The harness only runs it, and stops a hook still running past its time with every
+process it started. The class run's hook must also drop the host's page cache, or its
+cold rows measure warm reads ([what it must do](./results.md#class-run)):
+`docker restart` alone keeps the page cache and returns before ClickHouse answers. On a
+host whose ClickHouse containers are named after the replicas, a script run as root,
+passed as `--restart-command './restart-replica.sh {replica}'`, does both:
+
+```sh
+#!/bin/sh
+# restart-replica.sh <container>: restart a ClickHouse container with a cold page cache.
+set -e
+docker stop "$1"
+sync
+echo 3 > /proc/sys/vm/drop_caches
+docker start "$1"
+until docker exec "$1" clickhouse-client -q 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+```
+
+To measure searches while a ClickHouse replica restarts, pass `--restart-command` and
+`--restart-replica`, the replica it restarts. The run starts it once, `--restart-at`
+seconds into the schedule (1,500 by default), and judges the searches of the 10 minutes
+after it in the `restart` row. A command still running after those 10 minutes is
+stopped, with every process it started, and withholds the row. A restart whose 10
+minutes end past `--sustain-s` refuses the setup.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --spend-cap-usd 150 \
+    --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
+```
+
+#### Observed and recheck arms
+
+`--arms observed,recheck` runs the load test's arms after the base schedule
+([results](./results.md#observed-access-and-live-recheck)). Each arm's checks run before
+the base schedule and write nothing; an arm that cannot run is withheld with the reason,
+and the base schedule runs either way. `--dry-run` prints the order, the checks, the
+deployment's figures for the source and each arm's wall time, and calls nothing, so run
+it first with the flags of the run:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms observed,recheck \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its `observed:` line ends `: withheld` when the workload cannot make the changes of its
+changed pass, or the deployment would refuse the cadence or cannot list the workload at
+it. The flags above make their changes and fit a deployment's default sync settings at
+the default cadence. Drop `--dry-run` to measure.
+
+**Wall time and spend.** Each arm runs the mix at the design rate until its own steps
+end, at most for its window: the observed arm for up to four cadences (two hours at the
+default `--observed-cadence-s` of 1,800 s), the recheck arm for about 17 minutes. Its
+spend is that time at the base schedule's spend an hour, and `--spend-cap-usd` covers
+the whole run, arms included: an arm whose window reaches the cap is `unresolved`, and
+one that starts past it is not run. Before the first arm a setup runs once with no mix
+running: the presenters' accounts, grants, connections and presenter rows, the source,
+and its first ingest, which fetches, chunks and embeds every item once. With a local
+embedder the first ingest takes hours and spends nothing. Everything is kept in the
+bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
+A later run without it keeps the source an earlier run added: the add answers
+`SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+The collection `col-obs` belongs to the subject of the `admin` token that made it, and a
+later run's `collection.create` answers it again only for that subject, so mint every
+run's `admin` token in a bench org for one subject (`sa:bench-admin` above).
+A kept source that states another cadence than `--observed-cadence-s` is set to it by
+the collection admin's `knowledge.source.update`, so every run lists at its own flag.
+`--observed-teardown` removes the source and revokes the presenters' `viewer` grants
+after the arms, each sent again after a 429, and keeps the collection admin's grant,
+which the collection's last admin cannot lose. Its report counts the revokes refused
+and names the first 20.
+
+**The cadence and the deployment's rate model.** The deployment takes a source's
+`listing_cadence_s` of at least 900 s and `knowledge_source_sync_interval_seconds`, and
+at most half of `knowledge_source_acl_stale_seconds` (1,800 s at the default settings),
+and refuses any other, so the checks before the base schedule withhold both arms for a
+`--observed-cadence-s` outside those bounds, with the deployment's own refusal. The
+source lists four presenters at once, each at the kind's published rate on their own
+account, in the part of each cadence that listings start in, so the checks also
+withhold both arms when the deployment's own model of the workload needs a longer
+cadence than the source's, naming both
+([results](./results.md#observed-access-and-live-recheck)). The checks read the
+model in the bench process, and `--dry-run` prints its figures for the run's flags. At
+the presenter cap and the default items the model needs a cadence far past the longest a
+source may set. To measure, give fewer `--observed-presenters` or `--observed-items`, or
+run on a deployment whose `knowledge_source_sync_interval_seconds` and
+`knowledge_source_sync_max_pass_seconds` give listings more of each cadence.
+
+| Flag                     | Default                             | What it sets                                                |
+| ------------------------ | ----------------------------------- | ----------------------------------------------------------- |
+| `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind |
+| `--observed-access-sets` | the presenters / 25                 | distinct presenter sets of the items                        |
+| `--observed-presenters`  | `knowledge_observed_presenters_max` | presenters, for a measurement before the cap is raised      |
+| `--observed-cadence-s`   | 1,800                               | the source's `listing_cadence_s`, within the bounds above   |
+| `--idp-host`             | `127.0.0.1`                         | where the bench serves the identity provider                |
+| `--idp-port`             | 7787                                | its port                                                    |
+| `--upstream-bind`        | `0.0.0.0:443`                       | where the bench upstream listens                            |
+| `--upstream-cert`        | none, required                      | the bench upstream's certificate for `api.notion.com`       |
+| `--upstream-key`         | none, required                      | its key                                                     |
+
+**Sign-in.** The arms act as signed-in people, so the bench deployment signs in through
+the fake identity provider that the bench process serves on `--idp-host` and
+`--idp-port`. `oidc_issuer` is read at boot, so start the deployment with
+`oauth_login_provider=oidc`, `oauth_issuer` its own address,
+`oidc_issuer=http://<idp-host>:<idp-port>`, the fake's client
+(`oidc_client_id=loom-oidc-client`, `oidc_client_secret=oidc-client-secret`),
+`oidc_jit_provision=true`, `oidc_jit_org` the bench org (`scale-docs`) and
+`oidc_jit_org_mode=fixed`, and pass the same `--idp-host` and `--idp-port` to every run.
+The bench binds the port itself, so a port in use withholds the arms. Only the 100
+sampled presenters and the collection admin sign in, since a deployment admits 300
+sign-in starts a client address in 15 minutes; the other presenters' accounts are made in
+the bench process.
+
+**The upstream.** The server's `notion` client sends only to `api.notion.com`, so a bench
+deployment reaches the bench upstream by that name, with no server change:
+
+1. Make a certificate authority for the bench and a certificate for `api.notion.com`
+   that it signs:
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=bench-ca \
+       -keyout bench-ca-key.pem -out bench-ca.pem
+   openssl req -newkey rsa:2048 -nodes -subj /CN=api.notion.com \
+       -keyout api-notion-key.pem -out api-notion.csr
+   openssl x509 -req -in api-notion.csr -CA bench-ca.pem -CAkey bench-ca-key.pem \
+       -CAcreateserial -days 7 -extfile <(printf 'subjectAltName=DNS:api.notion.com') \
+       -out api-notion.pem
+   ```
+
+2. On every server replica, set `SSL_CERT_FILE` to a bundle of the default roots and the
+   bench CA (`cat "$(python -m certifi)" bench-ca.pem > bundle.pem`): without the default
+   roots every other TLS call of the server fails.
+3. On every server host, resolve `api.notion.com` to the bench host, whose port 443
+   reaches `--upstream-bind` (a hosts entry; for a container, `--add-host`). Binding port
+   443 needs a user with `CAP_NET_BIND_SERVICE`, or a forward of 443 to an unprivileged
+   `--upstream-bind`.
+4. Set the kind's client to bench values the bench upstream accepts:
+   `connect_notion_client_id`, `connect_notion_client_secret` and
+   `connect_notion_read_content_only=true`. Without them every connection of the kind
+   reads as unavailable. Never set a real integration's values on a bench deployment.
+5. Under `outbound_hosts_mode=enforce`, list `api.notion.com` in
+   `outbound_hosts_allowlist`, as a real `notion` source needs.
+
+This routing belongs to a bench deployment only. The bench runs with the deployment's
+environment (its stores, its secrets-at-rest key, its sign-in settings and its
+`SSL_CERT_FILE`) on a host that resolves `api.notion.com` as the server replicas do,
+since it makes the unsampled presenters' accounts and seals their connections in its own
+process. The route is checked from the bench host before anything is written, from the
+replica that serves the source's add, or the check of a kept source, before any
+credential is written, and from the listing worker at the start of the pass the arm
+times.
+
+#### Audience admission arm
+
+`--arms admission` runs the audience admission arm after the base schedule
+([results](./results.md#audience-admission)), on the source, people and setup of the
+observed arms, so it takes their flags, alone or with `observed,recheck`. Run it first
+with `--dry-run`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms admission \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its checks write nothing: the deployment's `knowledge_audience_admission_min_members`
+and `knowledge_audience_admission_max_members` admit a group of the 50 reading
+presenters (the defaults, 2 and 50, do), and the build takes `audience_admission`, asked
+as a dry run of `knowledge.source.update` that enrols nobody. The arm's window is about
+17 minutes after the observed setup, at the base schedule's spend an hour. Run it once
+every server replica runs a release that serves a bot the source's items under a bound
+group audience: a replica of an earlier release answers the bot with no hit, which fails
+the arm as admission not applied.
+
+Before its window the arm writes, in the bench org:
+
+- a present for each reader the source holds as stopped, after which the arm waits up
+  to an hour for the reader's first complete listing, since admission counts a member
+  only while they present with one;
+- the group `obs-readers`, with each reader as the end-user principal
+  `user:<address>`, written in the bench process through the server's own group writer,
+  and its `viewer` grant on `col-obs`, which the `admin` token sends;
+- the source's group evidence, one membership row naming the readers' verified
+  addresses, stamped as read a minute before it is written, so a replica whose clock
+  trails the bench host's still reads it as fresh, and written again right before the
+  window;
+- the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
+  run, which replaces the key of the run before, and its `viewer` grant on `col-obs`,
+  which the `admin` token sends: a collection opens to its grants alone, and the bot's
+  namespace roles only cap its token;
+- the bot's enrolment on the source, sent by the collection admin as a dry run and then
+  as the confirm. A dry run that counts fewer than the 50 members, or not the
+  accountable person, presenting with a fresh listing withholds the arm before the
+  confirm, naming the dry run's warnings.
+
+Then the bot sends one search under the audience: a refusal withholds the arm before the
+window, so a gap in the setup does not spend the window.
+
+`--observed-teardown` removes the source and the enrolment with it. The bot, the group
+and their grants stay in the bench org, and the next run writes them again.
+
+#### Per-item labelled rows
+
+`--arms per-item` reads two namespaces whose rows carry per-item label entries at 10% and
+then 50% of each, and a person's kept rows of 4,096 items
+([results](./results.md#per-item-labelled-rows)). The arm needs a deployment of the
+ClickHouse authority: its source's rows are loaded straight into ClickHouse, which the
+Postgres authority does not read a mirror's items from, so `--arms per-item` on a
+Postgres-authority deployment exits 2 before anything is loaded. Its checks run before
+the base schedule and write nothing, in this order: both per-item limits served by
+`settings.list`, the server's own ClickHouse client the run's, the run's corpus at least
+`--per-item-rows` rows, and free disk for 1.2 times the rows the arm adds by its second
+phase.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms per-item
+```
+
+**Wall time and spend.** The arm reads in three windows beside the mix at the design
+rate, one after each phase and one for the kept rows, each of 1,300 s: 300 s of reads
+and 500 pairs of searches, 250 of each kind, at one call a second. That is about 1.1
+hours of mix, at the base schedule's spend an hour. Before the windows it writes its rows
+through the server: `--per-item-memory-rows` base memories, then as many again by the
+second phase, 300 documents in the first phase (100 for each writer), whose label
+columns every later per-item document is loaded with, and the keeper's 1,000 rows. Each
+memory and document it writes is embedded once, which spends little next to the mix;
+every row is kept in the bench org, and a rerun writes only what is missing.
+`--spend-cap-usd` covers the arm too.
+
+| Flag                     | Default   | What it sets                                                         |
+| ------------------------ | --------- | -------------------------------------------------------------------- |
+| `--per-item-rows`        | 1,000,000 | chunks of `pi-docs`' base rows, from the run's corpus                |
+| `--per-item-memory-rows` | 100,000   | memories of `pi-mem`'s base rows                                     |
+| `--per-item-baseline`    | none      | an earlier run's `per_item_baseline.json`, for a rerun's count check |
+
+**Sign-in.** The arm's six people sign in through the bench's identity provider, as the
+observed arms' people do, with the same deployment settings and the same `--idp-host` and
+`--idp-port` ([sign-in](#observed-and-recheck-arms)).
+
+**Reruns.** The outsider's counts are compared with a baseline taken before any per-item
+row is stored, which the run saves as `per_item_baseline.json` beside its report. A
+rerun that finds per-item rows already stored passes that file as
+`--per-item-baseline`; without it the count check is `unresolved`.
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
@@ -1608,10 +2287,1092 @@ anything, which the code index's 14-hour pass deadline makes it do, and ends the
 leg with an error when the org_delete job's record names such a wait (a worker that had not
 run a pass before the loads is not seen until then). It also refuses a ClickHouse that
 publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs on one service
-size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
+size, and one whose database has not applied migration 441 (`chunk_vectors_in_copy.sql`),
+since the load stores each chunk as a server that applied it does, its vector in its copy
+row alone: run each hosted rung against a server whose build applied it. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
+
+### Content scale ladder
+
+`bench/content_scale.py` measures the content shards' search path, which runs under the
+Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
+growth and judges every gate of a rung against its pass and fail line. The hosted rungs
+`H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
+services' endpoints and `--approve-spend`, and create nothing. The harness runs rungs `H1`
+([below](#rung-h1)) and `H2` ([below](#rung-h2)), and judges rung `H3` ([below](#rung-h3)),
+whose legs are not in the harness yet and which waits for searches served from content
+shards. A gate whose section no leg or suite writes fails as not measured.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
+    --real-queries real-queries.npy --real-documents documents.npy --model model.json \
+    --out bench/out/content_scale/rig.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale transitions --vectors real.npy \
+    --real-queries real-queries.npy --real-documents documents.npy \
+    --languages languages.npy --wide-vectors wide.npy --wide-queries wide-queries.npy \
+    --renamed renamed.npz --out bench/out/content_scale/transitions.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
+    --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
+    --out bench/out/content_scale/l.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
+    --results bench/out/content_scale/transitions.json \
+    --results bench/out/content_scale/answers.json --model model.json \
+    --section leakage=bench/out/content_scale/leakage.json \
+    --section faults=bench/out/content_scale/faults.json \
+    --section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --section embedder=bench/out/content_scale/embedder.json
+```
+
+- `plan` prints the gates the rung judges on this build, the ones held back until the
+  build holds what they need, and the ones another harness reports. Free.
+- `rig` needs no server. At nested sizes of the held-out real vectors and of the
+  generator, it trains the IVF lists as the server's training does, probes them as the
+  server's candidate statement does, and records each query's recall and rows scanned. It
+  calibrates the generator below the held-out size and checks that it predicts that size's
+  figures within their intervals; a generator that fails the check is never pooled with
+  the real vectors. The fit shares one slope across sources, each with its own level, and
+  its interval comes from a bootstrap over the queries. At the generator's largest size it
+  holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
+  filtered check, which rung `H3` records ([below](#rung-h3)); `--vectors` must then hold
+  the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
+- The calibration grid crosses the generator's topics and its document and chunk spreads
+  with its query model: a query is a chunk of a new document, or it is drawn apart from
+  the documents, the sum of 2 to 6 corpus documents' centres moved by a spread. A spec
+  is dropped once its loss over its smaller sizes passes the best whole loss so far, so
+  the pick is the grid's exact minimum. The output records the real figures at each size,
+  which the loss and the check read. Each generator measurement is kept in
+  `rig.measured.jsonl` beside the output with the query count, the training seed and the
+  list, training and probe settings it was made under. A rerun reads back the ones made
+  under its own, so a rerun or a wider grid measures nothing twice; start a new output
+  after a change to the rig's code. With `--check-only` it stops after the generator's
+  checks, the filtered one included, and skips the growth sizes: about 2 hours at 4 BLAS
+  threads (`OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`), about 4.5 GB at its peak. Rung
+  `L`'s run does not measure the growth sizes: a rerun of `rig` without `--check-only` to
+  the same `--out` reads the calibration and the held-out prediction back, measures the
+  real sizes, the filtered check with `--real-documents` and the growth sizes, and writes
+  the vector-growth section that `judge` reads at rung `L`.
+- With `--vectors`, the vector-growth section also holds the held-out slice's recall across
+  shards. Its rows are dealt over 3 shards by their documents' keys, as a namespace spread
+  over shards is placed, and each shard's rows are trained as a slice of their own. Each
+  shard's slice probes the lone slice's calibrated probes as the probe table scales them for
+  its lists and the scope's slices, and the interval of the difference against the lone
+  slice comes from a bootstrap over the queries. With `--model` it also holds the recall
+  after 30 days of inserts: the slice trains on its rows but the last ones, which then join
+  their nearest lists. They are 30 days at the model's reference ingest rate, at most as
+  many as keep the slice short of the growth that makes a training due
+  (`content_retrain_growth`). The recall at the probes calibrated after the training is
+  judged against the same rows' recall on centres trained on them all. The parts a partition
+  come from rung `L`'s run, not from the rig.
+- `transitions` needs no server and spends nothing. From the real vectors in write order it
+  writes the section the transitions gate reads. For each transition, the slice holds the
+  rows added since its last training on their nearest lists, as the writer lists them. Its
+  list coverage of the exact top 10 is read at the probes calibrated for recall 0.95 right
+  after that training (`before`), and at the probes the recall check raises those to, by
+  `content_recall_probe_growth` (`after`). Beside them are the calibrated probes and the
+  rows they scan over those they scanned after the training. `--real-documents` gives the
+  new topic and half the namespace deleted, `--languages` (a label a row) the namespace in
+  several languages, `--wide-vectors` with `--wide-queries` (the same rows and the queries
+  in the upgraded model's space) the model upgrade, and `--renamed` (an `.npz` of `rows`
+  and their re-embedded `vectors`) the new terminology. The tenfold growth and a new org's
+  first hour need the vectors alone. A transition whose input is not given is left out,
+  and `judge` fails it as not measured.
+- `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
+  passed, failed or never ran: the generator is load, not evidence. It refuses a file that
+  names no generator spec. The results' `load_generator` section holds the spec, the rig's
+  check and filtered check, and `load: true`; the `generator` section is the growth file's
+  ([below](#rung-h1)). It loads the corpus through the content writers onto the ClickHouse
+  and Postgres in its environment, which must be the ladder's own and migrated: it refuses a
+  content directory that holds another org.
+- The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
+  storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
+  store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
+  cache stands between a search and its parts. A cold search fetches its parts only from a
+  remote object store such as S3: a local object store's files stay in the operating
+  system's page cache, which no dropped cache empties, so there `run` records the cold rows
+  and `judge` fails the cold gate as not measured. An S3-compatible store on the stack's own
+  host serves its objects from that page cache too, yet `system.disks` names it `S3`, so
+  `judge` takes its cold rows as remote: inject S3-like latency in front of it, or the cold
+  gate's first judged run is `H1`'s. For `dev/clickhouse-shard/`'s store, mount its
+  `storage.xml` under `config.d` and its `profile.xml` under `users.d`, with a later
+  `config.d` file that raises `max_server_memory_usage` and the cache's `max_size`, which
+  are sized for the fault gate, to fit the rung.
+- `run` runs `--in-flight` writes at once, each of `--batch` documents of one namespace. The
+  load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
+  50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
+  continues a run on the same stack, `--rig` and `--out`: a document already written is not
+  drawn again, only its vectors that did not land are sent, and the rows and the
+  `statements` section the `--out` file holds are kept. It refuses an `--out` file that
+  holds a run of another generator, `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+  The saved `lexical_weight` must match the default of `knowledge.search`. A missing or
+  different weight prevents a resume so the report cannot mix search results from different
+  rankings.
+- One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
+  count it, as they count namespace-wide documents alone. The others are access-listed.
+  The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
+  exhaustive-read threshold; `run` waits for each slice's training and records on each row
+  whether each namespace was read through its lists or whole.
+- `run` waits for the term statistics to settle and refreshes them, then computes the exact
+  hybrid truth for each class and reader share with the statistics the server keeps. It runs
+  each cell warm, after a warm-up pass, with the shards' file caches dropped, and fully
+  cold, the early page in one pass and the complete answer in another. Each search's bytes
+  read, the bytes the filesystem cache read from the object store and served itself, its CPU
+  and its S3 GETs (none on a local object store) come from `system.query_log` under a tag of
+  its own. With `--ingest-rate` a writer process of its own adds documents at that rate
+  while the searches run, so its work never delays a timed search; the searches start once
+  its first batch has landed. The rate it reached counts the batches that landed in order,
+  over their schedule. The results are saved after each row. On a local object store it
+  spends nothing.
+- Beside its batches, which it does not time, the writer adds one document every two seconds
+  and then writes it again as a new version: writes of one document, as a `knowledge.add`
+  and an upsert are. A refused write is not timed, and no upsert follows a refused add. It
+  times each one's batch from once the batch holds its writer bucket's lock, so a write's
+  wait behind the batches is not counted, and the writer's steps (1) to (6) within it, as
+  `server/knowledge/app/content_writer.py` numbers them. It draws its documents and builds
+  their writes and vectors in threads, off the loop that times the writes. The `write_chain`
+  section holds each step's p50 and p99 in the order the steps ran, the chain's p50, p99 and
+  count, and the p99 and count of adds and of upserts. The gate judges the chain's p99 and
+  each kind's, and fails a kind with no write timed. Without `--ingest-rate` the run writes
+  no `write_chain` section, and `judge` fails that gate as not measured.
+- After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
+  1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
+  `knowledge.get`'s budget for a content namespace in the settings catalog.
+- Once the writer has stopped, `run` counts three more sections itself, in this order, so
+  the versions the last two end in the second namespace reach no other figure.
+- `statements`: the most initial statements a call sent, under a tag that names the op
+  first, which the gate compares with the model's table. `content.search` is called 20
+  times for each class, `content.get` and `content.write` 20 times each. The writes follow
+  one untagged write to each writer bucket, which starts the bucket's writer.
+- `erasure_lookup`: 100 documents of the second namespace have their versions ended, and
+  once their heads are past the recount's settle time the masking pass runs on the shard.
+  Each delete's plan is read just before it is sent: whether its condition selects granules
+  by the primary key (`EXPLAIN indexes = 1`), and the rows it is priced at, a granule for
+  each staged key in each part whose key range brackets it plus the granules the key's own
+  rows fill, for each table it reads. The rows it read are its statement's and, for a delete
+  a mutation applies, the reads of the parts the mutation rewrote, from `system.part_log`:
+  the query log counts none of a mutation's reads.
+- `keyed_reads`: each search's keyed reads (the vectors it rescored, the heads its page
+  checked and the documents whose segments it read) with its refill and extra rescoring
+  rounds, counted around the server's functions that send them. The normal case is the
+  one-namespace class's searches, fully cold, then warm after an untimed pass, whose
+  statements give each keyed round's GETs and p50 and p99. The refill case searches 20
+  queries in the second namespace after the documents a first search's page and margin
+  showed had their versions ended; the worst case does the same after a deeper first page,
+  with a rescoring that never stops early.
+- A resumed run whose namespaces hold a version these sections ended waits past the
+  recount's settle time and runs the masking pass on the shard before it checks its load.
+  The pass deletes those versions' code rows, postings and chunk terms, and the load then
+  writes their documents again, so the keyed searches read one copy of each chunk. The pass
+  keeps a deleted version's org list rows, which whole-org searches read, so the resumed run
+  keeps the `statements` section the earlier run counted before any pass.
+- Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
+  the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
+  rig's recall and rows scanned do not depend on how the stack's merges split a partition.
+- `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
+  With `--check-only` it writes none and removes any an earlier run left there.
+- `judge` merges the results files, reads from the model file the lines measured or priced
+  before the harness, the cost model's other lines, the reference ingest rate and the
+  hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
+  gate whose section no file holds fails as not measured. A list section's rows are joined
+  across the files. Two files that hold another section with different values are refused,
+  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
+  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
+  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
+  from a report another harness wrote, such as rung `H1`'s embedder section from
+  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
+  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
+  line.
+- At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
+  statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
+  `judge` runs their lines and records those figures' checks, each detail starting with
+  `load: the generator is not evidence`, so they never fail the rung, and `plan` names the
+  gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
+  throughout at the reference rate, the one-namespace class probing its lists, and no
+  whole-org cold answer short with no coverage note. A figure their sections do not hold is
+  recorded as not measured, but a missing figure still fails a check they judge. The hosted
+  rungs judge those figures, and there a missing section fails: `exhaustive` and `latency`
+  at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
+  as written. `transitions` judges a recall against the target, so its section comes from
+  real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
+  generator's points only if its check passed, and records the parts a partition from the
+  run's `vector_layout` section.
+
+Four suites write a section each, which `judge` reads whole with `--section`:
+
+```bash
+suite=tests/integration/test_cross_principal_leakage.py
+left_out=$(PYTHONPATH=$PWD .venv/bin/python -c \
+    'from bench.content_scale_gates import LEAKAGE_LEFT_OUT; print(*LEAKAGE_LEFT_OUT)')
+PYTHONPATH=$PWD .venv/bin/python -m pytest -p tests._leakage_section \
+    --leakage-section bench/out/content_scale/leakage.json \
+    $(printf -- "--deselect=$suite::%s " $left_out) "$suite"
+PYTHONPATH=$PWD .venv/bin/python -m scripts.gates.fault_gate --profile content \
+    --out bench/out/content_scale/fault_gate \
+    --faults-section bench/out/content_scale/faults.json
+LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
+    --org <org> --out bench/out/content_scale/clickhouse_only.json
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+    --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+    --batch 4 --queries 20 --queries-a-second 0.5 \
+    --out bench/out/content_scale/embedder.json
+```
+
+- `leakage`: the cross-principal leakage suite against the ladder's stack, at
+  `LOOM_BASE_URL`, counts each of its cases that fails or errors as a cross-org read, since
+  the suite cannot tell a case that never reached its check from one that leaked. The
+  section also records how many cases ran and names those left out. Every case must run, so
+  a run that was cut short, or in which a case skipped or none ran, writes no section; the
+  run names the file whole and runs without xdist. The cases need what CI's
+  `tenant-isolation` job gives its server and the suite in a Postgres mode
+  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
+  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
+  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
+  (`test_a_delegated_read_labels_an_item_as_its_person_reads_it`) skips without it. The
+  command deselects the cases that skip under the Postgres authority, which
+  `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
+  reason; the gate fails any other case left out.
+- `faults`: the fault gate's `content` profile
+  ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
+  content case, held when it breached no invariant and the run reached its end with its
+  oracle's judgement, with the time a restarted or added replica's searches took to reach
+  the warm figures where the case timed one.
+- `clickhouse_only`: on a fresh, migrated ClickHouse-only stack (a server at `LOOM_BASE_URL`
+  under the ClickHouse authority, a person's token in `LOOM_API_KEY`, from
+  `loom mint-token --user-token`, that writes `--namespace` in `--org`, its ClickHouse at
+  `LOOM_CH_*`), `shapes` passes when the analyzer corpus renders the shapes of
+  `tests/analyzer/shapes.txt`, no more and no fewer, and each passes the analyzer on that
+  ClickHouse. `reads` holds each op's read statements a call of a fixed workload, the same
+  calls on every build: the median over its calls of each request's `SELECT`s in
+  `system.query_log`, joined by request id, beside the committed baseline's. Statements, not
+  rows read: the rows a statement reads from a small table follow the parts background
+  merges have left, so two fresh stacks give different rows for one build. The lock table's
+  reads count once for each statement shape, since a write's work polls a lock as long as it
+  waits. `--record` writes the baseline on a stack with the same settings; a change that
+  moves an op's reads on purpose records it again, and its diff is reviewed as
+  `shapes.txt`'s is. Each run, `--record` or `--out`, takes a fresh stack: the harness
+  refuses one that already served a memory request or holds a memory.
+- `embedder`: `bench/embedder_cost.py`'s CPU run
+  ([self-hosted embedder cost](#self-hosted-embedder-cost)), whose report holds `correct`,
+  always true, since a short or failed answer ends the run before it writes one.
+
+#### Rung L's answers
+
+Rung `L`'s answers section comes from `bench/content_scale_answers.py`: each BEIR set that
+`knowledge.search` serves today ([document search](#document-search)), written onto
+content shards from the windows and contexts the server stored for it, searched through
+the content search both ways the gate names, and paired with the server's answers query by
+query.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --base-url http://localhost:7790 --namespace beir-scifact --phase ingest
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --base-url http://localhost:7790 --namespace beir-scifact --phase search \
+    --out bench/out/beir/scifact.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_answers \
+    --set scifact=bench/out/beir/scifact.json --out bench/out/content_scale/answers.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/answers.json \
+    --model model.json
+```
+
+- It runs in the server's environment: the ClickHouse that holds each set's `beir-<set>`
+  namespace, whose live chunk rows under the server's embedding model it reads, a Postgres
+  the content shards are registered in, and the embedding model the search report names.
+  It refuses a set named twice, a report of another set or of an arm other than the op's
+  defaults with no reranker, and a namespace whose windows are not the ones the report
+  searched: other documents, a window without the report's corpus tag (another corpus or
+  model) or another window count (other chunk settings).
+- The exhaustive way writes a set into one namespace on one shard, read whole. The lists
+  way deals it over 16 namespaces on 16 shards, each slice trained on the rows it holds
+  into lists of about 100 rows and read through them. The slices are written and trained
+  first and the exhaustive namespace after them, so no training runs on it.
+- Each window's embedding input and each query are embedded again by the configured
+  embedder, as a write and a search embed them, and kept in
+  `bench/datasets/vectors/answers.sqlite` (`--vectors`): the first run pays for the sets'
+  embeddings once more beside the server's ingest, and a rerun pays nothing.
+- A stack's 17 shards are registered on its first run, in databases named after
+  `--database`. Every run names the same `--writer` and `--search`, and a later run of the
+  same `--database` names the same `--target-bytes`; a new `--database` registers a stack of
+  its own. Each run places its sets' namespaces afresh under the run id it prints and waits
+  for the term statistics as rung `L` does; the directory may hold only the ladder's orgs.
+- Each answer asks for 100 passages at `knowledge.search`'s lexical weight and fusion
+  depth. `--uncut` lifts every search class's deadline, so a slow stack's cuts, which the
+  latency gate judges, do not count against the answers. Each row holds the queries, each
+  path's mean nDCG@10, the paired bootstrap of the shard path minus today's in points,
+  each query's nDCG@10 and, by reason, the answers that lost a part; the section is saved
+  after each set.
+
+#### Rung H1
+
+Rung `H1` loads 10^8 documents onto a ClickHouse Cloud warehouse of the ladder's own, an
+inserting service (`--writer`) and a search service (`--search`), under a Postgres of its
+own (`LOOM_PG_DSN`), and runs its legs (`--leg`, every one by default) on the shard
+search path (`bench/content_scale_hosted.py`). It spends: it refuses to start until it
+names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
+`--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
+`LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
+and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
+passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
+each section read whole, which are judged with `--model` as `judge --rung L` judges its
+`--results` and `--section`. It refuses without `--model`, and names each gate that fails
+with its failing checks and their details. A fault rung `L` can find costs nothing there
+and hosted days here.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --keep-services \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
+    --out bench/out/content_scale/h1.json
+# The leakage suite and the rung's other suites run on the kept services here.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
+    --results bench/out/content_scale/h1.json
+# The generator's run, on services and a Postgres directory of its own (a fresh
+# LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
+    --rig bench/out/content_scale/rig.json --leg growth \
+    --writer <generator-insert-host:port> --search <generator-search-host:port> \
+    --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
+    --service <generator-search-id> --hourly-usd <usd> --model model.json \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
+    --out bench/out/content_scale/h1-generator.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
+    --points bench/out/content_scale/h1.npz \
+    --points bench/out/content_scale/h1-generator.npz \
+    --points bench/out/content_scale/rig.npz --rig bench/out/content_scale/rig.json \
+    --out bench/out/content_scale/h1-growth.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
+    --results bench/out/content_scale/h1.json \
+    --results bench/out/content_scale/h1-generator.json \
+    --results bench/out/content_scale/h1-growth.json \
+    --section embedder=embedder-cost.json --model model.json
+```
+
+- The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
+  documents), chunked as a write chunks it and embedded by the content embedder the settings
+  name. For the slope and bytes checks it is the generator the rig calibrated instead, as
+  load whether its check passed or not: `--corpus generator --rig rig.json --leg growth`.
+  The generator runs the growth leg alone: no gate reads which corpus a section came from,
+  so a generator's filtered or latency cells would be merged with the real corpus's. The
+  first `--queries` documents of distinct first words are held out as the queries. Documents
+  are dealt over the namespaces as at rung `L`, one in 2,000 of them namespace-wide. The
+  last namespace deals the others into one group a 10 documents by each document's index,
+  and the one before it into as many groups by its directory, so a directory's documents
+  share a group, as a team's private files do. The other namespaces deal them into 4,096
+  groups by index. A real document's directory is its path's parent and a generated one's is
+  its topic. How far a group follows topic rests on the corpus: the namespace holds one
+  document in ten of each directory, so where most directories hold a few files, as in code,
+  a group gathers several directories and the deal comes near the index deal. The filtered
+  leg records how far it went. The load deals the directory namespace for every leg, so
+  `run` reads every line of `--texts` and refuses a file at a line that is not UTF-8 or not
+  a JSON object, or a document that names no path, rather than stopping the load partway.
+  Blank lines are skipped. The read is a pass of one core over the file, an hour or more at
+  rung `H2`'s 10^9 documents, so it comes after every other refusal. The load writes
+  `--in-flight` batches at once, each batch's namespaces at once, and embeds the next
+  batches while those write, in `--embed-concurrency` calls a batch.
+- `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
+  rows by default), and once more when the whole corpus is in, the load's writes drain, the
+  slice is trained on the rows it holds, as the rig trains its lists at each size, and its
+  earlier generation's code rows are deleted. The run then records the IVF path's recall and
+  rows scanned over the slice's own lists, probing the fine lists under each query's best
+  coarse lists as the server does, with the active parts of the slice's partition beside
+  them, and the slice's live rows in `heads`, `segments`, `postings`, `chunk_terms`,
+  `vectors` and `vector_codes` with their compressed bytes: each part's bytes times its
+  share of rows that are the slice's and live, since a part counts the rows a delete masked
+  until it merges. The truth is the exact int8 top 10 of each query, ranked on the search
+  service in one scan of the slice's vectors a batch of at most 32 queries, the queries sent
+  as a table in the request's body. Each query is a constant the scan scores a row against,
+  so a row holds a score a query and no copy of the batch. Each of the scan's 16 threads
+  ranks the whole batch, so a batch is cut to keep its ranking within about 2 GiB: 10
+  queries at the narrowest filtered reader's depth. The load runs with
+  `content_exhaustive_rows` at 0, so a small slice has lists to measure. The records go to
+  the run's `.npz`, which the `growth` command fits with the rig's, pools the generator only
+  if the rig's check passed, and compares the generator's slope against the self-hosted
+  vectors' over the checkpoints; with `--rig`, it lists the checkpoints' rows and bytes by
+  source, size and table in its `generator` section, which rung `H3`'s gate reads
+  ([below](#rung-h3)). Each generator point records the generator's spec, and `growth`
+  refuses a generator point of another spec than `--rig`'s.
+- `filtered`: on the first namespace (groups at a fixed count), the last (one group a 10
+  documents) and the one before it (as many groups, by directory), each trained on its rows
+  once the load is in, readers granted groups at each share from 0.3 to 0.001, as many draws
+  as the share needs, rung `L`'s count at 0.001 from the model file; each draw's readable
+  share as the server counts it, and the rows its records scan for recall 0.95. A share that
+  no grant of whole groups reaches is recorded as such and the leg goes on; each share's
+  draws are saved as they are measured. Beside them it records how far the directory deal
+  follows topic, over the 4,096 lowest-numbered groups to take a document, a uniform sample
+  of them in any file order: documents a directory, directories a group, and the share of a
+  group's documents its largest directory holds, which the judge shows beside the cells. The
+  judge holds every cell of each deal to the same lines: a grant that reaches f, enough
+  draws, each draw's share within 5% of f, and the mean rows at most 25% over the model's.
+  The rows feed upper limits, the price, latency and the narrow reader's budget, so a mean
+  more than 25% under the model's passes and says the model is pessimistic there. A miss of
+  the directory deal amends the design before the next hosted run; no probe count is chosen
+  from its result.
+- `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
+  times with the shards' caches dropped and warm, read from every replica's query log by
+  the tables each statement reads; a replica's GET rate over rounds of cold searches as
+  wide as the search service's `max_io_thread_pool_size`, the caches dropped before each
+  round, for `--burst-seconds`; each class fully cold; a burst of searches while the
+  search service's replicas are counted (`--burst-concurrency`, `--burst-seconds`); and
+  the hedges that landed on the replica already running their statement. The passes whose
+  statements are timed raise every class's budget and send no hedge, so no statement is
+  cut, duplicated or cancelled; a failed statement is left out of the times, and the gate
+  fails on it and on a timed answer that lost a part. The burst runs as the server does,
+  starting with no answer or stage times as a process just started, so the timed passes
+  set none of its hedges or cut-offs: each class's p99 is judged beside the share of its
+  answers left partial, and the hedges are read from it. The leg's searches run on a
+  search client of their own with no slot gate, so the one process stands in for a
+  fleet's.
+- `exhaustive`: as the first namespace passes each size of the sweep, the load's writes
+  drain and the slice is trained on the rows it holds. The sizes are a quarter, a half, one,
+  two and four times the `content_exhaustive_rows` the build runs with, read before the
+  load, and 10^5 and 10^7 rows, so a setting far off still leaves a size that fits and a
+  larger one that does not. The first `--latency-queries` queries are each searched with the
+  vector leg alone, one at a time, warm after a pass that warms them, uncut and unhedged, on
+  each path: the exhaustive path reading every code row, and the lists as the server plans
+  them. Each path's row records the mark's rows and the slice's, its candidate statements'
+  mean CPU and p50 and p99 from every replica's query log, and its recall@10 against each
+  query's exact top 10 as the recall check ranks it for the reader. The judge picks the
+  largest size whose exhaustive p99 fits the model's scoped p99 with recall@10 at 0.995 or
+  above, needs a larger size measured, which does not fit, and needs the setting the run
+  read to be the size it picked. The leg refuses to start with the setting at 0, which has
+  no sizes around it.
+- The results and the points are saved after the load, each checkpoint and each leg, so a
+  run that fails keeps what it measured. On the way out, whether the run ended or failed,
+  it logs its spend and stops its services, then deletes them one at a time in the
+  reverse of the order `--service` names them, each gone before the next, since Cloud
+  deletes a service after the call answers and a warehouse's first service only once its
+  others are gone; a delete it refuses is tried again once another is gone. A service left
+  standing is named. With `--keep-services` it keeps them instead, so the leakage suite,
+  the fault gate's cases that act on the ClickHouse service and the other gates that need
+  the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
+  were kept to the results' spend, and a service it leaves standing stays kept for the
+  next `drop`.
+
+#### Rung H2
+
+Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
+of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
+reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
+takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
+first namespace would reach about 2.6 full shards. The documents left out are not
+embedded, and the results count them. The cap counts the ladder's own rows, and the
+neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
+`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
+of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak
+(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
+least one held-out query for each neighbour org (`--queries`). It refuses to start until
+the build holds the masking and compaction passes, erasure at petabyte scale and the
+content shards' backup and restore; `plan --rung H2` names what is missing.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
+    --out bench/out/content_scale/h2.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
+    --results bench/out/content_scale/h2.json --model model.json
+```
+
+- `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
+  vectors are the content embedder's alone, so the growth line checks no generator slope.
+- The latency and org legs' reader is granted groups 0 to N - 1, N the fixed layout's
+  4,096 groups or 0.001 of a granted namespace's groups, whichever is larger: every group
+  of a namespace dealt at the fixed count and a narrow slice of the last two. In the last
+  namespace that slice holds about 0.001 of the rows, the narrowest share the design
+  serves; the directory deal's groups differ in size, so in the one before it the slice
+  holds what their directories do. All of their groups would be a principal a group, ten
+  million in each at this rung.
+- `org`: at each checkpoint, each class searched one search at a time after a pass that
+  warms it, then warm and fully cold: each search's time, whether it came back complete,
+  the shards in its scope, and its candidate statements' CPU, hedges and refills included,
+  over the shards that answered, from every replica's query log. The judge needs every
+  warm whole-org answer complete and records the fully cold ones cut at their deadline; it
+  needs the largest checkpoint at a full shard's rows and, there, every class's warm
+  answers complete and within its warm targets, and it records each class's p99 and the
+  CPU a shard fitted over a shard's rows, no further than the full shard. Past a full
+  shard an org grows by shards, and the rung's 1, 5 and 8 shards span less than the decade
+  a fit needs, so the org sizes are the model's: the CPU a shard must be at or below the
+  model's, and each class's p99 the model derives at the largest org it names must be
+  within its warm target; its figures at 20 and 50 PB are recorded.
+- `latency`, on partitions of at least the design's 11 parts: searches arriving at random
+  at `--peak-rate` for `--peak-seconds`, each class drawn by the E6 mix and again with 30%
+  whole-org searches, a one- or five-namespace search over the namespaces the reader reads
+  whole, and each query at random from every held-out one. The judge holds the rate
+  offered to the model's peak and records the rate answered, which a random stream's count
+  and the pass's drain set below it, and how late the arrivals left the harness's loop; it
+  needs every search answered and complete and each class within its warm targets, and
+  records the contention model's estimate the run is nearer, the search service's replicas
+  and its busiest replica's CPU a second from every replica's metric log. Then the
+  ladder's own org searched beside 1, 2, 4 and 8 neighbour orgs, its queries drawn the
+  same way. Each neighbour holds the first `--neighbour-documents` documents of the load
+  (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
+  process of its own, over a share of the held-out queries no other neighbour searches, so
+  the victim's searches alone run on the loop that times them.
+- `cost`, after the other legs: each class's queries searched one at a time as the server
+  runs them, over namespaces drawn as the latency leg draws them, by the cost model's
+  reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches by that
+  reader and by the latency leg's reader, which rescores and pages rows the first never
+  reads, fills the caches, unhedged and with no deadline, so each statement reads every list
+  it reaches, and its times are forgotten; warm searches by both then fill each shard's
+  answer times to `content_hedge_min_samples`, so the warm searches after them hedge as a
+  warm server's do and every time kept is a warm one. Then every class is searched warm,
+  then warm by the latency leg's reader, and last with the shards' caches dropped, each
+  search hedging on the warm answer times and setting its cut-offs on the warm stage times,
+  adding none of its own, as a cold search among a warm server's many warm ones does, so its
+  GETs include the ones its hedge repeats. Past a cold share of 1% a server's cut-offs would
+  set aside cold stage times and cut a cold search's candidates sooner, and past 5% its p95
+  would sit among cold answers, so the object-storage requests and the hedged statements are
+  priced above what it would send. From every replica's query log it reads each search's
+  candidate statements' CPU, a hedge's apart by the query id the server sent it under, its
+  rescoring past the first round, a cold search's GETs and the bytes a GET fetched, and the
+  bytes its statements returned. Beside them it reads the search service's vCPU before the
+  load, idle, the inserting service's CPU over the load a chunk row written, the neighbours'
+  copies and the slices' trainings included, and the first namespace's code bytes a live
+  row, the scanned bytes a chunk. Each component is priced a PB-month at the E6 mix from the
+  model file's `cost_rates`, the rates and prices `COST_RATES` in
+  `bench/content_scale_gates.py` names, and the run refuses to start while the model lacks
+  one. A component whose figure the leg could not read, such as the inserting service's CPU
+  once its metric log no longer holds the load's start, is left out, so the judge fails it
+  as not measured. The judge adds the model's other cost lines and needs the total at or
+  below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
+- The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
+  `pooled` figures are one pooled shard's restore, run as the [restore
+  runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full
+  shard's rows in 10,000 namespaces, each loaded whole documents at a time until it holds
+  10^5 chunks, on writer replicas of 2 × 32 vCPU, with
+  `knowledge_content_recount_now_concurrency` and `knowledge_content_recount_range_postings`
+  at their defaults, 8 and 5 × 10^7. Each namespace is then one term range, so its recount
+  gains only from the restore bringing 8 namespaces back at once. The figures record how the
+  run was set up: the shard's chunks (`chunks`), its namespaces (`namespaces`), its largest
+  namespace's word postings (`largest_namespace_postings`, the namespace's `sum(postings)`
+  in `term_df` where `term` is not 0, which the recount plans its ranges from), the vCPU the
+  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
+  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 5 × 10^7 word
+  postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
+  settings fails the check that the shard was restored as the runbook says, and its remedy
+  is the run done again as the runbook says. They record how it went: the shard's seconds
+  from its restore's start to its serving again (`serving_s`), the seconds each of its
+  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  (`recount_postings`) and one range statement's postings a second over the threads it ran
+  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
+  recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
+  so the check takes the recount's share of the time as `recount_range_s` over
+  `concurrency`, and its other steps' as `serving_s` less that share. It names the recount's
+  rate in its share beside the rate its word postings need in what the other steps leave of
+  the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
+  shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
+  it is more statements at once on the same vCPU, through a higher default
+  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
+  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
+  the shard's other steps: its copy and each namespace's own.
+
+#### Rung H3
+
+Rung `H3` stores 10^10 documents on services of the ladder's own. Its gates are about
+storage at scale, not search latency: they read rows, bytes, parts, times and losses, not a
+recall. It runs on the generator's vectors and Zipf-vocabulary text, which are load, not
+evidence, so its `generator` gate checks what its gates read: at every checkpoint both of
+rung `H1`'s runs measured, each content table's compressed bytes a row from the generator
+must be at least 99% of the real corpus's. For `heads` a row is a head, one a document
+version, since H3 is sized in documents; for the other tables it is a chunk. The check is
+one-sided because H3's lines are an upper limit, the write pause, and recorded times: a
+heavier load can only fail them falsely. The 1% band is wider than the noise between two
+loads of rows of one layout, such as the int8 vectors either source writes, which compress
+within a few parts in 10^5 of each other; 1% fewer bytes shortens a move's copy by about 1%.
+Beside it the gate records, and does not require, the rig's own check and two more:
+
+- the filtered check: `rig --real-documents documents.npy`, each real vector's document id
+  of any type in the vectors' order, with `--vectors` holding the held-out rows alone,
+  deals the held-out real vectors' documents and the generator's as rung `H1`'s filtered
+  leg deals its last namespace, one group a 10 documents, and grants readers groups at
+  f = 0.3 and 0.1, 4 draws each, and checks that the generator's filtered rows scanned for
+  recall 0.95 at the held-out size lie inside the real figure's interval from a bootstrap
+  over the queries (`filtered_check`);
+- the slope check: at rung `H1`, the generator's slope over the hosted checkpoints within
+  0.05 of the self-hosted vectors' (`generator_slope`).
+
+`growth --rig rig.json` writes the rig's spec, its own check and its filtered check, with
+the slope check and each hosted checkpoint's rows and bytes by source, size and table, into
+the `generator` section of its output, `h1-growth.json` in rung `H1`'s example; it refuses
+generator points of another spec than the rig's, so the bytes and the slope are of that spec
+too. `run --rung H3` refuses unless it names `--corpus generator`, the rig file whose spec
+the generator runs at (`--rig`), and that growth file (`--growth`), whose `generator` gate
+passes at the same spec. Its legs, which drive namespace moves and org deletion on content
+shards, are not in this harness yet, so the run refuses; the rung also waits for the content
+tier serving searches, which no op routes to the content shards yet, and `plan --rung H3`
+names it.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
+    --results <h3 results> --results bench/out/content_scale/h1-growth.json \
+    --model model.json
+```
+
+The judge holds rung `H3` to these lines:
+
+- `generator`: the bytes a head of `heads`, and a chunk of `segments`, `postings`,
+  `chunk_terms`, `vectors` and `vector_codes`, from the generator at least 99% of the real
+  corpus's at every checkpoint both of rung `H1`'s runs measured. A lighter table, or no
+  checkpoint both runs measured, fails the rung. The rig's checks and the slope check are
+  recorded with their verdicts.
+- `moves`: a whole namespace's writes wait at most 5 minutes across its move
+  (`write_pause_s`), and a split's moved buckets' writes at most an hour (`split_pause_s`),
+  a pause that holds the split's `term_df` recount, whose rate is recorded
+  (`split_recount_postings_per_s`); every user erasure of the moved buckets' documents asked
+  during a split's pause has finished once the erasure recovery worker's stale threshold,
+  300 s, and one of its passes (`erasure_recovery_interval_seconds`) have gone by after the
+  split's flip, none abandoned or still running (`split_erasures_unfinished` counts them
+  then); a move, then its target lost before its next backup and restored, loses no
+  acknowledged document; an org move across the authority switch, with a shard restore, a
+  masking pass under a hold and a write burst, loses no acknowledged document and keeps
+  every held version; a per-org restore asked during a move's step-9 window waits it out.
+- `org_deletion`: the times from the request to the commit that deletes the org's keys, to
+  the shard step's done and to the last object deleted are recorded. No search of the org
+  serves a hit after the key commit, and every dedicated replica's cache is empty when the
+  shard step reports done.
+- `statements`: the counts per op, as at every rung, and the control cell's statements a
+  second and CPU a statement for unwraps, lease renewals and batch statements, recorded
+  beside the model's estimates (`control_cell_ms`).
+- The leakage suite and the fault gate, from their own suites, and the spend beside its
+  line.
+
+### Documents class run
+
+`bench/documents_scale_class.py` measures each vector search method's settings at a
+capacity class and can store them ([results](./results.md#class-run)). It spends: the
+server embeds every probe query with the corpus's model, and the legs beside the load mix
+replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
+settings needs a listed corpus at its own width, and one for admission the report of a
+passed restore drill ([below](#a-class-runs-restore-drill)). A run that admits its class
+runs every leg with `--leg all`, the failover, labelled and governance legs and their
+flags included ([below](#class-run-failover-labelled-and-governance-legs)), and the
+`cold` leg with its [restart hook](#restart-hook), and names with
+`--other-authority-report` the report of the admission run of the same class against a
+deployment of the other memory authority ([failover leg](#failover-leg)):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission --drill-report drill.json --leg all \
+    --shape-file shape.json --plan-rates earlier-class-report.json \
+    --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb> --other-authority-report other-authority.json
+```
+
+Without `--leg all` the run measures every leg but those three, without the hook the
+`cold` rows are withheld, and without `--other-authority-report` its failover row proves
+one memory authority: in each case it admits no class.
+
+Point it at a ClickHouse the run may load, and at a server from source that reads that
+ClickHouse, with auth on, the corpus's embedding model and background workers on
+(`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: a leg that sets a
+scope's method waits until the scope serves it and its graph or clusters are built, and
+the scoped leg reads the threshold report. The `knowledge_vector_index` worker that
+builds a documents graph also warms it again after a restart. The run first searches a
+documents scope it loaded through the server, and refuses a server that returns no hit
+(exit 2). A leg is withheld at once when the worker that builds the class's graphs and
+clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
+`--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
+its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
+leg, and may be repeated, or every leg of the class with `--leg all`; a leg that does not
+run at the class, `ivf-vs-scan` at `10m`, is refused. The legs `thresholds`,
+`metadata-filter`, `concurrency`, `scoped`, `stored-bytes`, `lexical`, `literal`, `cold`
+and `backfill` run beside the load mix, so the corpus that `--shape` names (`full` by
+default) is loaded first. A scope's namespace stays for the next run, so a second run of
+the same class loads nothing. The report is written as each row is judged, to
+`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
+
+The `cold` leg restarts ClickHouse replicas through an operator's
+[restart hook](#restart-hook), run once for each replica
+([what it must do](./results.md#class-run)): `--restart-command` with `{replica}` in it,
+and `--replicas` naming the bench deployment's replicas, comma-separated; a command
+without `{replica}`, or either flag without the other, refuses the setup (exit 2).
+`--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
+`--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
+`--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs
+read `system.query_log` and `system.part_log` on every replica of the server's
+`LOOM_CH_CLUSTER`, which the bench's ClickHouse must know for a deployment of more than
+one replica:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission --leg lexical --leg literal --leg cold \
+    --leg backfill --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb>
+```
+
+The run prints its plan, each setting with the value in force, the measured one and
+whether it is live or taken at a restart, and changes nothing. To store the plan, run
+again with `--apply-settings`: the run writes each live setting through
+`/v1/admin/settings.set`, and `settings.history` shows every write. A setting an
+administrator changed during the run is kept, and its row says so. The restart settings,
+each class's graph quantization, go to a settings file of the run's own that
+`--settings-file` names (`<report>-settings.yaml` by default), which a later run
+replaces; the run leaves a file it did not write as it is and withholds those rows.
+Merge them into the file `LOOM_SETTINGS_FILE` names and restart the server. A class's
+graph tables take a new quantization only at the next embedding rebuild, and until then
+the memory budget prices each at the quantization it declares. A column's codec is held
+in its table's definition, so the run reports it and sets nothing for it.
+
+A run that admits a deployment to its class takes `--admission` and every leg
+(`--leg all`) on the reference shape: the class's scopes loaded from a listed corpus at
+the sizes the class sets ([results](./results.md#class-run)), beside the load mix's
+`full` corpus (`--shape full`, the default). `--admission` with another `--shape` stops
+the run before any leg, with exit status 3. The report's header and its `admission`
+block record the load mix's corpus as `shape`. The block lists each target the class
+publishes with its measured value, the verdict of each leg that runs at the class, the
+failover, labelled and governance legs included, and the memory authorities a passing
+failover row proved ([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so
+a `10m` run leaves it out of its legs, its verdict and its block. The warm vector targets
+read the documents graph's cell at the `ef` and rescore multiplier the `graph` leg chose
+for every class, and the metadata-filtered p95 the slowest filter on either method of the
+chosen filter cell. The lexical and literal targets read those legs' p95 and CPU, the
+cold vector target the slowest method's p95 over the cold leg's restarts, and the sync
+rate the documents an hour the `backfill` leg wrote. The knowledge targets read the load
+mix's `search.plain` p95 and p99, the permission-filtered target its
+`search.permissioned` p95, and the link targets its `links.depth1` and `links.walk3` p95,
+each the worst over every leg the mix ran beside but the failover leg, whose windows
+beside a stop judge no knowledge read: reads may miss while a component is down. The
+report's `mix` keeps, per entry, its worst p95 and p99 and the count of windows that sent
+it a call, by its verdict in each. Such a target is measured only once a window passed
+its entry and each other window passed it too or read `unresolved`, as a window too short
+to bound the entry's bar does: a window that failed the entry, on a bar or on its errors,
+or answered none of its calls, leaves the target unmeasured. A target nothing measured
+reads `measured: null` and is not met, and six targets are read from nothing yet
+(`SOURCES` in `bench/documents_scale_class.py` reads them as unmeasured):
+`unfiltered_p95_ms`, `backfill_days`, `memory_search_p95_ms`, `code_search_p95_ms`,
+`conversations_p95_ms` and `other_p95_ms`. So no class run reads admissible until legs
+measure them. A run whose verdict is not `pass`, as when a sweep left a setting moved, is
+not admissible either, nor is one without a passing failover row of each memory authority
+([failover leg](#failover-leg)). Only when a report reads `admissible: true` does the run
+print `admit: set capacity_class to <class> through settings.set`; a platform admin of a
+deployment of that release then sets `capacity_class`
+([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
+admissible names the targets not met or not measured, the legs that did not pass, the
+memory authorities not proved, the run's verdict and the drill's verdict, leaves the
+setting as it is, and exits with status 3 even when every row passed.
+
+#### A class run's restore drill
+
+The recovery time of a class is one of its objectives, so an admission run takes
+`--drill-report`: the report of a [restore drill](../operations/backup-and-recovery.md#the-restore-drill)
+of the class-run deployment's own backups, at the class, by the build the server under
+test serves. The run reads it before it stages the corpus, and exits with status 3,
+naming the reason, when the flag or the file is missing, when the file is no drill
+report, or when the drill is of another class, did not pass, or ran another build: its
+`loom_version` older or newer than the `version` the server's `/v1/health` answers. The
+`admission` block records the drill as `restore_drill`: its verdict, its end, its build,
+its total time against the class's bound (`total_s`, `bound_s`), the vector indexes the
+reconcile reset (`index_resets`) and each vector class's rebuild (`index_rebuild`). The
+block is admissible only with a drill that passed.
+
+The drill needs, on the class-run deployment, a
+[governance journal store](../operations/backup-and-recovery.md#governance-journal-store),
+which the drill reconciles from, and a `backup_destination`
+([native backups](../operations/backup-and-recovery.md#native-backups)); and a drill
+deployment with a ClickHouse of its own, whose Keeper or `keeper_map_path_prefix` is its
+own, and the other stores the drill lists. Then, in this order:
+
+1. Load the class's corpus on the class-run deployment: a run of the class without
+   `--admission` loads its scopes and the load mix's corpus, which stay for the next run.
+2. Back up every group there with `loom backup run`.
+3. On the drill deployment, restore those backups, with the path `loom backup run`
+   printed for each group:
+
+   ```bash
+   loom restore-drill run --capacity-class <class> \
+     --from governance=<path> --from memory=<path> --from content=<path> \
+     --report drill.json
+   ```
+
+4. Start the class run with `--admission --drill-report drill.json --leg all` and the
+   extra legs' flags ([below](#class-run-failover-labelled-and-governance-legs)).
+
+In this order, the drill times the restore of the same corpus the class run measures. A
+class is admitted by two such runs, one against a deployment of each memory authority,
+so each deployment takes these steps with a drill of its own: the second run reads the
+first's drill from its report ([failover leg](#failover-leg)).
+
+### Class run: failover, labelled and governance legs
+
+The class run runs three more legs only when `--leg` names them or `--leg all` is given,
+after every other leg and in this order. Each runs beside the load mix and puts one row
+under `legs.<leg>.leg` of the class report, and a run without all three admits no class.
+A leg's verdict is:
+
+- `withheld` when a precondition refuses it, the server lacks an op or field it needs, a
+  setting it moves changed during the run, or a mix window reached the spend cap, which
+  stops the leg there with the misses and figures it recorded;
+- `unresolved` when the mix beside one of its parts was withheld (a missed rate, an
+  unread spend or an entry that is not built, each named) or could not bound a knowledge
+  read against its target;
+- `fail` on any miss. An error part-way is one more miss on the leg's own row, beside the
+  misses it already recorded.
+
+A part that a precondition alone refuses is withheld while the others run, and the leg
+then cannot pass.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --leg failover --shape-file shape.json \
+    --leg labelled --leg governance --plan-rates earlier-class-report.json
+```
+
+Add `--dry-run` to the same command to check it first. It sends no request, prints the
+legs in the order they run, the corpus admission and each precondition it can read
+offline (the legs asked run at the class, the restart hook's flags, the tokens file, the
+server URL, the shape file, the earlier reports, the ops each extra leg needs, and with
+`--admission` the shape and the drill report, all but the drill's build), and exits 0
+when each holds, else 3. A governance leg without `--plan-rates`, or with a report that
+holds no rates, exits 3. With `--admission` it also prints a `cannot admit:` line for
+each thing that keeps the run from admitting its class whatever it measures: a leg of
+the class it would not run, no restart hook, no `--other-authority-report`, one the run
+would refuse, whose build it compares with the drill's, or one that proves the memory
+authority the shape file names. These leave the exit status alone, since the first of a
+class's two runs has no other report.
+
+Every row the legs write is in the bench org. Every setting a leg changes is set back
+with `expected` when the leg ends, so a crashed run leaves at most one stale override,
+which the next run's `expected` refuses. The tokens the legs mint come from `mint-token`
+under the `--env` file and the process's `LOOM_` variables alone, so they hold the
+deployment's signing key.
+
+#### Failover leg
+
+`failover` needs `--shape-file`, a JSON file that names the deployment's Loom servers,
+source workers, ClickHouse replicas and Keeper nodes by zone, and the argv that stops and
+starts each of them. Without it the leg is withheld and the others run:
+
+```json
+{
+  "name": "acme-three-zone",
+  "kind": "three_zone",
+  "authority": "clickhouse",
+  "servers": [
+    { "name": "loom-a", "zone": "z1", "url": "https://loom-a.example.com" },
+    { "name": "loom-b", "zone": "z2", "url": "https://loom-b.example.com" }
+  ],
+  "source_workers": [{ "name": "worker-a", "zone": "z1" }],
+  "replicas": [
+    {
+      "name": "ch-z1",
+      "zone": "z1",
+      "http": "https://user:pass@ch-z1.example.com:8443",
+      "keeper": "keeper-z1"
+    }
+  ],
+  "keepers": [["keeper-z1", "z1"]],
+  "actions": {
+    "ch-z1": { "stop": ["ops", "stop", "ch-z1"], "start": ["ops", "start", "ch-z1"] },
+    "zone:z1": { "stop": ["ops", "stop-zone", "z1"], "start": ["ops", "start-zone", "z1"] }
+  }
+}
+```
+
+One replica of three is shown; every server, worker, replica, Keeper node and zone needs
+both actions.
+
+- `kind` is `shared` (at least two replicas), `three_zone` (three replicas in three
+  zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper nodes,
+  one in a zone that holds no replica). Admission takes a passing failover row of any
+  kind, though a `shared` shape runs neither the zone-loss trials nor the restrictive
+  changes, and a `three_zone` one no restrictive changes.
+- `authority` is the memory authority the deployment runs. The leg is withheld when the
+  file names another authority than the one the first server's `/v1/health` reports. A
+  class is admitted on both memory authorities, so run an admission run, with its own
+  drill report, against a deployment of each, and pass the first run's report to the
+  second with `--other-authority-report`; the first exits 3, having proved one. The
+  second counts that report only when it holds what the second holds itself to: the same
+  class, a corpus that admits, the reference shape, the build the second's server
+  serves, every leg of the class passed (`class_legs_pass`), every target met, a passing
+  run verdict, a passing failover row on the other authority, and in its `admission`
+  block a passed restore drill by that build other than the one the second read. The
+  second's `needs` and printed line name each authority not proved, then each of these
+  the report lacks, or that it proved the second's own authority. The drill must be
+  another one because what a drill restores and times depends on the authority: on a
+  ClickHouse authority deployment it restores the memory authority's own store, and on a
+  Postgres one it restores ClickHouse alone and reconciles it against a copy of the
+  Postgres, which it does not restore.
+- The file names at least two servers, and one outside each zone the leg stops: the first
+  replica's and, on three zones, the second replica's.
+- `http` is a replica's own URL, so a read that must see what that replica holds goes to
+  it alone.
+- An unknown or missing key refuses the file, naming it.
+  `PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json`
+  checks a file offline.
+
+Each action runs as its argv with no shell and a 600-second timeout; the action of a
+replica whose host holds a Keeper node stops both. A stop that fails is a miss and is
+followed by the start all the same, since it may have stopped the component. A start
+that fails fails the leg rather than leaving a component down. Every server the file
+names reports its version from `/v1/health` into the row, so a run with builds N-1 and N
+side by side records both.
+
+The leg's parts, in order:
+
+1. Stops: a server, a source worker, a replica and a zone in turn, while probe reads
+   inside a run and probe writes run. The run and its reads go under a writer bot the leg
+   mints on namespace `a` (a read-only bot's reads join no run), each read naming the run
+   in its `X-Loom-Run-Id` header, and the writes go under the load test's `sync` token.
+   The source-worker stop is judged by the sync watermark of a source of the bench org
+   assigned to a worker subject that has synced once. It is read once each such source
+   has synced again, or once `knowledge_source_sync_interval_seconds` and five minutes
+   have passed since the worker came back; with no such source, that stop is
+   `unresolved`.
+2. Zone loss, on the asynchronous shapes: a token revocation and a confirmed grant to
+   `public` on a fresh collection raced against a zone loss three times. Each trial reads
+   the stored grant and its governance journal record where the deployment's memory
+   authority keeps them. A deployment without a governance journal store writes no
+   record, so there the grant is judged by its listing, its row and the public search.
+   The trials read the org's public grants switch and turn it on when it is off, so they
+   need `org.public_grants`, `org.set_public_grants` and `grants.create` with `dry_run`
+   and `preview_sha256`; without them they alone are withheld. They leave the switch on,
+   as they leave the grants they make.
+3. Required receipts: `audit_reads_required` set to `all` with the second replica stopped
+   (on three zones, that replica's whole zone, Keeper node included).
+4. Restrictive changes, on two replicas: a revocation, a legal hold and a memory deletion,
+   then a wait for their governance journal records. Without a journal store the wait
+   alone is withheld.
+
+The probe reads and writes, the receipt reads and the restrictive changes all go to
+`--base-url`; only the zone-loss trials read through a server the file names outside the
+stopped zone. So `--base-url` must be the endpoint that balances over the file's servers
+and keeps serving through each stop. Pointed at the first server, or at an endpoint in
+the first replica's zone, the leg reports lost reads and a missed recovery that the
+deployment would not show.
+
+#### Labelled leg
+
+`labelled` writes the bench org's derived shadows straight into ClickHouse: copies of
+each target's own rows at 10% and then 50% of target and shadow, each chunk with its
+vector and its copy row and each copied document with its document row, as the server
+stores a shadow's rows, and their label sets where the server reads them (Postgres under
+its memory authority, which `/v1/health` names). A target is any document namespace of
+the bench org but a mirror, a code store, a shadow or the org layer `_org`, which no
+call may name, and a name starting `lab-` or `col-`, as the label inputs and the
+collections the legs create are. The leg needs the label sets table, free disk for 1.2
+times the corpus, `knowledge.vector_search_report`, `org.public_grants`,
+`org.set_public_grants` and the grant preview fields; like the zone-loss trials, it turns
+the org's public grants switch on when it is off and leaves it on.
+
+- Before the first phase it deletes the chunks, copy rows and document rows an earlier
+  run copied into those shadows, then in one statement every posting in those shadows
+  but the postings of the rows still there, so each phase holds the share it names.
+- It reads each copy back. A shadow that holds other than the rows a phase copies
+  withholds that phase, naming the share it found, and one short of or past the revoke
+  copy withholds that part.
+- To read the vector report it sets `vector_method_clear_share` and then
+  `vector_method_report_share` to the lowest values the settings take, waits for two
+  passes of the threshold watch, and expects every sampled shadow whose rows reach that
+  report share to be listed.
+- Beside each part the mix's bot, answer app and peak readers read under tokens minted
+  again for their own subjects just before each window, each holding a fixed random half
+  of the label inputs, so a shadow's label sets admit part of what each reads. The run's
+  paired reads go under a writer bot minted on `a`, against the load test's read-only bot
+  outside the run.
+
+The revoke parts grant everyone on the collection `col-lab-rev`, since a grant to
+everyone is held on a collection alone. A bot reads a document there and one in a label
+input and writes to each target, and every write must be stored in its target's shadow
+carrying the collection's removal entry. The leg copies rows with that label and entry
+into the shadows of the 100 largest targets until they total 10% of the largest
+collection, one copy for both revokes kept under the label and entry it carries. It then
+revokes the grant with those targets on a graph and again on the compressed scan, and
+puts each target's documents method back as it found it. Searches for the public
+audience meanwhile read a fresh collection granted to `public`. Each revoke checks that:
+
+- a holder of the collection and the label input, who reads the collection by a grant of
+  its own since a token's claim opens no collection, reads the shadows under the label
+  predicate with no removal condition. Its statements are read from `system.query_log`
+  on every replica of the Loom cluster, or the connected server alone when there is none;
+- a reader who holds the label input but not the collection is served the bot's writes
+  before the revoke and not after it.
+
+#### Governance leg
+
+`governance` needs `--plan-rates`, an earlier class report (or a file holding
+`{"rates": {"audit": <rows/s>, "receipts": <rows/s>}}`) whose audit and receipt rates
+seed 92 days of history before the audit chain seals its first window. An earlier
+passing run of the same class also lowers the preview time bound to its own figure. The
+leg is withheld when:
+
+- the chain has sealed a window;
+- `compliance_export_max_bytes` is not its default;
+- the bench org holds fewer namespaces than the class, counted without its mirrors and
+  derived shadows.
+
+It runs last because it erases the largest collection, which the next run loads again.
+Before that erasure it exports the collection into one file, with read receipts seeded
+at the run's measured receipt rate over `retention_read_receipts_days`. Its identifier
+search runs the shell script `loom erasure speaker preview` prints, so the host needs
+`sh` and `jq`.
+
+It also seeds five namespaces of derived memories and documents built from the person's
+items, and of decisions that quote the person and cite one of their meetings, recorded
+with `decision.record` under the decision extractor's identity.
+
+- Such a decision holds no edge of its own. The lineage worker's backfill gives it one
+  to the meeting its citation names, and reaches a new namespace only at the worker's
+  next discovery read. The leg records the decisions as soon as the meetings are stored,
+  waits for their edges for one discovery interval and one pass of the worker from then,
+  and after that until 30 minutes pass with no new one. It stops sooner once every
+  decision has its edge.
+- Only then does it count the extractor's own decisions over the meetings, and fewer
+  than it needs withhold the leg before anything is restricted.
+- A person granted admin there then restricts the namespaces. The requester, the bench's
+  admin token, names none of them, which a restricted namespace requires whatever grant
+  the caller holds (registering them made it their admin), so its org-wide view leaves
+  them out. The receipts must count the derived rows in `derived_outside_scope` and the
+  decisions with an edge in `decisions_outside_scope`.
+- After the previews, it uploads again 100 threads without the person's message, as a
+  sync stores a thread its upstream removed the message from, and waits until every
+  thread's head holds no message of the person. The receipts must count each such
+  thread whose older version still held the message in `copies_purged`.
+
+It spends on top of the load mix's `assistant.ask` answers. Seeding the person uploads
+13,120 meetings and makes about 40,000 embedded derived-row writes (the extractor's
+decisions among them) and 20,000 links: about 8 million embedding tokens at about 200
+tokens a row, besides the extractor's model calls over the seeded meetings. The report
+holds the spend against `--spend-cap-usd`, read before and after each mix window of
+every leg, so a leg stops at the cap, its seeding counted, and is withheld with what it
+measured until then.
+
+#### Per-item leg
+
+`--leg per-item` runs the load test's per-item arm as a leg
+([per-item labelled rows](#per-item-labelled-rows)), before the governance leg when both
+run, and stores the arm's row under `legs.per-item.leg`. It is not a leg of the class, so
+`--leg all` leaves it out and an admission never needs it; a run that names it counts its
+row. It takes the load test's `--per-item-*` flags. Its people sign in through the
+identity provider the class run serves on `--idp-host` and `--idp-port` while it runs,
+so start the deployment with the sign-in settings the load test's arms need and pass
+the class run the same `--idp-host` and `--idp-port`. A provider that cannot serve, or a
+deployment whose `oidc_issuer` names another issuer, withholds the leg before its first
+write. On a Postgres-authority deployment `--leg per-item` exits 2 before any leg runs,
+and `--dry-run` names the same refusal.
 
 ### Web CPU a call
 
@@ -2057,10 +3818,11 @@ prompt or model changes. Loops, judges and embeddings add their planning figures
    the pilot record reads healthy, with one line per failed condition.
 4. `make bench-raw-vs-extracted STAGE=beam` runs BEAM 500K, then BEAM 100K. It
    refuses unless the `lme` record is healthy, and exits 0 with `BEAM skipped` when the
-   `lme` results already decide. The 100K run starts only when the 500K record reads
-   healthy (a 500K run that exits 0 can still fail an arm's proof). Once the 500K run has a
-   record, the 100K run starts or continues only with `STAGE=beam RESUME=1`; a plain
-   `STAGE=beam` then runs nothing and prints that command.
+   `lme` gate fails and both is not clearly best. An advisory gate counts by its
+   statistical verdict: the same judge would grade BEAM. The 100K run starts only when
+   the 500K record reads healthy (a 500K run that exits 0 can still fail an arm's proof).
+   Once the 500K run has a record, the 100K run starts or continues only with
+   `STAGE=beam RESUME=1`; a plain `STAGE=beam` then runs nothing and prints that command.
 5. Print the matched decision rows ("Gap widens with scale" needs both BEAM records). When
    BEAM was skipped, pass the `lme` record alone:
 
@@ -2232,13 +3994,13 @@ sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its
 flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
 `b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
 `--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
-share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+share, such as `decision_questions`), `--strata` (all seven), `--trials` (3), `--hold-out`
 (0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
-size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
-baseline decomposition measured). `check` prints
-`plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
-one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
-listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
+size, and needs at least 50 `linked_multi_hop` items) and `--time-sd` (the log-ratio
+standard deviation of time to answer that the baseline decomposition measured). `check`
+prints `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it
+opens one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares
+the listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
 the variable `--token-env` names.
 
 `run` replays the plan against a bench server that holds the cohorts' corpus. It reads
@@ -2286,9 +4048,36 @@ line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one fa
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
 
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
+
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
+
+### Link extraction quality
+
+`bench/link_quality.py` scores each reference extractor of the profile in
+`bench/fixtures/link_quality/` against its labelled links
+([method](./methodology.md#link-extraction-quality)). It calls no model and no server,
+so it is free to run:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --check-doc
+```
+
+With no flag it prints the table. `--write-doc` writes
+[the report page](./link-quality.md), and `--check-doc` writes nothing and exits 1 when
+the page differs from what the checkout renders; `tests/unit/test_link_quality.py` runs
+the check, so a change to the extraction path, the profile or the labels writes the page
+again in the same pull request. `--fixture <dir>` scores another labelled set in the same
+three files, and `--out <file>` writes the rows as JSON. The page reports the committed
+fixture alone, so `--write-doc` or `--check-doc` with another fixture exits 2, and that
+set's rows go only to the terminal or `--out`. A fixture file the harness cannot read
+exits 2, naming the file and line, and so does a label that an extractor it names could
+never assert: a link from an item to itself, or a relation the extractor has no output
+of. A blank line in a JSONL file is skipped.
 
 ### Measured-goal report
 
@@ -2338,6 +4127,11 @@ parts:
 - `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
   and its `basis`.
 - `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
+- `trust_snapshot` (`{path, sha256}`): the trust snapshot of the plan's judge
+  (`bench/judge_calibration.py --mode snapshot`). The answer-quality gates read it with
+  the plan's `gate.trust_thresholds`; without it, or with a snapshot of another judge,
+  each answer-quality verdict reads `advisory`, the cohort takes the notice
+  `judge_untrusted`, and no saving is claimed on it.
 - `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
   (`{"semantic" | "identifier": {n, delta_pp, lb_pp}}` of recall@10, each class with all
   three) and `rollup` (a saved turn roll-up,
@@ -2348,6 +4142,91 @@ keep them out of the repository and commit only synthetic fixtures. The fixture'
 are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
 command itself; neither is edited by hand.
 
+### Decision strata
+
+`bench/decision_strata.py` scores decision mining per origin against gold decisions matched
+by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
+server. The default `--dataset` is the public stratum in `bench/datasets/decision_strata/`;
+`bench/fixtures/decision_strata/` is a small example set with two items per origin that the
+unit tests run:
+
+```bash
+make bench-decision-strata-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+`check` prints one line per problem of the gold set (a duplicate reference, a span outside
+its item, a `same_as` pointer that names another set or no gold decision, a row people
+verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
+than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
+carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
+that file and line. Two counts are for a set meant to gate a release, and the example set
+holds too few to pass either. `check --minimum N` checks the dataset's coverage: per origin,
+all five included, N gold decisions of any provenance, 30 of them naming an owner, and 30
+same-decision item pairs; the make target passes `--minimum 100`. `check --scored` counts
+what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
+them naming an owner, and 30 same-decision item pairs between items a run loads, which may
+join through an item it does not load. `run` without `--paid` prints the plan (items and
+gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
+
+A run uploads the meeting and document items, each meeting as a WebVTT transcript and
+each document as a Markdown file. It loads no chat, email or issue item: the server mines
+such a thread under its origin only when a source of that kind reads it from its
+upstream, and takes no pushed thread record. So `--origins` refuses those origins with
+exit 2, and they read `not_run`.
+
+A paid run mines every item it loads and spends real model money, so it runs only on
+request. The server converts a WebVTT transcript itself and sends every other format to a
+document extractor, so the document origin needs one that takes Markdown
+(`LOOM_DOCUMENT_EXTRACTOR_URL`, or a `markdown` route in `LOOM_DOCUMENT_EXTRACTORS_JSON`).
+
+```bash
+export LOOM_TOKEN=<a token that administers the bench namespace>
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend-usd 40 \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when `--settle-s`
+is not below `--timeout-s`, when the gold set fails `check`, and when `--out` holds a run.
+It registers a bench namespace, reads `knowledge.formats`, turns upload mining on and reads
+`decision.review_queue` once per run origin with that `origin` named. It refuses with exit
+2, before it loads any item, when the deployment reads no file of a run origin's format or
+could not read the extractor that says so, when the review queue refuses a run origin, or
+when an answer names a field the run sent in `ignored_args`. It then uploads the items and
+reads each upload's ingest every 30 seconds. The server serves no mining state of uploads,
+so once they are ingested the review queue, read with `origin` unset, must list a decision
+and read the same for `--settle-s` (600), longer than the mining worker's period. Past
+`--timeout-s` (3600), with the namespace's spend past the cap, a failed ingest, a request
+that failed after its retries, or a decision served under an origin the run did not load or
+other than that of the item it was mined from, the run is `broken`, scores nothing and
+exits 2. However the run ends, it turns upload mining off, so a namespace kept with
+`--keep` mines nothing more. The run reads the spend after each upload and at each
+30-second poll and sets no cap on the server, so it can pass the cap by what mining spends
+between two reads. It writes `results.json` and `report.md` to `--out` and erases the
+namespace unless `--keep`, which registers it so the idle cleanup leaves it.
+`--origins meeting` runs one origin; `--org` defaults to `LOOM_ORG`, else `bench`.
+
+To gate a run and commit its result:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json --write
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py release-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py --check-doc
+```
+
+`gate` prints each origin's state and every figure with its interval. It exits 1 when a
+released default origin no longer passes, naming the origin and its first failing figure,
+or `not_run` for an origin the run did not load, unless `--drop <o>` takes it off that
+list. `--write` copies the results to `docs/benchmarks/decision-strata.json`, writes the
+[results page](./decision-strata.md) and the passing origins into
+`server/core/decision_origins.py`. `release-check` exits 1 unless the committed result's
+gold version is the dataset's, its passing origins are the released default origins, and
+each of them reads `pass`. `--write-doc` writes the page again from the committed result
+and `--check-doc` fails when the two differ. Never commit a run's `--out` folder: the
+committed result holds no host, date or commit.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
@@ -2356,8 +4235,8 @@ and an id map that gives each of those documents its Loom address. It only reads
 nothing to the server and opens no ClickHouse connection. It calls no model, except that
 under `--op search.query` the server reranks each search with its default reranker
 (`knowledge_search_rerank_default`), a model call for each query and namespace when that
-reranker is a model. The SDK package `loom.parity` holds the implementation and its
-thresholds.
+reranker is a model, and that the [judged phase](#judged-phase) runs when asked for. The SDK
+package `loom.parity` holds the implementation and its thresholds.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
@@ -2436,7 +4315,8 @@ present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turn
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
 A `knowledge.search` check sends `rerank: "none"`, so no check calls a model, and
 `namespace_scope: "this"` unless it sets the field, so it reads the namespace it names
-alone whether or not it is timed, as phase 2 does.
+whether or not it is timed, as phase 2 does. A live check of a collection also reads the
+collections inside it the caller reads, which a timed check leaves out.
 `search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
 the query as the deployment's defaults say.
 
@@ -2598,6 +4478,137 @@ and answers give the same report bytes.
 **Private inputs.** A real recording and id map describe a deployment's own documents and
 queries: keep them, and the report of a `--show-queries` run, outside the repository.
 
+#### Judged phase
+
+`--judge --judge-model M` adds a third phase, `bench/baseline_judged.py`: a judge model
+grades the documents both systems ranked, and Loom's graded measures are compared with the
+baseline's per class. It spends one judge call per pooled document, and two per compared
+query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
+never runs it.
+
+| Step     | What it does                                                                                                                                                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                                                              |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time, or at the present under `--op search.query` (the passages of that time for a document edited since) |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                                                                     |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                                                                |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries; a class of fewer than 50 queries keeps a pass or fail only when the paired sign-flip test confirms it, and reads `unresolved` otherwise                  |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                                                                |
+
+A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
+missing one, is unjudged: the report counts it per system and never grades it 0, which would
+reward the system that missed it. A judge request the provider fails with a 429, a 5xx or a
+transport error is sent again, up to four sends: after the answer's `Retry-After` (seconds or
+an HTTP date, at most 60 s), or without one after 1 s, doubled before each next send. One that
+still fails, or a reply that is no grade, is a judge error. A judge error breaks its query in both systems, and past
+`--gate-failure-limit` the class's gate is withheld. A query whose pool holds nothing graded
+above 0 has no measure and counts as `no_relevant`. A comparison whose verdict changes with
+the order is a tie; a failed comparison is a judge error, never a tie.
+
+The phase runs in two steps. The first judges and writes the sample; people grade it; the
+second reads the judgements back with the labels and gates:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity \
+  --judge --judge-model "$JUDGE_MODEL" --pairwise
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity-gated \
+  --from-judged /tmp/parity/judged.jsonl --human-audit-labels labels.jsonl --pairwise \
+  --trust-snapshot trust_snapshot.json --gate
+```
+
+The first step writes every judgement, with the judge's fingerprint, the replay's
+identity and the audit share, to `--judged-out` (default `<out>/judged.jsonl`), after a first
+line of those alone, so the file of a step that judged nothing reads back as one, and the
+sample to `--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
+`audit_id`, `query_id`, the query, `address` and `link`. People grade each document as the
+judge does, a line per label: `{"audit_id", "grade", "labeler"}`, where `labeler` is a
+pseudonymous key of at most 128 characters, which the report never prints. Several labels
+of one document take the majority, and a tie leaves it unlabelled. The same seed draws the
+same sample, and a label of a document it did not draw refuses the file with exit 2 and no
+report. That check needs the replay's pool, so it comes after the replay, and with `--judge`
+after the judge calls too: their judgements stay in `--judged-out` for a `--from-judged` run
+with corrected labels.
+
+`--from-judged` calls no model, so `--judged-out`, `--human-audit-out` and
+`--judge-workers` are refused beside it. It draws the sample again with the share the file
+records, so `--human-audit-share` is refused beside it too. Once the replay has run, and
+before any report is written, it refuses a file of another replay (its recording, map,
+`--k`, `--classes`, `--as-of`, `--sample`, `--seed` or `--op` differ, or Loom pooled other
+documents), one that judges a document the replay did not pool, and one that compares a
+query in one order only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
+file's fingerprint is of, and the report then names it. The report gives the judge's exact
+agreement with people and its agreement on whether a document helps at all (graded above
+0), each with a Wilson lower bound, and the count of each pair of grades.
+
+An interrupt during the judged phase keeps every judgement already made in `--judged-out`,
+writes the report of phases 1 and 2 without the `judged` block, and exits 130. The file ends
+in a `stopped` row, and `--from-judged` refuses it: read back, the documents never graded
+would count as unjudged. Run `--judge` again for the whole pool.
+
+Each of these refusals comes before any query or judge call:
+
+| Line                                                                       | Exit | When                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--judge needs --judge-model`                                              | 2    | `--judge` names no model                                                                                                                                                                                                                                              |
+| `pass --judge to judge or --from-judged to reuse judgements, not both`     | 2    | both flags are given                                                                                                                                                                                                                                                  |
+| `parity: <server>/v1/health was not answered (<error>): no judged run`     | 1    | the server's `/v1/health` could not be reached                                                                                                                                                                                                                        |
+| `parity: <server>/v1/health answered <status>: no judged run`              | 1    | the server's `/v1/health` answered another status than 200                                                                                                                                                                                                            |
+| `parity: <server>/v1/health answered no JSON object: no judged run`        | 1    | the server's `/v1/health` answered 200 with a body that is no JSON object, such as a proxy's page                                                                                                                                                                     |
+| `embedding model '<model>' is unknown or fake: no numbers`                 | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                                                             |
+| `judge model '<model>' is unknown or fake: no judged numbers`              | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                                                          |
+| `<flag> is read by the judged phase alone: pass --judge or --from-judged`  | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                                                      |
+| `--judge-calibration does not apply: ...`                                  | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                                                          |
+| `the server: ...`                                                          | 2    | `--server` or `LOOM_BASE_URL` is no http(s) URL with a host, or holds `user:password@`: nothing is sent to it                                                                                                                                                         |
+| `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row or records no one audit share, or a `--judged-out` or `--human-audit-out` file cannot be written |
+| `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                                               |
+| `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                                              |
+| `<flag> is read by --judge alone: --from-judged calls no judge`            | 2    | `--judged-out`, `--human-audit-out` or `--judge-workers` with `--from-judged`                                                                                                                                                                                         |
+| `--human-audit-share is read by --judge alone: ...`                        | 2    | `--human-audit-share` with `--from-judged`, which draws the sample with the share its file records                                                                                                                                                                    |
+
+`--gate` before people graded the whole sample still writes the report, then exits 1 with
+this line:
+
+```text
+the judged pool's grades are a model's; label the human audit sample (<n> of <m> labelled) before --gate
+```
+
+**Reading the verdict.** Each gate prints its run health on standard error and, with
+`--gate`, its verdict block. The verdict reads `advisory`, with the statistical verdict
+beside it, unless people graded every drawn document and `--trust-snapshot` names a snapshot
+of this judge's fingerprint that passes its thresholds
+([judge trust](./methodology.md#judge-trust)); the snapshot carries the judge's rates, and
+`--judge-calibration` is refused. `advisory` and `withheld` never fail the run; with
+`--gate`, a trusted `fail` exits 1, and phases 1 and 2 set the exit code as before. The JSON
+report's `judged` block holds the pool, the measures, each gate, the audit's agreement and
+the pairwise counts, and the Markdown report gives them under "Judged".
+
+**A trust snapshot of the judge.** `bench/judge_calibration.py --mode snapshot` builds it
+from the audit sample people labelled ([judge trust](./methodology.md#judge-trust)). It
+measures how steady the judge is too, so it needs each drawn document judged twice or more:
+run the first step again with the same flags into another `--out`, which pools the same
+documents and draws the same sample. The audit file names each drawn document's `audit_id`,
+`query_id` and `link`, which find its grade in each judged file. The judge's labels go to
+`--judgments`, a line per drawn document: `answer_id` its `audit_id`, `item_id` its
+`query_id`, `cohort` the query's class, `judge` the judged files' fingerprint,
+`repeat_labels` its grade in each judged file as a label (`CORRECT` above 0, `WRONG` for 0,
+`ERROR` for a judge error), and `usd` and `budget_usd` 0, since the phase records no cost.
+People's labels go to `--labels`, a line per label: `answer_id` the `audit_id`, `label`
+`correct` for a grade above 0 and `wrong` for 0, `labeler` the label's key and
+`labeler_kind` `person`. A grade above 0 counts as correct, as in the report's binary
+agreement, and each class is a cohort, so `min_per_cohort` counts each class's labelled
+documents.
+
+**Private files.** The audit file holds query text, and the judged file query ids and
+document links; both are written readable by their owner alone. Delete them, and the
+labels, once the run is reported. The judge model's provider receives each query's text
+and the first 6,000 characters of every pooled document Loom holds, and with `--pairwise`
+both result lists' opening text: choose a judge endpoint that may receive the deployment's
+content.
+
 #### From an installed SDK
 
 `loom parity run` runs the same replay from the Python SDK, with no checkout, no bench
@@ -2698,6 +4709,10 @@ follow-up on it, a second bug in another directory of the same repository, the t
 and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
 the eight notes in the session's memory says how to repair it
 ([what is measured](./methodology.md#sessions-of-five-turns)).
+
+Use a dedicated test server. The plugin arms call `insights.query` to check the first
+`context.pack` result. Start the offline server with `LOOM_CH_ANALYSIS_ENABLED=true`.
+The `settings` command for a paid run prints that line for the test stack's `.env`.
 
 The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
 `LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of
@@ -2934,11 +4949,13 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 ## Datasets
 
 The repository commits only data written for it: two synthetic memory sets, a labelled set
-of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
-the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
-`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
-scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
-`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
+of replaced decisions, the public decision stratum, fixtures under `bench/fixtures/`, the
+skill-eval tasks and replays, the judge rubric and the `code.ask` cache pairs. **Nothing
+third-party is committed.** `bench/datasets/` has its own `.gitignore` that keeps only those
+four sets and the numbers scored on the labelled one; downloads go there or wherever
+`--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py` skips paths
+with a `datasets` segment, so `tests/unit/test_decision_strata_gold.py` runs its checker on
+the decision stratum.
 
 ### In-house datasets and fixtures
 
@@ -2947,6 +4964,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/datasets/memory_degradation.json`                                         | 60 facts with 4 distractors each, 240 unrelated facts, 12 replaced decisions    | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
+| `bench/datasets/decision_strata/`                                                | 232 items in five origins, 670 gold decisions                                   | `decision_strata.py`, `make bench-decision-strata-check`                | Invented company, written with AI assistance; every gold row unverified until a person reads it           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
@@ -2955,6 +4973,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/decision_strata/`                                                | 10 items, 11 gold decisions and a recorded review-queue answer                  | `decision_strata.py`, `tests/unit/test_bench_decision_strata.py`        | Synthetic: invented people and companies                                                                  |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
@@ -3020,7 +5039,9 @@ These read data that belongs to a deployment and never enters the repository:
 - `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py`: a hand-labelled
   `--dataset` over an existing corpus; they seed nothing.
 - `relied_on_set.py`: `loom.search_trace_log` and `loom.memory_usage_events`, written to
-  `bench/datasets/relied_on/`.
+  `bench/datasets/relied_on/`; with `--kind document`, `loom.read_receipts` and
+  `loom.citation_credits` for the runs a `--queries` file names, written to
+  `bench/datasets/relied_on_documents/`.
 - `tracker_similar_bench.py`: gold from the tracker source through Loom's read-only client
   (`--env-file` names the credentials).
 - `clickgap_code_replay.py`, `clickgap_golden_replay.py`, `clickgap_migration_validate.py`:

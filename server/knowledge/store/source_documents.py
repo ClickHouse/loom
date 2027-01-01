@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import ch_params, label_scope, pg
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -18,7 +18,7 @@ from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
-from server.knowledge.store.source_candidates import candidates
+from server.knowledge.store.source_candidates import candidates, coarse_filter
 
 # A mirrored copy's `source_uri` ends in `#<source id>` (`sources.mirror_uri`): the test
 # that a `loom.documents` row is such a copy, and the source id it names.
@@ -146,9 +146,14 @@ async def _pg_list_candidates(
 
 @asynccontextmanager
 async def list_candidates(
-    org: str, sources: dict[tuple[str, str], str], access_keys: list[str] | None
+    org: str,
+    sources: dict[tuple[str, str], str],
+    access_keys: list[str] | None,
+    observed_tags: Sequence[str] = (),
 ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
-    """Group metadata by public family before admission, without a candidate cutoff."""
+    """Group metadata by public family before admission, without a candidate cutoff;
+    outside the Postgres authority, only the copies `access_keys` or `observed_tags` keep
+    (`source_candidates.coarse_filter`)."""
     if not sources:
         raise ValueError("list discovery requires selected sources")
     bindings = sorted(sources)
@@ -165,8 +170,7 @@ async def list_candidates(
     }
     coarse = ""
     if access_keys is not None:
-        params["acl_keys"] = access_keys
-        coarse = " AND hasAny(access_keys, {acl_keys:Array(String)})"
+        coarse = f" AND {coarse_filter(params, access_keys, observed_tags)}"
     sql = (
         "SELECT namespace, source_uri, public_namespace, public_uri FROM ("
         "SELECT namespace, source_uri, indexOf({bindings:Array(Tuple(String, String))}, "
@@ -409,9 +413,12 @@ async def uris_by_link(
     readable. That version, like a document the withhold bound leaves out, can take a row
     of a link's bound, which the caller's `more` then counts, though the caller names
     neither. The links are bound a part that fits one value at a time
-    (`ch_params.chunks`), a statement each."""
+    (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     out: list[tuple[str, str]] = []
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, own)
     for part in ch_params.chunks(sorted(set(links))):
         params: dict[str, Any] = {
             "org": org,

@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn
 
-from server.core.naming import is_mirror_name, is_reserved_name, named
+from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.erasure.domain.person_hash import (
     label_hashes,
     normalize_identifier,
@@ -161,6 +161,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.conversation_embeddings": "thread_id",
     "loom.conversation_states": "thread_id",
     "loom.memory_evidence": "session_id",
+    "loom.memory_chunks": "session_id",  # a capture's, in the derived shadow alone
     "loom.memory_extraction_queue": "session_id",
     "loom.memory_user_corrections": "session_id",
     "loom.memory_suggestion_jobs": "session_id",
@@ -176,6 +177,25 @@ SESSION_TABLES: dict[str, str] = {
 # The column that names a session's namespace where `namespace` names another: a run's
 # reads hold the namespace read there, and the namespace the request named as its own.
 SESSION_NAMESPACE_COLUMNS: dict[str, str] = {"loom.run_reads": "session_namespace"}
+# The tables whose session rows the session predicate (`predicates.table_session_pred`)
+# reads in the namespace's derived shadow too, so a session's step, census and rebuild-copy
+# count all reach them there: a conversation table's, which holds a thread's turns drawn
+# from per-item reads and their vectors and saved states, and the evidence rows of a
+# capture that per-item reads attribute, stored under the call's user.
+SESSION_SHADOW_TABLES = frozenset(
+    {
+        "loom.conversations",
+        "loom.conversation_threads",
+        "loom.conversation_embeddings",
+        "loom.conversation_states",
+        "loom.memory_evidence",
+    }
+)
+# The tables whose session rows the session predicate reads in the namespace's derived
+# shadow alone: the raw-turn chunks such a capture stores there beside its evidence rows,
+# through which alone a person erasure finds a chunk's user (`apart_turns`), so they go
+# with those rows.
+SESSION_SHADOW_ONLY_TABLES = frozenset({"loom.memory_chunks"})
 # The second session a row of a table above names, by the same rule: a request's asker,
 # where `session_id` is the memory's.
 _SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}
@@ -277,8 +297,8 @@ def names_reserved(scope_type: str, scope_value: str) -> bool:
 
 
 def only_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names reserved names and nothing else: such a saga is a
-    platform admin's to see."""
+    """Whether a namespace scope names reserved names and nothing else: such a saga is
+    Loom's own (a repository's retirement registers it), which no caller lists or reads."""
     names = _scope_namespaces(scope_type, scope_value)
     return bool(names) and all(is_reserved_name(ns) for ns in names)
 
@@ -316,10 +336,12 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     """Whether an erasure of this scope may reach rows of `namespace`. A user scope always
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
-    intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents, extractor decisions and the person's entity rows and mention
-    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
-    would stop every memory feature of its namespaces while it runs."""
+    intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches discussion
+    documents, extractor decisions, the person's entity rows and mention links, and the
+    read records that name the person by an identifier that is no Loom user id, whose
+    readers and writers ask `may_cover_documents`, `may_cover_links` and
+    `may_cover_read_records`; answering True would stop every memory feature of its
+    namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -338,6 +360,23 @@ def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bo
         return True
 
 
+def may_cover_read_records(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the read records of `namespace` that a
+    person erasure deletes (`speaker.receipts`: the search misses and the gap builds made
+    from them, an answer's record and labels). A speaker scope covers its own namespaces,
+    the mirrors it includes, and every mirror's name: its step deletes in every mirror its
+    namespaces have had (`mirrors_of`), the removed ones and those the request left out
+    too, and a mirror's name is random, so a fence that reads the scope alone cannot tell
+    whose mirror it is. An unreadable value covers every namespace, and any other scope
+    answers as `may_cover`. What the answer record and a label's close
+    (`answer_record.erasure_may_have_passed`), the gap pass and its drafts
+    (`gaps.erasure_since` with no askers) and the miss insert (`gaps.erasure_since` with
+    `read_records`) ask."""
+    if scope_type == "speaker" and is_mirror_name(namespace):
+        return True
+    return may_cover_documents(scope_type, scope_value, namespace)
+
+
 def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
     """Whether an erasure of this scope may reach the mention links of `namespace` and
     their target checks: a speaker scope those its entity step reaches
@@ -354,19 +393,22 @@ def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
 def may_cover_intake(
     scope_type: str, scope_value: str, namespace: str, sessions: Collection[str]
 ) -> bool:
-    """Whether an unfinished erasure may reach intake of rows of `namespace` whose session
-    ids are `sessions`: a session scope only its own session's rows (an unreadable one
-    every row), a speaker scope none (late extractor rows are the saga's to purge), any
-    other scope as `may_cover`."""
+    """Whether an unfinished erasure may reach intake of rows stored under `namespace`
+    whose session ids are `sessions`: a session scope only its own session's rows (an
+    unreadable one every row), a speaker scope none (late extractor rows are the saga's to
+    purge), any other scope as `may_cover`. A row stored in a derived shadow is judged as
+    one of its target: a namespace erasure erases the shadow with it (`erased_scope`), and
+    a session erasure the session's turns under both names."""
+    target = target_of(namespace)
     if scope_type == "speaker":
         return False
     if scope_type != "session":
-        return may_cover(scope_type, scope_value, namespace)
+        return may_cover(scope_type, scope_value, target)
     try:
         scope = parse_session_scope(scope_value)
     except ValueError:
         return True
-    return scope.namespace == namespace and scope.session_id in sessions
+    return scope.namespace == target and scope.session_id in sessions
 
 
 def _scope_object(scope_value: str) -> dict[str, Any] | None:

@@ -25,10 +25,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.core.datetimes import naive_utc_now_ms
 from server.erasure.store import census, steps_ledgers
 from server.knowledge.app import item_links_write
@@ -74,7 +73,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     async def opened(*_: Any) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})

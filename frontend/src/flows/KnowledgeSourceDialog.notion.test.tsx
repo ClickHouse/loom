@@ -3,21 +3,33 @@
  * replaces the page and database rows with the exclusion lists, counted live; the check
  * sends the workspace item and each exclusion; a database pasted where a data source
  * belongs is refused, and one click puts its data sources in its place. Edit items adds
- * exclusions beside the held ones, counted together.
+ * exclusions beside the held ones, counted together. Who reads offers the paths the check
+ * answered, observed access only once the kind proved person listing; the acknowledgement
+ * lists the top-level pages with their page counts beside the reader count; and an add
+ * refused for naming no path shows the server's text.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addKnowledgeSource,
   listKnowledgeSources,
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
+import { NARROWER_NOT_REPORTED } from "../components/ExposureRoots";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody, sourceItemText, type KnowledgeSource, type SourceForm } from "../lib/knowledgeSources";
+import {
+  sourceAddBody,
+  sourceItemText,
+  type KnowledgeSource,
+  type PathOffer,
+  type SourceExposure,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
+import { repositoryText } from "../test/opNames";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 
@@ -44,9 +56,19 @@ const DB_LINK = `https://www.notion.so/acme/Tasks-${DB.replaceAll("-", "")}`;
 const HELD = ["44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
 const PERSON = "66666666-6666-4666-8666-666666666666";
 
+// An admin of the org, signed in, to whom Add a source offers a connected account beside
+// the shared credential each case picks.
+beforeEach(() => {
+  useStore.setState({
+    authed: true,
+    identity: { ...NS, agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] },
+  });
+});
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useStore.setState({ authed: false, whoami: null });
 });
 
 function open() {
@@ -57,10 +79,12 @@ function open() {
 
 async function fillWorkspace(dataSources: string) {
   fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
   fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: "ntn_token_for_tests" } });
   fireEvent.click(screen.getByRole("switch", { name: "Workspace: everything shared with the integration" }));
   const user = userEvent.setup();
+  expect(screen.getByText(/every collection reader can read every imported page/)).toBeInTheDocument();
   await user.click(screen.getByRole("textbox", { name: "Excluded data sources (one per line)" }));
   await user.paste(dataSources);
 }
@@ -148,11 +172,6 @@ describe("a page store workspace source's items", () => {
   };
 
   it("adds exclusions beside the held ones, counted together", async () => {
-    useStore.setState({
-      authed: true,
-      identity: { ...NS, agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] },
-    });
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({ links: [] });
     vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [source] });
     vi.mocked(updateKnowledgeSource).mockResolvedValue({
@@ -177,5 +196,108 @@ describe("a page store workspace source's items", () => {
     expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "wiki", {
       add_items: [{ type: "exclude_creator", id: PERSON }],
     });
+  });
+});
+
+// The server's refusal of an add that names no permission path, by case, or null in a
+// frontend-only checkout, whose fallback holds the same offers.
+type PathCase = { paths: PathOffer[]; message: string };
+let REFUSED: { cases: Record<string, PathCase> } | null = null;
+beforeAll(async () => {
+  const raw = await repositoryText("sdk", "testdata/refusals/permission_path_missing.json");
+  REFUSED = raw === null ? null : JSON.parse(raw);
+});
+const COLLECTION_WIDE: PathOffer = { access: "namespace", needs_ack: true, word: "" };
+const OBSERVED: PathOffer = { access: "observed", needs_ack: false, word: "person_listing" };
+const pathCase = (key: "observed_offered" | "observed_unproven"): PathCase =>
+  REFUSED?.cases[key] ?? {
+    paths: key === "observed_offered" ? [COLLECTION_WIDE, OBSERVED] : [COLLECTION_WIDE],
+    message: `refusal ${key}`,
+  };
+
+describe("a shared page store add's Who reads", () => {
+  const HASH = "c".repeat(64);
+  const EXPOSURE: SourceExposure = {
+    roots: [
+      { id: "11111111111111111111111111111111", title: "Handbook", kind: "page", items: 120 },
+      { id: DS, title: "Team notes", kind: "data_source", items: 30 },
+    ],
+    more_roots: 2,
+    other: 5,
+    counted: 157,
+    complete: true,
+    narrower: "not_reported",
+    flagged: [],
+  };
+  const checked = (paths: PathOffer[]) => ({
+    ...probed(true),
+    paths,
+    exposure: EXPOSURE,
+    reader_count: 12,
+    ack_hash: HASH,
+  });
+  const ACK = /^I acknowledge that every reader of this repository reads these copies$/;
+
+  async function check(paths: PathOffer[]) {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? checked(paths) : probed(false),
+    );
+    const view = open();
+    await fillWorkspace(DS_LINK);
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByRole("radiogroup", { name: "Who reads" });
+    return view;
+  }
+
+  it.each([
+    ["observed_offered", ["Collection-wide", "Observed"], ["namespace", "observed"]],
+    ["observed_unproven", ["Collection-wide"], ["namespace"]],
+  ] as const)("offers the check's paths alone (%s)", async (key, words, values) => {
+    await check(pathCase(key).paths);
+    const radios = within(screen.getByRole("radiogroup", { name: "Who reads" })).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual(words);
+    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(values);
+  });
+
+  it("lists the top-level pages with their page counts beside the readers, and sends the hash", async () => {
+    const { container } = await check(pathCase("observed_offered").paths);
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    const table = screen.getByRole("table", { name: "What the integration exposes" });
+    const rows = within(table)
+      .getAllByRole("row")
+      .map((r) => Array.from(r.children, (c) => c.textContent));
+    expect(rows).toEqual([
+      ["Top-level page or data source", "Pages"],
+      ["Handbook", "120"],
+      ["Team notes", "30"],
+    ]);
+    expect(screen.getByText("and 2 more at the top level")).toBeInTheDocument();
+    expect(screen.getByText("5 pages under no top-level page the check reached")).toBeInTheDocument();
+    expect(screen.getByText(NARROWER_NOT_REPORTED)).toBeInTheDocument();
+    expect(screen.getByText(/12 readers now/)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    fireEvent.click(add);
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
+  });
+
+  it("shows the server's refusal of an add that names no path in its own words", async () => {
+    const refused = pathCase("observed_unproven");
+    await check(refused.paths);
+    vi.mocked(addKnowledgeSource).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: refused.message,
+        detail: { reason: "permission_path_missing", paths: refused.paths },
+      }),
+    );
+    expect(screen.getByRole("radio", { name: "Collection-wide" })).toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(refused.message);
   });
 });

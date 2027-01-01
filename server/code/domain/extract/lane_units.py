@@ -433,7 +433,9 @@ def _leftover_chunks(
 def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     """The innermost symbol around each line (the first of two alike spans), in one sweep.
     The SQL a file runs gives none: a call written in it is its method's."""
-    starts = sorted((s.start_line, i) for i, s in enumerate(lane_symbols(pf)))
+    starts = sorted(
+        (s.start_line, i) for i, s in enumerate(lane_symbols(pf)) if s.kind != "local_function"
+    )
     open_spans: list[tuple[int, int]] = []  # (span length, index in pf.symbols)
     out: dict[int, Symbol] = {}
     k = 0

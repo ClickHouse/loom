@@ -222,6 +222,7 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "published_revision": 0,
         "operations": [],
         "self_published": False,
+        "restored": False,
         "dry_run": False,
     }
     assert decide(decision="reject", revision=1, note="Again.").json() == rejected.json()
@@ -247,6 +248,7 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "published_revision": 0,
         "operations": [],
         "self_published": False,
+        "restored": False,
         "dry_run": False,
     }
     assert decide(decision="archive").json()["state"] == "archived"

@@ -2,20 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import { getNamespace, type NamespaceInfo } from "../../api";
+import { getNamespace, type MineRows, type NamespaceInfo } from "../../api";
 import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { Tip } from "../../components/ui/Tooltip";
-import {
-  chipLabel,
-  chosenFor,
-  onSettingsSaved,
-  pickerGroups,
-  preselected,
-  readNames,
-  titlesOf,
-} from "../../lib/answerSet";
+import { chipLabel, chosenFor, pickerGroups, preselected, readNames, titlesOf } from "../../lib/answerSet";
 import {
   ANSWER_SET_HOME,
   ANSWER_SET_HOME_ONLY,
@@ -29,7 +21,8 @@ import {
 import { useDock } from "../../lib/assistantDock";
 import { type EveryCollection, sharedEveryCollection } from "../../lib/collectionPlaces";
 import { COLLECTIONS_LISTED } from "../../lib/collections";
-import { sharedMine } from "../../lib/sharedReads";
+import { onSettingsSaved } from "../../lib/settingsSaved";
+import { recoverMemberships } from "../../lib/recoverMemberships";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";
 import { forgetChosen, readChosen, saveChosen } from "./conversations";
@@ -57,7 +50,8 @@ const FRESH_MS = 30_000;
  */
 export function AnswerSetPicker({ home }: { home: string }) {
   const org = useStore((s) => s.identity?.org ?? "");
-  const mine = useStore((s) => s.myNamespaces);
+  const rows: MineRows | null = useStore((s) => s.myNamespaces);
+  const mine = rows?.listUnread ? null : rows;
   const settled = useStore((s) => s.membershipSettled);
   const owner = useChat((s) => s.owner);
   const homeOnlyServer = useChat((s) => s.homeOnly);
@@ -153,8 +147,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
     }
     // Once the list is in, the effect above reads the home's settings.
     setListing(true);
-    sharedMine(org)
-      .then((rows) => useStore.getState().setMyNamespaces(rows))
+    recoverMemberships(org)
       .catch(() => {
         // Still unread: the failure line stays, with Try again.
       })

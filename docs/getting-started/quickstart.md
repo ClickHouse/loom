@@ -6,8 +6,7 @@ seo:
 # Quickstart
 
 Install Loom, then save and recall your first memory. One person on one machine runs
-[Loom Lite](#solo-start-no-docker) with no Docker once its packages are published.
-Until then, the [Docker install](#prerequisites) is the start that runs. A local
+[Loom Lite](#solo-start-no-docker) with `loom lite` and no Docker. A local
 installation listens on localhost and works without an API key.
 
 [Solo start, no Docker](#solo-start-no-docker) ·
@@ -19,19 +18,8 @@ installation listens on localhost and works without an API key.
 
 [Loom Lite](../architecture/loom-lite.md) is one process on embedded chDB and its embedded
 Keeper. It needs no Docker and no separate database. Data stays in `~/.loom/lite`. The
-machine needs at least 4 GiB of memory. `clickhouse-loom-lite` is not on PyPI yet, and
-`@clickhouse/loom-lite` is not on npm ([Loom Lite](../use-cases/loom-lite.md)). Until
-both are published, install with Docker ([Prerequisites](#prerequisites)). Once
-they are, the commands are:
-
-```bash
-# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
-npx @clickhouse/loom-lite
-
-# Or run with uv / pipx (Python 3.12 or 3.13)
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
+machine needs at least 4 GiB of memory. Start it with `loom lite`. The package command is
+`clickhouse-loom-lite` ([Loom Lite](../use-cases/loom-lite.md)).
 
 The dashboard is at <http://127.0.0.1:7777/>. Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
 to disable [adoption telemetry](../features/observability/telemetry.md#can-i-disable-telemetry).
@@ -59,6 +47,8 @@ Run the installer from a directory only you can write to.
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
+
+**Let your coding agent install it.** Ask it: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md". It checks for a running Loom, installs, connects itself and saves a test memory.
 
 The command saves and runs `loom-install.sh` in your current directory. In a shared
 directory, another user could replace the file before it runs. If the installer fails,
@@ -519,11 +509,15 @@ MCP and the dashboard use; a `memory.set` that names no `agent` is recorded as a
 `http`, and a search reads every agent. So the calls below need only their own fields
 ([which ops](../reference/http-api.md#request)). If a call without a token answers 401
 `AUTH_INVALID`, auth is on: add `-H "Authorization: Bearer $LOOM_API_KEY"` and name your
-account's `org`, `namespace` and `agent`; a header with an empty token is refused.
+account's `org`, `namespace` and `agent`; a header with an empty token is refused. The
+write sends `labels: []`, which says its value comes from outside Loom: with auth on, a
+write from a bot's token, such as the one `loom mint-token` made in step 3, that read
+nothing first and declares nothing is refused 422 `derivation_required`
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
 
 ```bash
 curl -sX POST http://localhost:7777/v1/memory.set -H 'Content-Type: application/json' \
-  -d '{"memory_key":"deploy_window","value":"Tue and Thu only; never Friday.","wait_for_verdict":true}'
+  -d '{"memory_key":"deploy_window","value":"Tue and Thu only; never Friday.","labels":[],"wait_for_verdict":true}'
 
 curl -sX POST http://localhost:7777/v1/memory.get -H 'Content-Type: application/json' \
   -d '{"memory_key":"deploy_window"}' | jq '{found, value}'
@@ -568,8 +562,9 @@ async def main():
         agent="quickstart",  # names the writer in the audit log
         base_url="http://localhost:7777",
     ) as a:  # sends a credential it finds; none needed in single-user mode
+        # From outside Loom: a bot's token that read nothing first declares it.
         await a.memory.set(  # waits until a search finds the new key
-            "standup_time", "Daily standup is at 9:30.", wait_for_verdict=True
+            "standup_time", "Daily standup is at 9:30.", labels=[], wait_for_verdict=True
         )
         row = await a.memory.get("standup_time")  # None when the key is unset
         print(row["value"] if row else "unset")
@@ -619,7 +614,7 @@ empty when Claude Code asks for the plugin's settings.
 Without the plugin, add the MCP entry directly:
 
 ```bash
-claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" -s user
+claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 Both reach a single-user server on this machine without a token of yours.
@@ -702,7 +697,9 @@ docker compose --project-directory "$HOME/.loom" exec loom loom code init --name
 docker compose --project-directory "$HOME/.loom" exec loom loom code backfill --namespace code-myrepo --org dev --embed
 ```
 
-`backfill --embed` runs on the stock local embedder. Under a fake embedder (an `.env`
+`backfill --embed` writes the structural index first. The repository is searchable
+when that phase ends, and the same run then fills embeddings on the stock local
+embedder. Under a fake embedder (an `.env`
 that names `fake-ngram-*`) it refuses and exits; to try the wiring anyway, add
 `--allow-fake-embedder`. Choosing a model later in **Settings → Models & keys**
 re-embeds the code index; after an `.env` change it needs its own re-embedding, as

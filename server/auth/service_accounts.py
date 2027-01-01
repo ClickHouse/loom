@@ -31,6 +31,7 @@ from server.auth.fail_closed import note_unreadable
 from server.core import governance_journal, mode_steps, pg
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
+from server.core.principals import is_public
 from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -276,8 +277,9 @@ async def personal_tokens_of(org: str, persons: Sequence[str]) -> list[str]:
 
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
-    account does not inherit, has no creator, or is its own creator, or the read
-    failed (fail closed: no inheritance)."""
+    account does not inherit, has no creator, is its own creator or was made under the
+    reserved subject `public` (`read_inheriting_creator`), or the read failed (fail
+    closed: no inheritance)."""
     try:
         return await read_inheriting_creator(org, sa_subject, ch=ch)
     except RegistryUnreadable:
@@ -288,9 +290,12 @@ async def read_inheriting_creator(
     org: str, sa_subject: str, *, ch: Any | None = None
 ) -> str | None:
     """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
-    caller that writes on the answer or notes the lost read."""
+    caller that writes on the answer or notes the lost read. A creator stored as `public`,
+    the handle of an account made before that name was reserved, gives nothing to inherit:
+    the gate and the listings read a creator's grants by its subject, and the rows under
+    `public` are the public principal's (`aliases.account_grant_spellings`)."""
     sa = await read_sa_creator(org, sa_subject, ch=ch)
-    if sa is None or not sa.inherits or sa.subject == sa_subject:
+    if sa is None or not sa.inherits or sa.subject == sa_subject or is_public(sa.subject):
         return None
     return sa.subject
 
@@ -456,7 +461,7 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = 
     dead, those an earlier try marked included."""
     from server.auth import revocation
     from server.auth.delegation import MAX_CHAIN_DEPTH
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
     ch = get_client()
     seen = set(subjects)
@@ -469,18 +474,19 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = 
         made: set[str] = set()
         for i in range(0, len(creators), _CREATORS_AT_ONCE):
             chunk = creators[i : i + _CREATORS_AT_ONCE]
-            if pg.enabled():
-                rows = await pg_service_accounts.made_by(chunk)
-            else:
-                with own_write_reads():
-                    rows = await ch.query_all(
-                        "SELECT org, name, sa_subject, created_by, created_at, lineage, "
-                        "revoked_at IS NULL AS live FROM loom.service_accounts FINAL "
-                        f"WHERE {_MADE_BY} AND {_UNEXPIRED}",
-                        params={"subs": chunk},
-                    )
-            if org:
-                rows = [r for r in rows if r["org"] == org]
+            # With no org it reads every org's tokens: in a request, as its private work.
+            with uncounted_in_request(not org):
+                if pg.enabled():
+                    rows = await pg_service_accounts.made_by(chunk, org=org)
+                else:
+                    in_org = " AND org = {org:String}" if org else ""
+                    with own_write_reads():
+                        rows = await ch.query_all(
+                            "SELECT org, name, sa_subject, created_by, created_at, lineage, "
+                            "revoked_at IS NULL AS live FROM loom.service_accounts FINAL "
+                            f"WHERE {_MADE_BY} AND {_UNEXPIRED}{in_org}",
+                            params={"subs": chunk, **({"org": org} if org else {})},
+                        )
             # Read after the list, so it tells whether each token listed is dead.
             revoked = await revocation.cutoffs(chunk, permanent=True, org=org)
             # Only those still dead: a row listed revoked is judged again, as the gate would.

@@ -52,9 +52,8 @@ class KnowledgeGapsResult:
 
 async def first_pass_due() -> bool:
     """Due at start when some namespace has misses or a live gap and no build is newer
-    than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait out the
-    boot stagger on processes that live a few hours, and a restart must not rebuild what
-    a pass just wrote."""
+    than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait up to a day
+    after boot, and a restart must not rebuild what a pass just wrote."""
     pairs, _ = await gaps_store.namespaces_to_build(
         gaps_store.MISS_DAYS, 1, refused=(), min_askers=settings.knowledge_gaps_min_askers
     )
@@ -191,9 +190,10 @@ async def build_namespace(org: str, namespace: str) -> int | None:
         ]
     )
     # The gaps first, the marker last: a build without its marker is never read, so one
-    # an erasure raced is dropped before anyone sees it. Any user's erasure counts: a
-    # group holds at most `knowledge_gaps_max_askers_per_group` of its askers, so the
-    # pass cannot tell whether the erased user was among the rest.
+    # an erasure raced is dropped before anyone sees it. Any user's erasure counts, and
+    # any person erasure of the namespace: a group holds at most
+    # `knowledge_gaps_max_askers_per_group` of its askers, so the pass cannot tell whether
+    # the erased person was among the rest.
     if await gaps_app.erasure_since(org, namespace, read_at, None):
         log.info(
             "knowledge_gaps: %s/%s keeps its last build: an erasure may reach it", org, namespace

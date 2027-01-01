@@ -140,6 +140,13 @@ class SourceGate(Protocol):
 _gate: SourceGate | None = None
 
 
+def require_live_serve() -> None:
+    """Refuse a tracker read while the kill switch `tracker_live_serve` is off: every read
+    of a namespace (`SourceBase._bind`) and of a whole binding over Loom's store."""
+    if not bool(settings.tracker_live_serve):
+        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+
+
 def install_gate(gate: SourceGate) -> None:
     global _gate
     _gate = gate
@@ -171,8 +178,9 @@ class SourceBase:
         # what this request's caller reads of the binding (`read_scope`), read once
         self._read_scope: ReadScope | None = None
         self._scope_lock = asyncio.Lock()
-        # the store the binding reads now (`_bind`), read once, or its refusal; `_unbound_db`
-        # is the snapshot's database, which a statement formatted before it names
+        # the store the binding reads now (`_bind`), read once, or the refusal that bind kept
+        # (the look-up's or the row's, never the kill switch's); `_unbound_db` is the
+        # snapshot's database, which a statement formatted before it names
         self._bound = False
         self._unbindable: TrackerUnavailable | None = None
         self._bind_lock = asyncio.Lock()
@@ -251,10 +259,21 @@ class SourceBase:
         read alone, never the store's contract check. When binding refuses, the snapshot's
         word, so a caller that reads no tracker row decides all the same; a read that
         follows refuses. A reader that answers nothing over Loom's store asks
-        `_bound_on_loom`, which raises the refusal to its caller."""
+        `_bound_on_loom`, which raises the refusal to its caller. A leg that answers nothing
+        there and is admitted first asks `admitted_on_loom`."""
         with contextlib.suppress(TrackerUnavailable):
             await self._bind()
         return self.on_loom
+
+    async def admitted_on_loom(self) -> bool:
+        """`reads_loom` for a leg that answers nothing over Loom's store and admits the
+        binding first, as a read does: a binding on Loom's store passes `_admit`, so one
+        admission refuses raises `TrackerUnavailable` here. A binding on an external
+        database is admitted by its own first read."""
+        if not await self.reads_loom():
+            return False
+        await self._admit()
+        return True
 
     async def _bound_on_loom(self) -> bool:
         """`on_loom` once `_bind` bound the store the binding reads now, for a reader that
@@ -351,20 +370,24 @@ class SourceBase:
         """The kill switch, the namespace's configuration, and the store its binding reads
         now, bound once per instance (a request) before anything reads its endpoint or
         credential: a switch made on any replica is served from the next request, whatever
-        store this process's snapshot names. Nothing here reads the store itself. Raises
-        `TrackerUnavailable` when the binding is not configured or cannot be read, to every
-        reader of the request: the next request reads it again."""
-        if not bool(settings.tracker_live_serve):
-            raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
-        await self._look_up()
-        if self.cfg is None:
-            raise self._unconfigured_refusal()
+        store this process's snapshot names. Nothing here reads the store itself. The look-up
+        of a namespace the snapshot lacks (`_look_up`) and the read of the binding's row are
+        each made once for the instance, under the lock that readers gathered on one source
+        wait on. Either, when cancelled, keeps nothing, and the next bind makes it again.
+        Raises `TrackerUnavailable` when the namespace is not configured after the look-up or
+        the binding's row is gone, retired or cannot be read: that refusal is kept for every
+        reader of the request, and the next request looks up and reads again. The kill switch
+        is read first at every bind, and its refusal is not kept."""
+        require_live_serve()
         async with self._bind_lock:
             if self._bound:
                 return
             if self._unbindable is not None:
                 raise self._unbindable
             try:
+                await self._look_up()
+                if self.cfg is None:
+                    raise self._unconfigured_refusal()
                 cfg = await _the_gate().active_binding(self.cfg)
                 if cfg is None:
                     raise self._unconfigured_refusal()

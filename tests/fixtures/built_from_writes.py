@@ -1,6 +1,7 @@
-"""The document write funnel over documents in memory (`_Writes`), with `derived_from`
-lists that resolve: every source of a list resolves at revision 2 in namespace `n`, and
-each write's effects are recorded, each answering one cleared source mark (CLEARED).
+"""The document write funnel over documents in memory (`DocumentWrites`), with
+`derived_from` lists that resolve: every source of a list resolves at revision 2 in
+namespace `n`, and each write's effects are recorded, each answering one cleared source
+mark (CLEARED).
 
     world = BuiltFromWrites(monkeypatch)
     await writes.handle_knowledge_upsert(body)
@@ -20,7 +21,7 @@ from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.link_targets import LinkEntry, LinkPlan, ResolvedSource
 from server.knowledge.domain.document_links import TargetHead, target_key
-from tests.unit.test_knowledge_write_overtaken import _Writes
+from tests.unit.document_store_fake import DocumentWrites
 
 SOURCE = "kb/source.md"
 CLEARED = MarkRef(mark_id="m1", section="", cause="source", parts=[f"knowledge:n/{SOURCE}"])
@@ -39,9 +40,9 @@ def plan(sent: Sequence[Any] | None) -> LinkPlan | None:
     )
 
 
-class BuiltFromWrites(_Writes):
-    """`_Writes` whose `derived_from` lists resolve to their sources at revision 2, and
-    whose effects are recorded, each answering one cleared source mark."""
+class BuiltFromWrites(DocumentWrites):
+    """`DocumentWrites` whose `derived_from` lists resolve to their sources at revision 2,
+    and whose effects are recorded, each answering one cleared source mark."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(monkeypatch)

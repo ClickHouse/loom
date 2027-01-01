@@ -19,6 +19,7 @@ from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.memory.api.models_common import HIGH_TEXT
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -28,6 +29,9 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # not a setting: the wire bound of conversation.search's top_k
 CONVERSATION_TOP_K_MAX = 200
+# not a setting: the wire bound of conversation.get's `ref`, which a sketch's turns meet
+# so each can be read again
+CONVERSATION_REF_MAX_LENGTH = 600
 
 
 class ConversationCreateInput(BaseModel):
@@ -58,7 +62,7 @@ class ConversationCreateOutput(BaseModel):
     created_at: datetime
 
 
-class ConversationAppendInput(BaseModel):
+class ConversationAppendInput(PerItemOutcomeField):
     org: str
     namespace: str
     agent: str
@@ -67,9 +71,9 @@ class ConversationAppendInput(BaseModel):
     msg_id: str = ""  # optional; server derives a content hash when omitted
     # Who spoke: `user`, `assistant`, `system` or `tool`.
     role: ConversationRole
-    # The message text, stored verbatim; a user or assistant turn is also embedded for
-    # `conversation.search`, unless its text reads as high. Such a text is listed empty,
-    # and the ledger row keeps only its length.
+    # The message text, with inline base64 data URI payloads replaced by `[elided]`
+    # before storage and search. A user or assistant turn is embedded unless its text
+    # reads as high. Such a text is listed empty, and the ledger keeps only its length.
     content: Annotated[str, HIGH_TEXT]
     # The model's reasoning for this turn, stored beside `content`; empty = none.
     reasoning: str = ""
@@ -105,27 +109,34 @@ class ConversationImportInput(ConversationAppendInput):
         return value
 
 
-class ConversationAppendOutput(BaseModel):
+class ConversationAppendOutput(PerItemRow, PerItemApplied):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off, a new import is older than the namespace's retention,
-    # or the turn was deleted, before this call or while it ran.
+    # False when recording is off, a new import is older than its namespace's retention or,
+    # for a turn drawn from per-item reads, than the org's default, the turn was deleted
+    # before this call or, for an import, while it ran, or too many copies of turns the
+    # caller cannot read hold its msg_id.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
-    # True when the turn holds a search vector after this call (written now, or already
-    # there on a duplicate); false when it is not stored or has none.
+    # True when the turn's msg_id holds a search vector after this call (an import's written
+    # now, or one already there), which for a turn drawn from per-item reads may be another
+    # reader's, leaving search to find this turn by its words; false when it is not stored
+    # or has none yet.
     indexed: bool = False
-    # "embed_failed": no vector under the current embedder (the embed raised or did not
-    # finish; a re-sent conversation.import within retention embeds it); "high_sensitivity"
-    # or "role" (system or tool turn): never embedded; "" otherwise.
-    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
+    # "pending": an appended turn's vector is built after this answer, and conversation
+    # search finds the turn by meaning once it lands (a turn left without one is embedded by
+    # a worker); "embed_failed": no vector under the current embedder (the embed raised, the
+    # org's model calls are switched off, the turn holds another model's vector, or the
+    # worker no longer reaches it; a re-sent conversation.import within retention embeds
+    # it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise.
+    not_indexed: Literal["", "pending", "embed_failed", "high_sensitivity", "role"] = ""
 
 
-class ConversationSaveMessageInput(BaseModel):
+class ConversationSaveMessageInput(PerItemOutcomeField):
     """Save one chat message a user picked for search, whether or not the
     namespace records transcripts.
 
@@ -154,19 +165,21 @@ class ConversationSaveMessageInput(BaseModel):
     user_id: str = Field(min_length=1, max_length=256)
 
 
-class ConversationSaveMessageOutput(BaseModel):
+class ConversationSaveMessageOutput(PerItemRow, PerItemApplied):
     conversation_id: str
     message_id: str
-    # True when the turn is saved and has a vector the saved search ranks: a new
-    # write, a re-save (finishing what an interrupted save left behind), and a
-    # transcript turn that is now flagged saved. False with a `reason` otherwise,
-    # never for a disabled logging switch.
+    # True when the turn is saved and its msg_id holds a vector (for a turn drawn from
+    # per-item reads, possibly another reader's, which tells nothing of that turn): a new
+    # write, a re-save (finishing what an interrupted save left behind), and a transcript
+    # turn now flagged saved. False with a `reason` otherwise, never for a disabled logging
+    # switch.
     indexed: bool
     # "duplicate": already saved, nothing changed. "owner_mismatch": the stored
-    # turn belongs to another user. "deleted": the stored turn was tombstoned.
-    # "unsupported_role": the stored turn is a system or tool turn, which is not
-    # embedded. "embed_failed": the turn is saved but its embed failed; saving it
-    # again retries the embed. "high_sensitivity": the turn's text reads as high
+    # turn belongs to another user. "deleted": the stored turn was tombstoned, or removed
+    # while the save ran, or too many copies of turns the caller cannot read hold its
+    # message id. "unsupported_role": the stored turn is a system or tool turn,
+    # which is not embedded. "embed_failed": the turn is saved but its embed failed; saving
+    # it again retries the embed. "high_sensitivity": the turn's text reads as high
     # (a credential, card number, SSN or stated PIN), which is never embedded, so it is
     # not indexed.
     reason: Literal[
@@ -282,7 +295,8 @@ class ConversationDeleteInput(BaseModel):
     Name the session by `thread_id` or by a search hit's `ref`. An admin of the namespace
     may delete any session; anyone else only a session every row of which they wrote (as
     themselves, or through a token they made that acts as them). A caller who wrote none of
-    it gets 404; one who wrote part of it gets 403, and an admin can delete it.
+    it gets 404, or the answer of their own unfinished erasure of it; one who wrote part of
+    it gets 403, and an admin can delete it.
 
     The delete runs as an erasure saga: `erasure.status` follows one that has not finished,
     and a second delete of the same session while it runs answers that saga.
@@ -350,7 +364,9 @@ class ConversationDeleteOutput(BaseModel):
     status: ErasureStatus
     # When the delete finished (UTC); None while it has not.
     deleted_at: datetime | None = None
-    # {saga step: rows it deleted}; {} for a delete already running.
+    # {saga step: rows it deleted}, never the org's transfer bundles the erasure drops; {}
+    # for a delete already running, and in an org that may hold a row not every reader of
+    # its namespace reads, where a count could tell of one the caller is not served.
     rows_affected: dict[str, int] = Field(default_factory=dict)
     # Sum of `rows_affected`.
     total: int = 0
@@ -405,15 +421,21 @@ class ConversationGetInput(ReplyResume, PerItemInput, AudienceInput):
     # The thread to fetch; pass it or `ref`.
     thread_id: str | None = None
     # A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it.
-    ref: str | None = Field(default=None, min_length=10, max_length=600)
+    ref: str | None = Field(default=None, min_length=10, max_length=CONVERSATION_REF_MAX_LENGTH)
     # Turns read on each side of the `ref` turn (0-20).
     window: int = Field(default=3, ge=0, le=20)
-    # Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and
-    # marked `truncated`.
+    mode: Literal["default", "sketch"] = Field(
+        default="default",
+        description=(
+            "Use sketch to sample the thread page or ref window without a model call "
+            "or default for the usual read."
+        ),
+    )
+    # Characters of text (40-8000) across a sketch, or per turn in a default `ref` read.
     max_chars: int = Field(default=2000, ge=40, le=8000)
     # Default off: keeps the metadata lookup to two point reads. Flip on to replay.
     include_messages: bool = False
-    # At most this many messages when `include_messages` is set (1-1000).
+    # At most this many messages for replay or the page sampled by sketch (1-1000).
     limit: int = Field(default=100, ge=1, le=1000)
     # Messages to skip from the end `order` counts from.
     offset: int = Field(default=0, ge=0)
@@ -460,7 +482,7 @@ class _SessionTurn(BaseModel):
     by: str = ""
     # The turn's text, at most `max_chars` characters.
     content: str
-    # The turn was longer than `max_chars` and `content` is cut.
+    # The turn was longer than its share of the budget and `content` is cut.
     truncated: bool = False
 
 
@@ -498,9 +520,9 @@ class ConversationGetOutput(AudienceEcho):
     source: Literal["conversation", "evidence", ""] = ""
     # On a `ref` read: the namespace the session was read in; empty on a thread read.
     namespace: str = ""
-    # On a `ref` read: the ref's turn and its live neighbours within `window`, in order. A
-    # neighbour the caller may not read or whose text reads as high is left out, and the
-    # others keep their numbers.
+    # A sketch returns its sampled turns here. A default `ref` read returns the ref's turn
+    # and its live neighbours within `window`, in order. A neighbour the caller may not read
+    # or whose text reads as high is left out, and the others keep their numbers.
     turns: list[_SessionTurn] = Field(default_factory=list)
     # Whether the caller may delete this session with `conversation.delete`: an admin of
     # the namespace, or every row of the session is the caller's. The delete checks again.

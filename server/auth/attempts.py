@@ -12,7 +12,10 @@ What a refused attempt costs is bounded per process: a key this process saw
 over its limit is refused without a query for `_KNOWN_OVER_S`, and at most
 `auth_attempts_concurrency` checks run at once (`slot`), so a burst waits,
 then is refused (429; 503 for an exchange), instead of taking the ClickHouse
-pool every route shares.
+pool every route shares. The slots are a `TenantPool`, so they keep the
+tenant reserve: a check counts under the tenant key of its request, which is
+the org of an op that mails and "-" on a route that runs before a token is
+verified, and a token exchange under the org of its trust.
 
 Under the Postgres authority the attempts are counts of `loom.auth_attempts` in
 Postgres, on its clock (`server.auth.pg_attempts`), copied from ClickHouse at the
@@ -33,6 +36,7 @@ import hmac
 import ipaddress
 import math
 import time
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -41,18 +45,20 @@ from typing import Any
 
 from server.auth import pg_attempts
 from server.core import mode_steps, pg
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _default_client
 from server.core.single_flight import SingleFlight
+from server.core.slots import loop_value
+from server.core.tenant_pool import TenantPool, current_key
 from server.core.ttl_cache import TtlCache
 
 TABLE = "loom.auth_attempts"
 # Seconds a key seen over its limit is refused here without a query.
 _KNOWN_OVER_S = 10.0
-# Seconds a check waits for a free slot before it is refused.
+# Seconds a check waits for a slot its key may take before it is refused.
 _SLOT_WAIT_S = 1.0
 # The kinds that count over a day (a row's kind less a `.ok` suffix); every other kind
 # counts over at most an hour (`tests/unit/test_attempt_windows.py`). The upgrade's copy
@@ -65,16 +71,21 @@ _FULL_FOR_S = 900.0  # not a setting: a health hint, as long as claims._FULL_FOR
 
 
 class Busy(Exception):
-    """Every auth-check slot of this process stayed taken for `_SLOT_WAIT_S`."""
+    """No auth-check slot its key may take came free within `_SLOT_WAIT_S`."""
 
 
 @dataclass(frozen=True)
 class Attempts:
-    """At most `limit` attempts of `kind` per key within `window_s` seconds."""
+    """At most `limit` attempts of `kind` per key within `window_s` seconds. With
+    `counts_apart`, a request counts none of the reads that count a key's attempts, nor
+    under Postgres its takes of new-key admissions: they run as private work
+    (`ch.uncounted_in_request`), since the key is one other requests share and what they
+    read is the attempts those requests made. The attempt a check records stays counted."""
 
     kind: str
     limit: int
     window_s: int
+    counts_apart: bool = False
 
     async def allow(self, key: str) -> bool:
         """Admit an attempt that counts whatever its outcome (a sign-up). An
@@ -96,14 +107,14 @@ class Attempts:
         before the attempt and `record`ed after one that failed; or to check a
         limit `allow` counts before another limit spends its room. A process too
         busy to check refuses."""
-        known = (self.kind, _digest(key))
-        if _known_over.get(known, 0.0) > _clock():
+        if known_over(self, key):
             return True
         try:
             async with slot():
                 tallies, _ = await _tallies([(self, key)], released=False)
         except Busy:
             return True
+        known = (self.kind, _digest(key))
         n = tallies.get(known, 0)
         if n >= self.limit:
             _remember_over(known)
@@ -136,10 +147,23 @@ async def allow_all(gates: list[tuple[Attempts, str]]) -> bool:
     """`Attempts.allow` under every (limit, key) at once, all of one window: the attempt is
     recorded under each gate or, refused at the first count, under none."""
     try:
-        async with slot():
-            return await _admit(gates, released=False) is not None
+        return await allow_all_or_busy(gates)
     except Busy:
         return False
+
+
+async def allow_all_or_busy(gates: list[tuple[Attempts, str]]) -> bool:
+    """`allow_all`, but raising Busy when no check slot frees instead of refusing, for a
+    caller that answers a busy process apart from a spent limit."""
+    async with slot():
+        return await _admit(gates, released=False) is not None
+
+
+def known_over(gate: Attempts, key: str) -> bool:
+    """Whether this process saw `key` over `gate`'s limit in the last `_KNOWN_OVER_S`: after
+    an admission was refused, whether that gate refused it; such a key is refused without
+    a query."""
+    return _known_over.get((gate.kind, _digest(key)), 0.0) > _clock()
 
 
 async def admit(gates: list[tuple[Attempts, str]]) -> Admission | None:
@@ -163,21 +187,24 @@ async def release(admission: Admission) -> None:
 
 
 @asynccontextmanager
-async def slot() -> AsyncIterator[None]:
-    """One of this process's `auth_attempts_concurrency` auth checks; raises
-    Busy when none frees within `_SLOT_WAIT_S`."""
-    sem = _semaphore()
-    try:
-        await asyncio.wait_for(sem.acquire(), _SLOT_WAIT_S)
-    except TimeoutError as e:
-        raise Busy from e
+async def slot(key: str | None = None) -> AsyncIterator[None]:
+    """One of this process's `auth_attempts_concurrency` auth checks, counted under `key`
+    (the org of a proved trust) or, with none, under the tenant key of the running request
+    (`tenant_pool.current_key`: the org of an op, "-" on a route that runs before a token
+    is verified). Raises Busy when the pool hands that key none within `_SLOT_WAIT_S`."""
+    pool, key = _slots(), key or current_key()
+    if not await pool.enter(_SLOT_WAIT_S, key):
+        raise Busy
     try:
         yield
     finally:
-        sem.release()
+        pool.give(key)
 
 
-_sem: tuple[Any, asyncio.Semaphore] | None = None
+# The auth check slots of each running loop: a test, and a command, run loops of their own.
+_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, TenantPool] = (
+    weakref.WeakKeyDictionary()
+)
 # (kind, key digest) → clock time until which it is known over its limit. The clock is
 # wall time (`_clock`), so the cache keeps no expiry of its own.
 _known_over: TtlCache[tuple[str, str], float] = TtlCache(
@@ -185,15 +212,11 @@ _known_over: TtlCache[tuple[str, str], float] = TtlCache(
 )
 
 
-def _semaphore() -> asyncio.Semaphore:
-    """The slots of the running event loop (a test runs several loops)."""
+def _slots() -> TenantPool:
+    """The running loop's auth check slots, which keep the tenant reserve."""
     from server.settings import settings
 
-    global _sem
-    loop = asyncio.get_running_loop()
-    if _sem is None or _sem[0] is not loop:
-        _sem = (loop, asyncio.Semaphore(settings.auth_attempts_concurrency))
-    return _sem[1]
+    return loop_value(_SLOTS, lambda: TenantPool(lambda: settings.auth_attempts_concurrency))
 
 
 def _clock() -> float:
@@ -202,17 +225,18 @@ def _clock() -> float:
 
 async def _admit(gates: list[tuple[Attempts, str]], *, released: bool) -> Admission | None:
     """`released`: the gates count failures (attempts less their releases)."""
-    now = _clock()
-    if any(_known_over.get((g.kind, _digest(key)), 0.0) > now for g, key in gates):
+    if any(known_over(g, key) for g, key in gates):
         return None
     tallies, at = await _tallies(gates, released=released)
     if _over(gates, _net(gates, tallies, released=released), with_this_one=False):
         return None
     if pg.enabled():
         for g, key in gates:
-            new = tallies.get((g.kind, _digest(key)), 0) == 0
-            if new and not await admit_new(g.kind, g.window_s, _new_keys_limit()):
-                return None
+            if tallies.get((g.kind, _digest(key)), 0):
+                continue
+            with uncounted_in_request(g.counts_apart):
+                if not await admit_new(g.kind, g.window_s, _new_keys_limit()):
+                    return None
         at = await pg_attempts.insert([(g.kind, _digest(key)) for g, key in gates])
         admission = Admission(gates, at)
     else:
@@ -271,12 +295,14 @@ async def _tallies(
         raise ValueError("limits counted together share one window")
     kinds = [(g.kind, f"{g.kind}.ok") if released else (g.kind,) for g, _ in gates]
     pairs = [(k, _digest(key)) for ks, (_, key) in zip(kinds, gates, strict=True) for k in ks]
+    apart = any(g.counts_apart for g, _ in gates)
     if pg.enabled():
-        return await pg_attempts.counts(pairs, windows.pop()), None
+        with uncounted_in_request(apart):
+            return await pg_attempts.counts(pairs, windows.pop()), None
     # Sequential: on another replica a plain read may miss an acknowledged attempt.
     # One row, with no pair counted too: the server's time and the counted pairs. The
     # setting keeps that row where a profile would answer an empty aggregation with none.
-    with sequential_reads():
+    with sequential_reads(), uncounted_in_request(apart):
         rows = await _default_client().query_all(
             "SELECT now64(3) AS now, groupArray((kind, key_sha256, n)) AS tallies FROM ("
             f"SELECT kind, key_sha256, count() AS n FROM {TABLE} "

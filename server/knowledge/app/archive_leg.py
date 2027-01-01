@@ -75,9 +75,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any, Final, Literal, Protocol
 
-from server.auth import machines
 from server.clients import slack
-from server.core import leases
+from server.core import instances, leases
 from server.core.datetimes import utc_now
 from server.knowledge.app import archive_import, archive_parts, screening
 from server.knowledge.app import source_sync as sync
@@ -216,7 +215,8 @@ class ArchiveTurn(Protocol):
 
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """Live sync's rules on the item, with no write and no record kept; ArchivePaused
-        when they cannot be applied yet."""
+        when they cannot be applied yet, HoldsUnreadable when its read of the legal holds
+        fails."""
         ...
 
     async def write(
@@ -274,7 +274,7 @@ def _monotonic() -> float:
 async def leg_open() -> bool:
     """Whether every live process runs the job table's migration, kept 30 s per process; a
     fleet that cannot be read keeps the leg closed. The leg waits for it, refusing nothing."""
-    return await machines.fleet_at_cached(ARCHIVE_IMPORT_MIGRATION)
+    return await instances.fleet_at_cached(ARCHIVE_IMPORT_MIGRATION)
 
 
 async def run_leg(turn: ArchiveTurn) -> None:

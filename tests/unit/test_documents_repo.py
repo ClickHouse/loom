@@ -953,7 +953,7 @@ async def test_under_postgres_a_published_head_over_an_older_row_is_not_served(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads", "document_heads"])
+@pytest.mark.parametrize("read", ["get_many_by_uris", "document_heads"])
 async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head(
     monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
@@ -983,11 +983,6 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
             "d": pg_documents.Head({**_doc_row(), "source_uri": "d", "version": 3}, owed=False),
         }
 
-    async def _head_revisions(
-        org: str, namespace: str, held: dict[str, int]
-    ) -> dict[str, pg_documents.HeadRevision]:
-        return {"a": pg_documents.HeadRevision(2, 1, False, 0)}
-
     async def _head_hashes(
         org: str, namespace: str, held: dict[str, int]
     ) -> dict[str, pg_documents.HeadHash]:
@@ -1002,8 +997,8 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
                     **row,
                     "user_id": "-",
                     "revision": 1,
-                    "text_bytes": 3,
                     "deleted": row["superseded_at"] is not None,
+                    "reach_removed": [],
                 }
                 for uri, row in rows.items()
                 if uri in params["uris"]
@@ -1011,7 +1006,6 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
-    monkeypatch.setattr(pg_documents, "head_revisions", _head_revisions)
     monkeypatch.setattr(pg_documents, "head_hashes", _head_hashes)
     reader = getattr(documents, read)
     uris = ["a", "b", "c", "d"]
@@ -1037,7 +1031,7 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads", "document_heads"])
+@pytest.mark.parametrize("read", ["get_many_by_uris", "document_heads"])
 @pytest.mark.parametrize("own_write", [False, True])
 async def test_under_clickhouse_own_write_makes_the_one_statement_sequential(
     monkeypatch: pytest.MonkeyPatch, read: str, own_write: bool
@@ -1312,3 +1306,40 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     assert asked == ([[("clickhouse", "ns", sha256_text("kb://head"))]] if owed else [])
     assert all("h.row" not in sql for sql in statements)
     assert all("content" not in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.mark.asyncio
+async def test_head_versions_reads_each_heads_version_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `head_versions` reads Postgres under the ClickHouse authority or for no
+    address, asks for more than the head's own two columns, sends a second statement, or
+    leaves out a deleted head or a head still owed."""
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    asked: list[tuple[str, str, list[str], tuple[str, ...]]] = []
+
+    async def heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...] = ()
+    ) -> dict[str, pg_documents.Head]:
+        asked.append((org, namespace, list(uris), columns))
+        return {
+            "doc://made-up/live": pg_documents.Head({"version": 7}, False),
+            "doc://made-up/deleted": pg_documents.Head({"version": 9, "deleted": True}, False),
+            "doc://made-up/owed": pg_documents.Head({"version": 11}, True),
+        }
+
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    uris = ["doc://made-up/live", "doc://made-up/deleted", "doc://made-up/owed", "doc://none"]
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await documents.head_versions("org-a", "a", uris) == {}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await documents.head_versions("org-a", "a", []) == {}
+    assert asked == []
+    assert await documents.head_versions("org-a", "a", uris) == {
+        "doc://made-up/live": 7,
+        "doc://made-up/deleted": 9,
+        "doc://made-up/owed": 11,
+    }
+    assert asked == [("org-a", "a", uris, ("source_uri", "version"))]

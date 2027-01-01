@@ -34,6 +34,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._authority_reports import (
     REPORTS,
     answered,
@@ -249,7 +250,11 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
     failures are the steps the flag leaves out under the Postgres authority. Its error
     lines still reach the caller's capture."""
     from server.cli import restore as cli_restore
+    from server.core import audit_keys
 
+    # A running deployment's workers keep an audit key, which signs the restore's record;
+    # the server under test runs none.
+    await audit_keys.ensure(keep=None)
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
@@ -1425,7 +1430,8 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _ch_protector(ch_client, org, ns, kept) == [(name,)]
     assert (await _protectors(org, "knowledge_heads"))[kept] == name
     assert _waits(ch_client, org) == waiting  # and none for the document written later
-    assert api.ok("erasure.status", erasure_id=out["erasure_id"])["held_skipped"] == 2
+    erasure_counts.withheld(api.ok("erasure.status", erasure_id=out["erasure_id"]))
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 2
     written_later = _versions(ch_client, org, ns, later)
     assert _newer(written_later, backed_up)  # the reconcile published the user's version
 
@@ -1976,7 +1982,8 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
             requester="drill",
         )
         assert out["status"] == "completed", out
-        assert out["held_skipped"] == len(held), out
+        erasure_counts.withheld(out)
+        assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == len(held)
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         assert _rows(ch_client, "loom.documents", org, ns, before) == 0
         erasures[scope_type] = (out["erasure_id"], held)
@@ -2018,10 +2025,14 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         # The kept documents, those committed again among them, and not the later one.
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         status = api.ok("erasure.status", erasure_id=erasure_id)
-        assert status["held_skipped"] == len(held)
+        erasure_counts.withheld(status)
         assert status["waiting_on_holds"] == [
-            {"hold_id": "H-1", "namespace": ns, "documents": len(held), "turns": 0}
+            {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
         ]
+        assert erasure_counts.held_documents(ch_client, org, erasure_id) == (
+            len(held),
+            {(ns, "H-1"): len(held)},
+        )
         preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
         assert [(e["erasure_id"], e["documents"]) for e in preview["would_run"]["erasures"]] == [
             (erasure_id, len(held))
@@ -2118,7 +2129,8 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert head["user_id"] != user and f"source:{_MATTER}" in str(head["tags"])
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
-    assert out["held_skipped"] == 1, out
+    erasure_counts.withheld(out)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
 
     # The restore: the org's rows as the backup held them, the user's version alone.
     for t, rows in backup.items():
@@ -2134,10 +2146,14 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert _chunks_of(ch_client, org, ns, shared, user) > 0
     assert _waits(ch_client, org) == {(shared, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"]) == (
+        1,
+        {(ns, "H-1"): 1},
+    )
     assert _newer(_versions(ch_client, org, ns, shared), first)  # the next version is published
 
     _release(api, "H-1")
@@ -2268,8 +2284,8 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     and no document is stamped as having no original left. It keeps the catalog row
     and the user's upload record of each original a held document names: the one of
     the user's own held document, and the one another writer's held document and a
-    document of the user's both name. It keeps the held document with its waiting
-    row, deletes again the restored heads of the user's other documents, and deletes
+    document of the user's both name. It keeps both held documents with their waiting
+    rows, deletes again the restored heads of the user's other documents, and deletes
     the restored upload record of an original no held document names. The release leg
     then erases the user's held document with its original, the bytes, the catalog row
     and the user's upload record, and the original the other writer's document names
@@ -2304,7 +2320,8 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
 
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
-    waiting = {(own, "waiting")}
+    # `kept` waits too: it names an original of the user's upload record, whoever wrote it.
+    waiting = {(own, "waiting"), (kept, "waiting")}
     assert _waits(ch_client, org) == waiting
     kept_records = {(user, *pair) for pair in held} | {(other, ns, _sha(shared))}
     assert await _originals(ch_client, org) == {
@@ -2337,7 +2354,7 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     }
 
     _release(api, "H-1")
-    assert await _leg(org, ns) == 1
+    assert await _leg(org, ns) == 2  # one for each waiting row
     await stores.connect()  # `_leg` left this process's stores closed
     after = await _originals(ch_client, org)
     mine, theirs = (ns, _sha(_bytes_of(own))), (ns, _sha(shared))
@@ -2346,7 +2363,7 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     assert (user, *mine) not in after["records"]
     assert theirs in after["bytes"] & after["catalog"]
     assert (other, *theirs) in after["records"]
-    assert _waits(ch_client, org) == {(own, "done")}
+    assert _waits(ch_client, org) == {(own, "done"), (kept, "done")}
     assert set(await _protectors(org, "knowledge_heads")) == {kept}
 
 
@@ -2507,10 +2524,15 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
     text = {"source_uri": late, "title": late, "content": "A text written before it."}
     refused = api.call("knowledge.upsert", **text)
     assert refused.status_code == 409, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "head_unpublished" and repr(late) in detail["message"], detail
     assert await d.unchanged()
     for named in (0, int(d.written["revision"])):
         guarded = api.ok("knowledge.upsert", **text, expected_revision=named)
         assert guarded["outcome"] == "conflict" and not guarded["written"], guarded
+        if named == 0:  # the revision a read serves: its note says a fresh read changes nothing
+            unserved = f"Not done: {late} has a newer version that a read of the document"
+            assert guarded["note"].startswith(f"{unserved} does not serve"), guarded
         assert await d.unchanged()
 
     rc = await _reconcile_clickhouse(d.point, stores, d.org)
@@ -2545,6 +2567,7 @@ async def test_a_delete_before_the_reconcile_is_refused_and_leaves_the_head_a_re
 
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2586,6 +2609,7 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert api.live(late) == (row == "live")
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2806,6 +2830,7 @@ async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head
     assert await live_chunks() == stored
     refused = api.call("knowledge.bulk_delete", source_uris=[late, bare])
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     recorded = _outbox_rows(ch_client, refused.headers["X-Request-Id"])
     assert (await live_chunks(), recorded) == (stored, [])
     assert await d.unchanged()
@@ -3907,7 +3932,8 @@ async def test_a_clickhouse_restore_replay_runs_beside_the_holds_written_since(
     assert _rows(ch_client, "loom.documents", org, ns, a) == 0
     assert _waits(ch_client, org) == {(b, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == ["H-2"]
 
 
@@ -3983,7 +4009,8 @@ async def test_a_clickhouse_restore_replay_keeps_and_records_the_documents_its_e
     }
     assert await _held_document(ch_client, case) == kept
     status = case.api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == [None]
     assert await blob_gc.sweep_namespace(org, ns, 0) == 0
 
@@ -5022,7 +5049,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     org = unique_org("ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     old = now - timedelta(hours=1)  # past the open-row check's wait
-    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept")}
+    older = ("older-a", "older-b")
+    ids = {k: str(uuid.uuid4()) for k in ("only_ch", "missed", "ended", "swept", *older)}
 
     def ch_row(
         key: str, *, at: datetime, completed: datetime | None, abandoned: datetime | None
@@ -5038,6 +5066,9 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
         ch_row("missed", at=old + timedelta(seconds=1), completed=old + timedelta(minutes=2), abandoned=None),
         ch_row("ended", at=old + timedelta(seconds=2), completed=None, abandoned=old + timedelta(minutes=3)),
     ]  # fmt: skip
+    # Older open requests can fill the first check before it reaches the missed row.
+    for key in older:
+        await pg_ledger.record(ch_row(key, at=old, completed=None, abandoned=None))
     for key, completed in (("missed", None), ("ended", old + timedelta(minutes=4))):
         row = next(r for r in ch_rows if r["id"] == ids[key])
         await pg_ledger.record(row)
@@ -5064,7 +5095,12 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
     pg_ledger._cursor = None
     await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is not None  # a full page: the walk goes on from its last row
-    await pg_ledger.backfill(2, ch=_Ledger())  # type: ignore[arg-type]
+    # Each check starts at the oldest open request across all orgs, even when the
+    # ClickHouse walk has advanced. Include the rows left by other drills too.
+    open_rows = await pg.fetchval(
+        "SELECT count(*) FROM loom.erasure_ledger WHERE completed_at IS NULL AND abandoned_at IS NULL"
+    )
+    await pg_ledger.backfill(open_rows, ch=_Ledger())  # type: ignore[arg-type]
     assert pg_ledger._cursor is None  # a short page: the next walk starts over
 
     got = {
@@ -5073,6 +5109,8 @@ async def test_the_ledger_copy_fills_in_what_postgres_missed_and_keeps_what_it_e
             "SELECT id, completed_at, abandoned_at FROM loom.erasure_ledger WHERE org = $1", org
         )
     }
+    for key in older:
+        assert got[ids[key]]["completed_at"] is None and got[ids[key]]["abandoned_at"] is None
     assert got[ids["only_ch"]]["completed_at"] is not None  # copied in
     # Open here past `_OPEN_CHECK_AFTER`: its completion copied over by the check.
     assert got[ids["missed"]]["completed_at"] is not None
@@ -5723,6 +5761,231 @@ async def test_a_postgres_restore_lists_an_erasure_abandoned_since_the_point_and
     assert await _resume_erasure(o.org, listed) == 0
     assert ledger_row()[0] == "completed"
     assert await drill.named() == 0
+
+
+async def test_the_postgres_ledger_lists_the_unended_erasures_the_worker_resumes_and_the_older_ones_apart(
+    stores: Any,
+) -> None:
+    """Of twelve erasures of one org, the open ones of a ClickHouse restored to a point
+    half a second past a whole second are those with no terminal state and those
+    abandoned from that whole second on that were requested within the days the recovery
+    worker resumes, less a day, oldest request first: a user's requested two hours inside
+    88 days with no terminal state, a user's requested seven days before the run and
+    abandoned after the point, a session's requested two hours inside five days with no
+    terminal state. The ledger's other list answers the rest of them, oldest request
+    first: a user's requested two hours past 88 days and a session's two hours past five,
+    each with no terminal state, and a session's requested seven days before the run and
+    abandoned after the point. A completed one and one abandoned before that second are
+    in neither, and `completed_since` answers the one completed after."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    org = unique_org("open")
+    second = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    point = second + timedelta(milliseconds=500)
+    marks: dict[str, tuple[Any, timedelta]] = {
+        "abandoned after the point": (pg_ledger.abandon, timedelta(seconds=5)),
+        "abandoned in the second of the point": (pg_ledger.abandon, timedelta(0)),
+        "abandoned before the point": (pg_ledger.abandon, -timedelta(seconds=1)),
+        "open": (None, timedelta(0)),
+        "completed after the point": (pg_ledger.complete, timedelta(seconds=5)),
+        "completed before the point": (pg_ledger.complete, -timedelta(seconds=1)),
+    }
+    names: dict[str, str] = {}
+    try:
+        for n, (name, (mark, after)) in enumerate(marks.items()):
+            erasure_id = str(uuid.uuid4())
+            names[erasure_id] = name
+            await pg_ledger.record(
+                {
+                    "org": org,
+                    "id": erasure_id,
+                    "scope_type": "user_id",
+                    "scope_value": "u1",
+                    # Requested in the order listed, a minute apart, before the point.
+                    "requested_at": second - timedelta(minutes=len(marks) - n),
+                }
+            )
+            if mark is not None:
+                await mark(org, erasure_id, second + after)
+        # Two requested seven days before the run and abandoned after the point: the
+        # recovery worker resumes a user's for 89 days and a session's for six.
+        session = json.dumps({"namespace": "a", "session_id": "s1"})
+        week_old = {"a user's": ("user_id", "u2"), "a session's": ("session", session)}
+        for name, (scope_type, scope_value) in week_old.items():
+            erasure_id = str(uuid.uuid4())
+            names[erasure_id] = f"{name}, requested a week ago, abandoned after the point"
+            await pg_ledger.record(
+                {
+                    "org": org,
+                    "id": erasure_id,
+                    "scope_type": scope_type,
+                    "scope_value": scope_value,
+                    "requested_at": datetime.now(UTC) - timedelta(days=7),
+                }
+            )
+            await pg_ledger.abandon(org, erasure_id, second + timedelta(seconds=5))
+        # Four with no terminal state, two hours either side of each bound of the open list.
+        margin = timedelta(hours=2)
+        bounds = {"a user's": ("user_id", "u2", 88), "a session's": ("session", session, 5)}
+        for whose, (scope_type, scope_value, days) in bounds.items():
+            for side, past in (("inside", -margin), ("past", margin)):
+                erasure_id = str(uuid.uuid4())
+                names[erasure_id] = f"{whose}, requested {side} {days} days, no terminal state"
+                await pg_ledger.record(
+                    {
+                        "org": org,
+                        "id": erasure_id,
+                        "scope_type": scope_type,
+                        "scope_value": scope_value,
+                        "requested_at": datetime.now(UTC) - timedelta(days=days) - past,
+                    }
+                )
+
+        def named(entries: list[dict[str, Any]]) -> list[str]:
+            return [names[str(e["id"])] for e in entries if e["org"] == org]
+
+        assert named(await pg_ledger.still_open(point)) == [
+            "a user's, requested inside 88 days, no terminal state",
+            "a user's, requested a week ago, abandoned after the point",
+            "a session's, requested inside 5 days, no terminal state",
+            "abandoned after the point",
+            "abandoned in the second of the point",
+            "open",
+        ]
+        assert named(await pg_ledger.past_recovery(point)) == [
+            "a user's, requested past 88 days, no terminal state",
+            "a session's, requested a week ago, abandoned after the point",
+            "a session's, requested past 5 days, no terminal state",
+        ]
+        assert named(await pg_ledger.completed_since(point)) == ["completed after the point"]
+    finally:
+        await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+
+
+async def test_a_clickhouse_restore_requeues_an_erasure_abandoned_since_the_point_and_a_recovery_pass_completes_it(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A user's erasure is registered after the copy and its Postgres ledger row is marked
+    abandoned (out of attempts); ClickHouse is put back and holds no ledger row of it. The
+    reconcile leaves the erasure to the recovery worker: ClickHouse's row reads
+    `in_progress` under the worker's actor and the Postgres row reads open. The worker's
+    pass on that row completes it: no row of the org holds the user's text and the
+    Postgres row reads completed. A session erasure of the org abandoned after the point
+    and requested seven days before the run is not requeued: ClickHouse holds no row of
+    it and its Postgres row reads abandoned. Nor is a second session erasure of the org
+    with no terminal state, requested six days and two hours before the run: ClickHouse
+    holds no row of it and its Postgres row reads neither abandoned nor completed. The
+    run names both under its line of the erasures requested before the days the recovery
+    worker resumes."""
+    from server.core import pg
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.saga import RECOVERY_WORKER_ACTOR, begin_erasure
+    from server.erasure.store import ledger as erasure_ledger
+    from server.erasure.store import pg_ledger
+    from server.erasure.workers import recovery
+
+    o = _Org(control_plane_url, mint_test_token)
+    await o.set("u1", "k1", f"alpha: {_SECRET}")
+    await _settled(o.org)
+    backup = _ch_copy(ch_client, o.org, _CH_TABLES)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before everything below, at a second's grain
+    # Registered in this process, no step run: the row an abandonment leaves in Postgres.
+    request = ErasureRequestInput(
+        org=o.org, scope_type="user_id", scope_value="u1", requester="drill"
+    )
+    _input, _row, erasure_id, _now = await begin_erasure(request)
+    await pg_ledger.abandon(o.org, erasure_id, datetime.now(UTC))
+    # A session erasure the recovery worker resumes no longer: its ledger row alone,
+    # requested seven days before the run and abandoned after the point.
+    older = str(uuid.uuid4())
+    await pg_ledger.record(
+        {
+            "org": o.org,
+            "id": older,
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": "a", "session_id": "s1"}),
+            "requested_at": datetime.now(UTC) - timedelta(days=7),
+        }
+    )
+    await pg_ledger.abandon(o.org, older, datetime.now(UTC))
+    # A second one with no terminal state, its ledger row alone: requested past the days
+    # the worker resumes a session erasure, and inside the seven after which ClickHouse's
+    # TTL drops a session's row.
+    unended = str(uuid.uuid4())
+    await pg_ledger.record(
+        {
+            "org": o.org,
+            "id": unended,
+            "scope_type": "session",
+            "scope_value": json.dumps({"namespace": "a", "session_id": "s2"}),
+            "requested_at": datetime.now(UTC) - timedelta(days=6, hours=2),
+        }
+    )
+
+    async def marks(of: str = erasure_id) -> tuple[bool, bool]:
+        """Whether the Postgres ledger row reads abandoned, and completed."""
+        row = await pg.fetchrow(
+            "SELECT abandoned_at, completed_at FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+            o.org,
+            uuid.UUID(of),
+        )
+        return row["abandoned_at"] is not None, row["completed_at"] is not None
+
+    def ledger_rows(of: str = erasure_id) -> list[tuple[str, str]]:
+        return ch_client.query(
+            "SELECT toString(status), actor FROM loom.erasure_requests FINAL "
+            "WHERE org = {o:String} AND id = {id:UUID}",
+            settings=_SEQUENTIAL,
+            parameters={"o": o.org, "id": of},
+        ).result_rows
+
+    assert await marks() == await marks(older) == (True, False)
+    assert await marks(unended) == (False, False)
+    _ch_put_back(ch_client, o.org, backup)
+    assert ledger_rows() == [] and _ch_text(ch_client, o.org, _SECRET) > 0
+
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            rc = await _reconcile_clickhouse(point, stores, o.org)
+    finally:
+        sys.stdout.write(said.getvalue())
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert ledger_rows() == [("in_progress", RECOVERY_WORKER_ACTOR)]
+    assert await marks() == (False, False)
+    assert ledger_rows(older) == [] and await marks(older) == (True, False)
+    assert ledger_rows(unended) == [] and await marks(unended) == (False, False)
+    # The listing is the whole database's: the two are named after its line, in the
+    # block the next line of the listing ends.
+    _before, line, after = said.getvalue().partition(
+        "  erasures requested before the days the recovery worker resumes: "
+    )
+    assert line, said.getvalue()
+    named = after.partition("  redactions to run again: ")[0]
+    for erasure, session_id in ((older, "s1"), (unended, "s2")):
+        scope = json.dumps({"namespace": "a", "session_id": session_id})
+        assert f"    erasure {erasure}: org {o.org}, session {scope}\n" in named
+    await pg.execute(
+        "DELETE FROM loom.erasure_ledger WHERE org = $1 AND id = ANY($2::uuid[])",
+        o.org,
+        [uuid.UUID(older), uuid.UUID(unended)],
+    )
+
+    # The worker resumes a row whose last checkpoint is older than its threshold.
+    async def stuck() -> list[Any]:
+        rows = await erasure_ledger.list_stuck_in_progress(
+            stale_threshold_seconds=0, max_attempts=5, batch_size=100_000, ch=stores
+        )
+        return [r for r in rows if str(r["id"]) == erasure_id]
+
+    (row,) = await eventually(stuck, description="the requeued erasure's row past the threshold")
+    result = recovery.RecoveryResult()
+    assert await recovery._recover_one(row=row, cfg=recovery.RecoveryConfig(), result=result)
+    assert (result.completed, result.errors) == (1, [])
+    assert _ch_text(ch_client, o.org, _SECRET) == 0
+    assert await marks() == (False, True)
 
 
 async def test_a_reconcile_cut_off_at_a_group_removal_is_run_again(

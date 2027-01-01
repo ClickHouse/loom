@@ -170,6 +170,19 @@ describe("stored conversations", () => {
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 
+  // A reload offers the thumbs only on a run whose completion kept its id and label flag.
+  it("keeps a completion's run and whether it takes a label, each only when it reads as one", () => {
+    const ran = { costUsd: 0.0123, costStatus: "estimated" as const, durationMs: 4100 };
+    const labelled = { ...ran, runId: `assistant-${"0".repeat(32)}`, feedbackRecorded: true, feedbackNoteChars: 500 };
+    const odd = { ...ran, runId: 7, feedbackRecorded: "yes", feedbackNoteChars: 500 };
+    const turns = [labelled, odd].map((completion, i) => ({
+      ...turn(i),
+      completion: completion as Turn["completion"],
+    }));
+    saveConversation(conv("c1", turns));
+    expect(readConversation("c1", alice)?.turns.map((t) => t.completion)).toEqual([labelled, ran]);
+  });
+
   it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
     const labelled = {
       op: "knowledge.search",
@@ -186,6 +199,114 @@ describe("stored conversations", () => {
     expect(back[1]).not.toHaveProperty("steps");
   });
 
+  /** A chart whose spec holds `kb` KB. */
+  const chartOf = (title: string, kb: number) => ({
+    title,
+    mark: "bar" as const,
+    x: "month",
+    y: "count",
+    color: null,
+    receipt: "sha256:ab12/40",
+    points: 3,
+    lowerBound: false,
+    spec: { values: "x".repeat(kb * 1024) },
+  });
+
+  it("drops the oldest answers' charts before any turn when it is over its size, and counts them", () => {
+    // Six answers, each with one chart of about 60 KB: over the stored size with every chart kept.
+    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({ ...turn(i), charts: [chartOf(`chart ${i}`, 60)] }));
+    saveConversation(conv("big", charted));
+    const back = readConversation("big", alice)?.turns ?? [];
+    // Every turn is kept; the two oldest answers' charts went, counted, and the rest stayed.
+    expect(back.map((t) => t.id)).toEqual(charted.map((t) => t.id));
+    expect(back.map((t) => t.chartsNotKept)).toEqual([1, 1, undefined, undefined, undefined, undefined]);
+    expect(back.map((t) => t.charts?.length)).toEqual([undefined, undefined, 1, 1, 1, 1]);
+    expect(back.at(-1)?.charts?.[0]).toEqual(charted.at(-1)?.charts?.[0]);
+  });
+
+  it("measures each answer's charts once, serialising the conversation at most three times", () => {
+    // Twenty answers of about 20 KB of charts each: eight answers' charts must go.
+    const charted: Turn[] = Array.from({ length: 20 }, (_, i) => ({ ...turn(i), charts: [chartOf(`c${i}`, 20)] }));
+    const serialised = vi.spyOn(JSON, "stringify");
+    try {
+      saveConversation(conv("long", charted));
+      const whole = serialised.mock.calls.filter(([v]) => typeof v === "object" && v !== null && "turns" in v);
+      expect(whole.length).toBeLessThanOrEqual(3);
+    } finally {
+      serialised.mockRestore();
+    }
+    const back = readConversation("long", alice)?.turns ?? [];
+    expect(back).toHaveLength(20);
+    const kept = back.findIndex((t) => t.charts);
+    expect(kept).toBeGreaterThan(0);
+    expect(back.slice(0, kept).every((t) => t.chartsNotKept === 1 && !t.charts)).toBe(true);
+    expect(back.slice(kept).every((t) => t.charts?.length === 1 && !t.chartsNotKept)).toBe(true);
+  });
+
+  it("drops the charts of a conversation's one answer when they alone are over its size", () => {
+    saveConversation(conv("one", [{ ...turn(0), charts: [chartOf("big", 300)] }]));
+    const back = readConversation("one", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0"]);
+    expect(back[0].chartsNotKept).toBe(1);
+    expect(back[0]).not.toHaveProperty("charts");
+    expect(back[0].answer).toBe("a0");
+  });
+
+  it("reads a turn's stored charts only as lists of charts, and its count not kept only as one", () => {
+    const kept = {
+      title: "By month",
+      mark: "line",
+      x: "month",
+      y: "count",
+      color: "region",
+      receipt: "sha256:ab12/40",
+      points: 2,
+      lowerBound: true,
+      spec: { title: "By month" },
+    };
+    const dropped = { title: "By week", reason: "rows_cut" };
+    saveConversation(
+      conv("c1", [
+        {
+          ...turn(0),
+          charts: [kept, { ...kept, mark: "image" }, null],
+          chartsDropped: [dropped, { reason: 3 }],
+          chartsNotKept: 2,
+        } as unknown as Turn,
+        { ...turn(1), charts: "x", chartsDropped: "x", chartsNotKept: "2" } as unknown as Turn,
+        { ...turn(2), chartsNotKept: 1.5 } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0]).toMatchObject({ charts: [kept], chartsDropped: [dropped], chartsNotKept: 2 });
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("charts");
+      expect(t).not.toHaveProperty("chartsDropped");
+      expect(t).not.toHaveProperty("chartsNotKept");
+    }
+  });
+
+  it("reads a turn's stored change histories back as an answer's, and drops one that is malformed", () => {
+    const versions = [
+      { citation: 2, line: "Version 1, superseded: the first line" },
+      { citation: 1, line: "Version 2, current: the second line" },
+    ];
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), decisionHistory: [{ versions }, { versions: [{ citation: 0, line: "x" }] }] },
+        { ...turn(1), decisionHistory: "x" } as unknown as Turn,
+        { ...turn(2), decisionHistory: [{ versions: [{ citation: "1", line: 3 }] }] } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0", "t1", "t2"]);
+    expect(back[0].decisionHistory).toEqual([{ versions }]);
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("decisionHistory");
+      expect(t.answer).toBe(`a${t.id.slice(1)}`);
+    }
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");
@@ -196,6 +317,19 @@ describe("stored conversations", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: old }]));
     expect(readConversation("c1", alice)?.turns[1].state).toBe("stopped");
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("stopped");
+  });
+
+  it("reads a turn's label back only when it is one this build knows", () => {
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), feedback: "partly_correct" },
+        { ...turn(1), feedback: "retracted" as never },
+      ]),
+    );
+    const [kept, unknown] = readConversation("c1", alice)?.turns ?? [];
+    expect(kept.feedback).toBe("partly_correct");
+    expect(unknown).not.toHaveProperty("feedback");
+    expect(unknown).toMatchObject({ id: "t1", answer: "a1" });
   });
 
   it("deletes what is 30 days old on the next read", () => {

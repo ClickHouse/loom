@@ -24,7 +24,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.auth.grant_claims import accounts_change, source_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
 from server.core import governance_journal, naming, pg, pg_registry
@@ -40,6 +40,7 @@ from server.core.errors import (
 from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import request_id_var
+from server.core.principals import subject_in
 from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
@@ -167,10 +168,10 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
     """The caller's live grant per tracker namespace: {namespace: {role, pending_role}}."""
     if not subject or not names:
         return {}
-    from server.auth.aliases import subject_aliases
+    from server.auth.aliases import grant_spellings, subject_aliases
     from server.core.ch import get_client
 
-    subs = await subject_aliases(org, subject)
+    subs = grant_spellings(subject, await subject_aliases(org, subject))
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT namespace, role, status, coalesce(pending_role, '') AS pending_role"
@@ -216,7 +217,7 @@ async def _creator_grants(org: str) -> GrantMap | None:
     if auth is None:
         return None
     try:
-        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        creator = auth.creator or await inheriting_creator(org, acting_subject(org))
         return await grant_cache.grant_map(org, creator) if creator else None
     except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
         degradations.partial("tracker", "inherited_roles_unread", e)
@@ -624,7 +625,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         await _read_again_past_an_unopened(
             ep.key for ep in sources.endpoints_for(input.org).values()
         )
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
     entries = sources.namespace_entries_for(input.org)
     names = sorted(entries)
@@ -928,7 +929,7 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
     from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
     ns = spec["namespace"]
-    await namespace_ops.refuse_unreached_name(org, ns, acting_subject())
+    await namespace_ops.refuse_unreached_name(org, ns, acting_subject(org))
     if await _namespace_taken(org, ns):
         raise ValidationError(f"{ns} is already in use", code="NAMESPACE_TAKEN")
     row = await namespace_row(org, ns)
@@ -1172,24 +1173,30 @@ def _require_store_inputs(input: TrackerSourceAddInput) -> None:
         raise ValidationError("store_spec applies to store loom only", code="BAD_INPUT")
 
 
-async def _require_store_fleet() -> None:
+async def _require_store_fleet(spec: store_loom.StoreSpec) -> None:
     """The fleet gate of every write that puts a binding on Loom's store: an add, a switch,
     or a spec change of one. An older replica reads every registry row as external, so no
-    such row is written before every live replica reads them. Every other write keeps the
-    store its row names."""
+    such row is written before every live replica reads them; and one that reads no link
+    table reads a spec with one as a spec that does not parse, so such a spec waits for
+    every live replica to read link tables. Every other write keeps the store its row
+    names."""
     from server.auth import machines
     from server.core import ch
 
-    await machines.require_fleet(ch.get_client(), store_loom.TRACKER_STORE_MIGRATION)
+    migration = (
+        store_loom.LINK_TABLES_MIGRATION
+        if store_loom.reads_links(spec)
+        else store_loom.TRACKER_STORE_MIGRATION
+    )
+    await machines.require_fleet(ch.get_client(), migration)
 
 
 async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
     """Refuse a spec this binding may not read: too many read namespaces, a mirror, code
     store or derived one, one the caller does not administer (or that does not exist, in
     the same words), a kind that is no source kind or keeps no numbered items, an address
-    outside the kind's, or a relation no read namespace registers."""
+    outside the kind's, or a relation `_check_relations` refuses."""
     from server.auth.fail_closed import note_answered_unverified
-    from server.identity.app.namespace_ontology import load_relations_of
     from server.knowledge.domain import kinds
 
     names = list(spec.read_namespaces)
@@ -1212,7 +1219,7 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
         if not ok:
             if ok is None:
                 note_answered_unverified()
-            subject, _ = current_caller()
+            subject = caller_in(org)
             raise AuthInsufficientError(
                 f"principal {quoted_name(subject)} does not administer read namespace"
                 f" {quoted_name(ns)}"
@@ -1237,24 +1244,55 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
                 f"store_spec.kinds.{family}.address must start with {root!r}",
                 code="BAD_STORE_SPEC",
             )
-    wanted = set((spec.relations or {}).values())
-    if wanted:
-        registered = await load_relations_of(org, names)
-        held = {r for ix in registered.values() for r in ix.relations}
-        missing = sorted(wanted - held)
-        if missing:
-            raise ValidationError(
-                f"relation {missing[0]!r} is not registered in any read namespace",
-                code="BAD_STORE_SPEC",
-            )
-        # a rule's links are computed at read: the binding reads stored links only
-        rules = sorted(wanted & {n for ix in registered.values() for n in ix.derived_names})
-        if rules:
-            raise ValidationError(
-                f"relation {rules[0]!r} is a derived rule of a read namespace; a binding "
-                "reads stored links only",
-                code="BAD_STORE_SPEC",
-            )
+    await _check_relations(org, spec)
+
+
+async def _check_relations(org: str, spec: store_loom.StoreSpec) -> None:
+    """Refuse a relation the spec reads, of an edge type or of a link table, that is a
+    decision relation, that no read namespace registers or that one registers as a derived
+    rule, and a link attribute a link table reads that its relation declares in no read
+    namespace that registers it."""
+    from server.identity.app.namespace_ontology import load_relations_of
+    from server.identity.domain.relations import declared_attribute, is_reserved
+
+    linked = {t: d.explode_links for t, d in spec.tables.items() if d.explode_links is not None}
+    wanted = {*(spec.relations or {}).values(), *linked.values()}
+    # Only decision lineage writes a decision relation, and the bulk `edges` read cannot
+    # tell its rows from another writer's, as one item's read does.
+    decisions = sorted(r for r in wanted if is_reserved(r))
+    if decisions:
+        raise ValidationError(
+            f"relation {decisions[0]!r} is a decision relation, which only decision lineage "
+            "writes; a binding reads item links only",
+            code="BAD_STORE_SPEC",
+        )
+    if not wanted:
+        return
+    registered = await load_relations_of(org, list(spec.read_namespaces))
+    held = {r for ix in registered.values() for r in ix.relations}
+    missing = sorted(wanted - held)
+    if missing:
+        raise ValidationError(
+            f"relation {missing[0]!r} is not registered in any read namespace",
+            code="BAD_STORE_SPEC",
+        )
+    # a rule's links are computed at read: the binding reads stored links only
+    rules = sorted(wanted & {n for ix in registered.values() for n in ix.derived_names})
+    if rules:
+        raise ValidationError(
+            f"relation {rules[0]!r} is a derived rule of a read namespace; a binding "
+            "reads stored links only",
+            code="BAD_STORE_SPEC",
+        )
+    for table, relation in sorted(linked.items()):
+        defs = [d for ix in registered.values() if (d := ix.get(relation)) is not None]
+        for attribute in store_loom.link_attributes(spec.tables[table]):
+            if not any(declared_attribute(d, attribute) for d in defs):
+                raise ValidationError(
+                    f"store_spec.tables.{table}: relation {relation!r} declares no attribute "
+                    f"{attribute!r} in any read namespace",
+                    code="BAD_STORE_SPEC",
+                )
 
 
 async def _write_source(
@@ -1422,12 +1460,12 @@ async def _add_on_loom(
     from server.tracker.domain import sources
 
     assert input.store_spec is not None
-    await _require_store_fleet()
+    await _require_store_fleet(input.store_spec)
     spec = store_loom.filled(input.store_spec)
     await _check_store_spec(input.org, spec)
     specs = [_spelled_namespace(spec, s) for s in specs]
     report = store_loom.report(spec)
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     common: dict[str, Any] = {
         "name": name,
         "host": "",
@@ -1456,16 +1494,20 @@ async def _add_on_loom(
         namespaces=_stored_namespaces(specs),
         created_by=subject,
         store="loom",
-        store_spec_json=store_loom.spec_json(spec),
+        store_spec_json=spec.stored,
     )
     taken_back = await _write_source(input, name, specs, src, subject, password=None)
     return TrackerSourceAddOutput(**common, namespaces=_planned_namespaces(specs, taken_back))
 
 
 async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSourceAddOutput:
+    from server.identity.app.registration import refuse_platform_creator
     from server.tracker.domain import sources
 
     _require_store_inputs(input)
+    subject = acting_subject(input.org)
+    # Its creator administers each namespace the source registers (`_make_admin`).
+    refuse_platform_creator(subject)
     name, specs, taken_back = await _admissible(input)
     if input.store == "loom":
         return await _add_on_loom(input, name, specs, taken_back)
@@ -1484,7 +1526,6 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         refuse_contract=not dry_run,
         mapping=mp,
     )
-    subject = acting_subject()
     if dry_run:
         # Every gate ran, nothing was written; a failing schema
         # comes back with the views that would meet the contract
@@ -1730,7 +1771,7 @@ async def _switch_store(
         spec = input.store_spec or store_loom.parse_spec(src.store_spec_json)
         if spec is None:
             raise ValidationError(store_loom.NEEDS_READ_NAMESPACES, code="BAD_STORE_SPEC")
-        await _require_store_fleet()
+        await _require_store_fleet(spec)
         spec = store_loom.filled(spec)
         _require_database_spelling(src, spec)
         await _check_store_spec(input.org, spec)
@@ -1746,7 +1787,7 @@ async def _switch_store(
                 code="IDS_FOLLOW_ADDRESSES",
                 ids_follow_addresses=follow,
             )
-        mapping_json, spec_json = src.mapping_json, store_loom.spec_json(spec)
+        mapping_json, spec_json = src.mapping_json, spec.stored
     else:
         if input.store_spec is not None or input.allow_address_ids:
             raise ValidationError(
@@ -1782,7 +1823,7 @@ async def _switch_store(
     )
     if dry_run:
         return out
-    subject = acting_subject() or "anonymous"
+    subject = acting_subject(input.org) or "anonymous"
     async with source_change(input.org, name):
         stored = await _stored(src)
         _require_as_checked(stored, src, probed=True)
@@ -2099,16 +2140,19 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     key = _key(org, name)
     if sources.source_origin(key) == "config":
         raise ValidationError(
-            f"{name!r} comes from the deployment's configuration; change it there and swap",
+            f"{quoted_name(name)} comes from the deployment's configuration; change it there "
+            "and swap",
             code="SOURCE_FROM_CONFIG",
         )
     src = _registered(org, name)
     auth = current_auth()
     if auth is None:
         return key, src  # auth off: dev mode
-    subject, _ = current_caller()
+    subject = subject_in(auth, org)
     # Names no namespace: the caller may not see them all.
-    refusal = f"principal {subject!r} does not administer tracker source {name!r}"
+    refusal = (
+        f"principal {quoted_name(subject)} does not administer tracker source {quoted_name(name)}"
+    )
     if not src.namespaces:
         # A row whose namespaces did not parse names none, and nobody
         # administers none (`all([])` would admit it).
@@ -2123,13 +2167,7 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
         # The server's refusal only when the reads that failed decided it.
         if _decides(need, [a or f for a, f in zip(admitted, failed, strict=True)]):
             note_answered_unverified()
-        # The note where the role wielded would administer what `need` names.
-        wielded = [
-            a or await authz.wielding_admits_read(auth, Role.ADMIN, org, ns)
-            for a, ns in zip(admitted, sorted(src.namespaces), strict=True)
-        ]
-        noted = _decides(need, wielded)
-        raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
+        raise AuthInsufficientError(refusal)
     return key, src
 
 
@@ -2243,7 +2281,7 @@ async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
     reset()  # this decision's own reads, not an earlier one's in the request
     if not await _admits(auth, org, namespace, flagged=True):
         refused_unverified()
-        subject, _ = current_caller()
+        subject = subject_in(auth, org)
         raise AuthInsufficientError(
             f"principal {quoted_name(subject)} does not administer tracker namespace "
             f"{quoted_name(namespace)}"
@@ -2301,7 +2339,7 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    return await _holds_admin(org, namespace, auth.subject)
+    return await _holds_admin(org, namespace, subject_in(auth, org))
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:

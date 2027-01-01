@@ -342,7 +342,11 @@ _SIGNING_KEY = {
     "activate_at": _NAIVE,
     "retired_at": None,
 }
-_REFRESH_GRANT = {"org": "acme", **dict.fromkeys(pg_oauth_store._GRANT_COLUMNS, "")}
+_REFRESH_GRANT = {
+    "org": "acme",
+    "record_type": "session_refresh",
+    **dict.fromkeys(pg_oauth_store._GRANT_COLUMNS, ""),
+}
 _SCIM_USER = {
     "org": "",
     "id": "u1",
@@ -405,7 +409,7 @@ _WRITES_OF_ONE_STATEMENT: dict[str, tuple[Callable[[], Awaitable[Any]], str]] = 
     ),
     "a refresh grant": (
         lambda: pg_oauth_store.save_refresh_grant("0" * 64, _REFRESH_GRANT),
-        "VALUES ($1, 'session_refresh', $2,",
+        "VALUES ($1, $2, $3,",
     ),
     "a session's owed revocation": (
         lambda: pg_oauth_store.owe_revocation("family", "logout", 1_600_000_000),

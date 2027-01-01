@@ -112,7 +112,6 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     cases = {
         None: "missing",
         AuthUnavailable("revocation list not loaded"): "unavailable",
-        AuthUnavailable("provisioning not read yet", reason="provisioning"): "unavailable",
         TokenError("not provisioned", reason="provisioning"): "invalid",
         TokenError("bad header", reason="malformed"): "malformed",
         TokenError("token expired: Signature has expired", reason="expired"): "expired",
@@ -123,6 +122,20 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     for error, reason in cases.items():
         assert auth_refusal_reason(error) == reason
         assert reason in AUTH_REFUSAL_REASONS
+
+
+def test_every_wait_class_carries_a_reason_the_refusal_metric_lists() -> None:
+    """`auth_refusal_reason` reads a wait's `reason` as any other refusal's, and a wait
+    is raised with its class's: one the metric does not list would count as `invalid`,
+    a token the server judged."""
+
+    def _with_subclasses(cls: type) -> list[type]:
+        return [cls, *(c for sub in cls.__subclasses__() for c in _with_subclasses(sub))]
+
+    waits = _with_subclasses(AuthUnavailable)
+    assert len(waits) > 1
+    assert {wait.__name__: wait.reason for wait in waits if wait.reason == "invalid"} == {}
+    assert sorted({wait.reason for wait in waits} - set(AUTH_REFUSAL_REASONS)) == []
 
 
 def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -466,8 +479,14 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
         return False, False
 
     monkeypatch.setattr(mcp_auth, "_may_read", _no)
+    # A `*` token acting for a subject: the one `*` token that acts in an org.
     ops = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     call = {"name": "loom_memory_set", "arguments": {"org": "acme", "namespace": "n"}}
     asyncio.run(mcp_auth._screen_tool_call({"id": 1, "method": "tools/call", "params": call}, ops))
@@ -483,8 +502,9 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
     """Fails when the row of an HTTP refusal before authorization, or the trace row of a
     refused code call, names an org the token may not act in, or the namespace named with
-    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
-    org of its own, and with no token the row names what the body declares."""
+    it: the row is in the token's org with no namespace. A token of every org (`*`), here
+    acting for a subject, has no org of its own, and with no token the row names what the
+    body declares."""
     from server.auth import org_host
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -504,7 +524,12 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
     every_org = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     op = OPERATIONS_BY_NAME["memory.get"]
 
@@ -861,7 +886,8 @@ def test_mcp_s_screen_records_an_unverifiable_refusal_as_the_server_s(monkeypatc
 
 def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None:
     """A grants read past its stale window raises a 503 from inside the gate;
-    it is answered as raised, and its row counts against the server."""
+    HTTP answers it as raised and MCP as the JSON-RPC error a gate's 503 gets,
+    so a batch keeps its other answers, and its row counts against the server."""
     from types import SimpleNamespace
 
     from fastapi import Response
@@ -872,6 +898,7 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
     from server.observability import events
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, http, mcp_auth, mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     emitted: list = []
 
@@ -904,12 +931,21 @@ def test_a_5xx_from_the_gate_is_ledgered_on_both_transports(monkeypatch) -> None
             asyncio.run(http._authorize(op, Response(), call, payload))
 
     contextvars.copy_context().run(over_http)
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(mcp_call._authorize_call(1, op, payload, {}, eve, "r"))
+    authorized = asyncio.run(mcp_call._authorize_call(1, op, payload, {}, eve, "r"))
     screened = {"name": "loom_memory_get", "arguments": {"org": "eve-org", "namespace": "n"}}
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(
-            mcp_auth._screen_tool_call({"id": 2, "method": "tools/call", "params": screened}, eve)
+    screen = asyncio.run(
+        mcp_auth._screen_tool_call({"id": 2, "method": "tools/call", "params": screened}, eve)
+    )
+    for req_id, answer in ((1, authorized), (2, screen)):
+        assert isinstance(answer, dict) and "result" not in answer, answer
+        error = answer["error"]
+        assert (answer["id"], error["code"]) == (req_id, TOOL_EXEC_FAILED)
+        assert error["message"].startswith("memory.get did not run. BACKEND_UNAVAILABLE")
+        data = error["data"]
+        assert (data["code"], data["status"], data["op"]) == (
+            "BACKEND_UNAVAILABLE",
+            503,
+            "memory.get",
         )
     assert [(e.transport, e.error_code, e.status_class) for e in emitted] == [
         ("http", "BACKEND_UNAVAILABLE", "server"),
@@ -1191,10 +1227,11 @@ def test_a_listing_that_leaves_a_namespace_out_unverified_does_not_mark_the_requ
 ) -> None:
     """MCP computes default namespaces on every call, often for namespaces the
     call never uses: a candidate refused unverified there must not make a
-    correct answer a server error."""
+    correct answer a server error. The listing asks a gate that leaves its
+    refusals unmarked (`CachedGate(hides_answer=False)`)."""
     from types import SimpleNamespace
 
-    from server.auth import authz, fail_closed
+    from server.auth import authz, context, fail_closed
     from server.auth.jwt import AuthInfo
     from server.core import request_work
 
@@ -1218,21 +1255,129 @@ def test_a_listing_that_leaves_a_namespace_out_unverified_does_not_mark_the_requ
 
     async def _listing() -> bool:
         request_work.begin()
-        assert await authz.CachedGate(eve, "o").admits("elsewhere", Role.VIEWER) is False
+        assert await context.readable_named_claims(eve, "o") == []
         return fail_closed.answered_unverified()
 
     assert asyncio.run(_listing()) is False
 
 
+@pytest.mark.parametrize("unverified", [True, False])
+def test_a_cached_gate_refusal_made_without_a_readable_grant_is_the_server_s(
+    monkeypatch, unverified: bool
+) -> None:
+    """A namespace admin's review handlers ask `CachedGate` (`learning_access`): a refusal
+    made because a read the check needed failed answers False and marks the request the
+    server's, as `row_in_scope` does, while a refusal for want of the role leaves it the
+    caller's."""
+    from types import SimpleNamespace
+
+    from server.auth import authz, fail_closed
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+
+    async def _refused(*a: Any, **k: Any) -> None:
+        e = PermissionError("refused")
+        e.unverified = unverified  # type: ignore[attr-defined]
+        raise e
+
+    async def _no_grants(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 0)
+
+    async def _no_grant(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    monkeypatch.setattr(authz.CachedGate, "grants", _no_grants)
+    monkeypatch.setattr(authz.CachedGate, "_grant_role", _no_grant)
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+    async def _review() -> bool:
+        request_work.begin()
+        gate = authz.CachedGate(eve, "o")
+        # Run as handlers fan namespace checks out: in a child task.
+        (admin,) = await asyncio.gather(gate.admits("n", Role.ADMIN))
+        assert admin is False
+        return fail_closed.answered_unverified()
+
+    assert asyncio.run(_review()) is unverified
+
+
+def test_a_cached_gate_notes_or_leaves_an_unverified_refusal_silent_never_both() -> None:
+    """A gate notes a check it could not verify (`unverified`) or leaves it silent
+    (`hides_answer` False), never both: the two say different things of one refusal."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    with pytest.raises(ValueError, match="unverified"):
+        authz.CachedGate(eve, "o", hides_answer=False, unverified="gate_unverified")
+
+
+def test_a_cached_gate_refusal_after_the_creator_read_failed_is_the_server_s(
+    monkeypatch,
+) -> None:
+    """The gate reads a bot's inheriting creator before it asks `check_authorized`: a
+    refusal after that read failed is unverified too, as the gate's own grant lookup
+    makes it. A failed read is kept as unread, never as "no creator": the gate's next
+    check reads nothing again, and its refusal is unverified as well. A check the bot's
+    own grant decides needs no creator, so its refusal stays verified."""
+    from types import SimpleNamespace
+
+    from server.auth import authz, fail_closed
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+
+    async def _refused(*a: Any, **k: Any) -> None:
+        raise PermissionError("refused")
+
+    async def _grants(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 2 if ns == "own" else 0)  # writer on `own`
+
+    reads: list[str] = []
+
+    async def _creator_unread(org: str, subject: str, **k: Any) -> None:
+        reads.append(subject)
+        fail_closed.note_unreadable()  # as `service_accounts.read_sa_creator` notes it
+
+    monkeypatch.setattr(authz, "check_authorized", _refused)
+    monkeypatch.setattr(authz.CachedGate, "grants", _grants)
+    monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _creator_unread)
+    bot = AuthInfo(
+        subject="sa:o:bot",
+        org="o",
+        namespaces=("n",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+
+    async def _check() -> tuple[bool, bool | None, bool | None, bool]:
+        request_work.begin()
+        fail_closed.reset()
+        gate = authz.CachedGate(bot, "o")
+        admitted = await gate.admits("n", Role.ADMIN)
+        again = await gate.verdict("m", Role.ADMIN)
+        own = await gate.verdict("own", Role.ADMIN)
+        return admitted, again, own, fail_closed.answered_unverified()
+
+    assert asyncio.run(_check()) == (False, None, False, True)
+    assert reads == ["sa:o:bot"]
+
+
 def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch) -> None:
     """MCP fills the caller's default namespace before the gate; a grants read
-    past its stale window raises there, and must still leave a server row."""
+    past its stale window raises there, and must still leave a server row and
+    answer the tool call the JSON-RPC error a gate's 503 gets."""
     from types import SimpleNamespace
 
     from server.auth.jwt import AuthInfo
     from server.core.errors import BackendUnavailableError
     from server.observability import events
     from server.transport import mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     emitted: list = []
 
@@ -1251,8 +1396,12 @@ def test_a_5xx_while_mcp_computes_the_caller_s_defaults_is_ledgered(monkeypatch)
     )
     monkeypatch.setattr(mcp_call, "uuid", SimpleNamespace(uuid4=lambda: "the-call"))
     params = {"name": "loom_memory_get", "arguments": {"key": "k"}}  # no namespace: defaults run
-    with pytest.raises(BackendUnavailableError):
-        asyncio.run(mcp_call._call_tool(1, params, auth=eve))
+    answer = asyncio.run(mcp_call._call_tool(1, params, auth=eve))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.get")
     assert [e.request_id for e in emitted] == ["the-call"]  # joins its log lines
     # In the token's org: the call's identity is not filled in yet.
     assert [(e.operation, e.error_code, e.status_class, e.org) for e in emitted] == [
@@ -1264,11 +1413,23 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     """A refusal `row_in_scope` makes without a readable grant marks the request
     the server's unless the call site says the answer is whole without that
     namespace (one Loom adds on its own), the call filters a listing the
-    caller did not scope, or another way in already admits the caller.
+    caller did not scope, another way in already admits the caller, or the
+    answer asked for is served whole and the check only picks an optional
+    field (a flag, a draft shown).
     Marking is the default, so a new call site counts an outage; this pins
-    the opt-outs by file and function, and whether each is unconditional. A
-    direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
-    marks nothing unless its function calls `note_answered_unverified`, on some path."""
+    the opt-outs by file and function, and whether each is unconditional, of
+    `row_in_scope` and its wrappers and of `CachedGate` and the helpers that
+    build one (`hides_answer=False`, or `unverified=`, the `degraded` entry a gate
+    over namespaces Loom finds notes instead of marking). A direct `row_reach`,
+    `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
+    `CachedGate.verdict` or `verdict_without_reach` call in a module that names
+    `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
+    some path. A read held apart (`fail_closed.noting_unverified` with `apart`) keeps every
+    check inside it from marking the request, so its function is pinned too. The label step inside the check still marks a label it could not verify at
+    each of them, and a check keeps that mark through the private work a mirrored request
+    runs its page reads in when its namespace is one the caller is served or names, or
+    when the answer already notes the same unverified check
+    (`fail_closed.keeping_unverified`, `test_gate_label_marks_kept.py`)."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1278,8 +1439,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
 
     unmarked: set[tuple[str, str, str]] = set()
     for path in (REPO_ROOT / "server").rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        text = path.read_text()
+        tree = ast.parse(text)
         rel = str(path.relative_to(REPO_ROOT))
+        three_way = {"row_reach", "reach_among", "restricted_verdict", "readable_among"}
+        if "CachedGate" in text:  # the gate's own: other modules name a `verdict` of theirs
+            three_way |= {"verdict", "verdict_without_reach"}
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -1287,7 +1452,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
-                if name in {"row_reach", "restricted_verdict", "readable_among"}:
+                if name == "noting_unverified":
+                    if any(
+                        kw.arg == "apart"
+                        and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+                        for kw in call.keywords
+                    ):
+                        unmarked.add((rel, fn.name, "apart"))
+                    continue
+                if name in three_way:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
                     continue
@@ -1300,22 +1473,65 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "authorized_tracker_namespace",
                     "authorized_tracker_namespaces",
                     "restricted_allows",
+                    "CachedGate",
+                    "candidate_visible",
+                    "private_candidates_visible",
+                    "private_candidates_visible_in",
+                    "reach",
+                    "reviews_for",
+                    "writes_target",
                 }:
                     continue  # fmt: skip
                 for kw in call.keywords:
-                    if kw.arg != "hides_answer":
+                    if kw.arg not in ("hides_answer", "unverified"):
                         continue
-                    if isinstance(kw.value, ast.Name) and kw.value.id == "hides_answer":
+                    if isinstance(kw.value, ast.Name) and kw.value.id == kw.arg:
                         continue  # a gate passing its caller's choice through
                     if not isinstance(kw.value, ast.Constant):
                         unmarked.add((rel, fn.name, "conditional"))
-                    elif kw.value.value is False:
-                        unmarked.add((rel, fn.name, "never"))
-    never, cond = "never", "conditional"
+                    elif kw.value.value is not (True if kw.arg == "hides_answer" else None):
+                        unmarked.add((rel, fn.name, "never"))  # True and None mark
+    never, cond, apart = "never", "conditional", "apart"
     assert unmarked == {
+        # Held apart: a check inside marks nothing of the request.
+        # The wrapper for a check whose mark private work drops by design; outside private
+        # work it marks the request as any check does.
+        ("server/auth/fail_closed.py", "unkept_in_private_work", apart),
+        # A citation's label scope: a check it could not verify refuses the citation itself
+        # (`LabelStateUnavailable`).
+        ("server/auth/namespace_labels.py", "_cited_scope", apart),
+        # A count that serves no row, whose caller refuses its answer for itself.
+        ("server/auth/namespace_labels.py", "scope_apart", apart),
+        # A count of the answer's cut: one a check it could not verify may have shortened
+        # counts nothing.
+        ("server/knowledge/app/coverage_tally.py", "apart", apart),
+        ("server/knowledge/app/coverage_tally.py", "isolated", apart),
+        # A document's marks read beside its row: the answer that serves them notes the
+        # check they could not verify (`_MarksApart.note`).
+        ("server/knowledge/app/document_reads.py", "_marks_apart", apart),
+        # The heads of holders the caller may not reach: a mark would follow them, and the
+        # scope the request reads the heads under was read before, counted.
+        ("server/memory/app/id_namespace.py", "apart_read", apart),
+        # A member's unlink naming a reader whose verified spellings, which may include
+        # another account tied by the same email, hold their own sign-in subject: refused
+        # by the administrator check, it ends that subject's link alone and answers `ok`.
+        # When the handler's two caller checks disagree and either could not verify, it
+        # marks the request (`handle_worker_unlink`).
+        ("server/knowledge/app/mcp_worker_setup_link.py", "_unlinker", apart),
+        # The observed sources the caller may present to, listed over the org's: a
+        # collection whose grant cannot be read is left out, and `degraded` notes
+        # `identity: presentable sources`, naming no collection.
+        ("server/knowledge/app/presenters.py", "list_presentable", never),
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # (whether the request's audience alone cut a namespace the audience gate refused: an
+        # unread caller grant answers `not_found` instead of `skipped: audience`, and the call
+        # reads nothing there either way)
+        ("server/live/app/reach.py", "_read_cut", never),
+        # A cited statement's proven-query record, kept after the answer: an unread writer
+        # check keeps none, and the answer is served whole either way.
+        ("server/live/app/proven.py", "_record", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # (the trunk a cached answer came from, which files its read receipts when the caller
@@ -1333,6 +1549,16 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # admitted by the call's own namespace check first: a card whose grant cannot be read
         # is left out, `identity: composite_reach_unverified`)
         ("server/knowledge/app/composites.py", "cards", never),
+        # (the other registrations of a source's upstream, which an add's `already_registered`
+        # warning and a source's overlaps name where the caller reads their namespace and only
+        # count elsewhere: `identity: source_registrations_unverified` and
+        # `identity: source_overlaps_unverified`)
+        ("server/knowledge/app/source_covering.py", "warning_for", never),
+        ("server/knowledge/app/overlap.py", "shown", never),
+        # (the other sources a consolidation's dry run lists under an offered grant, in the
+        # collections at and under the survivor's that the caller reads:
+        # `identity: source_opens_unverified`)
+        ("server/knowledge/app/consolidate.py", "_opened", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
@@ -1357,11 +1583,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/decision_trust.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
+        # (the session start's count of the person's kept rows: a target whose grant cannot
+        # be read leaves no `kept`, `context.pack: kept_dropped`, and the pack whole)
+        ("server/memory/app/kept_count.py", "kept_count", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         # A label set that names a namespace whose grant cannot be read hides the derived
-        # shadow rows that carry the set, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_admission", cond),
+        # shadow rows that carry the set; the check's one caller, `_admission`, marks the
+        # request the server's.
+        ("server/auth/namespace_labels.py", "_gate_check", never),
         # (the targets a lapse dry run lists and its confirm hashes, which Loom finds itself:
         # one whose grant cannot be read leaves no trace in the reply and marks the request
         # the server's)
@@ -1374,6 +1604,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
+        # (the namespaces a repository entry's settings name: one whose grant cannot be read is
+        # left out, `identity: dependency_unverified`, and the status answers)
+        ("server/code/app/repo_settings.py", "shown_settings", never),
         # (a remote's indexed branches, naming only namespaces the caller reads)
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)
@@ -1409,6 +1642,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "_verdicts", cond),
+        # (a row read by id that only an open publication request may let the caller read:
+        # an unverified verdict with no request admitting the row answers as for a missing
+        # row and marks)
+        ("server/memory/app/id_namespace.py", "requested_only", cond),
         # (the namespaces of rows a person erasure's requester added: an unverified verdict
         # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
         ("server/erasure/app/speaker_added.py", "_reads", cond),
@@ -1416,6 +1653,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # an unverified verdict marks, and the preview names it in `degraded` while the
         # confirmation refuses 503 `grants_unread`)
         ("server/erasure/app/speaker_added.py", "may_erase_outside", cond),
+        # (an erasure status's namespace list, each name checked without a mark: an
+        # unverified verdict marks once every name is read)
+        ("server/erasure/app/handlers.py", "_authorize_status_read", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
@@ -1426,9 +1666,21 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
+        # The admin check of a live operation draft's approval, which answers as for a
+        # missing draft: an unverified verdict marks.
+        ("server/live/app/proven.py", "approve_draft", cond),
+        # The admin check of a delete of a row that reads for nobody, which answers as for a
+        # missing row: an unverified verdict marks.
+        ("server/memory/app/items_gone.py", "_may_delete", cond),
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
+        # The writer check of a review queue list of the owner_inactive kind, which names
+        # whose account left: without it the list serves none of the namespace's own
+        # decisions, and is refused `writer_required` unless the collection has per-item
+        # decisions, of which it serves those the caller reviews; an unverified verdict
+        # marks.
+        ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
         # named in `degraded`: `identity: address_suggestions_unverified`).
@@ -1437,9 +1689,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
         ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
-        # An answer's home namespace, where a passing check files a label's call: an asker or
-        # audience member labels either way, and an unread grant there marks any other caller.
-        ("server/assistant/app/feedback.py", "readable_answer", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (a legal hold refuses either way; this picks whether the refusal names the hold)
@@ -1450,6 +1699,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # An erasure's receipt is served either way; this picks whether an org admin is
+        # told its counts of the erased namespaces' own rows, and `counts_withheld` says
+        # whether they are.
+        ("server/erasure/app/count_state.py", "_reads_each", never),
         # A hit, a source's card or a namespace's settings are served either way; this
         # picks which of an archive's replacements are named.
         ("server/identity/app/namespace_lifecycle.py", "reaches", never),
@@ -1459,7 +1712,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's items are served either way; this picks whether the caller reads every
         # field class unmasked as the namespace's admin. An admin check that cannot be
         # verified reads the classes the caller's grants list, which masks more and never
-        # less; a grant that cannot be read refuses 503 `field_classes_unavailable`.
+        # less; a read that refuses a hidden class then answers 503
+        # `field_classes_unavailable`, the server's on its own, and a grant that cannot be
+        # read refuses the same way.
         ("server/auth/field_access.py", "held", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
@@ -1485,12 +1740,34 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `grants_unread` before any saga starts, the server's on its own: the saga keeps the
         # plan, so no target or label set is left out on an unread grant.
         ("server/memory/app/labels.py", "reach_plan", never),
+        # A read's label view lists the lapsed removals Loom finds itself: one whose
+        # namespace's reach cannot be read is left out, and the row is served whole.
+        ("server/memory/app/labels.py", "view_of", never),
+        # A read's label view is served either way; the writer check of a row's target picks
+        # whether it offers Publish and Share, which a check that cannot be read leaves off.
+        ("server/memory/app/disclosure.py", "row_facts", never),
+        # A declassify's role checks, a dropped namespace, the readers of a target's
+        # Declared complete writes and the namespaces a list names: a refusal or a hidden
+        # name an unread grant decided marks the request the server's.
+        ("server/memory/app/declassify.py", "_reach", cond),
+        ("server/memory/app/declassify.py", "reach", cond),
+        ("server/memory/app/declassify.py", "authorize_drop", cond),
+        ("server/memory/app/declassify.py", "answers_for_target", cond),
+        ("server/memory/app/declassify.py", "viewer", cond),
+        ("server/memory/app/labelled_list.py", "handle_governance_labelled_list", cond),
+        # (the targets of the `namespaces` view, which Loom finds itself: one whose admin
+        # check cannot be read is judged by its declassify role, whose check marks)
+        ("server/memory/app/labelled_list.py", "_namespaces", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),
         # A namespace's label settings are served either way; this picks which namespaces
         # of its default label are named and which only counted.
         ("server/identity/app/label_settings.py", "settings_out_of", never),
+        # A consent to the org's embedding route is its namespace's own admin's to give: a
+        # role that cannot be read refuses the write with a 503 (BACKEND_UNAVAILABLE), which
+        # the request's row already counts as the server's.
+        ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer
@@ -1498,7 +1775,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_rows", never),
+        ("server/knowledge/app/source_health.py", "_judged", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1546,16 +1823,35 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A repository's documents-off notice is answered either way; this picks whether
         # it says the caller may turn the documents on.
         ("server/knowledge/app/covering.py", "_repository_documents", never),
-        # The namespaces that hold a mark in a repository, with no token: no grant is read,
-        # so no refusal is unverified. A token's check goes through `CachedGate`.
-        ("server/knowledge/app/marks_read.py", "_reach", never),
+        # The namespaces that hold a mark in a repository, which Loom finds itself: one
+        # whose check cannot be verified is left out and named in `degraded`
+        # (`identity: mark_namespaces_unverified`, no namespace).
+        ("server/knowledge/app/marks_read.py", "_namespace_reader", never),
+        # Gates over namespaces Loom finds itself that note `unverified=`, the `degraded`
+        # entry, instead of marking: the sources assigned to a worker whose claim names
+        # none (`identity: claim_writer_unverified`; a claim that names its source
+        # marks), a skill listing's `all_mine` fan-out (`identity:
+        # skill_fanout_unverified`; the namespace the call names marks) and the
+        # namespaces an org-wide `learnings.quality` finds holding private candidates
+        # (`identity: candidate_admin_unverified`, on either authority; a named
+        # namespace marks).
+        ("server/knowledge/app/source_worker_turns.py", "_writer_gate", cond),
+        ("server/identity/app/skills.py", "_team_rows", never),
+        ("server/memory/app/learnings.py", "_visible_private", never),
+        ("server/memory/app/learnings.py", "_private_quality_namespaces", never),
         # A linked document a read names is served either way; this picks whether its
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
         ("server/knowledge/app/link_targets.py", "_reach", never),
-        # A worker registration the op's gate admitted the caller to read: list and
-        # inspect show it either way; this picks whether its binding is shown.
-        ("server/knowledge/app/sources.py", "_role", never),
+        # A row a links read found (`readable_rows`) whose check could not be verified is
+        # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
+        # not read marks nothing of the request.
+        ("server/knowledge/app/link_targets.py", "_held_check", never),
+        # A connected source's checkout for a live read (a live search leg, a fresh read)
+        # answers the read unavailable, as the reach check ahead of it (`reach._read`) does,
+        # and the other legs answer. An act on the account (a check, an update, a probe)
+        # marks.
+        ("server/knowledge/app/connected_accounts.py", "_grant_in_scope", cond),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the
@@ -1573,7 +1869,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
-        ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        ("server/identity/app/namespace_ontology.py", "_list_answer", never),
+        # An org term's reach is served either way; this picks which namespaces it names
+        # link, and an unverified verdict links none and is named in `degraded`
+        # (`identity: reach_links_unverified`).
+        ("server/identity/app/org_ontology.py", "_readable", never),
+        # An ontology file's plan is served either way; this picks whether it checks the
+        # live bindings its rows set, which only an admin is told and the apply checks again.
+        ("server/identity/app/ontology_plan_apply.py", "_first", never),
         # The vocabulary a pack or a try delivers is served either way; this picks whether
         # a pack reports its count of possibly stale entries, which only an admin is told.
         ("server/identity/app/vocabulary.py", "reader_view", never),
@@ -1596,8 +1899,20 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A moved document is refused either way; this picks whether the answer names the
         # namespace it went to, which only a reader of that namespace sees.
         ("server/knowledge/app/restore.py", "_moved_to", never),
+        # A deleted memory is listed either way; this picks whether a `deleted_only` page
+        # marks it as one whose restore is refused, which only a caller with
+        # `memory.restore`'s role on the namespace sees. An unread grant marks no row and is
+        # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
+        # decides.
+        ("server/memory/app/restore_marks.py", "_marked", never),
+        # The admin check of the stored versions a snapshot restore names, which verify a
+        # row's label: an unread grant refuses the whole restore 503 `derivation_pending`,
+        # which counts as the server's, and writes nothing.
+        ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
-        # exclusion rules are shown, which only an admin of the namespace sees.
+        # exclusion rules are shown, which only an admin of the namespace sees; a card
+        # write is stored either way, and this picks the view of its answer and of the
+        # refusal of its mail fields.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
         # A document is listed and restored either way; this picks which of the decisions
         # mined from it, in namespaces Loom finds on its own, are counted.
@@ -1611,6 +1926,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A review's write and admin grants, which mark only where an unread one alone
         # refused the action (`_note_unread_grant`).
         ("server/memory/app/decision_review.py", "_review_reads", never),
+        # A review past the spellings read is refused either way; this picks the refusal,
+        # the 409 for an admin of the namespace. An unread grant answers the other one, a
+        # 503 (OVERLOADED), which the request's row already counts as the server's.
+        ("server/memory/app/decision_review.py", "_refusal", never),
         # A namespace's vector search status is answered either way; this picks whether it
         # carries the org's memory budget use and each scope's refusals, which only an
         # admin is told.
@@ -1618,7 +1937,125 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's change requests are listed either way; this picks whether each card
         # says the caller may decide it, which only a person who writes the namespace may.
         ("server/memory/app/change_requests.py", "list_cards", never),
+        # A labelled answer is listed either way; this picks whether its notes and cited
+        # items are shown. An unread grant withholds them and is named in `degraded`
+        # (`identity: answer_reach_unverified`).
+        ("server/assistant/app/feedback.py", "handle_assistant_feedback_list", never),
+        # A close it leaves unverified refuses with a 503 (BACKEND_UNAVAILABLE), which the
+        # request's row already counts as the server's.
+        ("server/assistant/app/feedback.py", "_reach_of", never),
+        # A person's `wrong` is stored either way; this picks whether review drafts are
+        # filed in a cited item's namespace, which they are only where the labeler reads now.
+        ("server/knowledge/app/reports.py", "_takes_drafts", never),
+        # A person's `correct` or `partly_correct` is stored either way; this picks whether the
+        # items cited in a namespace are credited, which they are only where the labeler
+        # reads now.
+        ("server/assistant/app/feedback.py", "_namespace_credits", never),
+        # A gate (`CachedGate`) over a listing or a default the caller did not scope: the
+        # namespaces a call reads, which MCP resolves on every call, an org-wide view's
+        # repositories, and where an unaddressed search or call lands.
+        ("server/auth/context.py", "resolve_my_namespaces", never),
+        ("server/auth/context.py", "_gate_readable", never),
+        ("server/auth/context.py", "repositories_hidden", never),
+        ("server/identity/app/caller_home.py", "search_home", never),
+        ("server/identity/app/caller_home.py", "first_home", never),
+        ("server/identity/app/caller_home.py", "_gate_view", never),
+        # (a gate whose caller hears the failed read itself: the consent page's 503, the
+        # accessible list's 503 and `namespace.list_mine`'s `token_roles_unread`, both
+        # through `noting_failures`, and the assistant's role line, which says `unknown`
+        # for a verdict of None)
+        ("server/auth/consent.py", "offered", never),
+        ("server/identity/app/namespace_membership.py", "_accessible_roles", never),
+        ("server/identity/app/namespace_membership.py", "_held_roles", never),
+        ("server/assistant/app/runtime.py", "_gate_role", never),
+        # An answer served either way; the gate picks an optional part of it: a listed
+        # namespace's review counts, a skill's publishing hint, its approval flags, the
+        # original of a fork, its evidence (`evidence_withheld` counts what is left out), a
+        # usage report's fork codes (an unread original counted) and the positions of its
+        # changed evidence (every changed entry counted), a suite case's origins, a memory
+        # lineage's candidate and whether a proposal's learning source is available.
+        ("server/identity/app/namespace_membership.py", "_say_review_counts", never),
+        ("server/identity/app/skill_publishers.py", "publishing_of", never),
+        ("server/identity/app/skills.py", "_team_get", never),
+        ("server/identity/app/skills.py", "_lineage_fields", never),
+        ("server/identity/app/skills.py", "_evidence_fields", never),
+        ("server/identity/app/skill_usage.py", "_fork_codes", never),
+        ("server/identity/app/skill_usage.py", "_evidence_checks", never),
+        ("server/knowledge/app/suites.py", "_served_origins", never),
+        ("server/memory/app/dedup.py", "_lineage_from_memory_tags", never),
+        ("server/memory/app/dedup.py", "handle_memory_lineage", never),
+        ("server/memory/app/proposal_sources.py", "_learnings", never),
     }
+
+
+@pytest.mark.parametrize(
+    ("read", "note"),
+    [
+        ("skill_fanout", "identity: skill_fanout_unverified"),
+        ("quality", "identity: candidate_admin_unverified"),
+        ("claim", "identity: claim_writer_unverified"),
+    ],
+)
+def test_a_cached_gate_over_namespaces_loom_finds_notes_a_check_it_could_not_verify(
+    read: str, note: str, monkeypatch
+) -> None:
+    """A skill listing's `all_mine` fan-out, an org-wide quality rollup's namespaces and the
+    sources a worker's claim that names none is assigned are found by Loom: one whose gate
+    check could not be verified is left out, noted in `degraded` naming no namespace, and
+    the request stays the caller's. The same check of the namespace a call names (the
+    listing's addressed namespace, a quality call's namespace, a claim's named source)
+    leaves it out and marks the request the server's, with no note."""
+    from server.auth import authz, fail_closed
+    from server.auth.context import set_current_auth
+    from server.auth.fanout import Split
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+    from server.identity.api.models_skills import SkillListInput
+    from server.identity.app import skills
+    from server.knowledge.app import source_worker_turns
+    from server.memory.api.models_learnings import LearningsQualityInput
+    from server.memory.app import learnings
+    from server.observability import degradations
+
+    async def _check(self: Any, auth: Any, namespace: str, role: Any, administers: bool) -> None:
+        if namespace == "open":
+            return
+        fail_closed.note_unreadable()  # a read the check needed failed
+        raise PermissionError(namespace)
+
+    async def _fanout(org: str, namespace: str, scope: str | None, **_: Any) -> Split:
+        return Split([namespace, *({"open", "shut"} - {namespace})], [])
+
+    async def _no_acts(org: str, namespaces: list[str], **_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+    monkeypatch.setattr(skills, "namespaces_to_search", _fanout)
+    monkeypatch.setattr(skills.repo, "namespace_acts", _no_acts)
+    eve = AuthInfo(
+        subject="eve", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
+
+    async def _ask(namespace: str, *, named: bool) -> Any:
+        if read == "skill_fanout":  # the namespaces the listing reads, in order
+            return (await skills._team_rows(SkillListInput(org="o", namespace=namespace))).order
+        if read == "quality":  # the Postgres authority's private counts
+            asked = LearningsQualityInput(org="o", namespace=namespace if named else None)
+            return await learnings._visible_private(asked, ["open", "shut"])
+        may_write = source_worker_turns._writer_gate("o", named=named)
+        return [ns for ns in ("open", "shut") if await may_write(ns)]
+
+    async def _run(namespace: str, *, named: bool) -> tuple[Any, list[str], bool]:
+        set_current_auth(eve)
+        request_work.begin()
+        with degradations.scoped():
+            answer = await _ask(namespace, named=named)
+            noted = degradations.current()
+        return answer, noted, fail_closed.answered_unverified()
+
+    assert asyncio.run(_run("open", named=False)) == (["open"], [note], False)
+    named = [] if read == "quality" else ["open"]  # a named quality call asks of `shut`
+    assert asyncio.run(_run("shut", named=True)) == (named, [], True)
 
 
 @pytest.mark.parametrize("gate", ["readable_subset", "readable_namespaces", "restricted_hidden"])

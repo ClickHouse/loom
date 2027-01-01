@@ -7,29 +7,36 @@ tests.
 A defect these fail on: a record rewritten from a stale copy, a kept record left holding
 the person's keys or written outside the erasure form that drops its lower versions, a
 record whose keys alone go losing a conflict that never held the person, a record moved
-since the read reported as done, an edge a stamp left reported as done, a tag clear lost
-to a head written since its read, a census that reads one decision a statement, and one
-that passes under the Postgres authority while a scrubbed version's revision or a cleared
-tag is still held there.
+since the read reported as done, a rewrite that holds no review lease of a writer whose
+records it changes, an edge a stamp left reported as done, a tag clear lost to a head
+written since its read, a census that reads one decision a statement, and one that passes
+under the Postgres authority while a scrubbed version's revision or a cleared tag is
+still held there.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.ch import decision_reads_var
+from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_rewrites
 from server.memory.store.decision_purge import HeldRecord
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.ch_fake import RecordingCH
 
-KEY = ("eng", sd.EXTRACTOR_AGENT, "-", "-", "decision.launch")
+KEY = ("eng", EXTRACTOR_AGENT, "-", "-", "decision.launch")
 KEYS = ("pk-ana",)
 R1 = "00000000-0000-0000-0000-0000000000a1"
 R2 = "00000000-0000-0000-0000-0000000000a2"
@@ -110,6 +117,67 @@ async def test_a_kept_decision_changing_no_record_reads_none(
     assert await sd.restamp_kept("acme", KEY, {}, person_keys=frozenset()) == 0
 
 
+_OWN = ("acme", *KEY)
+_PLANNER = ("acme", KEY[0], "planner", "-", "-", KEY[4])
+_SHARED = ("acme", KEY[0], "shared", "-", "-", KEY[4])
+
+
+@pytest.mark.parametrize(
+    ("held", "rows", "leased"),
+    [
+        (
+            {_OWN: "m-2", _PLANNER: "m-1", _SHARED: ""},
+            {_OWN: "m-2", _PLANNER: "m-1"},
+            ["m-1", "m-2"],
+        ),
+        ({_PLANNER: "m-3"}, {_PLANNER: "m-3"}, ["m-3"]),
+        ({}, {}, []),
+    ],
+    ids=["kept", "purged", "none"],
+)
+async def test_a_kept_decision_is_rewritten_under_every_writers_review_lease_at_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[Any, str],
+    rows: dict[Any, str],
+    leased: list[str],
+) -> None:
+    """The erasure's writes of a kept decision rewrite any writer's records at the memory
+    key and untag any writer's row there, so they hold the review lease of every writer's
+    row at the key, in memory-id order: the extractor's, which the decision cascade holds
+    while it rewrites the key's records, and another writer's, which another erasure
+    keeping that writer's decision holds. A purged key's people clear takes the leases of
+    the rows other writers keep; a key with no row takes none. The rows are read by
+    identity as a decision statement, deleted ones too, whoever asked. Fails when a writer
+    whose records the block rewrites is left out, when the leases come in another order,
+    or when the lookup is the read that serves a row."""
+    taken: list[tuple[str, str]] = []
+    asked: list[tuple[list[Any], dict[str, Any], bool]] = []
+
+    @asynccontextmanager
+    async def review_lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+        taken.append((org, memory_id))
+        yield
+
+    async def identities_at(org: str, ns: str, keys: Any, **_kw: Any) -> dict[Any, Any]:
+        assert (org, ns, list(keys)) == ("acme", KEY[0], [KEY[4]])
+        return {
+            i: sd.purge_store.Held(datetime(2026, 1, 1, tzinfo=UTC), m) for i, m in held.items()
+        }
+
+    async def by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.append((list(idents), kw, decision_reads_var.get()))
+        return {i: SimpleNamespace(memory_id=m) for i, m in rows.items()}
+
+    monkeypatch.setattr(sd, "review_lease", review_lease)
+    monkeypatch.setattr(sd.purge_store, "identities_at", identities_at)
+    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", by_identity)
+    async with sd.rewrite_lease("acme", KEY):
+        assert taken == [("acme", m) for m in leased]
+    [(idents, kw, decision)] = asked
+    assert idents == sorted({_OWN, *(i for i, m in held.items() if m)})
+    assert kw == {"sequential": True, "include_tombstoned": True} and decision
+
+
 @pytest.mark.parametrize(("conflict_keys", "keys"), [(None, None), (KEYS, list(KEYS))])
 async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_it_is_given(
     conflict_keys: Any, keys: Any
@@ -117,19 +185,23 @@ async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_it_is_giv
     """A scrubbed record loses every conflict row naming it; a record whose keys alone go
     keeps every conflict but its owner and decision maker ones holding the keys, such as
     an open one on the outcome or between two other people. Both lose every lower
-    version."""
+    version but the copy of the row written at 9 kept at 4, the version the record was
+    first written at, in the mirror."""
     ch = RecordingCH()
+    ch.on("min(version) AS first", [{"rid": R1, "first": 4}])
+    written = {"record_id": R1, "record_json": _record(outcome=""), "version": 9}
     await record_rewrites.delete_below(
         "acme",
         "eng",
         "decision",
         KEY[4],
-        [R1],
+        {R1: written},
         ["outcome", "owner_ref"],
         version=9,
         conflict_keys=conflict_keys,
         ch=ch,
     )
+    assert ch.inserted("loom.memory_records") == [{**written, "version": 4}]
     sent = ch.statements(kind="execute")
     assert [s.sql.split()[2] for s in sent] == [
         "loom.memory_records",
@@ -137,6 +209,8 @@ async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_it_is_giv
         "loom.memory_record_versions",
         "loom.memory_record_conflicts",
     ]
+    assert sent[2].params["kept"] == [(R1, 4, written["record_json"])]
+    assert "NOT IN {kept:" in sent[2].sql and "{kept:" not in sent[0].sql + sent[1].sql
     conflicts = sent[-1]
     assert ("field_name IN" in conflicts.sql) is (keys is not None)
     assert conflicts.params.get("person_keys") == keys
@@ -166,13 +240,39 @@ async def test_the_people_tags_are_cleared_over_heads_read_again_after_a_content
             raise AdmissionContendedError("a head was written since its read")
         written.append(list(rows))
 
-    monkeypatch.setattr(sd.purge_store, "tagged_heads", tagged_heads)
-    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(sd, "build_memory_version_row", build)
-    monkeypatch.setattr(sd, "version_over", lambda head, version: version)
-    monkeypatch.setattr(sd, "insert_versions_over_heads", insert)
-    assert await sd.clear_people("acme", KEY, KEYS) == 1
+    monkeypatch.setattr(decision_purge.store, "tagged_heads", tagged_heads)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", build)
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_people("acme", KEY, KEYS) == 1
     assert written == [[{"over": 5, "tags": ["decision", "decision:owner:pk-ben"]}]]
+
+
+async def test_a_tag_clear_takes_its_tags_off_the_own_row_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the people tags a removal of a decision's source takes off the
+    extractor's row are taken off another writer's row at the same key too, or take the
+    same person's tag of a field that stays with them."""
+    owner, maker = f"decision:owner:{KEYS[0]}", f"decision:maker:{KEYS[0]}"
+    read: list[Any] = []
+    written: list[Any] = []
+
+    async def rows_by_identity(idents: Any, **_kw: Any) -> dict[Any, Any]:
+        read.extend(idents)
+        return {i: SimpleNamespace(tags=["decision", owner, maker], version=3) for i in idents}
+
+    async def insert(rows: Any, heads: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", lambda head, **kw: kw["tags"])
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_tags("acme", KEY, [owner]) == 1
+    assert read == [("acme", *KEY)]
+    assert written == [["decision", maker]]
 
 
 async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memory_version(
@@ -206,8 +306,8 @@ async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memo
     monkeypatch.setattr(sd.store, "stamp_versions", stamp)
     monkeypatch.setattr(sd.store, "unstamped", unstamped)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (3, 2)}, redacted_by="erasure") == 1
     assert stamped == [([R1], R2)]
     assert [(v, m) for v, m, _ in redacted] == [(2, "m-1"), (3, "m-1")]
@@ -239,9 +339,38 @@ async def test_a_memory_version_that_is_the_live_head_again_is_reported_left(
     monkeypatch.setattr(sd.store, "stamp_versions", none_left)
     monkeypatch.setattr(sd.store, "unstamped", none_left)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (2, 3)}, redacted_by="erasure") == 1
+
+
+@pytest.mark.parametrize("left", [0, 1])
+async def test_a_proposal_goes_once_the_edges_naming_it_are_stamped(
+    monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    """A mined change stored as a proposal leaves its source's edge naming it: the edge's
+    quotes are emptied under the erasure cause before the proposal is deleted, and an
+    edge the stamp left keeps the proposal for the next run, which finds it again."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def stamp(org: str, key: Any, ids: Any, *, active_id: str | None, cause: str) -> int:
+        calls.append(("stamp", list(ids), active_id, cause))
+        return 1 - left
+
+    async def unstamped(org: str, key: Any, ids: Any, *, active_id: str | None) -> int:
+        return left
+
+    async def delete(org: str, key: Any, ids: Any) -> None:
+        calls.append(("delete", list(ids)))
+
+    monkeypatch.setattr(sd.store, "stamp_versions", stamp)
+    monkeypatch.setattr(sd.store, "unstamped", unstamped)
+    monkeypatch.setattr(sd.purge_store, "delete_proposals", delete)
+    assert await sd.delete_proposals("acme", KEY, ["prop-1"]) == left
+    stamped = ("stamp", ["prop-1"], None, sd.ERASURE_CAUSE)
+    assert calls == ([stamped] if left else [stamped, ("delete", ["prop-1"])])
+    calls.clear()
+    assert await sd.delete_proposals("acme", KEY, []) == 0 and calls == []
 
 
 KEY2 = ("eng", "planner", "-", "-", "decision.review")

@@ -19,7 +19,7 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 
 The source key is the source's name for a namespace source and its id for a mirrored
 one, so `(owner namespace, asserter)` names one rule version of one source. Only
-decision lineage asserts a decision relation (`relation_seed.RESERVED`), on links a
+decision lineage asserts a decision relation (`relations.is_reserved`), on links a
 decision owns (`check_lineage`).
 
 The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_IN`) are
@@ -1032,11 +1032,13 @@ class DeriveInput:
     unloaded: tuple[str, ...] = ()
     # a preview's: the matches kept as notes per item
     notes: int = 0
-    # the profile's facet rule patterns and path lookups by rule id, built on the event
-    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
-    # there too
+    # the profile's facet rule patterns and map lookups by rule id, built before the
+    # wave's contributors run, and the facet values one item keeps
+    # (`knowledge_facets_per_item_max`), read on the event loop; None for an input whose
+    # derive runs no facet rule: the facets contributor refuses None when the profile has
+    # facet rules
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
-    facet_limit: int = 0
+    facet_limit: int | None = None
     # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
     # agents), offsets into it: no facet value is read of them
     hidden: tuple[tuple[int, int], ...] = ()

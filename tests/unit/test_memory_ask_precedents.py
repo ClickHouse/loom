@@ -2,9 +2,11 @@
 
 A synthesized answer is served again, without an LLM call, only when the
 fresh synthesis window is byte-identical to the evidence it was written
-from: same (namespace, key) set, same content_sha256 per key. Everything
-else — an edited memory, a key that left or entered the window, an unhashed
-row, an expired row — is a miss and the ask synthesizes.
+from: same (namespace, key) set, same content_sha256 per key, and for a
+superseded row the same row that replaced it and the same day it was
+replaced. Everything else — an edited memory, a key that left or entered
+the window, an unhashed row, an expired row — is a miss and the ask
+synthesizes.
 """
 
 from __future__ import annotations
@@ -12,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,9 +27,20 @@ from server.memory.api.models_ask import MemoryAskInput
 from server.memory.domain import precedents as pure
 from server.memory.domain.precedents import Evidence, Precedent
 from server.memory.store import ask_precedents as repo
+from server.memory.store import reads
+from tests.unit import clickhouse_local
+
+needs_clickhouse = pytest.mark.skipif(
+    clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary"
+)
 
 H1 = "a" * 64
 H2 = "b" * 64
+# What a superseded row holds of its state: the row that replaced it and the day.
+_REPLACED_BY = "22222222-2222-4222-8222-222222222222"
+_STATE = f"{_REPLACED_BY} 2026-01-05"
+# Two ranked rows a window leaves out, as a precedent lists them: one stored in `b`.
+_NAMED = frozenset({("b", "m4"), ("ns", "m3")})
 
 
 def _ev(**pairs: str) -> Evidence:
@@ -140,6 +155,36 @@ def test_evidence_columns_round_trip_and_unhashed_rows_are_unverifiable() -> Non
     assert Evidence.from_columns(["ns"], ["m1", "m2"], [H1]) == Evidence({})
 
 
+def test_evidence_lists_a_named_row_beside_the_hashed_rows_and_reads_it_back_apart() -> None:
+    """A row listed beside the window takes `named` in the hash column, and a pair the
+    window holds too is listed once, under its hash. Fails when the columns leave the
+    named rows out, when `named` replaces the hash of a pair both hold, or when the read
+    keeps a named pair among the hashes."""
+    ev = Evidence({("ns", "m1"): H1}, frozenset({("ns", "m3"), ("b", "m4"), ("ns", "m1")}))
+    cols = ev.columns()
+    assert cols == (["b", "ns", "ns"], ["m4", "m1", "m3"], ["named", H1, "named"])
+    read = Evidence.from_columns(*cols)
+    assert read.hashes == {("ns", "m1"): H1}
+    assert read.named == {("b", "m4"), ("ns", "m3")}
+    assert read.verifiable
+
+
+def test_a_superseded_row_is_listed_under_a_hash_of_its_content_hash_and_its_state() -> None:
+    """A row that is not superseded is listed under its content hash, and a superseded
+    row under a hash of that with the row that replaced it and the day it was replaced:
+    another row or another day gives another hash. A row with no content hash stays
+    unhashed whatever its state, so a window that holds one is not verifiable. Fails when
+    the hash is the content hash whatever the state, or when a row with no content hash
+    is hashed."""
+    assert pure.row_sha256(H1) == H1
+    assert pure.row_sha256(H1, _STATE) == hashlib.sha256(f"{H1}\n{_STATE}".encode()).hexdigest()
+    another_row = "33333333-3333-4333-8333-333333333333 2026-01-05"
+    another_day = f"{_REPLACED_BY} 2026-01-06"
+    assert len({pure.row_sha256(H1, s) for s in ("", _STATE, another_row, another_day)}) == 4
+    assert pure.row_sha256("0", _STATE) == "0" and pure.row_sha256("", _STATE) == ""
+    assert not Evidence({("ns", "m1"): pure.row_sha256("0", _STATE)}).verifiable
+
+
 def test_validity_requires_the_same_keys_with_the_same_hashes() -> None:
     p = _prec()
     assert pure.validity(p, _ev(m1=H1, m2=H2)) == ""
@@ -215,6 +260,29 @@ def test_evidence_for_reads_live_rows_by_key_and_keeps_only_the_asked_pairs() ->
     assert asyncio.run(repo.evidence_for("o", [], ch=ch)) == Evidence({})
 
 
+def test_evidence_for_lists_a_superseded_row_under_the_hash_of_its_state() -> None:
+    """The read answers the content hash for a row that is not superseded and, for a
+    superseded row, the hash of its content hash and its state; a row with no content
+    hash stays unhashed, so the evidence is not verifiable. Its statement tests a row's
+    time as a search does. Fails when the read lists a superseded row under its content
+    hash alone, and when the statement drops the test of a row's time."""
+    ch = _StubCH(
+        rows=[
+            {"namespace": "ns", "memory_key": "m1", "content_sha256": H1, "replaced": ""},
+            {"namespace": "ns", "memory_key": "m2", "content_sha256": H2, "replaced": _STATE},
+            {"namespace": "ns", "memory_key": "m3", "content_sha256": "0", "replaced": _STATE},
+        ]
+    )
+    ev = asyncio.run(repo.evidence_for("o", [("ns", "m1"), ("ns", "m2"), ("ns", "m3")], ch=ch))
+    assert ev.hashes == {
+        ("ns", "m1"): H1,
+        ("ns", "m2"): pure.row_sha256(H2, _STATE),
+        ("ns", "m3"): "0",
+    }
+    assert not ev.verifiable
+    assert reads.CURRENT_ROWS in ch.queries[0][0]
+
+
 def test_evidence_for_leaves_out_a_row_probation_holds_when_asked() -> None:
     """The same statement reads whether each row is one memory.ask's probation holds; with
     `hold_unattested` such a row is absent, which the validity check reads as a changed
@@ -256,6 +324,191 @@ def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
     assert held.hashes == {("ns", "m2"): H2}
 
 
+# The shadow of the target `n`, and the requested version of `_SHADOW_ROWS`' set 9 row.
+_SHADOW = "n~derived"
+_ASKED, _H3 = str(uuid.UUID(int=3)), "c" * 64
+
+
+def _memory_row(
+    key: str, namespace: str, sha: str, actor: str, label: int = 0, *, n: int
+) -> dict[str, Any]:
+    return {
+        "org": "o", "namespace": namespace, "agent": "a", "user_id": "-",
+        "session_id": "-", "memory_key": key, "memory_id": str(uuid.UUID(int=n)),
+        "version": 1, "actor": actor, "content_sha256": sha, "label_set_id": label,
+        "input_namespaces": ["r1#0"] if label else [],
+    }  # fmt: skip
+
+
+# A window over the target's row and three shadow rows: the caller `sa:x`'s and another
+# writer's of set 7, and another writer's of set 9.
+_SHADOW_ROWS = [
+    _memory_row("k0", "n", H1, "sa:y", n=4),
+    _memory_row("mine", _SHADOW, H2, "sa:x", 7, n=1),
+    _memory_row("theirs", _SHADOW, H1, "sa:y", 7, n=2),
+    _memory_row("asked", _SHADOW, _H3, "sa:y", 9, n=3),
+]
+_SHADOW_IDENTS = [("n", "k0"), (_SHADOW, "mine"), (_SHADOW, "theirs"), (_SHADOW, "asked")]
+
+
+def _evidence_under(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: Any,
+    rows: list[dict[str, Any]] = _SHADOW_ROWS,
+    idents: list[tuple[str, str]] = _SHADOW_IDENTS,
+    *,
+    hold_unattested: bool = False,
+) -> Evidence:
+    """`evidence_for` of `idents` on clickhouse-local over `rows`, under the label scope
+    `scope`, with the probation hold when `hold_unattested`."""
+    from server.core import label_scope
+    from tests.unit.item_link_rows import insert_sql
+
+    async def loaded(org: str, targets: Any) -> Any:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    ddl = clickhouse_local.ddl("memory")
+    ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", rows))
+    return asyncio.run(repo.evidence_for("o", idents, hold_unattested=hold_unattested, ch=ch))  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_per_item_set_under_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request whose per-item rows are its own (`Rows.OWN`) reads set 7, which carries
+    items, on the caller's own rows. A window holding the caller's row of it is one the
+    precedent's scopes read (`outside_scopes`), so its evidence is read: the caller's own
+    row is hashed and another writer's row of set 7 is absent. Fails when the read names
+    no table, where `own` reads as `none` and the caller's own row is absent too, so the
+    answer is never stored."""
+    from server.core import per_item_scope
+    from server.core.label_scope import LabelScope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+
+    sets = {_SHADOW: frozenset({7})}
+    scope = LabelScope(
+        targets=("n",), shadows={_SHADOW: (7,)}, per_item=sets, own_actor="sa:x", loaded=sets
+    )
+    hit = SimpleNamespace(
+        memory_key="mine", namespace="n", _row_namespace=_SHADOW, _row_label=(7, (), ())
+    )
+    assert pure.outside_scopes([hit], {"n": scope}, "n") == ""
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN, own_actor="sa:x")):
+        ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a scope that reads set 7 on the caller's own rows alone
+    (`LabelScope.own_only`) and is named by an open publication request for the row of
+    set 9: the caller's own row is hashed, another writer's row of set 7 is absent, and so
+    is the requested version, which no search serves. Fails when the read names no table,
+    which leaves the caller's own row out, or when it reads requested versions."""
+    from server.core.label_scope import LabelScope, RequestedRow
+
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        own_only={_SHADOW: frozenset({7})},
+        own_actor="sa:x",
+        loaded={_SHADOW: frozenset({7, 9})},
+        requested={_SHADOW: (RequestedRow(_ASKED, 9, _H3, "n"),)},
+    )
+    ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
+def _timed_row(key: str, sha: str, *, n: int, **columns: Any) -> dict[str, Any]:
+    """A row of the namespace `n` with the columns a read takes its state and its time
+    from: active, updated on 2026-02-03 and with no expiry or stated validity, unless
+    `columns` say otherwise."""
+    return {
+        **_memory_row(key, "n", sha, "sa:y", n=n),
+        "status": "active", "superseded_by": "", "invalid_at": None,
+        "updated_at": "2026-02-03 10:00:00", "expires_at": None, "valid_to": None,
+        **columns,
+    }  # fmt: skip
+
+
+@needs_clickhouse
+def test_evidence_for_reads_a_rows_state_and_time_from_its_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the table's own columns: an active or conflicted row is listed under its
+    content hash; a superseded row under the hash of its content hash, the row that
+    replaced it and the day it became invalid; a superseded row that names neither under
+    the day it was updated; a row past its expiry or its stated validity is absent, and
+    one with both ahead is listed. Fails when the statement reads no state, reads one
+    for a row that is not superseded, reads the day from another column than the first
+    of `invalid_at`, `updated_at` and `created_at` the row holds, or drops the test of a
+    row's time."""
+    from server.core.label_scope import LabelScope
+
+    past, ahead = "2020-01-01 00:00:00", "2099-01-01 00:00:00"
+    rows = [
+        _timed_row("k0", H1, n=1),
+        _timed_row(
+            "old", H2, n=2,
+            status="superseded", superseded_by=_REPLACED_BY, invalid_at="2026-01-05 10:00:00",
+        ),
+        _timed_row("older", H1, n=3, status="superseded"),
+        _timed_row("expired", H1, n=4, expires_at=past),
+        _timed_row("ended", H1, n=5, valid_to=past),
+        _timed_row("timed", H2, n=6, expires_at=ahead, valid_to=ahead),
+        _timed_row("both", H2, n=7, status="conflicted"),
+    ]  # fmt: skip
+    idents = [("n", str(row["memory_key"])) for row in rows]
+    ev = _evidence_under(monkeypatch, LabelScope(targets=("n",)), rows, idents)
+    assert ev.hashes == {
+        ("n", "k0"): H1,
+        ("n", "old"): pure.row_sha256(H2, _STATE),
+        ("n", "older"): pure.row_sha256(H1, " 2026-02-03"),
+        ("n", "timed"): H2,
+        ("n", "both"): H2,
+    }
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("column", ["valid_to", "expires_at"])
+def test_evidence_for_reads_a_held_row_past_its_time_under_the_hold_alone(
+    monkeypatch: pytest.MonkeyPatch, column: str
+) -> None:
+    """The key `k0` holds a row of each of two identities: the row of `u1` is one
+    probation holds (`external`, no attestation) and is past its `valid_to` or its
+    `expires_at`, and the row of `u2` is inside its time. The key `old` holds one row,
+    held and past its time as the row of `u1` is, and the key `ended` one row past its
+    time that probation does not hold. The key `kept` holds a row inside its time, and
+    another org holds a row at it, held and past its time. With `hold_unattested` the
+    read answers the pair of `kept` alone, and without it those of `k0` and `kept`,
+    each under the content hash of its row inside its time. Fails when the statement
+    tests the time of a row probation holds under the hold, reads a row past its time
+    without the hold or one probation does not hold under it, or reads a held row of
+    another org."""
+    from server.core.label_scope import LabelScope
+
+    held_past = {"user_id": "u1", "source_class": "external", column: "2020-01-01 00:00:00"}
+    rows = [
+        _timed_row("k0", H1, n=1, **held_past),
+        _timed_row("k0", H2, n=2, user_id="u2", source_class="asserted"),
+        _timed_row("old", H1, n=3, **held_past),
+        _timed_row("ended", H2, n=4, **{**held_past, "source_class": "asserted"}),
+        _timed_row("kept", H2, n=5, user_id="u2", source_class="asserted"),
+        {**_timed_row("kept", H1, n=6, **held_past), "org": "p"},
+    ]
+    scope, idents = LabelScope(targets=("n",)), [("n", k) for k in ("k0", "old", "ended", "kept")]
+    held = _evidence_under(monkeypatch, scope, rows, idents, hold_unattested=True)
+    assert held.hashes == {("n", "kept"): H2}
+    assert _evidence_under(monkeypatch, scope, rows, idents).hashes == {
+        ("n", "k0"): H2,
+        ("n", "kept"): H2,
+    }
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(
@@ -291,6 +544,42 @@ def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     assert asyncio.run(repo.lookup("o", "ns", "zz", ch=_StubCH(one=None))) is None
 
 
+def test_a_stored_row_keeps_its_named_rows_through_a_lookup_and_a_touch() -> None:
+    """A precedent stored with rows listed beside its window writes them in the three
+    window columns, a lookup reads them back apart from the hashed rows, and a touch
+    writes the same three columns. Fails when a touch writes the hashed rows alone: a
+    reused row would then list fewer keys than the row it replaces."""
+    listed = (["b", "ns", "ns", "ns"], ["m4", "m1", "m2", "m3"], ["named", H1, H2, "named"])
+    ch = _StubCH()
+    asyncio.run(
+        repo.store(
+            org="o",
+            namespace="ns",
+            precedent_key="k" * 64,
+            question="q",
+            shape_sha256="s" * 64,
+            answer="Blue [m1].",
+            cited_keys=["m1"],
+            evidence=Evidence({("ns", "m1"): H1, ("ns", "m2"): H2}, _NAMED),
+            ch=ch,
+        )
+    )
+    [(_table, [stored])] = ch.inserts
+    assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == listed
+    ch = _StubCH(one=dict(stored, created_at=datetime(2026, 9, 12, 8, 0)))
+    p = asyncio.run(repo.lookup("o", "ns", "k" * 64, ch=ch))
+    assert p is not None and p.evidence.hashes == {("ns", "m1"): H1, ("ns", "m2"): H2}
+    assert p.evidence.named == _NAMED
+    asyncio.run(repo.touch(org="o", namespace="ns", prec=p, ch=ch))
+    [(_table, [touched])] = ch.inserts
+    assert touched["reuse_count"] == 1
+    assert (
+        touched["window_namespaces"],
+        touched["window_keys"],
+        touched["window_sha256"],
+    ) == listed
+
+
 # ---- through the handler --------------------------------------------------
 
 
@@ -307,6 +596,10 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     env.hits = [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
     env.hashes = {"m1": H1, "m2": H2}
     env.held: set[str] = set()  # the rows the stored read names probationary
+    env.evidence_reads: list[list[str]] = []  # the keys each read of the rows' hashes asked for
+    # The classes the active typed records at a key store, and how often they were read.
+    env.records: dict[str, list[str]] = {}
+    env.record_reads = 0
     env.stored: dict[str, dict[str, Any]] = {}
     env.inserts: list[dict[str, Any]] = []
 
@@ -316,15 +609,32 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def fake_over_cap(org: str, ns: str, *, user_id: str = "") -> bool:
         return False
 
+    def replaced(key: str) -> str:
+        """What the row at `key` holds of its state, as the hit of that key serves it:
+        the row that replaced it and the day, '' for a row that is not superseded."""
+        for hit in env.hits:
+            if hit.memory_key == key and getattr(hit, "status", "") == "superseded":
+                return f"{hit.superseded_by or ''} {str(hit.superseded_at or '')[:10]}"
+        return ""
+
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             keys = (params or {}).get("keys", [])
+            if "loom.memory_records" in sql:
+                env.record_reads += 1
+                return [
+                    {"evidence_key": k, "classes": list(classes)}
+                    for k, classes in env.records.items()
+                    if k in keys
+                ]
+            env.evidence_reads.append(list(keys))
             return [
                 {
                     "namespace": "ns",
                     "memory_key": k,
                     "content_sha256": env.hashes[k],
                     "held": int(k in env.held),
+                    "replaced": replaced(k),
                 }
                 for k in keys
                 if k in env.hashes
@@ -361,6 +671,14 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("server.memory.app.pending_disclosure.pending_extraction", no_pending)
     monkeypatch.setattr("server.memory.app.ask.pipeline.knowledge_passages", no_knowledge)
     return env
+
+
+async def _shape(asked: MemoryAskInput, under: Any) -> str:
+    """The shape of `asked` under the settings `under`, hashed by an ask that read the
+    probation hold on, as it is by default."""
+    from server.memory.app.ask.handler import ask_shape_sha256
+
+    return await ask_shape_sha256(asked, under, held_out=True)
 
 
 async def _ask(**overrides: Any):
@@ -597,29 +915,27 @@ async def test_uncited_or_hedged_answers_are_not_stored(prec_env) -> None:
 
 
 async def test_ask_shape_carries_the_user_and_session_the_read_filters_on() -> None:
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
 
-    base = await ask_shape_sha256(_input(), settings)
-    assert base == await ask_shape_sha256(
+    base = await _shape(_input(), settings)
+    assert base == await _shape(
         _input(query="something else", org="o2", namespace="n2", run_id="r1"), settings
     )
     # A body user filters the read under namespace scope too: its own precedent.
-    assert base != await ask_shape_sha256(_input(user_id="alice"), settings)
-    assert await ask_shape_sha256(_input(user_id="alice"), settings) != await ask_shape_sha256(
+    assert base != await _shape(_input(user_id="alice"), settings)
+    assert await _shape(_input(user_id="alice"), settings) != await _shape(
         _input(user_id="bob"), settings
     )
-    assert base != await ask_shape_sha256(_input(top_k=7), settings)
-    assert base != await ask_shape_sha256(_input(search_mode="semantic"), settings)
-    own = await ask_shape_sha256(_input(read_scope="own_user", user_id="alice"), settings)
-    assert own != await ask_shape_sha256(_input(read_scope="own_user", user_id="bob"), settings)
+    assert base != await _shape(_input(top_k=7), settings)
+    assert base != await _shape(_input(search_mode="semantic"), settings)
+    own = await _shape(_input(read_scope="own_user", user_id="alice"), settings)
+    assert own != await _shape(_input(read_scope="own_user", user_id="bob"), settings)
 
 
 async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     """A setting at its default leaves the shape as it was, so a release that adds one
     keeps the stored precedents; a value off the default is a different shape."""
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
 
@@ -627,15 +943,159 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     at_default = base.model_copy(update={"memory_ask_world_knowledge": "forbid"})
     allow = base.model_copy(update={"memory_ask_world_knowledge": "allow"})
     assert Settings.model_fields["memory_ask_world_knowledge"].default == "forbid"
-    assert await ask_shape_sha256(_input(), base) == await ask_shape_sha256(_input(), at_default)
-    assert await ask_shape_sha256(_input(), base) != await ask_shape_sha256(_input(), allow)
-    # At every default the digest is the request's and its label scope's alone, with no
-    # settings key: a release that adds a setting keeps the stored precedents.
+    assert await _shape(_input(), base) == await _shape(_input(), at_default)
+    assert await _shape(_input(), base) != await _shape(_input(), allow)
+    # At every default the digest is the request's, its label scope's, the mark of the
+    # probation hold and the marks that are always set alone, with no settings key: a
+    # release that adds a setting keeps the stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
+    request["held_turns"] = True
+    request["read_no_turn"] = True
+    request["side_reads_in_bounds"] = True
+    request["ranked_rows_in_scope"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
-    assert await ask_shape_sha256(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
+    assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def test_ask_shape_marks_the_probation_hold() -> None:
+    """While probation holds rows out the shape carries a mark, so the key of an answer
+    stored by a build that held no raw turn out, which hashed none, matches no ask made
+    under the hold; with the hold off the shape carries the setting's value and no such
+    mark. The hold hashed is the one the ask read (`held_out`), whatever the live setting
+    reads when the shape is hashed. Fails when an answer such a build wrote from an
+    `external` turn is served under the hold, or when the shape reads the setting again."""
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+    from tests.unit.test_memory_ask import _input
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    hold_on = Settings(_env_file=None)  # type: ignore[call-arg]
+    hold_off = hold_on.model_copy(update={"memory_ask_exclude_unverified_external": False})
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_bounds"] = True
+    unmarked["ranked_rows_in_scope"] = True
+    marked = digest({**unmarked, "held_turns": True})
+    off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
+    assert marked != digest(unmarked) != off
+    for live in (hold_on, hold_off):
+        assert await ask_shape_sha256(_input(), live, held_out=True) == marked
+        assert await ask_shape_sha256(_input(), live, held_out=False) == off
+
+
+async def test_a_precedent_is_keyed_apart_from_one_stored_by_the_rows_of_its_window_alone() -> None:
+    """Every shape a precedent is keyed by carries the mark that the scopes of its key
+    read every ranked row of its ask, the rows its window leaves out among them. A build
+    that reads the rows of the window alone against those scopes hashes the same shape
+    without the mark, so its precedents are matched by no ask of this build, and this
+    build's by none of its asks. Fails when the shape of an ask is the one such a build
+    hashes for it."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    asked = MemoryAskInput(org="o", namespace="ns", agent="a", query="what did we decide?")
+    scopes = {"ns": LabelScope(targets=("ns",))}
+    live = Settings(_env_file=None)  # type: ignore[call-arg]
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["held_turns"] = True
+    unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_bounds"] = True
+    hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
+    assert hashed == digest({**unmarked, "ranked_rows_in_scope": True})
+    assert hashed != digest(unmarked)
+
+
+@pytest.mark.asyncio
+async def test_an_ask_reads_the_probation_hold_once_for_its_key_and_its_legs(
+    prec_env, settings_override, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold is a live setting an ask reads once. The second ask here starts with it
+    on and an override turns it off right after the stored answer's key is hashed: that
+    key is the one an ask made wholly under the hold hashes, the pool still holds the
+    unattested `external` row out, and each reader that takes the hold is handed it as
+    on. Fails when a leg reads the setting again."""
+    from server.memory.app import deep_evidence, precedents
+    from server.memory.app.ask import handler
+    from server.settings import settings
+    from tests.unit.test_memory_ask import _hit
+
+    assert settings.memory_ask_exclude_unverified_external is True
+    page = _hit("vendor_page", excerpt="the vendor page says green")
+    prec_env.hits.append(page.model_copy(update={"source_class": "external"}))
+    hash_key = handler._ask_precedent
+    shapes: list[str] = []
+    handed: dict[str, bool] = {}
+
+    async def keyed(*args: Any, **kwargs: Any) -> Any:
+        key, shape, scopes = await hash_key(*args, **kwargs)
+        shapes.append(shape)
+        if len(shapes) == 2:
+            settings_override(memory_ask_exclude_unverified_external=False)
+        return key, shape, scopes
+
+    def recording(name: str, result: Any) -> Any:
+        async def read(*_args: Any, held_out: bool, **_kwargs: Any) -> Any:
+            handed[name] = held_out
+            return result
+
+        return read
+
+    monkeypatch.setattr(handler, "_ask_precedent", keyed)
+    monkeypatch.setattr(precedents, "fast_reuse", recording("served before retrieval", None))
+    monkeypatch.setattr(precedents, "reuse", recording("served for the window", None))
+    monkeypatch.setattr(deep_evidence, "fetch_raw_evidence", recording("deep pass", []))
+
+    await _ask(depth="raw")
+    assert set(handed.values()) == {True} and len(handed) == 3
+    handed.clear()
+    out = await _ask(depth="raw")
+    assert settings.memory_ask_exclude_unverified_external is False
+    assert handed == {
+        "served before retrieval": True,
+        "served for the window": True,
+        "deep pass": True,
+    }
+    assert [h.memory_key for h in out.results] == ["m1", "m2"]
+    assert not any("vendor page" in user for _system, user in prec_env.llm.calls)
+    await _ask(depth="raw")
+    under_the_hold, overridden, hold_off = shapes
+    assert overridden == under_the_hold != hold_off
+
+
+def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> None:
+    """Fails when the JSON of a scope that is not plain changes, such as `admit`'s entries
+    nested another way: every precedent stored under such a scope would stop matching. The
+    order of the person entries across processes is `test_label_scope`'s digest test."""
+    from server.core.label_scope import AdmitContext, LabelScope
+    from server.memory.app.ask.handler import _label_shape
+
+    held = frozenset({"g2#0", "g1#0"})
+    admit = AdmitContext(
+        allowed=held, reader="p@o.test", bot="bot", audience="user:p@o.test", writer="bot:fam"
+    )
+    scope = LabelScope(
+        targets=("a",), shadows={"a~derived": (5,)}, allowed=held, org="o", admit=admit
+    )
+    shape = json.dumps(_label_shape("a", {"a": scope}), sort_keys=True, separators=(",", ":"))
+    assert shape == (
+        '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
+        '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
+    )
 
 
 @pytest.mark.asyncio
@@ -762,6 +1222,21 @@ def test_fast_namespaces_are_the_requests_the_keys_every_cited_rows_and_their_sh
     ]
 
 
+def test_the_reads_that_serve_a_precedent_compare_the_hashed_rows_alone() -> None:
+    """A stored row that lists two rows of its window and, under `named`, a ranked row
+    of the namespace `b` its window leaves out: the read after retrieval matches the two
+    fresh pairs, the read before retrieval takes the row, and the namespaces whose marks
+    it reads name no `b`. Fails when a named pair is read among the hashes: the window
+    then reads as changed."""
+    stored = Evidence.from_columns(["b", "ns", "ns"], ["m4", "m1", "m2"], ["named", H1, H2])
+    prec = _fast_prec(evidence=stored)
+    now = datetime(2026, 9, 12, 8, 30, tzinfo=UTC)
+    fresh = [("ns", "m1"), ("ns", "m2")]
+    assert pure.validity(prec, _ev(m1=H1, m2=H2), window=fresh) == ""
+    assert pure.fast_eligibility(prec, now=now) == ""
+    assert pure.fast_namespaces(prec, "ns") == ["ns", "ns~derived"]
+
+
 def test_marks_block_when_any_plane_moved_at_or_after_the_retrieval() -> None:
     p = _fast_prec()
     at = p.retrieved_at
@@ -855,13 +1330,15 @@ def test_evidence_read_treats_a_redacted_row_as_gone() -> None:
 @pytest.fixture
 def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """prec_env plus the write marks: `marks` is namespace → last write,
-    `blacklist_at` the blacklist watermark, `searches` counts retrievals."""
+    `mark_reads` the namespaces each read of them asked for, `blacklist_at` the
+    blacklist watermark, `searches` counts retrievals."""
     import server.memory.app.search as hsearch
     from server.core import namespace_write_marks as marks_repo
     from tests.unit.test_memory_ask import _search_output
 
     env = prec_env
     env.marks: dict[str, datetime] = {}
+    env.mark_reads: list[list[str]] = []
     env.blacklist_at: datetime | None = None
     env.searches = 0
 
@@ -870,6 +1347,7 @@ def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _search_output(list(env.hits))
 
     async def fake_last_writes(org: str, namespaces: list[str], *, ch: Any = None):
+        env.mark_reads.append(list(namespaces))
         return {ns: ts for ns, ts in env.marks.items() if ns in {*namespaces, "*"}}
 
     async def fake_blacklist(*, ch: Any = None):
@@ -896,6 +1374,43 @@ async def test_an_unmoved_namespace_serves_the_precedent_without_retrieving(fast
     assert fast_env.searches == 1  # no second retrieval
     assert len(fast_env.llm.calls) == 1
     assert fast_env.inserts[-1]["reuse_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_alone(
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four ranked rows and a window of two, the fourth row stored in `b`, for an ask that
+    reads `ns` and `b`: the precedent lists the third and the fourth under `named`, and
+    the same ask, sent again, is served before retrieval. Both reads of the rows, the
+    store's and the one before retrieval, ask for the keys `m1` and `m2` alone, and the
+    read of the last writes for the namespaces the key reads and their shadows. Fails
+    when the read before retrieval reads a row listed under `named` again."""
+    from tests.unit.test_memory_ask import _hit
+
+    fast_env.hits += [
+        _hit("m3", excerpt="painted the hallway teal"),
+        _stored_in(_hit("m4", excerpt="repainted the door"), "b"),
+    ]
+    settings_override(memory_ask_context_memories=2, memory_ask_recency_weight=0.0)
+    _fan_out(monkeypatch, "ns", "b")
+    first = await _ask(namespace_scope="all_mine")
+    assert first.source == "synthesized" and fast_env.searches == 1
+    stored = fast_env.inserts[0]
+    assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == (
+        ["b", "ns", "ns", "ns"],
+        ["m4", "m1", "m2", "m3"],
+        [pure.NAMED, H1, H2, pure.NAMED],
+    )
+    second = await _ask(namespace_scope="all_mine")
+    assert second.route_reason == "precedent:unmoved:reused=1"
+    assert fast_env.searches == 1 and len(fast_env.llm.calls) == 1
+    assert fast_env.evidence_reads == [["m1", "m2"], ["m1", "m2"]]
+    assert fast_env.mark_reads == [["b", "b~derived", "ns", "ns~derived"]]
+    reused = fast_env.inserts[-1]
+    assert reused["reuse_count"] == 1
+    for column in ("window_namespaces", "window_keys", "window_sha256"):
+        assert reused[column] == stored[column]
 
 
 @pytest.mark.asyncio
@@ -942,6 +1457,20 @@ async def test_a_cited_row_that_changed_or_vanished_is_a_fast_miss(fast_env) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_window_row_with_no_live_row_is_a_miss_before_retrieval(fast_env) -> None:
+    """A precedent is served before retrieval only while every hashed row it lists has a
+    live row. A row of its window has none at the repeat, as after a `memory.delete` of
+    it: the ask retrieves, the retrieving check misses too, and the answer is synthesized
+    again. Fails when the read before retrieval compares only the pairs its read
+    returned."""
+    await _ask()
+    del fast_env.hashes["m2"]
+    out = await _ask()
+    assert fast_env.searches == 2 and out.source == "synthesized"
+    assert len(fast_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_override) -> None:
     """A precedent whose window holds a key one of whose rows probation now holds (written
     by a build or a run that held out fewer rows) is served neither before retrieval nor
@@ -958,6 +1487,258 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
     out = await _ask()
     assert fast_env.searches == 3 and out.source == "precedent"
     assert out.route_reason.startswith("precedent:unmoved")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+@pytest.mark.parametrize("marked", [False, True], ids=["unmoved", "write_mark"])
+async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch, hold: bool, marked: bool
+) -> None:
+    """An ask that shows source passages (`bodies: "source"`) neither serves a stored
+    answer nor stores one, with the probation hold on or off: a passage is the text of an
+    evidence row, which no stored window names. The first ask runs with the passage check
+    answering false, so a row is stored under the ask's key; the second is synthesized
+    again and leaves that row as it is, with the namespace unmoved (the read before
+    retrieval would decide) and with its write mark at the first retrieval (the retrieving
+    check would). Fails when such an ask is served a stored answer, before retrieval or
+    after it, or stores one."""
+    from server.memory.app.ask import pipeline
+
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(pipeline, "_shows_source_passages", lambda _input: False)
+        await _ask(bodies="source")
+    assert len(fast_env.inserts) == 1
+    if marked:
+        fast_env.marks["ns"] = fast_env.inserts[0]["retrieved_at"].replace(tzinfo=UTC)
+    second = await _ask(bodies="source")
+    assert second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert len(fast_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    fast_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent. The namespace stays unmoved, so
+    the read before retrieval would decide, and the request's own `precedents: true`
+    changes nothing. Fails when an ask for a narrowing audience is served a stored answer,
+    before retrieval or after it, or stores one."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and fast_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(fast_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask(precedents=True)
+    assert again.source == "synthesized" and len(fast_env.inserts) == 1
+    assert fast_env.searches == 3
+    with reach.bound(own):
+        served = await _ask()
+    assert served.route_reason == "precedent:unmoved:reused=1" and fast_env.searches == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store_nothing(
+    fast_env, settings_override, hold: bool
+) -> None:
+    """Two identical asks that show source passages (`bodies: "source"`) each retrieve and
+    each make their LLM call, and neither stores a precedent, with the probation hold on
+    or off. Fails when the second is served a stored answer or either ask stores one."""
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    first = await _ask(bodies="source")
+    second = await _ask(bodies="source")
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_two_asks_that_send_recent_turns_are_both_synthesized_and_store_nothing(
+    fast_env,
+) -> None:
+    """Two identical asks that send the same recent turns (`recent_messages`) each
+    retrieve and each make their LLM call, and neither stores a precedent: the turns are
+    part of the ask's key and of no stored window, so a delete by key would not find an
+    answer written from them. Fails when the second is served a stored answer or either
+    ask stores one."""
+    turns = [{"role": "user", "content": "we were talking about the teal room"}]
+    first = await _ask(recent_messages=turns)
+    second = await _ask(recent_messages=turns)
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
+
+
+def _record_hit(key: str = "ticket/7") -> Any:
+    """A typed record's hit, as the record leg serves one its pool keeps."""
+    from tests.unit.test_memory_ask import _hit
+
+    hit = _hit(key, excerpt="ticket 7: refund approved")
+    hit.source, hit.source_class = "record", "asserted"
+    return hit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "fast"),
+    [
+        (["asserted"], True),
+        # A record that stores no class is read as `imported`, which probation keeps.
+        ([""], True),
+        (["imported"], True),
+        (["external"], False),
+        # The key names every record at it: one held record holds the key.
+        (["asserted", "external"], False),
+        # No active record at the key: its evidence cannot be classed.
+        (None, False),
+    ],
+)
+async def test_a_typed_record_s_stored_answer_is_served_before_retrieval_only_when_classed_and_kept(
+    fast_env, stored: list[str] | None, fast: bool
+) -> None:
+    """While probation is on, a stored answer whose window holds a typed record is served
+    before retrieval only when every active record at that key is read by a class
+    probation keeps: a record no attestation covers that names `external`, or a key no
+    record can be read at, sends the ask to retrieval, whose pool decides. Fails when the
+    answer is served without a read of its records' classes."""
+    fast_env.hits.append(_record_hit())
+    fast_env.records["ticket/7"] = ["asserted"]
+    first = await _ask()
+    assert first.source == "synthesized" and fast_env.searches == 1
+    assert "#record" in fast_env.inserts[0]["window_namespaces"]
+    if stored is None:
+        del fast_env.records["ticket/7"]
+    else:
+        fast_env.records["ticket/7"] = stored
+    second = await _ask()
+    assert fast_env.record_reads == 1, "one keyed read of the records' classes"
+    assert (fast_env.searches == 1) is fast
+    assert second.route_reason.startswith("precedent:unmoved") is fast
+
+
+@pytest.mark.asyncio
+async def test_a_record_s_class_is_read_only_under_the_hold_out_and_for_record_evidence(
+    fast_env, settings_override
+) -> None:
+    """The read of the records' classes is made only for a stored answer that holds a
+    typed record, and only while probation is on: an answer of memory rows alone, and an
+    ask with probation off, are served before retrieval with no such read."""
+    await _ask()
+    plain = await _ask()
+    assert plain.route_reason.startswith("precedent:unmoved") and fast_env.record_reads == 0
+    settings_override(memory_ask_exclude_unverified_external=False)
+    fast_env.hits.append(_record_hit())
+    fast_env.records["ticket/7"] = ["external"]
+    await _ask()
+    out = await _ask()
+    assert out.route_reason.startswith("precedent:unmoved") and fast_env.record_reads == 0
+
+
+def test_record_evidence_is_kept_only_when_every_key_is_classed_and_none_is_held() -> None:
+    prec = _fast_prec(
+        evidence=Evidence(
+            {("ns", "m1"): H1, ("#record", "ticket/7"): H2, ("#summary", "sess-9"): H1}
+        )
+    )
+    assert pure.record_evidence_keys(prec) == ["ticket/7"]
+    assert pure.record_evidence_keys(_fast_prec()) == []
+    assert pure.records_block(["ticket/7"], {"ticket/7": ["asserted", "", "mirrored"]}) == ""
+    held = pure.records_block(["ticket/7"], {"ticket/7": ["asserted", "external"]})
+    assert held == "record_held:ticket/7"
+    assert pure.records_block(["ticket/7"], {"other": ["asserted"]}) == "record_unclassed:ticket/7"
+
+
+def test_record_classes_reads_the_active_records_at_the_keys_under_the_request_s_scope() -> None:
+    """One statement over the active records at the evidence keys, each keyed as its hit
+    is: by its memory key, or `record:<schema>:<id>` for a record that names none."""
+    rid = "00000000-0000-4000-8000-000000000001"
+    lone = f"record:ticket:{rid}"
+    ch = _StubCH(
+        rows=[
+            {"evidence_key": "ticket/7", "classes": ["asserted", "external"]},
+            {"evidence_key": lone, "classes": [""]},
+            {"evidence_key": "unasked", "classes": ["asserted"]},
+        ]
+    )
+    got = asyncio.run(repo.record_classes("o", ["ns"], ["ticket/7", lone, "gone"], ch=ch))
+    assert got == {"ticket/7": ["asserted", "external"], lone: [""]}
+    sql, params = ch.queries[0]
+    assert "FROM loom.memory_records FINAL" in sql and "(namespace = {ls_t0:String})" in sql
+    assert "status = 'active'" in sql and "tombstoned_at IS NULL" in sql
+    # A record that names no key is read by its schema and id, a prefix of the sort key.
+    assert "schema_name IN {schemas:Array(String)} AND record_id IN {ids:Array(UUID)}" in sql
+    assert params == {
+        "org": "o",
+        "ls_t0": "ns",
+        "keys": ["", "gone", lone, "ticket/7"],
+        "schemas": ["ticket"],
+        "ids": [rid],
+    }
+    assert asyncio.run(repo.record_classes("o", ["ns"], [], ch=ch)) == {}
+    assert len(ch.queries) == 1
+
+
+@needs_clickhouse
+async def test_record_classes_answers_the_active_records_of_each_key_in_the_namespace(
+    tmp_path: Path,
+) -> None:
+    """Real SQL: a key answers the class of every active record at it, whatever its
+    schema; a record that names no key answers under `record:<schema>:<id>` and only
+    when its schema and id are asked; a superseded or tombstoned record and another
+    namespace's answer nothing."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_records"))
+
+    async def write(key: str, source_class: str, **over: Any) -> str:
+        rid = str(uuid.uuid4())
+        row = {
+            "record_id": rid,
+            "org": "o",
+            "namespace": "team",
+            "schema_id": str(uuid.uuid4()),
+            "schema_name": "ticket",
+            "memory_key": key,
+            "record_json": "{}",
+            "status": "active",
+            "created_at": "2026-06-01 12:00:00",
+            "source_class": source_class,
+            **over,
+        }
+        await ch.insert("loom.memory_records", [row])
+        return rid
+
+    await write("ticket/7", "asserted")
+    await write("ticket/7", "external", schema_name="note")
+    await write("ticket/7", "imported", namespace="other")
+    await write("ticket/8", "external", status="superseded")
+    await write("ticket/9", "external", tombstoned_at="2026-06-02 00:00:00")
+    lone = f"record:ticket:{await write('', '')}"
+    await write("", "external")  # another record with no key, whose id is not asked
+    noted = await write("", "imported", schema_name="note")
+    keys = ["ticket/7", "ticket/8", "ticket/9", lone, f"record:ticket:{uuid.uuid4()}"]
+    # Two records that name no key, each in its own schema; an id asked under a schema
+    # that does not hold it answers nothing.
+    keys += [f"record:note:{noted}", f"record:memo:{noted}"]
+    got = await repo.record_classes("o", ["team"], keys, ch=ch)
+    assert {key: sorted(named) for key, named in got.items()} == {
+        "ticket/7": ["asserted", "external"],
+        lone: [""],
+        f"record:note:{noted}": ["imported"],
+    }
+    # Keys alone: no record is read by id.
+    keyed = await repo.record_classes("o", ["team"], ["ticket/9", "ticket/7"], ch=ch)
+    assert {key: sorted(named) for key, named in keyed.items()} == {
+        "ticket/7": ["asserted", "external"]
+    }
 
 
 @pytest.mark.asyncio
@@ -1059,7 +1840,6 @@ async def test_a_retrieving_hit_moves_the_retrieval_time_so_the_next_ask_is_fast
 async def test_an_operational_setting_leaves_the_shape_as_it_was() -> None:
     """A timeout, a wait or retry bound or a cache lifetime changes no stored answer:
     raising one during an incident keeps every stored precedent."""
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
 
@@ -1073,9 +1853,7 @@ async def test_an_operational_setting_leaves_the_shape_as_it_was() -> None:
         ("memory_search_fallback_max_wall_ms", 9000),
     ):
         changed = base.model_copy(update={name: value})
-        assert await ask_shape_sha256(_input(), changed) == await ask_shape_sha256(
-            _input(), base
-        ), name
+        assert await _shape(_input(), changed) == await _shape(_input(), base), name
 
 
 async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
@@ -1085,7 +1863,6 @@ async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
     share a precedent, though no label narrows either, and one fan-out read in another
     order is one shape."""
     from server.auth import fanout
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
 
@@ -1095,12 +1872,12 @@ async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
         return fanout.Fanout(org=org, namespaces=caller["reads"], cap=10)
 
     monkeypatch.setattr(fanout, "resolve_fanout", resolve)
-    wide = await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    wide = await _shape(_input(namespace_scope="all_mine"), settings)
     caller["reads"] = ("ns",)
-    narrow = await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    narrow = await _shape(_input(namespace_scope="all_mine"), settings)
     caller["reads"] = ("team-a", "ns")
     assert wide != narrow
-    assert wide == await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    assert wide == await _shape(_input(namespace_scope="all_mine"), settings)
 
 
 async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
@@ -1109,7 +1886,6 @@ async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
     token still shares one shape across readers."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.operations.base import Role
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
@@ -1126,23 +1902,21 @@ async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
 
     try:
         set_current_auth(_token("alice"))
-        alice = await ask_shape_sha256(_input(), settings)
+        alice = await _shape(_input(), settings)
         # Under alice's token a body that already names alice hashes as the pinned default does.
-        named_alice = await ask_shape_sha256(
-            _input(read_scope="own_user", user_id="alice"), settings
-        )
+        named_alice = await _shape(_input(read_scope="own_user", user_id="alice"), settings)
         set_current_auth(_token("bob"))
-        bob = await ask_shape_sha256(_input(), settings)
+        bob = await _shape(_input(), settings)
         set_current_auth(_token(""))
-        shared = await ask_shape_sha256(_input(), settings)
+        shared = await _shape(_input(), settings)
     finally:
         set_current_auth(None)
     assert alice != bob
-    assert shared == await ask_shape_sha256(_input(), settings)
+    assert shared == await _shape(_input(), settings)
     assert alice == named_alice
     # With no token the same body is served every bot's rules, and the pinned token
     # (which signs no agent) none, so the two never share a shape.
-    assert alice != await ask_shape_sha256(_input(read_scope="own_user", user_id="alice"), settings)
+    assert alice != await _shape(_input(read_scope="own_user", user_id="alice"), settings)
 
 
 async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> None:
@@ -1151,11 +1925,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     keys must differ; a caller with no pin hashes the shape without a rule_agent key."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.app.ask.handler import (
-        _ASK_SHAPE_EXCLUDE,
-        _shape_settings,
-        ask_shape_sha256,
-    )
+    from server.memory.app.ask.handler import _ASK_SHAPE_EXCLUDE, _shape_settings
     from server.memory.domain.precedents import precedent_key
     from server.operations.base import Role
     from server.settings import settings
@@ -1173,7 +1943,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
         )
 
     async def _key() -> str:
-        return precedent_key(_input().query, await ask_shape_sha256(_input(), settings))
+        return precedent_key(_input().query, await _shape(_input(), settings))
 
     unpinned = await _key()
     try:
@@ -1191,9 +1961,13 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     exclude = set(_ASK_SHAPE_EXCLUDE)
     exclude |= {f for f in ("user_id", "session_id") if getattr(body, f) in (None, "-")}
     shape = body.model_dump(exclude=exclude, exclude_defaults=True)
-    if shaped := _shape_settings(settings):
+    if shaped := _shape_settings(settings, True):
         shape["settings"] = shaped
     shape["label_scope"] = {"beside": []}
+    shape["held_turns"] = True
+    shape["read_no_turn"] = True
+    shape["side_reads_in_bounds"] = True
+    shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)
@@ -1250,6 +2024,16 @@ def two_readers(fast_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _stored_in(hit: Any, namespace: str) -> Any:
     hit._row_namespace = namespace
     return hit
+
+
+def _fan_out(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
+    """The caller's fan-out, which an `all_mine` ask reads, is `namespaces`."""
+    from server.auth import fanout
+
+    async def resolve(org: str, *_a: Any, **_k: Any) -> fanout.Fanout:
+        return fanout.Fanout(org=org, namespaces=namespaces, cap=10)
+
+    monkeypatch.setattr(fanout, "resolve_fanout", resolve)
 
 
 @pytest.mark.asyncio

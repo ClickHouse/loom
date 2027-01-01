@@ -129,6 +129,8 @@ class _AskRun:
     target_k: int
     window: int
     recency_weight: float
+    # Whether probation holds rows out: a live setting, read once so the key and each leg agree.
+    held_out: bool
     pool_k_used: int = 0
     ranked: list[Any] = dc_field(default_factory=list)
     results: list[Any] = dc_field(default_factory=list)
@@ -136,7 +138,7 @@ class _AskRun:
     retrieved_at: Any = None
     retrieval: Any = None
     # The label scopes the precedent's key was hashed from, by namespace (None: no key);
-    # the store checks the window against them.
+    # the store checks the window and the ranked rows it leaves out against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale, and the superseded rows
     # (the final pass builds its masks from them too).
@@ -151,6 +153,8 @@ class _AskRun:
     # The pool the bridge entities were read from: the answer takes its class too.
     followed_from: list[Any] = dc_field(default_factory=list)
     pending_evidence_n: int = 0
+    # The turns literal completion read, those it counted without showing included.
+    literal_turns_n: int = 0
     model: str = ""  # the retrieval's embedding model
     query_text: str = ""  # the retrieval text (the stem under a scaffold)
     idents: list[str] = dc_field(default_factory=list)  # the hedge's identifiers
@@ -197,10 +201,12 @@ def _ask_pool_size(
     *,
     set_window: int | None,
     settings: Any,
+    held_out: bool,
 ) -> _AskRun:
     """Size the ask: how many rows retrieval fetches (the pool) and how many
     the synthesizer reads (the window), and widen the search input to the
-    pool when a later phase needs more than top_k."""
+    pool when a later phase needs more than top_k. `held_out` is the probation
+    hold the ask read, which the run carries to every leg."""
     _settings = settings
     # Recency-aware retrieval: an agent's memory holds stale copies of the same
     # fact across sessions, and the freshest can rank below them on cosine
@@ -255,20 +261,23 @@ def _ask_pool_size(
         target_k=target_k,
         window=window,
         recency_weight=w_rec,
+        held_out=held_out,
         pool_k_used=pool_k_used,
     )
 
 
 def _hold_out_unattested(run: _AskRun, hits: Iterable[Any]) -> list[Any]:
-    """`hits` less those probation holds: a hit that is an `external` row nobody attested,
-    or that repeats one (`probation.is_probationary`). Each leg passes what it adds through
-    it before the row joins the pool, so a held row is never in the synthesis window, the
-    answer's `results` or its receipt, and no later leg reads it for what to fetch next or
-    counts it; `pipeline._fill_pool` passes the whole pool once more after the last leg.
-    A read outside `memory.ask` still lists such a hit; an answer as of a past time keeps
-    it in `results`."""
+    """`hits` less those probation holds, while the run holds any (`run.held_out`): a hit
+    that is an `external` row nobody attested, or that repeats one
+    (`probation.is_probationary`). Each leg passes what it adds through it before the row
+    joins the pool, so a held row is never in the synthesis window, the answer's `results`
+    or its receipt, and no later leg reads it for what to fetch next or counts it; literal
+    completion's read and the pending stage's leave a held turn out themselves.
+    `pipeline._fill_pool` passes the whole pool once more after the last leg. A read
+    outside `memory.ask` still lists such a hit; an answer as of a past time keeps it in
+    `results`."""
     hits = list(hits)
-    if not run.settings.memory_ask_exclude_unverified_external:
+    if not run.held_out:
         return hits
     from server.memory.domain.probation import exclude_unverified_external
 
@@ -450,9 +459,10 @@ async def _order_pool(run: _AskRun) -> None:
     from server.core import request_work as _rw
 
     _rw.mark_stage("retrieval")
-    run.ranked, run.pending_evidence_n = await _pending_evidence_stage(
-        search_input, question, run.ranked
-    )
+    # The stage's read leaves the held batches out before it cuts to its cap, so what it
+    # returns joins the pool, ahead of the ranked hits, and counts in `pending_evidence`.
+    pending = await _pending_evidence_stage(search_input, question, held_out=run.held_out)
+    run.ranked, run.pending_evidence_n = pending + run.ranked, len(pending)
     _rw.mark_stage("pending")
     if run.recency_weight > 0 and run.ranked:
         run.ranked = _recency_rerank(run.ranked, run.recency_weight)
@@ -729,15 +739,21 @@ async def _complete_facets(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
         # Literal completion: the raw turns that name the asked value — a fact the extractor
-        # dropped is still a turn.
-        from server.memory.app.ask_literal_evidence import literal_complete
+        # dropped is still a turn. Its statement leaves out the turns probation holds, so
+        # none widens the window, is counted as a statement or takes a row of the read.
+        from server.memory.app.ask_literal_evidence import (
+            LAST_LITERAL_STATEMENTS,
+            literal_complete,
+        )
 
         turns = await literal_complete(
             search_input,
             run.query_text,
             run.ranked,
             max_hits=int(_settings.memory_ask_literal_completion_max or 40),
+            held_out=run.held_out,
         )
+        run.literal_turns_n = LAST_LITERAL_STATEMENTS.get()
         if turns:
             run.window = max(
                 run.window + len(turns),
@@ -749,9 +765,29 @@ async def _complete_facets(run: _AskRun) -> None:
     run.facets, run.facet_added = facets, facet_added
 
 
+def _measured_rows(rows: list[Any]) -> list[Any]:
+    """The rows the similarity cut and the tier router measure: a hit whose `similarity`
+    is the cosine a search scored it with (`verdict._has_cosine`), that is no governed
+    definition (served for its term, whatever it scores) and that no leg of the ask read
+    by an identifier, a key, its words or the date of its session (`_unmeasured`). The
+    cut holds these against the best of them and the router reads the first as its top
+    hit; every other row carries the place its leg gave it."""
+    from server.memory.app.search.verdict import _has_cosine
+
+    return [
+        m
+        for m in rows
+        if _has_cosine(m)
+        and not getattr(m, "governed", None)
+        and not getattr(m, "_unmeasured", False)
+    ]
+
+
 async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     """Reconcile the synthesis pool with the bound source of record (code
-    grounding), then cut the rows far below the best one's cosine."""
+    grounding), then cut the rows far below the best one's cosine. The cut measures the
+    rows a search of the ask scored by cosine, a governed definition left out
+    (`_measured_rows`): every other row stays where it stands."""
     search_input, _settings = run.search_input, run.settings
     # Grounding: reconcile the synthesis pool against an authoritative external
     # source of record so the answer doesn't drift (stale / wrong / not-yet-true
@@ -779,10 +815,11 @@ async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:
     if rel_floor > 0:
         from server.memory.domain.relevance_gate import similarity_floor_cut
 
-        # A governed definition is not cut: its similarity says nothing about whether the
-        # admin's definition answers the question.
+        # Only the rows a search scored by cosine are measured, a governed definition
+        # left out: no other row is the best one the rest are held against, and none is
+        # cut.
         knee = similarity_floor_cut(
-            [m for m in run.synth_pool if not getattr(m, "governed", None)],
+            _measured_rows(run.synth_pool),
             rel_floor=rel_floor,
             min_keep=int(_settings.memory_ask_relevance_gate_min_keep or 3),
         )
@@ -804,7 +841,10 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
     search_input, _settings = run.search_input, run.settings
     # Grounding can prepend code records after retrieval restored this order.
     run.synth_pool = governed_after_computed(run.synth_pool, str(search_input.namespace))
-    run.memories = _publish_window_keys(run.synth_pool)  # The cache's key axis
+    run.memories = run.synth_pool
+    # The cache's key axis, published once for every model call that follows: the pool and
+    # the ranked rows outside it. No later step adds a row to either.
+    _publish_window_keys(run.memories, _omitted_rows(run))
 
     # Synthesis-window token budget (memory.domain.ask_budget): the caller fixes the
     # INPUT the synthesizer reads instead of a count of fifteen excerpts. Applied
@@ -928,7 +968,7 @@ async def _mark_definitions(run: _AskRun) -> None:
     apply_marks(hits, marks)
     # Probation: a claim that would be held out of the pool as a hit is named to the
     # answering model without its text.
-    if run.settings.memory_ask_exclude_unverified_external:
+    if run.held_out:
         for i, mark in marks.items():
             hits[i]._ask_withheld_claims = frozenset(
                 head.memory_key for head in mark.heads if row_is_probationary(head)

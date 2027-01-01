@@ -157,12 +157,12 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 | `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
 | `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
 | `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
-| `system_logs.xml`                       | The system logs that [log retention](#log-retention) names keep 30 days; `text_log` from Information up.                |
+| `system_logs.xml`                       | The logs [log retention](#log-retention) names keep 30 days; `text_log` from Information up, `trace_log` as addresses.  |
 | `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
-  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
-  `run.revision_runs`, `run.compare_revisions`) as
+  `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`'s read of
+  document passages, `run.revision_runs`, `run.compare_revisions`) as
   `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
   (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read
@@ -218,8 +218,9 @@ child process ([N identical replicas](#n-identical-replicas)). Both containers r
 mirrors. Documents, keys and the workers lease are in the deployment's stores, so replicas
 on other hosts need not share that directory: each keeps its own mirrors, and the mount only
 keeps them across a restart. `LOOM_SERVES_TRAFFIC=false` keeps the workers container out of
-the replica count the rate limits are divided by. Whichever boots first applies pending
-migrations ([upgrades](./upgrades.md#how-migrations-run)).
+the replica count the rate limits are divided by, and its pools keep no [tenant
+reserve](../architecture/failure-and-recovery.md#tenant-reserve). Whichever boots first
+applies pending migrations ([upgrades](./upgrades.md#how-migrations-run)).
 
 ## How settings are read
 
@@ -344,7 +345,13 @@ back.
   the `kid` in their header until `loom signing-key retire <kid>`. No env change or
   restart is needed ([tokens and grants](../guides/tokens-and-grants.md#revoke-and-rotate)).
   Replacing `LOOM_JWT_SECRET` itself re-keys the tokens it signed (kid `default`), which
-  stop verifying: mint new ones. No stored value is under it, so nothing else changes.
+  stop verifying: mint new ones. It also re-keys every keyed hash an audit row holds (a
+  document's address, a requester, an alias, a suite's and a crawl's hashes), so a check
+  by document matches no removal row written before the replacement. The audit row of a
+  source removal, a retention change or an exclusion rule names the removal entries its
+  counts were decided under by such hashes: one written before the replacement that
+  names one answers its counts null with `counts_withheld: true` to every caller with a
+  token. No sealed value is under it.
   The order: put the new root in `LOOM_JWT_SECRET` in `.env`; in a container with that env
   run `loom signing-key record-root && loom deployment publish --yes`; and recreate the
   containers.
@@ -355,7 +362,13 @@ back.
   replica seals under it. The check also fails while a value opens under neither root,
   naming it: a previous root that is not the one replaced opens none of the values under
   that one. Keep the previous root until each named value is entered again, or until the
-  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`. The reseal
+  does not reach a `namespace.snapshot` file: the seals of one taken under the replaced
+  root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
+  a memory of such a snapshot that no stored version matches restores as the restoring
+  caller's content: without its documents, labelled by what that caller read, and not at
+  all when only another person reads it. Take fresh snapshots before removing the
+  previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -367,9 +380,9 @@ back.
   source's row on Users › Credentials shows only the last run of any of its
   repositories. A repository on an application key reseals nothing, and its run does no
   harm; an allowlisted repository the feed does not configure, and a tracker source no
-  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
-  so run the same syncs on the previous release, once its sealing root is set, before
-  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+  feed writes, need no run. For a ClickHouse upgrade from 1.4,
+  [configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+  on the destination under the separate sealing root.
 - **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
   pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
   Admin › Models first. It refuses with exit 2 while no sealing root is set or the key
@@ -390,6 +403,28 @@ back.
   a listed handle as a new name, so create the account first, then list its handle.
   With SSO, an identity-provider group can confer the role instead
   ([platform admins](sso.md#platform-admins)).
+- **The first org admin.** The person who installs Loom becomes the org admin of its first
+  org by redeeming the org's owner claim at `/org/claim`, which writes their account and
+  their org admin row. Where the claim comes from depends on the deployment:
+  - **ClickHouse with no router**, Loom Lite with auth on included: the first org is the org
+    the installer's people sign in to, `LOOM_SELF_SIGNUP_ORG` by default, and each start
+    with auth on gives it, and every other org the configuration names, a directory row with
+    no claim. On the host, `loom org admin add --org <org> --claim` prints the org's claim
+    and the page to post it at. Where people already hold accounts in the org, the command
+    with `--subject <handle>` in place of `--claim` makes one of them its org admin. Either
+    form first gives an org in use with no row its row, needs no platform admin and writes
+    an audit row in the org with actor `operator:<os user>` ([with no
+    router](../architecture/cells.md#with-no-router)). A platform admin's `org.update` with
+    `reissue_owner_claim` answers a claim too.
+  - **Loom Lite:** `loom org admin add` opens the data directory, which a running Lite
+    holds. Stop Lite, run the command with `LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH=<dir>` and
+    `LOOM_ENV_FILE=<dir>/loom.env` set, start Lite again and post the claim before it
+    expires. With Lite running, a platform admin's `org.update` issues the claim.
+  - **With a router:** `org.create` of the first org answers its claim.
+  - **Postgres with no router:** it keeps no org admin rows. An org admin holds `org_admin`
+    on a token the host mints for them,
+    `loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`,
+    audited in the org.
 
 ### Public URL and clients
 
@@ -670,8 +705,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
@@ -778,9 +816,13 @@ the labels:
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
 ```
 
-It exits 0 when every read with a namespace of 25,000 rows passed, 1 when one failed,
-and 2 when it could not measure: too few probes, a refused precondition, an error, or no
-such namespace. After a pass its last line gives the largest
+A read the server sends nowhere under the cell's settings, such as a memory copy's read
+of more rows than `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` lets an index read, is printed
+`not sent` with the reason and is not measured; run the tool again after changing a
+setting a `not sent` line names. The tool exits 0 when every read with a
+namespace of 25,000 rows passed, or when the one read `--read` names is not sent; 1 when
+one failed; and 2 when it could not measure: too few probes, a refused precondition, an
+error, or no such namespace. After a pass its last line gives the largest
 `LOOM_NAMESPACE_SCAN_CEILING_ROWS` the passed reads cover. A deployment that holds
 `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` off turns it on only after a run without `--org`
 exits 0. Run it again at each upgrade, and with `--org` and `--namespace` for a namespace
@@ -791,10 +833,13 @@ has grown a namespace of 25,000 rows fails.
 
 A namespace whose document vector search method is `hnsw`
 ([document vector search](../features/document-vector-search.md)) keeps an HNSW index
-in `loom.chunk_vectors`. No namespace has one until its administrator sets the method,
-so a deployment that never does needs none of this. ClickHouse loads an index's whole
-graph to search it, and builds graphs on its own thread pool. Both are server settings
-of ClickHouse (`config.xml`), not of Loom:
+in one of the document graph tables, `loom.chunk_vectors` to `loom.chunk_vectors_4`,
+the one its build placed it in
+([part budget](../architecture/clickhouse.md#the-graph-tables-of-a-class-and-the-part-budget)).
+No namespace has one until its administrator sets the method, so a deployment that never
+does needs none of this. ClickHouse loads an index's whole graph to search it, and builds
+graphs on its own thread pool. Both are server settings of ClickHouse (`config.xml`), not
+of Loom:
 
 | ClickHouse server setting                            | Default | What to give it                                                                                                                                                                                 |
 | ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -803,8 +848,9 @@ of ClickHouse (`config.xml`), not of Loom:
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
 (the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
-run of `knowledge.vector_search_set` the bytes before it is built. The memory is the ClickHouse server's: size its memory limit for the cache
-beside what queries use. Read both with:
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -819,10 +865,27 @@ reads an index and the index builds drop every index's storage.
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
 (1) the builds running at once ([the memory
 budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
-the oldest release Loom runs on.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size from which a graph pays
+off. A documents namespace that follows the documents default, `hnsw`, gets its graph
+with no admin step: the index worker queues its build within an hour of the namespace
+passing that size, once each of its sources has completed its first full listing
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds),
+[graphs of the class default](../architecture/vector-index-methods.md#graphs-of-the-class-default)).
+A graph that would not fit the memory budget or the org's share of it, beside the
+graphs loaded and the org's graphs still to load, is not queued, and the namespace
+stays on its scan with the status reason `over_budget`, so size
+`vector_similarity_index_cache_size` (or the budget) for the graphs of every namespace
+past the minimum. The index needs the `knowledge_vector_index` worker, and `hnsw` is
+refused while a replica runs a ClickHouse release older than 26.8.66.20, the oldest
+release Loom runs on.
+
+A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
+loaded them, and the build and the search read that list through `clusterAllReplicas`
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds the document
+graph tables, or document graphs do not serve on every replica: under a name the
+server does not know, the check covers only the server each read reaches, and a cluster
+with a replica that does not answer leaves every graph cold.
 
 ### Check the vector indexes at cell scale
 
@@ -853,9 +916,10 @@ uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job 
 | (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds held for the memory budget | no replica misses more than once per graph part since its start, and no held build                                                  |
 | (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                       | none: recorded                                                                                                                      |
 
-`--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
-misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
-it holds plus the parts with a graph that the window's part events name; one whose cache
+`--documents` runs (c) over the document graph tables alone, `loom.chunk_vectors` to
+`loom.chunk_vectors_4`, any of which may hold a namespace's index. A replica that keeps its
+graphs misses once on each part whose graph it loads, so (c) bounds its misses by the graph
+parts it holds plus the parts with a graph that the window's part events name; one whose cache
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
 replica that holds graph parts and has no read since its start or in the window leaves (c)
@@ -890,12 +954,12 @@ part. `system.text_log` takes every level the server logs: at the default trace 
 nearly every row is Trace or Debug, several for each statement.
 
 The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each of these
-logs, and `system.text_log` from Information up, from
-`deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
-level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
-ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls the dev
-ClickHouse, but an installer upgrade that keeps the ClickHouse image does not restart it:
-after one that changes the file, run
+logs, `system.text_log` from Information up and the stacks of `system.trace_log` as
+addresses, from `deploy/clickhouse-config/system_logs.xml`. The server's log file still
+keeps every level, and `send_logs_level = 'trace'` returns one statement's lines to the
+client. ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls
+the dev ClickHouse, but an installer upgrade that keeps the ClickHouse image does not
+restart it: after one that changes the file, run
 `docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
 server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
@@ -915,6 +979,7 @@ server, put the same file in `/etc/clickhouse-server/config.d/` and restart the 
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </text_log>
     <trace_log>
+        <symbolize>false</symbolize>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </trace_log>
     <part_log>
@@ -937,13 +1002,30 @@ the blocks of the logs the server writes. A server whose configuration gives a l
 `<engine>` does not start with a `<ttl>` for it: drop the `<ttl>` from that log's block
 and put the TTL in the engine.
 
+`system.trace_log` keeps each stack as addresses. By default ClickHouse resolves them to
+function names and source lines as it writes the log, which can take a CPU core. With
+`<symbolize>false</symbolize>` the log's `symbols` and `lines` columns stay empty, and a
+query resolves a stack when it reads it:
+
+```sql
+SELECT arrayMap(a -> demangle(addressToSymbol(a)), trace) AS functions,
+       arrayMap(a -> addressToLine(a), trace) AS source_lines
+FROM system.trace_log
+ORDER BY event_time DESC
+LIMIT 10
+SETTINGS allow_introspection_functions = 1;
+```
+
+The addresses are those of the server's own build: run the query on the server that wrote
+the rows, before you upgrade its ClickHouse.
+
 When a log's definition changes, ClickHouse renames the existing table on the next start
 to the first free name of `<log>_0`, `<log>_1` and so on, keeps it with its rows and its
 old TTL, and creates the log again. A TTL is part of the definition, and so are the
-columns a ClickHouse release can change; a `<level>` is not. The first start with this
-file renames each log whose TTL it adds or changes, and a server that ran with no TTL
-keeps those rows until you drop them. List the renamed tables, their size and the
-statement that drops each:
+columns a ClickHouse release can change; `<level>` and `<symbolize>` are not. The first
+start with this file renames each log whose TTL it adds or changes, and a server that
+ran with no TTL keeps those rows until you drop them. List the renamed tables, their
+size and the statement that drops each:
 
 ```sql
 SELECT name, formatReadableDecimalSize(total_bytes) AS size,
@@ -958,6 +1040,12 @@ table larger than `max_table_size_to_drop` (50 GB by default): end that table's
 statement with `SETTINGS max_table_size_to_drop = 0`.
 
 ### Analyst queries apart from serving
+
+A full server enables [scoped reports](../architecture/assistant.md#the-analysis-op)
+by default. Loom builds the statement and binds the caller's organization and
+namespace. To disable `insights.query`, set `LOOM_CH_ANALYSIS_ENABLED=false` on
+every server and restart.
+The setting does not change grants made with `loom sql-access` or live source access.
 
 `insights.query` statements and SQL-surface reads scan wide and can hold ClickHouse's
 threads that memory reads and writes need. Three settings keep them apart:
@@ -1372,6 +1460,12 @@ so a job can run on Claude while the rest run on GPT, as long as both keys are s
 job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
 
+`LOOM_MEMORY_EXTRACT_MODEL` selects the model that extracts facts from messages.
+The coding-session durability check keeps its own models. Before saving the **Memory
+extraction** override in **Models & keys**, upgrade every replica. Older replicas
+reject the saved configuration if it contains this key. Clear the override and save
+before rolling back.
+
 The calls of a job whose model has no key are refused; the job does not move to the main
 model. Only the session brief does. `/v1/health` lists each such job as
 `job_model_key_missing:<setting>`, with what stops and the ways out. The conflict
@@ -1381,7 +1475,8 @@ on its own model
 
 | Job                                   | Setting                                 | Default           |
 | ------------------------------------- | --------------------------------------- | ----------------- |
-| Extraction, rerank, entities          | `LOOM_LLM_MODEL`                        | provider default  |
+| Rerank, entities                      | `LOOM_LLM_MODEL`                        | provider default  |
+| Memory extraction                     | `LOOM_MEMORY_EXTRACT_MODEL`             | `LOOM_LLM_MODEL`  |
 | Conflict resolver                     | `LOOM_CONFLICT_RESOLVER_MODEL`          | `gpt-6.1-sol`     |
 | Answer when the primary keeps failing | `LOOM_LLM_FALLBACK_MODEL`               | off               |
 | Embeddings                            | `LOOM_EMBEDDING_MODEL`                  | `fake-ngram-3072` |
@@ -1423,7 +1518,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and raw conversation turns stored or queued as `external`, out of `memory.ask` synthesis; the rows still appear as hits.                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
@@ -1540,7 +1635,7 @@ claims and grants are in [tokens and grants](../guides/tokens-and-grants.md).
 | Mode            | Who authenticates people                          | Tokens come from                           | Account lifecycle                   | Use for                        |
 | --------------- | ------------------------------------------------- | ------------------------------------------ | ----------------------------------- | ------------------------------ |
 | `single-user`   | nobody                                            | none; every call is the default identity   | n/a                                 | one person on one machine      |
-| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (365-day token), `loom mint-token` | first claim wins; operator releases | a team that trusts its members |
+| `trust-network` | Loom (email + argon2id password in the dashboard) | sign-in (a session), `loom mint-token`     | first claim wins; operator releases | a team that trusts its members |
 | `gateway`       | your identity layer                               | your minter, signed with the shared secret | yours                               | an organisation with SSO       |
 
 ### Trust-network: self-signup
@@ -1776,18 +1871,20 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 `build_commit`.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
-`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. With a
-plain `docker run`, mount it the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`:
-a bare `--tmpfs /run/loom` is root's and open to everyone, so the server passes it over
-for `/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the
-files stay in the writable layer, and a restarted container
-does not remove an earlier one's; remove the container (`docker run --rm`) rather than
-restarting it. With a read-only root filesystem and no tmpfs, several web processes have
-nowhere to share: with `LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says
-so, and with it set above 1, or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot
-use, it stops and says why. Mount the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable
-directory only the server's user can enter (mode 0700: a looser one is refused, not
-changed).
+`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
+rate-limit table on a tmpfs (a memory-backed filesystem), including a path set with
+`LOOM_RATELIMIT_SHARED_PATH`: every request writes it, and on a disk filesystem such a write
+can wait on the journal and stall the process's event loop. With a plain `docker run`, mount
+`/run/loom` the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare
+`--tmpfs /run/loom` is root's and open to everyone, so the server passes it over for
+`/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the files
+stay in the writable layer, and a restarted container does not remove an earlier one's;
+remove the container (`docker run --rm`) rather than restarting it. With a read-only root
+filesystem and no tmpfs, several web processes have nowhere to share: with
+`LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says so, and with it set above 1,
+or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount
+the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can
+enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
@@ -1981,7 +2078,7 @@ flowchart LR
   P -.->|idle or stopped| G["loom-green :7782 + loom-green-workers"]
   B --> CH[(ClickHouse)]
   G --> CH
-  B --- V["shared: .env, code mirrors, loom-shared"]
+  B --- V["shared: .env, code mirrors, loom-ratelimit"]
   G --- V
 ```
 
@@ -1989,8 +2086,8 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-shared` volume with the rate-limit table. The supervisor
-  lease is in the deployment's stores.
+  the code mirrors and a `loom-ratelimit` tmpfs volume for the rate-limit table. The
+  supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in
   `var/proxy/upstream.conf` (template: `deploy/proxy/upstream.conf.example`). A swap is

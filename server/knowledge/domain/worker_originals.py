@@ -10,7 +10,13 @@ from __future__ import annotations
 
 from typing import Final, Literal
 
-from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS
+from server.core.document_formats import (
+    DEFAULT_FORMAT,
+    MAIL_FORMAT,
+    MEDIA_FORMATS,
+    TRANSCRIPT_FORMAT,
+    format_of,
+)
 
 # The migration whose build first takes a worker's original; the number is the file's.
 WORKER_ORIGINALS_MIGRATION: Final = 425
@@ -24,41 +30,30 @@ PayloadKind = Literal["text", "original", "transcript"]
 ObjectKind = Literal["media", "transcript", "document"]
 
 
+def original_format(name: str, media_type: str) -> str:
+    """The format a put's original named `name` of `media_type` is read by (`format_of`,
+    a ValueError for one it refuses): a mail file as text, since a worker sends its mail
+    as email thread records and the server threads only an ingest's mail file."""
+    fmt = format_of(name, media_type)
+    return DEFAULT_FORMAT if fmt == MAIL_FORMAT else fmt
+
+
 def kind_of(fmt: str) -> ObjectKind:
     """How a put's original of format `fmt` is written: `media` (audio, video) by a source
     media job, `transcript` converted by the server, `document` extracted in the put."""
     if fmt in MEDIA_FORMATS:
         return "media"
-    if fmt in SERVER_FORMATS:
+    if fmt == TRANSCRIPT_FORMAT:
         return "transcript"
     return "document"
-
-
-# Every status a put may answer. A worker that does not know one fails its turn on it, so
-# a worker sends an original only once the claim lists ORIGINALS, and only a put that
-# sent one is answered the last six.
-PUT_STATUSES: Final = (
-    "stored",
-    "unchanged",
-    "too_large",
-    "over_cap",
-    "over_budget",
-    "access_missing",
-    "queued",
-    "upload_required",
-    "object_mismatch",
-    "no_extractor",
-    "extraction_failed",
-    "extractor_unavailable",
-)
 
 
 __all__ = [
     "CLAIM_HEADER",
     "ORIGINALS",
-    "PUT_STATUSES",
     "WORKER_ORIGINALS_MIGRATION",
     "ObjectKind",
     "PayloadKind",
     "kind_of",
+    "original_format",
 ]

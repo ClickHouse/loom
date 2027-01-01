@@ -761,11 +761,11 @@ async def test_a_proof_is_admitted_while_four_streams_are_held_open(client: Any)
         async with AsyncExitStack() as streams:
             for _ in range(ch.STREAM_SLOTS):
                 await streams.enter_async_context(client.raw_stream("SELECT data"))
-            assert client._stream_slots.locked()
+            assert not client._stream_slots.has_room()
             # The bound only ends a session that waits; an admitted one never reaches it.
             async with asyncio.timeout(1), client.coordination_session():
                 assert await client.query_one("SELECT 2") == {"value": 1}
-            assert client._stream_slots.locked()
+            assert not client._stream_slots.has_room()
         assert [sql for sql, _, _ in client.proofs[0].calls] == ["SELECT 2"]
     finally:
         await client.disconnect()
@@ -835,7 +835,7 @@ async def test_a_proof_statement_carries_no_traffic_class_setting(
 async def test_no_more_than_the_gate_runs_at_once(client: Any) -> None:
     """Fails when sessions are not bounded by `PROOF_SLOTS`: with the stream slots out
     of the way, every waiting proof would open a transport of its own."""
-    client._stream_slots = asyncio.Semaphore(100)
+    client._stream_slots = TenantPool(lambda: 100)
     proofs = ch.PROOF_SLOTS + 2
     release = asyncio.Event()
     running = peak = finished = 0

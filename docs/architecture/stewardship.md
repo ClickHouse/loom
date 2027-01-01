@@ -70,15 +70,17 @@ The live head comes from `live_revisions`, the read `memory.get` serves its hash
 with the whole namespace as its scope (`stewardship_heads` in
 `server/memory/app/stewardship.py`). A head is reviewable when the row is live, shared,
 served by the namespace, not of high sensitivity and at most 16,384 bytes. Under the
-Postgres memory authority the read waits until ClickHouse holds what was committed.
-ClickHouse can still trail the authority's head of a key: a write committed after the
-wait began, or one whose delivery is parked. Such a memory is live: its head is read
-once more, and while ClickHouse still trails, the call answers 503 with a one-second
-retry, never `missing`.
+Postgres memory authority the read waits until ClickHouse holds what the namespace
+committed that the caller's label scope admits. ClickHouse can still trail the
+authority's head of a key: a write committed after the wait began, or one whose delivery
+is parked. Such a memory is live: its head is read once more, and while ClickHouse still
+trails, the call answers 503 with a one-second retry, never `missing`.
 
-The head is read under the caller's label scope, as `memory.get` reads it
-([labels](labels.md#reading-labelled-rows)). A target whose head the scope hides is no
-item to that caller: a memory stored in the namespace's derived shadow under a label set
+The head is read under the caller's label scope on `loom.memory`, as `memory.get` reads
+it ([labels](labels.md#reading-labelled-rows)), so the caller's own row of a set read on
+its writer's rows alone is a head, and with no version an open publication request lets
+in (`reads.revision_scope`). A target whose head the scope hides is no item to that
+caller: a memory stored in the namespace's derived shadow under a label set
 the caller does not read, one whose row carries a removal the caller does not hold, or a
 document whose rows the condition leaves out (`documents.label_split`), one stored in
 the shadow included. The list leaves such an item out of its items and of every count,
@@ -92,26 +94,55 @@ long as a row of it is left to judge: under ClickHouse the memory retention wind
 an operator or the namespace's administrator sets one, removes a deleted key's rows once
 it passes, and the item then reads `missing` with its key.
 
+Every op decides the request's store figures before its first read of
+`loom.stewardship_events` (`request_work.withhold_store_parts_under`,
+[labels](labels.md#reading-labelled-rows)). Each decides by the request's scope of the
+namespace: the list before it reads the namespace's items, and `stewardship.get`,
+`stewardship.assign` and `stewardship.review` before they read their target's rows. The
+`stewardship` section of [`curator.status`](curator.md#store-figures), the review kind of
+`namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list` derive
+the items as the list does and decide as it does. The reminder pass has no caller, and its
+status row counts its statements whatever the reads hold back. The scope's condition reads
+a label column wherever that of a memory's or a document's head read does. A document's
+head read keeps the version an open publication request lets in, and a memory's leaves it
+out, so a caller whose only label term is such a request holds the figures back before its
+first read, whatever this replica's org check has seen. Only an item's or an assigned
+target's head is read, so `Server-Timing` and the request's ledger row would otherwise
+tell a namespace whose one item is hidden from one with no item, and an assigned hidden
+target from a key nobody assigned. A read at a target's key prefix also takes its granule
+whole, so they would also tell a hidden target's rows sorted beside it from none. A scope
+that reads a label column holds them back. Under the plain filter an org that may hold a
+labelled row holds them back, and one with no label set and no removal entry keeps them.
+
 For a memory that `live_revisions` served no row for, the key's newest row under the
-namespace and under its shadow, a deleted one included, is judged by the same scope
-(`label_scope.admits`). That read (`label_heads_by_identity_keys`, the authority's heads
-under Postgres) takes the identity, the version, the deletion and the label columns of
-at most two rows a key, never a value, and runs only for the keys `live_revisions`
-served no row for, except in an assign or a review, which reads it for its target before
-the head (under Postgres after the head read's wait for ClickHouse, inside
-`published_reads`), judges by those rows, and reads them once more for a target whose
-head it reads again. A key is hidden when it has a live row and none is admitted, or,
+namespace and under its shadow, a deleted one included, is judged by the head's scope
+(`label_scope.admits` on `loom.memory`). That read (`label_heads_by_identity_keys`, the
+authority's heads under Postgres) takes the identity, the version, the deletion, the label
+columns and the writer of at most two rows a key, never a value, and runs only for the
+keys `live_revisions` served no row for, except in an assign or a review, which reads it
+for its target before the head (under Postgres after the head read's wait for ClickHouse,
+inside `published_reads`), judges by those rows, and reads them once more for a target
+whose head it reads again. A key is hidden when it has a live row and none is admitted, or,
 with no live row, when its newest deleted row is not admitted: a tombstone carries the
 label of the row it replaced. This fails closed: after a rollback both names can hold a
 live version of a key, and when a caller who reads only the version under the namespace
 deletes the key, the hidden shadow version is tombstoned after it with a later stamp, so
 the newest tombstone is the labelled one and only a reader of the label can end that
-item. Only an admitted live head under the namespace's own name is one ClickHouse
-trails.
+item.
 
-Under the Postgres authority `live_revisions` judges each row against the authority's
-head under the namespace's own name, so a memory stored in the shadow reads `missing`
-there even to a reader of its label, and is not read again as trailed.
+Under Postgres the read waits for publication in the namespace and each derived
+shadow the caller can read. A summary drawn from a second namespace can be assigned
+and confirmed by people who have the required role and can read its sources.
+`live_revisions` checks the id, version and redaction state against the live head
+that a read by key would serve. A write that stopped before retiring the other
+copy can leave two live rows. The Postgres check reads both candidates before it
+chooses. On ClickHouse the read selects one row per key in the order used by the
+keyed read. A review or assignment also records the selected row’s label for its
+audit entry, even when that row arrived after the first label check.
+
+When ClickHouse still trails after a second read,
+the queue asks the caller to retry. A deleted target still reads `missing` to
+people who can see its label.
 
 A document is judged the same way, by its address under the namespace and under its
 shadow (`documents.label_split`): the newest row under each name, a deleted one
@@ -534,7 +565,7 @@ posters, and the namespace's admin chose the inbox. The brief holds:
 | `accounts`      | The same accounts, lower-cased: the form user erasure matches.                      |
 | `more_accounts` | How many accounts were left out of the 20.                                          |
 | `waiting`       | The counts of what else waits, by key.                                              |
-| `url`           | The Stewardship tab of the namespace, under `public_base_url` when it is set.       |
+| `url`           | The **Owners & review dates** tab, under `public_base_url` when it is set.          |
 
 The objective reads, for example, "Waiting in support: 3 overdue, 1 due soon, 4 pending
 proposals (oldest 15 days), 1 open report, 2 drafts to review." The days of the oldest
@@ -551,29 +582,33 @@ past which a token is refused: a steward whose sign-in is revoked must not read 
 to act. A process that runs the workers reads the list at its start and again every
 `jwt_revocation_cache_ttl_seconds`, whether it also serves requests or is the workers'
 own process, and logs each read that fails; a serving process with sign-in required also
-reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
-stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
-A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
-again. The list is judged once, where a pass starts; a pass that started runs to its
-end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
-seconds. A namespace is read only when the deployment's workers may read it: one whose
-classification cannot be read is skipped, and so is a restricted one while
-`LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
-after the pass has written its `namespace.restricted_access` audit row under the actor
-`worker:namespace_reminder`; a row that is not written ends the namespace's turn, and
-the counts of proposals, reports, drafts and schema checks are read after that row with
-the items. The two reads of the pass's own reminder tasks come before these gates, so a
-namespace that holds the week's task and no open one costs a handful of statements. The
-inbox is checked to be the namespace's own again at each post.
+reports its own list on [`/v1/health`](../operations/monitoring.md#v1health), as
+`revocation_not_loaded` until its first read lands and, once it stopped refreshing, as
+`revocation_stale` and past the bound as `revocation_too_stale`. The workers' own
+process (`LOOM_WORKERS_PROCESS=child`, the default) answers no `/v1/health`: with
+sign-in required and metrics exported, its list shows under the same three codes as its
+`loom.health.problems` series (1 while open). A pass the list holds posts and cancels
+nothing, and the next pass, an hour later, tries again. The list is judged once, where a
+pass starts; a pass that started runs to its end: it starts no namespace later than 600
+seconds into the pass and its deadline is 900 seconds. A namespace is read only when the
+deployment's workers may read it: one whose classification cannot be read is skipped,
+and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
+namespace that is served is read only after the pass has written its
+`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
+row that is not written ends the namespace's turn, and the counts of proposals, reports,
+drafts and schema checks are read after that row with the items. The two reads of the
+pass's own reminder tasks come before these gates, so a namespace that holds the week's
+task and no open one costs a handful of statements. The inbox is checked to be the
+namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the
 pass reads, the inbox, whether the namespace still owns it and the newest reminder with
 its week and status. `loom curator status` prints them.
 
-**In the dashboard.** The Review queue's **Stewardship** tab has a **Weekly reminder**
-line under the fallback steward: the stored inbox or **Off**, a selector of the task
-inboxes the namespace owns, **Save** and **Turn off**. A save is one
+**In the dashboard.** The Review queue's **Owners & review dates** tab has a **Weekly reminder**
+line under the backup owner. It shows the stored inbox or **Off**. The controls include
+a selector for the namespace's task inboxes, **Save** and **Turn off**. A save is one
 `namespace.register` that carries the registry row read just before it with the one
 changed field, so it resets no other setting, and the row is read again after it: a
 save that a replica one release behind dropped is said on the line. Whoever may change
@@ -585,14 +620,16 @@ owns, which it reads from `inbox.list` unless that list is cut at 200 inboxes, a
 the inbox has no webhook, so the reminder shows on the Tasks page and the bell only. A
 server that serves no `reminder_inbox` draws no line.
 
-The **Curator** tab's **Stewardship** card shows the section above: a figure for each
-state that holds an item and for the items nobody can act on, the inbox or that
-reminders are off or not posted, and the newest reminder with its week, its status and,
-while the namespace owns the inbox, a link to its task.
+The **Owners & review dates** card in **Curator** counts visible items by review
+state and shows how many have nobody to act. If the list is too large to load,
+the card directs the admin to the individual memory or document. It still shows
+where reminders go, whether they are off or could not be posted, and the latest
+reminder's week, status and time. While the namespace owns the inbox, the card
+links to the reminder task.
 
 On the Tasks page a reminder's panel shows the objective, the counts above zero under
 **When posted** with the time the task was posted, the accounts that should act with
-their number of items, and a link to the Stewardship tab. Each count the objective has
+their number of items, and a link to **Owners & review dates**. Each count the objective has
 words for is labelled in words, in the objective's order, and `findings_not_stored` is a
 sentence under the counts, not a number. The counts are those of the moment the task was
 posted and are not refreshed. While it is blocked a reminder offers
@@ -634,14 +671,16 @@ transition, and no brief.
 
 **Erasure.** A namespace erasure deletes a reminder with the namespace's other tasks
 (`tasks.delete`). A user erasure deletes every row version of each reminder whose
-`brief.accounts` lists the user under any spelling the directory ties to them
-(`tasks.person_delete`, which also deletes the questions addressed to the user or
-posted by their token), in every namespace of the org, as one mutation under the
-lease the namespace step holds. The reminder is deleted whole, with the other accounts
-it names. Its events stay: they hold no brief. An event of a transition a person made
-holds that person's principal, reason and note, as any task's event does. A transition
-a person makes after the step can write a row version that still holds the brief: the
-census counts it, and a resumed saga runs the step again.
+`brief.accounts` lists the user under any spelling the directory ties to them that their
+account alone holds, in every namespace of the org, under the lease the namespace step
+holds (`tasks.person_delete`). The reminders and the questions addressed to the user,
+posted by their token or kept for them go in one mutation. An answer kept for them on
+another's question is then blanked in place, and the question stays answered. The
+reminder is deleted whole, with the other accounts it names. Its events stay: they hold
+no brief. An event of a transition a person made holds that person's principal, reason
+and note, as any task's event does. A transition a person makes after the step can write
+a row version that still holds the brief: the census counts it, and a resumed saga runs
+the step again.
 
 An erasure in flight wins over a post. The pass posts and cancels inside the lease both
 task steps hold. It posts nothing while an erasure of the namespace, or of a spelling of

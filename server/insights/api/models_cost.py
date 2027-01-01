@@ -28,6 +28,8 @@ from server.operations.reply_shape import ReplyResume
 # a row records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
 # identity-provider groups, by membership at read time: a call counts once in each of
 # its caller's groups, so those rows overlap. Events-scan only.
+# `removal` is the privacy removal a worker's call answered (a decision's re-derivation
+# from its remaining sources), by its id; '' for every other call. Events-scan only.
 GroupDim = Literal[
     "namespace",
     "agent",
@@ -45,6 +47,7 @@ GroupDim = Literal[
     "bot",
     "source",
     "idp_group",
+    "removal",
 ]
 GROUP_BY_VALUES: Final = get_args(GroupDim)
 TURN_DIMS: Final = ("prompt_id", "run_id", "session_id")
@@ -156,6 +159,9 @@ class CostSummaryRow(BaseModel):
     # An identity-provider group of the callers, `group:<id>` ('' for a caller in none).
     # Events-scan only.
     idp_group: str | None = None
+    # The privacy removal the calls answered, by its id ('' for calls of none).
+    # Events-scan only.
+    removal: str | None = None
     ops: int
     errors: int
     tokens: int
@@ -180,10 +186,10 @@ class CostSummaryRow(BaseModel):
     response_tokens: int | None = None
     # How `response_tokens` is counted: an estimate, never a provider's token count.
     response_tokens_basis: Literal["estimated_bytes_by_class"] = "estimated_bytes_by_class"
-    # Ops in this row that called a model with no price for that kind of call (completion
-    # or embedding): `cost_usd` holds $0 for those calls, or the other kind's rate for a
-    # model priced only as that kind. Grouped by `model`, the ops whose calls of that model
-    # had none. A marked request counts only for a platform admin. Rows written by builds
+    # Ops in this row that called a model with no price for that kind of call (completion or
+    # embedding): `cost_usd` holds $0 for those calls, or the other kind's rate for a model
+    # priced only as that kind. Grouped by `model`, the ops whose calls of that model had
+    # none. A marked request counts only for an org admin of the org. Rows written by builds
     # that do not count them read 0.
     unpriced_ops: int = 0
     # The turn, run or session of a row grouped by one; '' is the undeclared group: rows
@@ -278,8 +284,7 @@ class BudgetStatusOutput(BaseModel):
     # The selected logical end user, or None for namespace and org totals.
     user_id: str | None = None
     # Upstream spend in USD over the current hour and the 24 before it (org-wide: the last
-    # 24 hours); user mode returns null unless the caller is a platform admin without
-    # namespace-role restrictions.
+    # 24 hours); user mode returns null unless the caller is an org admin of the org.
     spent_24h_usd: float | None
     # Effective namespace or named-user cap: namespace override, else server default.
     # 0.0 means uncapped; org-wide rollups are always uncapped.
@@ -295,8 +300,8 @@ class BudgetStatusOutput(BaseModel):
     pct_of_cap: float | None = None
     namespaces_with_spend: int = 0  # org-wide mode only
     # True when an op in the window called a model with no price, so the spend leaves out
-    # the price of those calls and a cap compares priced spend only. A marked request
-    # counts only for a platform admin. Rows from builds that do not count unpriced calls
+    # the price of those calls and a cap compares priced spend only. A marked request counts
+    # only for an org admin of the org. Rows from builds that do not count unpriced calls
     # never set it.
     partial: bool = False
     # Those ops; null when user spend is withheld.

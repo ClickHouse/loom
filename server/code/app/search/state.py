@@ -7,12 +7,24 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
+from server.code.api.models_search import CodeSearchInput
 from server.code.app import history as code_history
+from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
 
 _POOL = 200
+
+
+@dataclass(frozen=True)
+class PreviewPair:
+    subject: frozenset[str]
+    action: str
+    operand: str
+    modifier: str
+    detail: frozenset[str]
+    model: str
 
 
 @dataclass
@@ -82,8 +94,19 @@ class CodeSearchResult:
     path_prefix: str = ""
     # Whole words eligible to identify an implementation owner in a prose preview.
     preview_terms: frozenset[str] = frozenset()
+    # A projected wrapper check reads its finalists under the lexical leg's model.
+    preview_model: str | None = None
+    # Explicit location questions that can need source files alongside tests.
+    preview_locations: int = 0
+    # Words specific to each of two requested files, discarded with the preview.
+    preview_pair: PreviewPair | None = None
+    # The one exact definition a multi-stage trace must keep first.
+    preview_trace: CodeUnit | None = None
+    preview_reader: PreviewReader | None = None
     # The ranked definition's file revision, keyed by unit id and physical extent.
     preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
+    # A re-search can switch routes. Each route budgets only the requested slice.
+    page_offset: int = 0
 
     @property
     def failure_reason(self) -> str:
@@ -125,6 +148,9 @@ class CodeSearchResult:
 
 # Ranked units kept for continuation past the served page.
 _POOL_KEEP = 100
+# A cursor retry asks for the offset plus the page size. Always rank the
+# same prefix, including when a client changes page size between calls.
+_FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 
 @dataclass(slots=True)
@@ -169,6 +195,10 @@ class _SearchState:
     concept_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     hyde_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
+    # Keep verified source together when it fits on the first page.
+    body_group: tuple[str, ...] = ()
+    named_method_id: str = ""
+    imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again
     reranked: frozenset[str] = frozenset()
     # the listwise pick's model client, which writes the cause sentence after the
@@ -180,6 +210,9 @@ class _SearchState:
     kind_explain: str = ""
     tiebreak_applied: bool = False
     saturation_explain: str = ""
+    # Record each optional lookup the deadline cut once ranking is done.
+    definitions_cut: str = ""
+    entries_cut: str = ""
 
 
 def _model_name(embedder: Any) -> str:

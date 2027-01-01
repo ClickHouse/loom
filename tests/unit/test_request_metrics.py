@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from server.auth import revocation
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, mint_token
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.observability import ledger, metrics, otel, otel_exporters
+from server.observability import invocation, ledger, metrics, otel, otel_exporters
 from server.operations.base import OP_BUDGETS_P99_MS, Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
@@ -187,7 +187,7 @@ def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _E
         error_code="UNKNOWN_ARGUMENT",
         request_id="r",
     )
-    row = routes._Row(eve, "acme", "shop", "rid-1")
+    row = routes._Row(eve, "acme", "shop", "rid-1", invocation.OpenCall(None, None, {}))
     row.write(None)
     assert len(emitter.rows) == 3
     assert sorted(
@@ -798,5 +798,7 @@ def test_every_op_on_both_transports_stays_in_its_bound(reader: Any, emitter: _E
 
 def test_no_transport_ticks_the_request_metrics() -> None:
     ticking = {"server/observability/otel.py", "server/observability/ledger.py"}
-    callers = [path for path, text in _server_sources().items() if "record_op(" in text]
+    # The function by its own name: `handle_decision_record_op(` is another one.
+    named = re.compile(r"\brecord_op\b")
+    callers = [path for path, text in _server_sources().items() if named.search(text)]
     assert sorted(callers) == sorted(ticking)

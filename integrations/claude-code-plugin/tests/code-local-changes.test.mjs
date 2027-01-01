@@ -166,7 +166,14 @@ test("(2) a checkout behind the index: the server lists what changed since the b
     assert.equal(await readDecision(dir, "c.py"), "changed_since_index");
     assert.equal(await readDecision(dir, "b.py"), "answered");
     assert.deepEqual(changedPathsOf(seen), [
-      { org: "o", namespace: "code-x", base_commit: base, as_of: asOf, consumer: "claude-code-shunt" },
+      {
+        org: "o",
+        namespace: "code-x",
+        base_commit: base,
+        as_of: asOf,
+        consumer: "claude-code-shunt",
+        include_per_item: "own",
+      },
     ]);
   });
 });
@@ -354,7 +361,10 @@ test("(7) git's untracked mode is named: status.showUntrackedFiles=no changes no
   });
 });
 
-test("(7) a file name git would read as pathspec magic is asked about as written", async (t) => {
+// Windows allows no `:` in a file name, and every pathspec magic form opens with one.
+test("(7) a file name git would read as pathspec magic is asked about as written", {
+  skip: process.platform === "win32",
+}, async (t) => {
   const { dir } = repository(t);
   // `:x.py` is the short magic form of `x.py`: as a pathspec its status is empty.
   const sha = commit(dir, { ":x.py": BIG });

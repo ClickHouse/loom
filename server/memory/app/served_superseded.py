@@ -10,25 +10,28 @@ value is `memory.history`, by key.
 This module is the read-side rule, the mirror of `served_duplicates`: a
 search, ask or list carries no `superseded` row unless the call asks
 (`include_superseded`); when it does, each superseded hit names its successor
-(`superseded_by`, the key when the successor row is live, else its id) and
+(`superseded_by`, the key when the successor row is live, else its id when the caller
+may read that row, deleted or not, and '' when it may not) and
 the moment it was retired (`superseded_at`), read by key from the memory
 authority's heads (`loom.memory_current` under Postgres, `loom.memory` under
-ClickHouse). The mirror's own `status` is trusted for the predicate: the
-supersession write re-emits both tables (`supersede_duplicates` in the
-repository), so the `memory_embeddings` rows behind superseded memories carry
-`superseded` and every superseded row names a successor. The successor
-read stays inside the request's read scope, like `served_duplicates`.
+ClickHouse). `memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's
+successor by id under the same rule (`shown_successors`). The mirror's own `status` is
+trusted for the predicate: the supersession write re-emits both tables
+(`supersede_duplicates` in the repository), so the `memory_embeddings` rows behind
+superseded memories carry `superseded` and every superseded row names a successor. The
+successor read stays inside the request's read scope, like `served_duplicates`.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
+from server.memory.domain import code_change
 from server.memory.domain.search_types import hit_row_key, names_row, record_row_key
 from server.observability import degradations
 
@@ -71,22 +74,48 @@ def _is_superseded_fact(h: Any) -> bool:
     )
 
 
-def superseded_label(m: Any) -> str:
+def named_successor(m: Any) -> str:
+    """The row that replaced a superseded hit, as the hit carries it (`superseded_by`): what
+    its line names (`superseded_label`). '' for a hit that is not superseded and for one
+    that names none."""
+    if str(getattr(m, "status", "") or "") != "superseded":
+        return ""
+    return str(getattr(m, "superseded_by", "") or "")
+
+
+def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     """The inline note a superseded memory line carries so a reader states
     the value as history, never as current: `[superseded <date>; replaced by
     <key>]` — the date and the successor only when the row knows them. A hit of a search
     at another time (`matched_on`) shows no date: its `superseded_at` is when the key's
-    next version was committed, not when the fact was replaced. `m` is a hit or its dump."""
+    next version was committed, not when the fact was replaced. `m` is a hit or its dump.
+    `label` is how the successor's key prints: as stored for a reader that reads the
+    successor by it, and by the fence's label rule (`prompt_fence.printed_key`) on a
+    line of a prompt, where a key is its writer's text outside every fence."""
     if isinstance(m, Mapping):
         m = SimpleNamespace(**m)
     if str(getattr(m, "status", "") or "") != "superseded":
         return ""
     at = "" if getattr(m, "matched_on", None) else str(getattr(m, "superseded_at", "") or "")[:10]
-    by = str(getattr(m, "superseded_by", "") or "")
+    by = named_successor(m)
     parts = ["superseded" + (f" {at}" if at else "")]
     if by:
-        parts.append(f"replaced by {by}")
+        parts.append(f"replaced by {label(by)}")
     return "[" + "; ".join(parts) + "]"
+
+
+def supports_history(
+    hit: Any, check: Callable[[Any, float, bool], bool], *, explain: bool | None
+) -> bool:
+    """A predecessor kept only for its link still needs a current answer.
+    Explain keeps low scores. A section of weak evidence keeps its warnings."""
+    warned = hit.below_threshold and not hit._kept_warning
+    if hit.governed or (explain and (hit.status == "active" or not warned)):
+        return True
+    named = bool(hit.score_components.get("named_match")) and not (
+        hit._code_settled or code_change.moved_for_stale_code(hit)
+    )
+    return check(hit, 1.0 if warned else 0.0, named)
 
 
 def replaced_facts[RowT](
@@ -100,21 +129,47 @@ def replaced_facts[RowT](
     `superseded_by` names, in the fact's namespace and, for a fact of one user, of that
     user. Rows are hits or their dumps. A step puts these after `kept`, so that a later cut
     to the first rows (`verdict_leads`) takes them before a current fact."""
+    found = _replaced_by(rows, kept, beside)
+    return [h for h in rows if id(h) in found]
+
+
+def after_successors[RowT](
+    rows: list[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> list[RowT]:
+    """A weak fact may rank above the decision that qualifies it. Delay
+    just that fact until the reader has seen its successor, even on a page
+    of one. Independent matches and unrelated rows keep their order."""
+    links = _replaced_by(rows, kept, beside)
+    if not links:
+        return rows
+    order = {id(row): (i, 0) for i, row in enumerate(rows)}
+    # Parents enter the walk before their children, including in a chain.
+    for old, newer in links.items():
+        if newer in order and order[old] < order[newer]:
+            position, depth = order[newer]
+            order[old] = (position, depth + 1)
+    return sorted(rows, key=lambda row: order[id(row)])
+
+
+def _replaced_by[RowT](
+    rows: Sequence[RowT], kept: Sequence[RowT], beside: Sequence[Any]
+) -> dict[int, int]:
+    """The identity of the first qualifying successor of each weak hit."""
     passed = {id(h) for h in kept}
     behind: dict[tuple[str, str], list[RowT]] = {}
     for h in rows:
         if id(h) not in passed and (successor := _text(h, "superseded_by")):
             behind.setdefault((_text(h, "namespace"), successor), []).append(h)
     if not behind:
-        return []
-    found: set[int] = set()
+        return {}
+    found: dict[int, int] = {}
     staying: list[Any] = [*beside, *kept]
     for h in staying:  # grows as it is read: a fact found below may have replaced another
         for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
             if id(old) not in found and speaks_for(h, old):
-                found.add(id(old))
+                found[id(old)] = id(h)
                 staying.append(old)
-    return [h for h in rows if id(h) in found]
+    return found
 
 
 def speaks_for(successor: Any, old: Any) -> bool:
@@ -163,25 +218,26 @@ async def annotate_pool_superseded(ctx: Any) -> None:
         r = by_row.get(hit_row_key(h, ns_default))
         if r is None:
             continue
-        # A bounded read sees the raw id only when the successor resolved inside
-        # its scope; otherwise the id may name another user's row.
-        h.superseded_by = r.successor_key or ("" if scope.narrowed else r.superseded_by)
+        # The raw id only of a successor the read resolved inside its scope and the
+        # caller's label scope, deleted or not: otherwise the id may name another user's
+        # row or one the caller's labels hide, which answers as one no row holds.
+        h.superseded_by = r.successor_key or (r.superseded_by if r.successor_read else "")
         h.superseded_at = r.superseded_at
 
 
 async def shown_successors(org: str, namespace: str, rows: list[Any]) -> dict[str, str]:
-    """memory_id -> the `superseded_by` id a read may show for each row. A read bounded
-    to one user or session sees a successor id only when that row resolves inside its
-    scope: otherwise the id may name another user's row, and gone and foreign look alike."""
-    from server.identity.app.request_scope import request_narrowed
-
+    """memory_id -> the `superseded_by` id a read may show for each row: the id of a
+    successor whose newest row, live or deleted and of any status, resolves inside the
+    read's scope and the request's label scope (`read_ids_in_scope`), '' otherwise, as a
+    search names a superseded hit's successor. An id outside them may name another user's
+    row or one the caller's labels hide, so one no row holds reads alike. One read, none
+    when no row names a successor."""
     ids = {str(r.memory_id): str(getattr(r, "superseded_by", "") or "") for r in rows}
-    if not request_narrowed() or not any(ids.values()):
+    if not any(ids.values()):
         return ids
     import server.memory.store as memory_repo
 
-    # Any live status: a successor that is itself superseded is still a row this read sees.
-    seen = await memory_repo.live_ids_in_scope(
+    seen = await memory_repo.read_ids_in_scope(
         org, [namespace], [s for s in ids.values() if s], scope=request_scope()
     )
     return {mid: (s if s in seen else "") for mid, s in ids.items()}

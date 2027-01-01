@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 import time
@@ -35,12 +36,14 @@ from server.auth import (
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
 from server.core import org_names, org_registry
+from server.core.cell import ORG_MAX_BYTES, org_size_refusal
 from server.core.errors import (
     BackendUnavailableError,
     OrgNotFoundError,
     OrgSuspendedError,
     register_exception_handler,
 )
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
@@ -137,10 +140,15 @@ def _poll(c: TestClient, device_code: str) -> httpx.Response:
     )
 
 
-def _sign_in(c: TestClient, user_code: str, password: str = "pw") -> httpx.Response:
+def _sign_in(c: TestClient, user_code: str, password: str = "pw", **extra: str) -> httpx.Response:
     return c.post(
         "/oauth/device",
-        data={"user_code": user_code, "identifier": "alice@example.com", "password": password},
+        data={
+            "user_code": user_code,
+            "identifier": "alice@example.com",
+            "password": password,
+            **extra,
+        },
     )
 
 
@@ -882,7 +890,14 @@ def test_sso_reaches_a_password_account_once_its_password_is_proven(
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
     assert claims["sub"] == "bob@example.com" and claims["namespaces"] == ["bob"]
-    assert "auth.sso_linked" in [n for n, _ in _world["events"]]
+    # The link's row lists the account's namespace in the field its readers scope: one
+    # whose read of the org shows none of them is told their count.
+    [linked] = [kw for n, kw in _world["events"] if n == "auth.sso_linked"]
+    assert (linked["namespace"], linked["subject"]["namespaces"]) == ("-", ["bob"])
+    answered = json.loads(
+        caller_audit_subject("auth.sso_linked", json.dumps(linked["subject"]), org=linked["org"])
+    )
+    assert (answered["namespaces"], answered["namespaces_hidden"]) == ([], 1)
 
 
 def test_declining_someone_elses_password_account_makes_no_second_one(
@@ -972,20 +987,22 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     _approve(c, grant["user_code"], r.text)
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
-    want = ["platform_admin"] if named_later == "loom-admins" else ["writer"]
+    want = ["writer", "platform_admin"] if named_later == "loom-admins" else ["writer"]
     assert claims["roles"] == want
     approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
     assert approved[-1]["subject"]["roles"] == want  # the log names the admin
 
 
-def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, monkeypatch) -> None:
+def test_declining_while_jit_cannot_read_starts_again(
+    bobs_password_account, monkeypatch, caplog
+) -> None:
     from server.auth.login import SignInUnavailable
     from server.settings import settings
 
     revoked: list[str] = []
 
     async def unavailable(email: str, **kw: Any) -> None:
-        raise SignInUnavailable
+        raise SignInUnavailable("an absorb begun here brings org 'corp', not landed yet")
 
     async def revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
@@ -999,6 +1016,7 @@ def test_declining_while_jit_cannot_read_starts_again(bobs_password_account, mon
     r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
     assert r.status_code == 503 and "/oauth/device?user_code=" in r.text
     assert revoked == ["idp-r1"]
+    assert "no account made: an absorb begun here brings org 'corp'" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1230,7 +1248,16 @@ def test_dashboard_sso_hands_back_a_short_token_in_the_fragment(sso, _world) -> 
     token = back.headers["location"].split("#token=")[1]
     claims = pyjwt.decode(token, options={"verify_signature": False})
     assert claims["exp"] - claims["iat"] == 3600 and claims["sid"]
-    assert [n for n, _ in _world["events"]] == ["auth.sso_signin"]
+    [(event, signed_in)] = _world["events"]
+    assert (event, signed_in["namespace"]) == ("auth.sso_signin", "-")
+    # The sign-in's row lists the account's namespaces in the field its readers scope:
+    # one whose read of the org shows none of them is told their count.
+    held = signed_in["subject"]["namespaces"]
+    assert held and held == claims["namespaces"]
+    answered = json.loads(
+        caller_audit_subject(event, json.dumps(signed_in["subject"]), org=signed_in["org"])
+    )
+    assert (answered["namespaces"], answered["namespaces_hidden"]) == ([], len(held))
 
 
 def test_a_revoked_person_gets_no_dashboard_token(sso, _world, monkeypatch) -> None:
@@ -1357,7 +1384,7 @@ def test_a_password_sign_in_to_an_org_that_is_not_active_mints_nothing(
         minted.append(kw["subject"])
         return mint_token(**kw)
 
-    monkeypatch.setattr(login, "mint_token", mint)
+    monkeypatch.setattr(oauth, "mint_token", mint)
     acme_state["acme"] = state
     body = {"identifier": "alice@example.com", "password": "pw"}
     r = _login_client().post("/v1/auth/login", json=body)
@@ -1392,7 +1419,7 @@ def test_an_sso_or_device_sign_in_to_an_org_that_is_not_active_is_denied(
     assert [n for n, _ in _world["events"]] == ["auth.signin_denied"] * 2
 
 
-def _authorize_by_password(c: TestClient) -> httpx.Response:
+def _authorize_by_password(c: TestClient, **extra: str) -> httpx.Response:
     """An MCP client's password form, posted for alice."""
     return c.post(
         "/oauth/authorize",
@@ -1403,6 +1430,7 @@ def _authorize_by_password(c: TestClient) -> httpx.Response:
             "code_challenge_method": "S256",
             "identifier": "alice@example.com",
             "password": "pw",
+            **extra,
         },
         follow_redirects=False,
     )
@@ -1423,6 +1451,79 @@ def test_an_mcp_password_sign_in_to_an_org_that_is_not_active_gets_no_code(
     acme_state["acme"] = "active"
     org_registry.note_local_change()
     assert "code=" in _authorize_by_password(c).headers["location"]
+
+
+_TOO_LONG, _LONGEST = "a" * (ORG_MAX_BYTES + 1), "a" * ORG_MAX_BYTES
+
+
+def _org_reads(monkeypatch) -> tuple[list[str], list[str]]:
+    """The orgs the account read and the SSO-only check are asked about, in order."""
+    read: list[str] = []
+    checked: list[str] = []
+
+    async def credentials(identifier: str, password: str, *, org: str, **kw: Any) -> Any:
+        read.append(org)
+        return _USER
+
+    async def sso_only(org: str) -> str:
+        checked.append(org)
+        return ""
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+    monkeypatch.setattr(login, "sso_only_refusal", sso_only)
+    return read, checked
+
+
+def test_the_mcp_password_form_refuses_an_org_past_the_bound_before_any_account_read(
+    monkeypatch,
+) -> None:
+    """Fails when the MCP client's password form takes an org longer than
+    `cell.ORG_MAX_BYTES` to the SSO-only check and the account read, rather than refusing
+    it first with the size and the bound, as /v1/auth/login does."""
+    read, checked = _org_reads(monkeypatch)
+    c = _client()
+    r = _authorize_by_password(c, org=_TOO_LONG)
+    assert (r.status_code, _error(r)) == (400, "invalid_request")
+    assert r.json()["error_description"] == org_size_refusal(ORG_MAX_BYTES + 1)
+    assert read == checked == []
+    assert "code=" in _authorize_by_password(c, org=_LONGEST).headers["location"]
+    assert read == checked == [_LONGEST]
+
+
+def test_the_device_password_form_refuses_an_org_past_the_bound_before_any_account_read(
+    monkeypatch,
+) -> None:
+    """Fails when the device grant's password form takes an org longer than
+    `cell.ORG_MAX_BYTES` to the SSO-only check and the account read, rather than showing
+    the form again with the size and the bound, as /v1/auth/login refuses it."""
+    read, checked = _org_reads(monkeypatch)
+    c = _client()
+    user_code = _start(c)["user_code"]
+    r = _sign_in(c, user_code, org=_TOO_LONG)
+    assert r.status_code == 400
+    assert html.escape(org_size_refusal(ORG_MAX_BYTES + 1)) in r.text
+    assert 'action="/oauth/device"' in r.text  # the form again, to sign in once more
+    assert read == checked == []
+    assert 'name="ticket"' in _sign_in(c, user_code, org=_LONGEST).text
+    assert read == checked == [_LONGEST]
+
+
+def test_an_mcp_password_sign_in_whose_provisioning_read_fails_is_retryable(
+    _world, monkeypatch
+) -> None:
+    """Fails when the MCP client's password form answers 500 for a provisioning read that
+    failed after the password check, rather than a retryable 503 with no code, as the
+    device form answers its 503 page."""
+
+    async def unread(subject: str, **kw: Any) -> bool:
+        raise login.SignInUnavailable("the identity check failed (ConnectionError)")
+
+    monkeypatch.setattr(scim, "refuses_subject", unread)
+    r = _authorize_by_password(_client())
+    assert (r.status_code, _error(r)) == (503, "temporarily_unavailable")
+    assert r.headers["Retry-After"] == "5"
+    assert "the identity check failed" not in r.text
+    assert _world["store"].records("code") == {}
 
 
 _JIT_PROVISION = jit.jit_provision_for_email  # the sso fixture stubs it
@@ -1686,7 +1787,7 @@ def test_a_group_admins_connect_approval_names_the_role(sso, _world, monkeypatch
     )
     assert r.status_code == 302 and "code=" in r.headers["location"]
     approved = [kw for name, kw in _world["events"] if name == "auth.connect_approved"]
-    assert approved[-1]["subject"]["roles"] == ["platform_admin"]
+    assert approved[-1]["subject"]["roles"] == ["writer", "platform_admin"]
 
 
 def test_a_connect_approved_after_a_minute_still_gives_a_live_code(

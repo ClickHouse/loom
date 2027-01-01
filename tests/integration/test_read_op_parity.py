@@ -2,12 +2,14 @@
 HTTP, the Python SDK, `loom call` and MCP, or the same refusal (`tests/read_parity.py`).
 
 A module fixture writes the rows the requests name into a fresh org: the memory
-`parity-note` and the document `parity/runbook.md`, and for `knowledge.query` the dataset
-`parity/orders.csv`; the `knowledge.get` case writes a Slack thread with its turns. Every
-leg reads with a viewer token of that one namespace, and the vector's org is replaced by
-the fixture's. MCP answers in its own shape, so its leg is compared with the HTTP answer
-after the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there instead.
-An answer past the MCP reply ceiling is read page by page through its `cut.next`.
+`parity-note` and the document `parity/runbook.md`, and for `knowledge.query` the
+dataset `parity/orders.csv`; the `knowledge.get` case writes a Slack thread with its
+turns. Every leg reads with a viewer token of that one namespace, and the vector's org
+is replaced by the fixture's, and the id in the `memory.get_by_id` request by the seeded
+memory's. MCP answers in its own shape, so its leg is compared with the HTTP answer
+after the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there
+instead. An answer past the MCP reply ceiling is read page by page through its
+`cut.next`.
 
 The live vectors read an org of their own, whose namespace holds the parity source of
 `fixtures_live` over a database of the test's ClickHouse, registered on the server under
@@ -34,7 +36,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
 
@@ -50,9 +52,10 @@ from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAs
 from server.knowledge.store.item_links import link_row
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
-from server.transport import lean_results
+from server.transport import lean_results, mcp_outcome
 from server.transport.next_render import Listing, continuation_places, render_nexts
 from tests.integration import _speakers, fixtures_live
+from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._links import insert_links
 from tests.integration._live_targets import LiveTargets
@@ -128,6 +131,8 @@ class Parity:
     viewer: str = field(repr=False)
     # The tools an MCP connection of the viewer lists under the `all` toolset.
     tools: frozenset[str] = field(repr=False)
+    # The id the server gave `parity-note`; '' in the live vectors' org, which holds none.
+    note_id: str = ""
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -165,7 +170,12 @@ def _token(org: str, role: str) -> str:
     from server.auth.jwt import mint_token
 
     return mint_token(
-        subject=f"parity-{role}", org=org, namespaces=[NAMESPACE], roles=[role], ttl_seconds=900
+        subject=f"parity-{role}",
+        org=org,
+        namespaces=[NAMESPACE],
+        roles=[role],
+        ttl_seconds=900,
+        is_service_account=role != "viewer",  # `governance.labelled_list` answers a person
     )
 
 
@@ -179,6 +189,12 @@ def _parity(base: str, org: str, writer: str) -> Parity:
 
 @pytest.fixture(scope="module")
 def parity(control_plane_url: str) -> Parity:
+    return _seed_parity(control_plane_url)
+
+
+def _seed_parity(control_plane_url: str) -> Parity:
+    # Keep the search corpus fixed across workers that cache its BM25 statistics.
+    # The dataset and thread each add documents to a separate org.
     org = unique_org("read-parity")
     writer = _token(org, "writer")
     scope = {"org": org, "namespace": NAMESPACE}
@@ -186,10 +202,13 @@ def parity(control_plane_url: str) -> Parity:
         ("memory.set", {**scope, "agent": AGENT, "memory_key": "parity-note", "value": {"text": NOTE}, "wait_for_verdict": True}),  # each leg searches it
         ("knowledge.add", {**scope, "source_uri": "parity/runbook.md", "title": "Release runbook", "content": RUNBOOK, "tags": ["parity"]}),
     ]  # fmt: skip
+    answers = {}
     for op, body in seed:
         r = _post(control_plane_url, writer, op, body)
         assert r.status_code == 200, f"{op}: {r.text[:300]}"
-    return _parity(control_plane_url, org, writer)
+        answers[op] = r.json()
+    note_id = answers["memory.set"]["memory_id"]
+    return replace(_parity(control_plane_url, org, writer), note_id=note_id)
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -239,7 +258,7 @@ async def _run_ingest(org: str, ingestion_id: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def dataset(parity: Parity) -> None:
+def dataset(control_plane_url: str) -> Parity:
     """`ORDERS` published as the dataset `knowledge.query` reads, as
     test_knowledge_query_live publishes one: it needs an extractor that reads CSV and the
     store the server writes to, where this process runs the job."""
@@ -248,6 +267,7 @@ def dataset(parity: Parity) -> None:
     ch_target()
     if "csv" not in asyncio.run(available_formats()):
         pytest.skip("no configured document extractor declares csv")
+    parity = _seed_parity(control_plane_url)
     scope = {"org": parity.org, "namespace": NAMESPACE}
     upload = {**scope, "filename": "orders.csv", "sha256": hashlib.sha256(ORDERS).hexdigest()}
     up = past_rate_limit_sync(
@@ -264,14 +284,16 @@ def dataset(parity: Parity) -> None:
     job = _post(parity.base, parity.writer, "knowledge.ingest", ingest)
     assert job.status_code == 200, job.text
     asyncio.run(_run_ingest(parity.org, job.json()["ingestion_id"]))
+    return parity
 
 
 @pytest.fixture
-def chat_thread(parity: Parity) -> None:
+def chat_thread(control_plane_url: str) -> Parity:
     """The Slack thread the `knowledge.get` vector reads with its turns: an app's alert
     carried by an attachment, then a person's reply. No op writes a turn map, so this
     process writes the thread as the Slack sync does."""
     ch_target()
+    parity = _seed_parity(control_plane_url)
     alert = {
         "ts": CHAT_TS,
         "thread_ts": CHAT_TS,
@@ -295,6 +317,7 @@ def chat_thread(parity: Parity) -> None:
         )
     )
     assert uri == VECTORS["knowledge.get"]["request"]["source_uri"]
+    return parity
 
 
 def _http(p: Parity, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -382,15 +405,29 @@ def test_every_leg_gives_the_same_answer(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     op, asked = vector["op"], vector["request"]
-    parity: Parity = request.getfixturevalue("live" if op.startswith("live.") else "parity")
-    if op == "knowledge.query":
-        request.getfixturevalue("dataset")
-    if op == "knowledge.get":
-        request.getfixturevalue("chat_thread")
+    fixture = {"knowledge.query": "dataset", "knowledge.get": "chat_thread"}.get(op, "parity")
+    parity: Parity = request.getfixturevalue("live" if op.startswith("live.") else fixture)
     body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
+    if op == "memory.get_by_id":
+        body["memory_id"] = parity.note_id
+    if op in {"knowledge.search", "memory.search"}:
+        # An MCP connection is served the rows an item admits; a client that names no
+        # build asks for them.
+        body["include_per_item"] = True
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)
 
+    if op == "context.pack":
+        # A cold health audit can finish after the other sections of the first pack.
+        status, health = _http(parity, op, {**body, "only_sections": ["namespace_health"]})
+        assert status == 200, health
+    if op == "knowledge.catalog":
+        # The first read starts the count of the pushed sets and answers without it.
+        wait_until(
+            lambda: _http(parity, op, body)[1]["coverage"]["complete"],
+            max_wait=30.0,
+            description="the pushed sets counted",
+        )
     status, answered = _http(parity, op, body)
     http: Outcome
     if "refusal" in vector:
@@ -400,6 +437,8 @@ def test_every_leg_gives_the_same_answer(
     else:
         assert status == 200, answered
         OPERATIONS_BY_NAME[op].output_model.model_validate(answered)
+        if op == "memory.get_by_id":
+            assert answered["found"], answered
         if op in FIXED:
             assert normalized(answered, volatile) == normalized(vector["answer"], volatile)
         http = ("answer", answered)
@@ -421,6 +460,8 @@ def test_every_leg_gives_the_same_answer(
         # Each continuation as the `all` listing calls it.
         listing = Listing(transport="mcp", tools=parity.tools, writes=True)
         shaped = render_nexts(shaped, continuation_places(op), lambda: listing)
+        # MCP sends an integer a JavaScript client would round, such as a version, as text.
+        shaped = mcp_outcome._coerce_bigints(shaped)
         assert normalized(shown, volatile) == normalized(shaped, volatile)
 
 

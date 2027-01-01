@@ -14,21 +14,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 
+from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
 from tests.integration._sources import due_now, live
 
 ORG = unique_org("src-retention")
 NAME = "board-calls"
 OP = "knowledge.source.set_retention"
-
-
-def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    return httpx.post(
-        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60
-    )
 
 
 def _seed(
@@ -173,6 +167,7 @@ async def test_a_deleting_change_is_previewed_confirmed_cancelled_and_applied(
         "retention_days": 30,
         "retention_scope": "all",
         "follow_store": False,
+        "backfill_days": None,
     }
     off = _post(url, admin, OP, {**at, "retention_days": 0})
     assert off.status_code == 200 and off.json()["retention_days"] == 0

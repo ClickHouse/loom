@@ -14,11 +14,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from server.core import label_scope, leases
+from server.core import label_scope, leases, request_work
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
 from server.core.versions import next_version
 from server.identity.api.models_namespace_catalog import (
     NamespaceListCategoriesInput,
@@ -60,10 +62,13 @@ async def handle_namespace_taxonomy(
     """Aggregate tag / entity / type frequencies for one namespace. The answer is kept for
     other readers only under the plain label condition (`LabelScope.plain`): a reader the
     condition narrows is served what it may read, and no community of a graph withheld
-    from it (`graph_support.withheld`)."""
+    from it (`graph_support.withheld`). Its reads scan the namespace's rows by its names,
+    so the request's store figures are held back by its scope (`request_work.decided_scope`)
+    before the first, whether or not the answer is kept."""
 
     ch = get_client()
-    plain = (await label_scope.scope(input.org, [input.namespace])).plain
+    label = await request_work.decided_scope(input.org, [input.namespace])
+    plain = label.plain
     versions = await identity.memo_versions(input.org, input.namespace, ch=ch) if plain else None
     memo_key = (
         input.org,
@@ -98,11 +103,11 @@ async def handle_namespace_taxonomy(
 
 def taxonomy_state_key(input: NamespaceTaxonomyInput, versions: _Versions) -> str:
     """The `code_index_state` key of the taxonomy answer for one shape of request at the
-    namespace's memory, map and decision versions. `v3`: an answer an earlier build
-    published counted stored names apart, so this build never reads one."""
+    namespace's memory, map and decision versions. `v4`: the answer counts a `high` row
+    under no people tag."""
     v, mv, dv = versions
     return (
-        f"taxonomy.v3@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
+        f"taxonomy.v4@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
         f":{int(input.top_n_entities)}:{int(input.top_n_communities)}"
     )
 
@@ -147,7 +152,9 @@ async def _publish_taxonomy(
 async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
     """The four scans in one round trip: the top tags, `identity.RANKED_PER_LISTED` times
     the top entities asked for (`identity.per_cluster` sums them per cluster), the memory
-    types and the total, each row with a `kind` column."""
+    types and the total, each row with a `kind` column. A `high` row counts under no
+    people tag (`TAGS_WITHOUT_VALUE_SQL`): the answer serves no value."""
+    from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
     params: dict[str, Any] = {
@@ -156,10 +163,12 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
         "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
         "sent": sorted(SENTINEL_ENTITIES),
     }
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    names = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     sql = f"""
         SELECT 'tag' AS kind, value, total AS count FROM (
-            SELECT arrayJoin(tags) AS value, count() AS total
+            SELECT arrayJoin({TAGS_WITHOUT_VALUE_SQL}) AS value, count() AS total
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND {names}
               AND tombstoned_at IS NULL
@@ -362,6 +371,7 @@ async def write_category[Answer: BaseModel](
         # ClickHouse's clock and the name's newest row, not this host's clock: under FINAL
         # the highest version is the live category whichever host wrote it.
         row["version"] = await next_version(ch, "loom.categories", key)
+        await class_index.write_rows("categories", [row], ch=ch)
         await ch.insert("loom.categories", [row])
     return None
 
@@ -374,6 +384,7 @@ async def handle_namespace_register_category(
     claim, which never spans an embedding call. A call without it reads no category."""
     from server.embedding import get_embedder
     from server.embedding.documents import document_vector
+    from server.llm.embedding_route import Stored
 
     ch = get_client()
 
@@ -398,7 +409,8 @@ async def handle_namespace_register_category(
     embedded = False
     try:
         # Stored, and searched with a query's vector: a document.
-        embedding = await document_vector(embedder, text, path="memory")
+        stored = Stored(input.org, input.namespace)
+        embedding = await document_vector(embedder, text, path="memory", stored=stored)
         embedded = True
     except Exception:  # noqa: BLE001 — embed failure registers the category unembedded
         pass
@@ -556,32 +568,54 @@ async def handle_namespace_search_categories(
     except Exception:  # noqa: BLE001 — embed failure answers no categories
         return NamespaceSearchCategoriesOutput(results=[])
 
-    rows = await get_client().query_all(
-        """
-        SELECT
-            category_id,
-            name,
-            description,
-            substring(summary, 1, 280) AS summary_excerpt,
-            cosineDistance(embedding, {q:Array(Float32)}) AS distance
-        FROM loom.categories FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND embedding_dim > 0
-          AND embedding_model = {model:String}
-          AND embedding_dim = {dim:UInt32}
-          AND tombstoned_at IS NULL
-        ORDER BY distance ASC, category_id ASC
-        LIMIT {top_k:UInt32}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "q": q_vec,
-            "model": embedder.model_name,
-            "dim": len(q_vec),
-            "top_k": int(input.top_k),
-        },
+    ch = get_client()
+    params = {
+        "org": input.org,
+        "ns": input.namespace,
+        "q": q_vec,
+        "model": embedder.model_name,
+        "dim": len(q_vec),
+    }
+
+    async def category_rows(
+        keys: list[Any] | None, limit: int, *, codes: bool
+    ) -> list[dict[str, Any]]:
+        # The statement sends no codes-first settings, so a scan reads the full vectors
+        # whatever `codes` asks.
+        keyed = f"AND {BASES['categories'].key_restriction}" if keys is not None else ""
+        bound = {**params, "top_k": limit, **({"ck": keys} if keys is not None else {})}
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"""
+            SELECT
+                category_id,
+                name,
+                description,
+                substring(summary, 1, 280) AS summary_excerpt,
+                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            FROM loom.categories FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND embedding_dim > 0
+              AND embedding_model = {{model:String}}
+              AND embedding_dim = {{dim:UInt32}}
+              AND tombstoned_at IS NULL
+              {keyed}
+            ORDER BY distance ASC, category_id ASC
+            LIMIT {{top_k:UInt32}}
+            """,
+            params=bound,
+        )
+        return rows
+
+    rows = await class_index.nearest(
+        "categories",
+        input.org,
+        input.namespace,
+        model=embedder.model_name,
+        vector=q_vec,
+        limit=int(input.top_k),
+        run=category_rows,
+        ch=ch,
     )
     return NamespaceSearchCategoriesOutput(
         results=[

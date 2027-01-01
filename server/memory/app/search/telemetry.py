@@ -4,6 +4,7 @@ auto-touch recall credit. Every write here is fire-and-forget; none fails a read
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,16 +13,23 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
-from server.memory.domain.search_types import hit_row
+from server.memory.domain.search_types import hit_row, is_shared_row, trace_row
+from server.memory.store.rows import IdentityKey
 
 if TYPE_CHECKING:
+    from server.memory.app.recall_credit import CreditDecision
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__package__)
+
+# The key of a current-state hit: the prefix, then the key of the row it quotes
+# (`retrieval.derived.fetch_current_state_observation`, `key_holders.OBSERVATION_PREFIX`).
+_OBSERVATION_PREFIX = "observation:"
 
 # Fields that are already their own trace columns, or are the query itself.
 _SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "agent", "run_id"})
@@ -74,6 +82,11 @@ def _build_trace_row(
     except Exception:  # noqa: BLE001 — fail closed: no consent answer, no query
         may_log_query = False
     return {
+        # When the search was served, not when the row lands: the insert runs after the
+        # response, and an erasure's census counts the rows stamped up to the second it was
+        # recorded, so a row stamped on landing could land after its step ran and go
+        # uncounted.
+        "ts": naive_utc_now(),
         "org": input.org,
         "namespace": input.namespace,
         "agent": input.agent,
@@ -86,6 +99,10 @@ def _build_trace_row(
         "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
+        # The row each key came from, so a later read judges the key by that row, where a
+        # labelled reader is served no hit that names none (`key_holders.trace_hits_read`).
+        # A current-state hit's id is filled in before the insert (`_name_current_state`).
+        "returned_rows": [trace_row(h, input.namespace) for h in hits],
         "top_k": int(input.top_k),
         "result_count": len(hits),
         "abstain": 1 if getattr(output, "abstain", False) else 0,
@@ -228,6 +245,58 @@ def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
+def _current_state_rows(input: MemorySearchInput, output: Any) -> dict[int, IdentityKey]:
+    """By its place among the trace row's keys, the identity (org, namespace, agent,
+    user_id, session_id, memory_key) of the row each current-state hit quotes, for the hits
+    whose row the search's head read named no id: the leg reads `loom.memory_embeddings`,
+    which holds none, and keeps the row's identity and the namespace it is stored in
+    (`_row_identity`, `_row_namespace`), and the wire hit names the row's key as the one
+    key it quotes (`derived_from`, `assemble._summary_hit_to_wire`). A hit missing any of
+    them is left out and stays unnamed."""
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
+    out: dict[int, IdentityKey] = {}
+    for i, h in enumerate(hits):
+        who = getattr(h, "_row_identity", None)
+        quoted = tuple(getattr(h, "derived_from", None) or ())
+        if (
+            not str(h.memory_key).startswith(_OBSERVATION_PREFIX)
+            or str(getattr(h, "_memory_id", None) or "")
+            or who is None
+            or len(who) != 3
+            or len(quoted) != 1
+            or is_shared_row(h)
+        ):
+            continue
+        agent, user_id, session_id = (str(v) for v in who)
+        stored = hit_row(h, input.namespace)[0]
+        out[i] = (input.org, stored, agent, user_id, session_id, str(quoted[0]))
+    return out
+
+
+async def _name_current_state(row: dict[str, Any], quoted: dict[int, IdentityKey]) -> None:
+    """Fill the `returned_rows` place of each current-state hit in `quoted` with the
+    namespace and memory id of the live head of the row it quotes, its id alone read by
+    identity in one statement for every such hit of the search
+    (`reads.live_ids_by_identity_keys`, whatever the request may read: the trace names
+    rows, and each read of it judges them). It runs after the answer, before the trace
+    row's insert. A hit whose live head is not found, or a read that fails, leaves the
+    place unnamed, which a read of the trace then judges as such."""
+    if not quoted:
+        return
+    from server.memory.store.reads import live_ids_by_identity_keys
+
+    try:
+        ids = await live_ids_by_identity_keys(sorted(set(quoted.values())))
+    except Exception as e:  # noqa: BLE001 — a ledger row, never the answer: the hit stays unnamed
+        log.warning("search trace: current-state heads unread (non-fatal): %s", e)
+        return
+    rows = list(row["returned_rows"])
+    for i, key in quoted.items():
+        if memory_id := ids.get(key, ""):
+            rows[i] = (key[1], memory_id)
+    row["returned_rows"] = rows
+
+
 def _schedule_trace_log(
     input: MemorySearchInput,
     output: Any,
@@ -242,10 +311,11 @@ def _schedule_trace_log(
     from server.settings import settings as _s
 
     writes: list[tuple[str, dict[str, Any]]] = []
+    quoted: dict[int, IdentityKey] = {}
     if _s.search_trace_log_enabled:
-        writes.append(
-            ("loom.search_trace_log", _build_trace_row(input, output, embedder, latency_ms))
-        )
+        trace = _build_trace_row(input, output, embedder, latency_ms)
+        quoted = _current_state_rows(input, output)
+        writes.append(("loom.search_trace_log", trace))
     if _s.memory_query_nodes_enabled:
         node = _build_query_node_row(input, output, embedder, query_vec)
         if node is not None:
@@ -254,6 +324,8 @@ def _schedule_trace_log(
         return
 
     async def _bg() -> None:
+        if quoted:
+            await _name_current_state(writes[0][1], quoted)
         for table, row in writes:
             try:
                 await get_client().insert(
@@ -319,7 +391,7 @@ async def _staged(ctx: SearchContext, name: str, coro: Awaitable[None], *, activ
                 pass
 
 
-async def _recall_credit_decision(input: MemorySearchInput) -> Any:
+async def _recall_credit_decision(input: MemorySearchInput) -> CreditDecision:
     """Is this read's recall credit written? The labels, the
     named consumer and the run come from the request; the closer window is
     one cached ledger read per (org, consumer)."""
@@ -337,22 +409,35 @@ async def _recall_credit_decision(input: MemorySearchInput) -> Any:
     )
 
 
+def launch_recall_decision(input: MemorySearchInput) -> asyncio.Task[CreditDecision] | None:
+    """The pass's recall-credit decision, started with the pass so that a read of the closer
+    window runs beside retrieval; None when the pass cannot credit (auto-touch off, or
+    merged into its parent). The task keeps the pass's context, so that read counts on the
+    search's scan slots."""
+    if not input.auto_touch or getattr(input, "_merged_into_parent", False):
+        return None
+    return asyncio.create_task(_recall_credit_decision(input), name="memory.search.recall_decision")
+
+
 def _disclose_and_expose(ctx: SearchContext, output: MemorySearchOutput) -> None:
-    """The served response carries the recall-credit verdict (None = absent from the wire) and
+    """The served response carries the recall-credit decision (None = absent from the wire) and
     lands in the exposure ledger."""
     output.reinforcement = ctx.recall_credit
     _schedule_exposure(ctx.input, list(output.results))
 
 
-async def _schedule_auto_touch(ctx: SearchContext) -> None:
+async def _schedule_auto_touch(
+    ctx: SearchContext, decision_task: asyncio.Task[CreditDecision] | None
+) -> None:
     """Auto-touch. Record recall usage as append-only events; `memory_usage_totals_mv` derives
     recall_count / last_recalled_at without mutating `loom.memory` on the read path. Only for a
-    reader that closes the loop; the verdict rides the response as `reinforcement`, and a
-    refused read writes nothing."""
+    reader that closes the loop; the decision rides the response as `reinforcement`, and a
+    refused read writes nothing. `decision_task` is the one the pass started
+    (`launch_recall_decision`), None when it cannot credit."""
     input = ctx.input
-    if not (input.auto_touch and ctx.final_hits):
+    if decision_task is None or not ctx.final_hits:
         return
-    decision = await _recall_credit_decision(input)
+    decision = await decision_task
     ctx.recall_credit = decision.disclosure
     if decision.credited:
         # Snapshot final_hits since later fallbacks may reassign it.
@@ -369,6 +454,7 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
 
     async def _bg_usage() -> None:
         try:
+            from server.memory.app import recall_credit
             from server.memory.store import usage as memory_repo_usage
 
             ns_keys: dict[str, list[str]] = {}
@@ -376,9 +462,15 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
                 # The row's own namespace: a labelled row's derived shadow.
                 ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
-            # per row (which would credit every session's copy of a key).
+            # per row (which would credit every session's copy of a key), on a copy the
+            # reader's labels admit.
             await memory_repo_usage.record_usage_for_keys(
-                input.org, ns_keys, event_type="recall", agent=input.agent, consumer=_consumer
+                input.org,
+                ns_keys,
+                event_type="recall",
+                agent=input.agent,
+                consumer=_consumer,
+                label=await recall_credit.reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — background recall credit must not fail the search
             log.warning("recall-event log failed (non-fatal): %s", e)

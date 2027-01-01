@@ -83,10 +83,12 @@ def test_every_table_of_the_tombstone_purge_is_purged_too() -> None:
 
 # WHOLE_ONLY tables that carry a revision: an ingestion written before ingestions
 # carried one reads 0; a derivation record and a facet value are of the revision derived,
-# and a purge below a head keeps the record and drops the retracted values by key.
+# and a purge below a head keeps the record and drops the retracted values by key; a
+# mining state is of the document's newest revision, which a purge below a head keeps.
 _WHOLE_WITH_REVISION = frozenset(
     {
         "loom.knowledge_ingestions",
+        "loom.decision_mining",
         "loom.item_derivations",
         "loom.document_facets",
         "loom.document_facet_items",
@@ -104,9 +106,10 @@ def test_the_tables_with_no_revision_are_purged_whole_only() -> None:
 def test_the_authority_goes_first_and_the_documents_last() -> None:
     order = list(document_purge.PURGED_TABLES)
     assert all(t.startswith("pg:") for t in order[:4])
-    # `loom.documents` the last ClickHouse delete, then a pre-copy loses the namespace
+    # `loom.documents` the last ClickHouse delete, then the label heads it feeds are written
+    # again from what it still holds, then a pre-copy loses the namespace
     after = order[order.index("loom.documents") + 1 :]
-    assert after == [t for t in order if t.startswith("copy:")]
+    assert after == ["loom.document_label_heads", *(t for t in order if t.startswith("copy:"))]
     assert order.index("loom.chunks") < order.index("loom.chunk_supersessions")
 
 

@@ -8,9 +8,10 @@ finds a key by a people tag through the tags bloom index and pages by key. A clo
 joins the key and leaves its active one. A rewrite keeps the record id and queues no
 mutation unless it is the erasure form, and the record-time history still serves what it
 served before it. A status swap whose record moved after the call's read leaves every
-record. The erasure form deletes every lower row of its records with one
-statement a table. The decision history's newest record and ordinal hold across a closed
-record and a rewrite, and on keys holding only unstamped records they answer as before.
+record. The erasure form deletes every lower row of its records, but the history's copy at
+the version each was first written at, with one statement a table. The decision history's
+newest record and ordinal hold across a closed record and a rewrite, and on keys holding
+only unstamped records they answer as before.
 
 Handlers run in-process; skips without LOOM_CH_HOST.
 """
@@ -29,6 +30,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.memory.api.models_records import (
@@ -203,12 +205,14 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
     row included, finds a deleted one, does not use the tags index, or repeats or skips a
     key across pages."""
     from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app import after_write
     from server.memory.app.handlers import handle_memory_delete
     from server.memory.store import lifecycle
 
     keys = sorted(
         [await _decide(org, f"Who owns step {n} {uuid.uuid4().hex[:6]}") for n in range(3)]
     )
+    await after_write.drain()  # the versions a record writes after its answer
     # The second key's row has expired: an erasure of the person must still reach it.
     expired = {keys[1]: {"expires_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)}}
     for key in keys:
@@ -235,17 +239,15 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
 
     params = {
         "org": org,
-        "nss": [NS],
         "tags": [f"{OWNER_TAG}k-ana"],
         "after_ns": "",
         "after_key": "",
         "lim": 5,
     }
+    sql = await label_scope.filled(decision_people._NAMING, params, org=org, targets=[NS])
     plan = [
         str(r[0])
-        for r in ch_client.query(
-            f"EXPLAIN indexes = 1 {decision_people._NAMING}", parameters=params
-        ).result_rows
+        for r in ch_client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params).result_rows
     ]
     assert any("tags_skip" in line for line in plan), plan
 
@@ -442,7 +444,8 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
 async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_table(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a scrub leaves a lower row of one of its records in a record table or a
+    """Fails when a scrub leaves a lower row of one of its records in a record table, but the
+    copy of its new row at the version it was first written at (`delete_below`), or a
     conflict row naming one, sends more than one delete a table for 50 records, or refuses
     to empty a required field."""
     key = await _decide(org, f"Which region serves Europe {uuid.uuid4().hex[:6]}")
@@ -486,6 +489,7 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
     changes = {
         rid: record_app.RecordChange(record | {"outcome": "", "scrubbed": True}) for rid in closed
     }
+    first = {rid: r["version"] for rid, r in (await _records(org, key)).items() if rid in closed}
     assert await record_app.restamp_records(org, NS, SCHEMA_NAME, key, changes, scrub=True) == 50
     monkeypatch.undo()
 
@@ -495,14 +499,21 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
     top = stored[closed[0]]["version"]
     params = {"org": org, "ns": NS, "ids": closed, "top": top}
     for table in RECORD_TABLES:
-        assert (
-            await _count(
-                f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-                " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}",
-                params,
+        lower = (
+            f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}"
+        )
+        # The history keeps one copy a record, which holds the scrubbed text alone.
+        kept = len(closed) if table == "memory_record_versions" else 0
+        assert await _count(lower, params) == kept, table
+        if kept:
+            copies = await client.query_all(
+                f"SELECT record_id, record_json, version FROM {lower}", params
             )
-            == 0
-        ), table
+            assert {str(c["record_id"]): c["version"] for c in copies} == first
+            assert all(
+                c["record_json"] == stored[str(c["record_id"])]["record_json"] for c in copies
+            )
     assert (
         await _count(
             "loom.memory_record_conflicts WHERE org = {org:String} AND namespace = {ns:String}",

@@ -16,7 +16,7 @@ from server.knowledge.api.models_source_locate import (
     KnowledgeSourceLocateOutput,
     KnowledgeSourceLocateUnrecognised,
 )
-from tests.unit.test_cli_knowledge_source import _answers, _run
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 
 SCOPE = ["--namespace", "docs", "--org", "acme"]
 LINK = "https://docs.example.com/d/1"
@@ -53,8 +53,8 @@ def _answer() -> dict[str, Any]:
 def test_the_text_form_prints_each_entry_and_its_documents(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sent = _answers(monkeypatch, 200, _answer())
-    assert _run(["locate", *SCOPE, LINK, "x"]) == 0
+    sent = answer_every_call(monkeypatch, 200, _answer())
+    assert run_source(["locate", *SCOPE, LINK, "x"]) == 0
     assert sent == [
         {
             "op": "knowledge.source.locate",
@@ -79,8 +79,8 @@ def test_source_narrows_the_call_and_json_prints_the_answer_whole(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     answer = _answer()
-    sent = _answers(monkeypatch, 200, answer)
-    assert _run(["locate", *SCOPE, LINK, "--source", "handbook", "--json"]) == 0
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source(["locate", *SCOPE, LINK, "--source", "handbook", "--json"]) == 0
     assert sent[0]["source"] == "handbook"
     assert json.loads(capsys.readouterr().out) == answer
 
@@ -88,8 +88,10 @@ def test_source_narrows_the_call_and_json_prints_the_answer_whole(
 def test_a_refusal_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "admin"}})
-    assert _run(["locate", *SCOPE, LINK]) == 1
+    answer_every_call(
+        monkeypatch, 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "admin"}}
+    )
+    assert run_source(["locate", *SCOPE, LINK]) == 1
     assert "knowledge.source.locate" in capsys.readouterr().err
 
 

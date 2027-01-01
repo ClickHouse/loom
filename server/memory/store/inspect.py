@@ -18,6 +18,7 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
 from server.memory.store.lifecycle import served_rows
 from server.observability.store.event_reads import MASKED_EVENTS
 
@@ -29,9 +30,9 @@ View = Literal["own", "others"]
 
 def _live(label: LabelScope, params: dict[str, Any]) -> str:
     """The namespace's live memory rows the request may read."""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     return (
-        "FROM loom.memory FINAL WHERE org = {org:String} "
-        f"AND {label_scope.namespaces_sql(label, params)} AND tombstoned_at IS NULL"
+        f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL"
     )
 
 
@@ -57,7 +58,7 @@ async def view_counts(
 ) -> list[dict[str, Any]]:
     """(memory_type, status, source_class, rows, first, last) over the view's rows."""
     params = _params(org, subject_id)
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     live = _live(label, params)
     return await (ch or _default_client()).query_all(
         f"""
@@ -81,14 +82,19 @@ async def view_tags(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The view's most used tags, (tag, rows)."""
+    """The view's most used tags, (tag, rows). A `high` row counts under no people tag:
+    the view serves no value, and those tags name a decision's owner and decision maker
+    as its value does."""
     params = _params(org, subject_id, lim=int(limit))
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     live = _live(label, params)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT tag, count() AS rows
-        FROM (SELECT arrayJoin(tags) AS tag {live} AND {_view(subject, view, scope, params)})
+        FROM (
+            SELECT arrayJoin({TAGS_WITHOUT_VALUE_SQL}) AS tag
+            {live} AND {_view(subject, view, scope, params)}
+        )
         GROUP BY tag ORDER BY rows DESC, tag LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -107,14 +113,15 @@ async def view_categories(
 ) -> list[dict[str, Any]]:
     """(category_id, rows): the categories the view's rows are filed under."""
     params = _params(org, subject_id)
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     live = _live(label, params)
     # The filings hold no label column: the names alone, joined to the rows the request reads.
+    filed = label_scope.key_sql(label, params, table="loom.memory")
     return await (ch or _default_client()).query_all(
         f"""
         SELECT c.category_id AS category_id, count() AS rows
         FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL
-              WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+              WHERE org = {{org:String}} AND {filed}
                 AND tombstoned_at IS NULL) AS c
         INNER JOIN (SELECT memory_key {live} AND {_view(subject, view, scope, params)}) AS m
           ON c.memory_key = m.memory_key
@@ -146,7 +153,7 @@ async def view_newest(
     sample can be short of `limit` while older rows are live."""
     client = ch or _default_client()
     params = _params(org, subject_id, lim=int(limit))
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     live = _live(label, params)
     located = await client.query_all(
         f"""
@@ -169,7 +176,8 @@ async def view_newest(
             f"""
             SELECT toString(memory_id) AS id, version, value_preview, value_len > 2048 AS cut
             FROM loom.memory
-            WHERE org = {{org:String}} AND {label_scope.key_sql(label, fetch_params)}
+            WHERE org = {{org:String}}
+              AND {label_scope.key_sql(label, fetch_params, table="loom.memory")}
               AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
             LIMIT 1 BY memory_id, version
             """,
@@ -226,6 +234,7 @@ async def version_counts(
         params,
         org=org,
         targets=[namespace],
+        table="loom.memory_versions",
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(r["id"]): int(r["versions"]) for r in rows}

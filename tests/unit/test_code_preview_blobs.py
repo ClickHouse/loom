@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,9 @@ _BIG = b"x" * 300_000
 
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    tmp_path = tmp_path / "mirror"
+    tmp_path.mkdir()
+
     def git(*args: str, data: bytes | None = None) -> str:
         return (
             subprocess.run(
@@ -83,11 +87,17 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(repo=repo, files=files, children=children, head=head, old=old)
 
 
-async def _fill(mirror, paths, cap=2_000_000):
+async def _fill(mirror, paths, cap=2_000_000, reader=None):
     rows = [CodeReadRange(path=p, start_line=1, end_line=1, status="not_indexed") for p in paths]
     extents = {p: (1, None) for p in paths}
     spent = await read.fill_verified_ranges(
-        mirror.repo, "org", "ns", rows, max_source_bytes=cap, indexed_extents=extents
+        mirror.repo,
+        "org",
+        "ns",
+        rows,
+        max_source_bytes=cap,
+        indexed_extents=extents,
+        preview_reader=reader,
     )
     return spent, [r.windows[0].text if r.windows else None for r in rows]
 
@@ -152,3 +162,142 @@ async def test_preview_cancellation_reaps_the_shared_reader(mirror, monkeypatch)
             await task
     assert len(mirror.children) == 1
     assert mirror.children[0][2].returncode is not None
+
+
+async def test_preview_starts_git_while_file_rows_are_pending(mirror, monkeypatch):
+    events = []
+    ready = asyncio.Event()
+    spawn = asyncio.create_subprocess_exec
+    send = asyncio.StreamWriter.write
+
+    async def rows(*_):
+        await asyncio.wait_for(ready.wait(), 10)
+        events.append("rows")
+        return mirror.files
+
+    async def start(*args, **kwargs):
+        events.append("start")
+        ready.set()
+        return await spawn(*args, **kwargs)
+
+    def request(stream, data):
+        events.append("request")
+        return send(stream, data)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    monkeypatch.setattr(asyncio.StreamWriter, "write", request)
+    mirror.repo.file_rows_for_paths.side_effect = rows
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        spent, lines = await _fill(mirror, ["src/a.py", "src/b.py"], reader=reader)
+    assert events == ["start", "rows", "request", "request"]
+    assert spent == len(_FIRST + _NEXT)
+    assert lines == ["def original():\r\n", "def changed():\n"]
+    assert len(mirror.children) == 1 and mirror.children[0][2].returncode == 0
+
+
+@pytest.mark.parametrize("ending", ["empty", "refused", "cancelled"])
+async def test_preview_discards_an_idle_reader_without_sending_a_path(mirror, monkeypatch, ending):
+    running = asyncio.Event()
+    send = AsyncMock(side_effect=AssertionError("no path before verification"))
+    monkeypatch.setattr(read.gitrepo.LocalBlobBatch, "read", send)
+
+    async def query():
+        async with read.prepare_preview("org", "ns", enabled=True) as reader:
+            assert reader is not None and await reader
+            if ending == "cancelled":
+                running.set()
+                await asyncio.Event().wait()
+            elif ending == "refused":
+                mirror.repo.file_rows_for_paths.side_effect = PermissionError
+                await _fill(mirror, ["src/a.py"], reader=reader)
+
+    if ending == "refused":
+        with pytest.raises(PermissionError):
+            await query()
+    elif ending == "cancelled":
+        task = asyncio.create_task(query())
+        try:
+            await asyncio.wait_for(running.wait(), 10)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    else:
+        await query()
+    assert len(mirror.children) == 1 and mirror.children[0][2].returncode is not None
+    send.assert_not_awaited()
+
+
+async def test_preview_rechecks_the_mirror_and_ranked_extent_before_reusing_git(mirror):
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None and await reader
+        mirror.files["src/a.py"]["index_error"] = "failed"
+        assert await _fill(mirror, ["src/a.py"], reader=reader) == (0, [None])
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None and await reader
+        read.present_dir.return_value = ""
+        assert await _fill(mirror, ["src/b.py"], reader=reader) == (0, [None])
+    assert len(mirror.children) == 2
+    assert all(child.returncode is not None for _, _, child in mirror.children)
+
+
+async def test_preview_uses_on_demand_reader_if_early_start_fails(mirror, monkeypatch):
+    spawn = asyncio.create_subprocess_exec
+    starts = 0
+
+    async def retry(*args, **kwargs):
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            raise OSError("unavailable")
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", retry)
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        spent, lines = await _fill(mirror, ["src/a.py"], reader=reader)
+    assert spent == len(_FIRST) and lines == ["def original():\r\n"]
+    assert starts == 2 and len(mirror.children) == 1 and mirror.children[0][2].returncode == 0
+
+
+async def test_preview_rejects_a_replaced_mirror_even_at_the_same_path(mirror):
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None
+        batch = await reader
+        directory = Path(batch.git_dir)
+        await asyncio.to_thread(directory.rename, directory.with_name("moved"))
+        await asyncio.to_thread(directory.mkdir)
+        _, lines = await _fill(mirror, ["src/a.py"], reader=reader)
+    assert lines == [None]
+    assert len(mirror.children) == 2
+    assert all(child.returncode is not None for _, _, child in mirror.children)
+
+
+async def test_preview_does_not_retry_a_denied_early_start(mirror, monkeypatch):
+    spawn = AsyncMock(side_effect=PermissionError)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        with pytest.raises(PermissionError):
+            await _fill(mirror, ["src/a.py"], reader=reader)
+    spawn.assert_awaited_once()
+
+
+async def test_preview_opens_a_fresh_reader_if_git_exits_during_the_mirror_check(
+    mirror, monkeypatch
+):
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None
+        batch = await reader
+        child = batch.proc
+        to_thread = asyncio.to_thread
+
+        async def stop_before_stat(fn, *args, **kwargs):
+            if fn is os.stat and args == (batch.git_dir,):
+                child.stdin.close()
+                await child.wait()
+            return await to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", stop_before_stat)
+        spent, lines = await _fill(mirror, ["src/a.py"], reader=reader)
+    assert lines == ["def original():\r\n"] and spent == len(_FIRST)
+    assert len(mirror.children) == 2
+    assert all(proc.returncode == 0 for _, _, proc in mirror.children)

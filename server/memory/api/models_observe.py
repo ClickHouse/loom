@@ -1,7 +1,8 @@
 """Ambient-capture wire ops over `memory_type='episodic'`.
 
-`observe.record` is the per-tool-call hook endpoint: heuristic typing + a
-single episodic insert, no LLM or synchronous embedding (hot path).
+`observe.record` is the per-tool-call hook endpoint: heuristic typing and one
+durable write (a capture inbox entry under the ClickHouse authority, landed after
+the answer), no LLM or synchronous embedding (hot path).
 `observe.crystallize` is the session-end flush that enqueues observations
 for the `observe_extract` worker's deferred distillation. The crystallize
 lifecycle is tag-driven (`observation` → `crystallize:ready` →
@@ -103,6 +104,10 @@ class ObserveRecordOutput(AudienceEcho):
     # loom itself or a harness meta tool), "blacklisted" (the content matched
     # a blacklist pattern); "" otherwise.
     skipped_reason: str = ""
+    # True when the row waits in the capture inbox and reads find it only once it lands,
+    # usually within a second, unless a refusal or a blacklist pattern added since drops it;
+    # false when it was written before the answer.
+    queued: bool = False
 
 
 class ObserveCrystallizeInput(BaseModel):

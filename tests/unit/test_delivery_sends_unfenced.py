@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import content_deliveries, lease_writes, pg, pg_lease, retention_stamps
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, ValidationError
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
     embeddings,
@@ -153,8 +153,8 @@ def stores(
     async def on_connection(conn: Any, keys: Any, **_: Any) -> dict[IdentityKey, dict[str, Any]]:
         return await heads(keys)
 
-    async def no_targets(rows: Any) -> dict[str, Any]:
-        return {}
+    async def no_targets(rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", s.transaction)
@@ -348,7 +348,7 @@ async def test_a_delivery_send_waits_for_an_unfinished_erasure_of_its_scope(
     ]
     with pytest.raises(BackendUnavailableError) as refused:
         await _deliver(stores, send)
-    assert isinstance(refused.value, refusals.ErasureUnfinished)
+    assert isinstance(refused.value, ErasureUnfinished)
     assert stores.inserted == {} and stores.unfenced()
 
 

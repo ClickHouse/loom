@@ -16,10 +16,11 @@ monotonic deadline and the caller's reach:
 
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
-   (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a leg that reads a person's account runs only for whom its credential
-   mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   (`not_found` otherwise, but `skipped: audience` for a namespace the caller reads and
+   the request's audience does not, [below](#reach)); the reach could be read
+   (`unavailable: reach_unverified` otherwise); a leg that reads a person's account runs
+   only for whom its credential mode allows (`skipped: owner` or `skipped: identity`
+   otherwise, [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
    deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
    [environment tiers](security.md#environment-tiers)), asked before its check's age,
    which a held registration's checks stop renewing; the registration serves
@@ -199,16 +200,21 @@ granted with `cut.reason: cap` and the next offset, and one it grants no page of
 `live.query` fits its calls to the reply budget once every call has answered
 (`server/live/app/query.py`). The builder measures each row as it decodes it, so a
 call's need is a prefix sum over its rows in its format. The reply with no rows is
-measured once, with each call that can store its rows answered as a cut whose handle and
-`next` are at least as long as any it is given, so the cuts never take the budget past
-its end; a call that answers whole leaves that room unused. `fairshare.allocate` shares
-what the measure leaves by water-filling: from the smallest need up, each call takes the
-lower of its need and an equal part of what is left. A call over its share keeps the
-whole rows its share covers, found by bisection on the prefix sums. The filled reply is
-then measured with `units.reply_chars`, which equals MCP's measure and bounds HTTP's,
-with the clamp entry and `degraded` notes the transport adds; what it is over is taken
-from the largest previews, a whole row at a time, at most three times before every
-preview is emptied. A routed call arrives fitted to its own share and is never cut.
+measured first, with each call that can store its rows answered as a cut whose handle
+and `next` are at least as long as any it is given, so the cuts never take the budget
+past its end; a call that answers whole leaves that room unused. It is measured with
+every time it names at its widest (`widest_times`), so the measure is the same for the
+call sent again, and with each of two coverage blocks, its own and the one a reply that
+holds a row writes, keeping the larger measure: the sentence on an empty answer counts
+toward the block's bound, and can cut the legs of the first alone to their names.
+`fairshare.allocate` shares what the measure leaves by water-filling: from the smallest
+need up, each call takes the lower of its need and an equal part of what is left. A call
+over its share keeps the whole rows its share covers, found by bisection on the prefix
+sums. The filled reply is then measured the same way, by `units.reply_chars` with its
+times at their widest, which bounds MCP's measure and HTTP's, with the clamp entry and
+`degraded` notes the transport adds; what it is over is taken from the largest previews,
+a whole row at a time, at most three times before every preview is emptied. A routed
+call arrives fitted to its own share and is never cut.
 
 A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
 the preview's too, so a handle pages the whole result in order. The rows are split into
@@ -269,6 +275,69 @@ page keeps the call that read the input, with the plan in place of the call's ow
 expiry names the call that makes the groups again. A stored handle whose call sends
 `reduce` holds either that call's rows or its groups, so the groups of a reduction of it
 keep no call.
+
+## Composite calls
+
+A call of `<namespace>/composite/<name>` names the reserved source name `composite`, whose
+router (`server/knowledge/app/composite_run.py`) the knowledge plane registers when it is
+imported. `live.query` admits the caller as a reader of the namespace and refuses
+`reduce` before it routes, then runs the router beside the request's other calls, under
+the request's one deadline and the call's share of the reply budget. The router reads
+the name's approved digest within the deadline (`cut_off`/`deadline`, naming nothing,
+when the read outlives it); a name with none, removed, or whose stored declaration does
+not parse answers the unknown-operation entry, so a caller learns nothing of a composite
+it cannot run. A refusal of the call's own fields comes only after that read.
+
+The parts run in their binding waves, the parts of a wave at once, each in a task that
+answers its own errors so one part never cancels another. The parts of one request take
+at most 8 slots at a time across its calls, so a request of many composite calls holds a
+few of the store's connections, as a direct call holds one. A part runs its op's
+registered handler in process, never through a transport, so the checks a transport
+makes before a direct call run first, in the router:
+
+- reach on the part's namespace with the op's `required_role`. A verdict that could not
+  be read counts as out of reach, and a part out of reach is built from the part alone,
+  so it equals a part in a namespace that does not exist;
+- the `namespace.restricted_access` audit row a direct call of the op leaves for a
+  restricted namespace, under the part's op with transport `composite`;
+- the read-scope gate as the transport judges it (`read_scope.nested_call_served`): under
+  an audience that narrows the read, an op that keeps its answer to the audience, for a
+  token that reads the whole namespace; under a scope below the namespace, an op that
+  keeps its answer inside it (`not_permitted` otherwise);
+- the op's input model over the bound request, with the caller's read scope pinned
+  (`pin_read_filters`);
+- the history policy gate, asked as for any call a handler makes on its caller's behalf
+  (`policy_gate.admits_nested`): under the agent, user and session the `live.query`
+  ledger row is filed under (`policy` when a rule denies).
+
+Every step of a part, its wait for a slot and its checks with its handler, runs under a
+timer to the request's deadline (`cut_off`/`deadline` when it ends). A part's handler
+runs as a step of the request in the query log, tagged with its op after the request's
+tag. A `live` part's own `live.query` call is sent what is left less 100 ms, so its legs
+answer `cut_off` first; they are live legs of their own, with their breakers, in-flight
+shares and receipts. A live part names no composite, so a composite never runs another.
+Each part runs under an equal share of the call's reply budget, at least 2,000
+characters, so its op fits its own answer; the router then measures the entry as
+`live.query` measures its reply, with every time it names at its widest, so an entry
+leaves out the same results whatever time its parts took, and leaves out the last part's
+result first, measuring each result once and the entry again only when what it left out
+should cover what the entry is over. An entry still over its share with every result left
+out is refused `reply_budget_too_small`, with the `reply_chars` that serves it sent alone:
+the reply around the entry under the id its answer carries and with the request's
+`applied`, and the entry as it was measured. A part's handler writes the read receipts of
+its own answer, and only a part whose result the entry keeps passes them on
+([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
+audit rows, the call writes nothing, and it stores no handle: a live part runs without
+handles (`query.without_handles`), its rows past its share answered with no `next`, since
+the entry may leave its result out after it ran. The `live.query` row keeps no argument
+and no name its answer holds, so it measures the parts without naming them: each part's
+status and milliseconds in call order (`out_composite_parts`, at most 32) and the count of
+each status (`out_composite_part_states`) (`ledger._composite_measures`). A request that
+read a mirror files a row that keeps neither.
+
+During a rolling upgrade a replica of the previous release has no router for the name,
+so it answers the call as an unknown operation, which is what a composite that does not
+run answers on the new release too.
 
 ## Shared calls
 
@@ -339,9 +408,11 @@ its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`
 
 A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
 `live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
-`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
-gets its W3C `traceparent` to send upstream; under private work there is no span and no
-`traceparent`.
+`loom.live.registration` and `loom.live.outcome`. That span is the child of a `live.leg`
+root (`loom.root=live_leg`, `loom.live.kind`), which starts a trace of its own and links
+to the caller's span; neither span is forwarded to Langfuse. When the span is recorded,
+the runner gets its W3C `traceparent` to send upstream; under private work there is no
+span and no `traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -405,7 +476,19 @@ An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
 Under an audience that narrows the request, only an operation whose `audience` is empty
 admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
-whatever the caller holds.
+whatever the caller holds. `admits` refuses a namespace the audience does not read, and
+`cut_for_audience` tells one the caller reads from one it does not: it asks the whole gate
+(`authz.row_reach`) for the caller alone (`reach.caller_only`), a bot's working namespace
+and the namespace's default label included, and notes one the caller reads withheld for
+the audience (`reach.note_withheld`). The narrowed gate notes a namespace before its label
+step, so its note does not show that the caller reads it. In a namespace the caller reads,
+a leg reads `skipped: audience` and a `live.query` call answers `skipped: audience`, naming
+no source, so its coverage leg tells the asker that the audience withheld live evidence; in
+one the caller cannot read, one whose default label names a namespace the caller does not
+read included, both read `not_found`, as an operation that does not exist does. The caller
+reads the namespace, so the skip tells it nothing it could not read. A caller-alone read
+that fails answers as a namespace the caller cannot read, `not_found`: the audience gate
+refused the namespace, so the call reads nothing there either way.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
@@ -540,10 +623,10 @@ An assistant answer calls `live.query` as any caller does, under its answer toke
 on each namespace of its set, so each leg's reach is the asker's within that set. It
 offers the operations its catalogue's registration cards list for that token, of each
 source that serves now, so it offers none whose every call this broker would refuse. The
-answer checks each request before it sends it (named operations of the set only, calls or
-a page read of a stored result and never both, each call one tool call of its budget, at
-most `live_query_max_calls` calls a request) and sends `deadline_ms` so a request never
-waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
+answer checks each request before it sends it (named operations and ad hoc SQL of the set
+only, calls or a page read of a stored result and never both, each call one tool call of
+its budget, at most `live_query_max_calls` calls a request) and sends `deadline_ms` so a
+request never waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
 `assistant_answer_ttl_s`). It cites a call by the start of the call's `receipt.digest`,
 and each call's leg joins the answer's coverage
 ([assistant design](assistant.md#live-operations)).
@@ -552,7 +635,7 @@ and each call's leg joins the answer's coverage
 
 Work that reads a mirrored or connected source, or a person's own account, runs as
 private work, which keeps what it read out of logs, spans and metrics ([the
-mirror](document-sources.md#the-mirror)). This is all of it
+mirror](document-sources.md#the-mirror)). This is all of that work
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
 source's sync turn and backfill, the retirement pass, `loom rechunk` over a mirror and a
 source worker's upload into a mirror):
@@ -604,6 +687,124 @@ source worker's upload into a mirror):
 - the native assistant's answer on a namespace that holds an active mirrored source,
   with its cost check and the slot, token and caller line it takes before it streams;
 - the commit of a marked request's own event row.
+
+Private work has a second use, for what it would leave on a request rather than for what it
+reads: work whose statements would tell a request's caller of rows its labels hide, such as
+a read of a key's versions under every label set or the tombstone of a version the caller
+is not served, runs uncounted (`ch.uncounted_in_request`, or `private_work` with
+`ch.op_named`), so its statements count for no request and are grouped under the op in
+`system.query_log`. [Labels](labels.md) names each such use where it describes the work.
+
+A check that refuses because a read it needed failed marks the request's answer the
+server's, which its ledger row counts as a server failure
+(`fail_closed.note_answered_unverified`). Private work hides the request's work bag, and a
+check that keeps its mark (`fail_closed.keeping_unverified`) carries it to the request
+whatever private work surrounds the check; a read that hears its checks apart
+(`fail_closed.noting_unverified` with `apart`) still keeps the mark to itself. Source
+access keeps the marks of a plan's preparation, its checks, its counts of stale and
+left-out copies and a fresh re-read's check of a list: a bot's mapped user whose person
+lookup failed, a connected source whose index cannot be verified for the caller, and a
+gate check that could not verify. So a listing that runs its selection as private work, a
+dry run's sample of a mirrored source and a search's legs count such a read as the
+server's failure in the request's ledger row (the deployment's event views), and so does
+a search's `current` prior whose replacers could not be read, in a page rendered as
+private work.
+
+The checks of a page's reads keep their marks too: the reader's check of the namespace of
+each decision a page's marks name or a get's Rests on list lists
+(`decision_targets.reader_view`, `reader_states`), a profile render's read of the
+collection limits that clamp it (`profile._refused_sets`), and a read by id's check of a
+collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
+`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
+`knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
+under a plan that binds a mirror, and a read by id of a per-item decision, count such a
+read as the server's failure too. A check whose answer is whole without its namespace
+marks nothing of its own: the namespace hint's check
+(`decision_mark_reads.reads_namespace`) counts a grant it could not read as none. The
+gate's label step still marks such a check, like any gate check (`authz.row_reach`), when
+the caller's reach of a namespace the label names could not be read
+(`namespace_labels.filter_reach`); under private work that mark reaches the request only
+where the check keeps it, as source access's plan preparation does, or where the check runs
+in a request's answer block and does not keep it to itself (`fail_closed.private_answer`,
+below).
+
+A check keeps the marks noted inside it, the label step's among them, through the private
+work a request with a mirror runs its page reads in when its namespace is one the caller
+is served or names, where a failed check leaves part of the answer out: a page's
+repository code, its stored links' targets, its open drafts and legal hold fields, a
+catalogue's composite cards and admin view, a session's `deletable` flag, a live leg's
+reach, a memory read's code links, cited documents and review roles, the guidance on a
+document a served memory cites (`use_guidance`), a session start's out-of-date slot and
+repositories, an archive's named replacements and the linked trackers. So do two checks
+over namespaces the caller names, is served or may read: the check of the namespaces a
+read names or covers, a collection inside the searched one among them (`readable`), and
+the role checks that decide which field classes a read shows (`field_access.held`), at a
+search's hits and facet counts, a list's rows, a synthesis's cited chunks, the items a
+link read's edges are masked under, a served item's text, a query's columns, a live leg's
+rows, the candidates a link graph's neighbour search finds in its own scope, and a query's
+or a calculation's refusal. A check over namespaces Loom finds itself keeps them when the
+answer already notes the same unverified check, so the mark depends on nothing the answer
+does not show: the namespaces that hold a page's marks (`mark_namespaces_unverified`), a
+source's overlaps (`source_overlaps_unverified`), a consolidation's opened sources
+(`source_opens_unverified`), the namespaces of a read's entities
+(`entity_reach_unverified`) and a session start's kept count (`kept_dropped`). Beside the
+label step's mark, three of these keep a mark of their own, as they do outside private
+work: a linked tracker's gate for a grant it could not verify on a tracker the caller
+named (`binding._gated`, `dupcheck_fanout._may_read_tracker`), a pack's repositories for a
+grant it could not verify (`code_refs.readable_repo_ids`), and a session's `deletable`
+flag for the label scope its writers' read builds (`conversations.deletable_sessions`). A
+document's replacers and dependants keep the label step's mark through their callers: each
+runs `link_targets.readable_rows` inside `item_links_read.uncounted`, which keeps every
+mark noted in it. The mark stays dropped at the namespace hint's check, whose namespaces a
+read found holding a key, a person's home, which is not the token's to learn, a live
+call's audience cut, which reads nothing either way, the mentor's code listing, which
+keeps its checks' notes off the request, and a vocabulary's admin check, whose stale count
+hides nothing.
+
+A request whose read plan binds a mirror runs its answer as private work through one
+block, `fail_closed.private_answer`, which keeps the marks of the checks inside it, as the
+same checks mark a request that reads no mirror: one that does not keep its own, such as a
+label condition that rests on a grant that could not be read (`namespace_labels._scope`),
+counts as the server's failure too. A check whose mark private work drops by design keeps
+it to itself inside the block too (`fail_closed.unkept_in_private_work`), and marks a
+request only outside private work: a person's home, the mentor's code listing and a
+vocabulary's admin check run in such a block. `knowledge.list`, `knowledge.search` and its
+pages, `knowledge.synthesize`, `knowledge.inspect`, `knowledge.source.inspect`, parked
+pages, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and the sections of
+`context.pack`, `memory.stack` and `search.query` run in it. So do a connected source's
+add, check and update, the read of a per-item decision's row or key by id
+(`memory.get_by_id`, a point read in the past, a review), a consolidation's reads of
+mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read of a
+mirrored copy's turns and an assigned source's switch preview over its mirror. The MCP
+source worker's setup, approval and authorization handlers keep the mark of their caller
+check (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is
+refused as the server's failure. When a `knowledge.source.worker_unlink` names a reader
+whose verified spellings hold the caller's own sign-in subject, its administrator check
+makes no mark (held apart, `fail_closed.noting_unverified`): refused, it ends the link
+under the caller's own subject alone, leaving the named reader's other verified spellings,
+which may include another account tied by the same email, linked, and answers `ok`. The
+unlink runs its caller check twice, before and after it reads the source; when the two
+disagree it answers `denied`, and marks the request when either could not verify. An
+unlink of another reader that it refuses because the grant could not be read is marked.
+The authorization routes (`POST /v1/worker-connect/start` and `finish`) file no ledger
+row, so nothing counts their mark. The worker's live read (`knowledge.source.live`) keeps
+the mark of its reader check (`mcp_worker_protected._ProtectedRead.standing`). A connected
+source's checkout for a live read, a live search leg or a fresh re-read of a copy, follows
+the leg rule instead: a grant it could not read answers the read unavailable and marks
+nothing (`connected_accounts._grant_in_scope`), as the reach check ahead of it does
+(`LiveReach._read`), so one outage lands in one status class. Every grant the source
+viewer of `knowledge.source.list` and `knowledge.source.inspect` reads, the caller's
+administrator grant and, on a worker registration the caller owns, its writer grant, keeps
+its mark (`sources._WorkerViewer._role`, through `fail_closed.keeping_unverified`): a
+grant it could not verify withholds the fields it gates and counts the request as the
+server's failure. Their check of whether a connected or crawl source's private details may
+be shown (`sources._source_access`) notes no mark: one it could not verify answers the
+source without them. Inside the block, a read over rows the caller is not served keeps its
+mark to itself only when it hears its checks apart (`fail_closed.noting_unverified` with
+`apart`): private work nested in the block does not hold a mark back. Ending what a
+deleted document left at an address a write takes (`document_effects.end_left_behind`)
+notes nothing: its check of a decision's namespace passes `hides_answer` False
+(`decision_mark_reads.reads_namespace`), and no such block encloses it.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
@@ -679,17 +880,20 @@ Each kind registers one reader (`server/knowledge/app/read_item.py`):
 | `linear` | an issue at its `linear://` address: its state, last change and link in one request, its revision the one its turn would stamp: the copy's own until the issue's own change is later, or a comment's change is later than the newest one the copy recorded (`source_commented_at`), so a comment posted since reads changed and a copy without that key compares the issue's own change alone; in a team whose issues the source does not read for its readers, a private team it withholds included, it is `moved`, and an archived issue on a source that keeps them is `present` with status `archived`. A project document at its link: its state, its project's teams, last update and link in one request; its text as for `notion`, while the source reads its project's documents as its turn does (`kinds.linear.reads_project`): a project item's own, or on a team or workspace source those of a project one of whose teams the source reads documents through, a private team only on a source that reads private teams outside the mirror; out of that reach it is `moved`, and `unknown` when its project has more teams than that request reads and none of those read is such a team; an archived document in reach on a team or workspace source, whose turn keeps it marked archived, is `present` with status `archived`. A project, a project update and a customer request have no reader | an issue trashed, not found, or archived on a source that retires archived issues; a document trashed or not found, or archived on a source of project items |
 | `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | in the trash or not found                                                                                                                                    |
 | `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | trashed or not found                                                                                                                                         |
+| `github` | an issue at its `github://` address through the source's App installation, its redirect never followed, once the source's sync state holds GitHub's id of its repository and shows it readable as a turn reads it, else `no_access` with nothing sent: its state, `#<number> <title>`, link and revision as its turn stamps them in one request; its body and comments only when the text is asked for and the revision differs from the copy's; one transferred to another repository is `moved`, and a rename of its repository and a pull request, at its own address or at an issue's number, are `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a 404 or 410                                                                                                                                                 |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
 so a slack thread that may be below the oldest history Slack returns, whose copy the
 sync keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
-nothing. The text is read after the state, in a call of its own: an error its client
-answers there, a text past the size bound included, keeps the state read and drops only
-the text. A connected account whose standing fails during the text call, or whose
-checkout expires, is no client error and still fails the read: `read_item.read_once`
-answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
-`deadline`. The live plane imports the readers inside its functions.
+nothing, except the `github` reader, which also answers a sync state it cannot read as
+`unavailable` and logs at most one debug line naming the source and the outcome. The
+text is read after the state, in a call of its own: an error its client answers there, a
+text past the size bound included, keeps the state read and drops only the text. A
+connected account whose standing fails during the text call, or whose checkout expires,
+is no client error and still fails the read: `read_item.read_once` answers `credential`
+or `deadline`, which the fresh read answers as `unavailable` or `deadline`. The live
+plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read before the
   registry is read, so a namespace the caller may not read says nothing of its sources
@@ -699,8 +903,8 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
   own sign-in session or under their personal agent token with `live_accounts`
   (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
-  owner's through any other token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose
+  owner's through any other token with no live session of its own (a minted, service or
+  acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's
@@ -1195,10 +1399,12 @@ target's comments or an approved spec. A text write that leaves the card exactly
 and sends no `derived_from`, `replaces` or `change_note` passes (`writes._plan`):
 `loom rechunk` sends a card's own fields again to cut it under new window settings or a
 new embedder, and its rows keep the cards writer as their author. A change note is
-refused, since its revision would store and serve it as the cards writer's. No document
-replaces a card (`link_targets.usable_target`): another document's `replaces` naming one
-answers 422 `replaces_unknown`, and its frontmatter entry is a link warning, so no
-writer's text takes the card's place in what a read serves.
+refused, since its revision would store and serve it as the cards writer's, and so is a
+write that declares the card's text `imported` or `external`, which would store that
+class on the cards writer's rows. No document replaces a card
+(`link_targets.usable_target`): another document's `replaces` naming one answers 422
+`replaces_unknown`, and its frontmatter entry is a link warning, so no writer's text
+takes the card's place in what a read serves.
 `loom instance import` leaves a card out, since its bundle carries no live source. The
 document metadata `source_revision` holds the SHA-256 of the card's text, so a card that
 did not change is told apart without reading it: a step compares the stored writer,
@@ -1286,17 +1492,17 @@ their number (the registrations, then their specs' operations and headers togeth
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
 refuses or cannot verify, such as a bot's working namespace the audience does not read,
-where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
-read, where every leg is `unavailable: reach_unverified`), and an index line of each
-registration and operation once every replica runs migration 341. Each operation's example
-call names the audience the request named (`reach.sent_argument`), so a call made from the
-card reads for that audience too. An operation's line names it, its title, the first
-sentence of its description, its parameters and its tags, and holds no probe state, so a
-probe never embeds a line again; its search hit takes the probe state from the card, its
-`next` is the card's example call, and its `audience_label` is `item_access`, or under an
-audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
-`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
-`mode` leaves out their mode. A registration's card is read at
+where every leg is `skipped: audience`, or one whose reach cannot be read, where every leg
+is `unavailable: reach_unverified`), and an index line of each registration and operation
+once every replica runs migration 341. Each operation's example call names the audience
+the request named (`reach.sent_argument`), so a call made from the card reads for that
+audience too. An operation's line names it, its title, the first sentence of its
+description, its parameters and its tags, and holds no probe state, so a probe never
+embeds a line again; its search hit takes the probe state from the card, its `next` is the
+card's example call, and its `audience_label` is `item_access`, or under an audience that
+narrows the read its namespace's. `knowledge.catalog` narrows these cards by `sources` and
+`kinds` (`live_clickhouse`) as it does a source's, and `fields` without `mode` leaves out
+their mode. A registration's card is read at
 `catalog://<namespace>/registration/<source>`, so a document source and a live source of
 one name each keep an address of their own.
 
@@ -1387,7 +1593,7 @@ no card
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 640).
 
 `loom.live_handles` is written only once every replica runs its migration
-(`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`
+(`instances.fleet_at_cached`), so until then a cut call answers its preview and `cut`
 with no `next`, and an earlier build's namespace or user erasure, which does not know
 the table, meets no row during a roll forward. A build before the request fields serves a
 request's `handle_ttl_s` as an unknown field, named in `ignored_args`, and refuses a page

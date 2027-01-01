@@ -236,6 +236,22 @@ def count_lines(row: dict[str, Any]) -> list[str]:
             f"{_n(counts, 'expired_waiting')} expired (waiting for a person), "
             f"{_n(counts, 'silent_over_day')} not verified for over a day"
         )
+        # What a narrowed source's split left, said only when there is some: most
+        # deployments never narrow a source.
+        kept, unasked = _n(counts, "narrowed_for_a_person"), _n(counts, "narrowed_unasked")
+        if kept or unasked:
+            lines.append(
+                f"last pass, narrowed sources: {kept} kept "
+                f"{'decision' if kept == 1 else 'decisions'} left for a person, {unasked} "
+                f"{'document' if unasked == 1 else 'documents'} left unasked to be mined again"
+            )
+        unrecorded = _n(counts, "narrowed_unrecorded")
+        if unrecorded:
+            lines.append(
+                f"last pass, narrowed sources: {unrecorded} kept "
+                f"{'decision' if unrecorded == 1 else 'decisions'} waiting for a record at "
+                f"{'its' if unrecorded == 1 else 'their'} copy's key in the mirror"
+            )
     if isinstance(reading, dict):
         since = f" since {reading['first_pass_at']}" if reading.get("first_pass_at") else ""
         lines.append(

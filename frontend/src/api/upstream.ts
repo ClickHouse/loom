@@ -63,7 +63,9 @@ export interface UpstreamChange extends RowRef {
   relation: UpstreamRelation;
   change: UpstreamChangeKind;
   changed_at: string;
-  /** Who made the change; null for a retirement and an expiry, which name no writer. */
+  /** Who made the change; null for a retirement and an expiry, which name no writer,
+   *  and for a change made where a version's stated end or expiry passed and handed the
+   *  row to its version under the other name, which nobody wrote. */
   changed_by?: string | null;
   /** Under refuted and set_aside, what refuted the upstream or why it was set aside. */
   cause?: UpstreamCause;
@@ -168,7 +170,7 @@ export async function listUpstreamChanges(
       namespace: scope.namespace,
       kinds: [KIND],
       limit: 100,
-      ...(opts.upstreamKey ? { upstream_key: opts.upstreamKey } : {}),
+      ...(opts.upstreamKey != null ? { upstream_key: opts.upstreamKey } : {}),
     },
     opts.signal,
   );
@@ -195,12 +197,12 @@ export async function linkEdge(
   return post<LinkResult>("/v1/memory.link", { org, ...args });
 }
 
-/** How many memories rest on `memoryKey` through a watched edge (`dependents_total` of
- *  memory.backlinks, which reads one link of each list besides it). */
+/** How many memories rest on `memoryKey` through a watched edge: memory.backlinks with
+ *  `dependents_only`, which reads `dependents_total` and no other part of its answer. */
 export async function countDependents(scope: Scope, memoryKey: string, opts: RequestOpts = {}): Promise<number> {
   const r = await post<{ dependents_total?: number }>(
     "/v1/memory.backlinks",
-    { org: scope.org, namespace: scope.namespace, agent: "-", memory_key: memoryKey, limit: 1 },
+    { org: scope.org, namespace: scope.namespace, agent: "-", memory_key: memoryKey, dependents_only: true },
     opts.signal,
   );
   return r.dependents_total ?? 0;

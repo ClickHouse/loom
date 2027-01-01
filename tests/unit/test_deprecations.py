@@ -85,3 +85,19 @@ def test_the_unset_explain_and_bodies_of_memory_search_are_announced() -> None:
     rows = {r.field: r for r in DEPRECATIONS if r.op == "memory.search"}
     assert set(rows) == {"explain", "bodies"}
     assert all((r.side, r.status) == ("input", "changed") for r in rows.values())
+
+
+def test_a_row_that_removes_nested_fields_names_paths_its_op_no_longer_serves() -> None:
+    """A `removes` path is under the row's field of a `changed` output row, and gone from
+    the op's output once the op is at the row's contract."""
+    from server.operations.stable_contracts import flatten, top_field
+
+    rows = [r for r in DEPRECATIONS if r.removes]
+    assert rows
+    for row in rows:
+        assert (row.side, row.status) == ("output", "changed"), row
+        op = OPERATIONS_BY_NAME[row.op]
+        served = flatten(op.output_model, side="output")
+        for path in row.removes:
+            assert top_field(path) == row.field and path != row.field, row
+            assert (path in served) == (op.contract < row.contract), (row, path)

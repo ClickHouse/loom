@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from server.auth import authz
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work
@@ -15,7 +16,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.identity.domain.read_scope import effective_read_scope
 from server.knowledge.api.models_source_live import KnowledgeSourceLiveDocument
-from server.knowledge.app import connected_accounts, session_admission
+from server.knowledge.app import connected_accounts, mirror_readiness, session_admission
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     GetConnection,
@@ -52,7 +53,7 @@ def _require_context(org: str, auth: AuthInfo) -> None:
         current_auth() is not auth
         or auth.org != org
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
+        or not mirror_readiness.serving_now()
         or not protected_for(auth)
         or is_answer_token(auth)
         or effective_read_scope(None, auth) != "namespace"
@@ -102,7 +103,11 @@ class _ProtectedRead:
     async def standing(self, target: RequestedResource) -> ReaderStanding | None:
         _require_context(target.org, self.auth)
         await session_admission.require(self.auth)
-        if not await authz.row_in_scope(target.org, target.namespace, Role.VIEWER):
+        # The op runs whole as private work: a grant that could not be read still makes the
+        # refusal the server's.
+        with keeping_unverified():
+            in_scope = await authz.row_in_scope(target.org, target.namespace, Role.VIEWER)
+        if not in_scope:
             return None
         try:
             _, subject = await connected_accounts.own_subject(self.auth)

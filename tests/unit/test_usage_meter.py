@@ -9,7 +9,6 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 import sys
 import textwrap
 import uuid
@@ -27,6 +26,7 @@ from server.core.ch import current_query_tag
 from server.llm import customer
 from server.observability import cost_accumulator, ledger, metrics, sli, usage_meter
 from server.operations.base import Role
+from tests._inner_run import run_inner
 from tests.unit.schema_ddl import column_names
 
 DAY = date(2030, 5, 17)
@@ -529,15 +529,7 @@ usage_meter.add("acme", "requests.read", 2)
 def test_a_script_that_exits_normally_lands_its_totals_through_the_atexit_hook() -> None:
     root = Path(__file__).resolve().parents[2]
     env = {**os.environ, "PYTHONPATH": str(root)}
-    done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(_SCRIPT)],
-        cwd=root,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    done = run_inner([sys.executable, "-c", textwrap.dedent(_SCRIPT)], cwd=root, env=env)
     assert done.returncode == 0, done.stderr
     (rows,) = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("[")]
     assert [(r["org"], r["meter"], r["value"]) for r in rows] == [("acme", "requests.read", 2)]
@@ -746,6 +738,7 @@ async def test_an_mcp_replay_is_not_billed(
         input_obj=None,
         request_id="r",
         stamped_run=False,
+        toolset=None,
         listing=lambda: mcp_listing(None, None),
     )
     response, _, _ = await mcp_call._idempotency_gate(call, "memory.set", "k")  # type: ignore[arg-type]
@@ -879,8 +872,10 @@ def test_the_assistants_charge_for_a_call_with_no_usage_is_estimated() -> None:
 
     generation = SimpleNamespace(record_accounting=lambda **_: None)
     # Sent, and failed before its usage arrived: charged its reservation.
+    turn = models.Turn()
+    turn.mark_sent()
     with customer.for_org("acme"):
-        agent._account(agent.State(), models.Turn(sent=True), "gpt-4o", 0.25, generation)
+        agent._account(agent.State(), turn, "gpt-4o", 0.25, generation)
     assert _spend() == (250_000_000, 250_000_000)
 
 
@@ -888,15 +883,11 @@ def test_vertex_charges_an_unreported_reply_as_estimated() -> None:
     pytest.importorskip("google.auth")
     from server.llm import vertex
 
-    generation = SimpleNamespace(
-        record_accounting=lambda **_: None, record_content=lambda **_: None
-    )
+    generation = SimpleNamespace(record_accounting=lambda **_: None)
     with customer.for_org("acme"):
         vertex._report_unreported(
             generation,
             "gpt-4o",  # any priced model: an unpriced one is charged 0
-            SimpleNamespace(system="s", user="u"),  # type: ignore[arg-type]
-            SimpleNamespace(text="t"),  # type: ignore[arg-type]
             {"contents": "a question"},
             100,
         )

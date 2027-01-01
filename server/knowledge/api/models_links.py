@@ -23,11 +23,13 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
+    model_validator,
 )
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import NextCall
+from server.identity.domain.relations import ADDRESS_CHARS
 from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.item_links import (
     CURSOR_CHARS_MAX,
@@ -36,7 +38,7 @@ from server.knowledge.domain.item_links import (
     RelationName,
 )
 from server.operations.base import MCP_HIDDEN
-from server.settings.catalog import LINKS_EXPAND_CEILING
+from server.settings.catalog import LINKS_EXPAND_CEILING, RELATION_ATTRIBUTES_CEILING
 
 # The one relations rule of a links read: 1 to `RELATIONS_MAX` names; unset follows every
 # relation.
@@ -44,6 +46,17 @@ RELATIONS_MAX: Final = 16  # not a setting: the wire bound
 RelationNames = Annotated[list[RelationName], Field(min_length=1, max_length=RELATIONS_MAX)]
 EdgeBasis = Literal["declared", "stated", "inferred", "decided"]
 NodeState = Literal["live", "revised", "gone", "unresolved"]
+# A link attribute a filter matches: its name, as long as any name a link carries (a
+# family's member, `field.<id>`, included), and its text, as long as the longest an
+# attribute holds (an address's), or a list of texts, any one of which matches.
+ATTRIBUTE_NAME_CHARS: Final = 256  # not a setting: the wire bound
+ATTRIBUTE_VALUES_MAX: Final = 100  # not a setting: the wire bound
+AttributeName = Annotated[str, Field(min_length=1, max_length=ATTRIBUTE_NAME_CHARS)]
+AttributeText = Annotated[str, Field(min_length=1, max_length=ADDRESS_CHARS)]
+AttributeMatch = (
+    AttributeText
+    | Annotated[list[AttributeText], Field(min_length=1, max_length=ATTRIBUTE_VALUES_MAX)]
+)
 
 
 class LinksRequest(ClosedModel):
@@ -94,9 +107,9 @@ class ExpandRequest(ClosedModel):
 
 
 class LinkedTo(ClosedModel):
-    """Keep only documents with a link to the item at `address`."""
+    """Keep only documents with a link to the item or board at `address`."""
 
-    # The item's address, as a search hit or a graph node names it.
+    # The item's address, or a board's, as a search hit or a graph node names it.
     address: str = Field(min_length=1, max_length=ADDRESS_CHARS_MAX)
     # The namespace that holds the item (`@me`: your personal collection), as a search
     # hit or a graph node names it; unset is the namespace the search addresses.
@@ -108,6 +121,27 @@ class LinkedTo(ClosedModel):
     direction: Literal["out", "in", "both"] = "both"
     # strong (default): strong links only; all adds leads.
     authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+    # Only links whose attributes, as a links read serves them, hold each value named
+    # exactly, or one value of a list; needs `relations`, one of which declares each name.
+    # At most knowledge_relation_attributes_max names. Unset = any link.
+    attributes: dict[AttributeName, AttributeMatch] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=RELATION_ATTRIBUTES_CEILING,
+        fail_fast=True,
+        # Left out of a dump when unset, so a cursor digests a filter that sends none as a
+        # build without the field does.
+        exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def _attributes_of_relations(self) -> LinkedTo:
+        if self.attributes is not None and self.relations is None:
+            raise ValueError(
+                "linked_to.attributes needs relations: name the relations whose attributes "
+                "these are"
+            )
+        return self
 
 
 class NotLinked(ClosedModel):
@@ -209,6 +243,11 @@ class GraphEdge(_Sparse):
     # Where the item `projected` was read from is stored: its field-class masking reads
     # that item's values, not those of the item the link is from (`field_masking`).
     _projected_from: tuple[str, str] | None = PrivateAttr(default=None)
+    # Where the items whose values mask the link's attributes are stored: its two ends,
+    # every other item the link found at the address of either end, and every item that
+    # asserts it, one of which stored them (`field_masking`). Empty for a derived link,
+    # which carries no attribute.
+    _masked_under: tuple[tuple[str, str], ...] = PrivateAttr(default=())
 
 
 class DerivedWarning(BaseModel):
@@ -263,12 +302,14 @@ class GraphNode(_Sparse):
     """One linked item, listed once however many links reach it."""
 
     # Its address: knowledge.get with `namespace` and this `source_uri` reads it (except
-    # kind `record`: memory.record.query reads an agent's finding).
+    # kind `record`: memory.record.query reads an agent's finding; and kind `decision`:
+    # the decision reads serve a mined decision, titled with its outcome).
     address: str
     # Its title; '' for an entity.
     title: Annotated[str, CONTENT] = ""
     # The kind of source that wrote it, `document` for an item no source wrote, `record`
-    # for an agent's finding (a typed record), or an entity's kind.
+    # for an agent's finding (a typed record), `decision` for a mined decision or one of
+    # its versions, or an entity's kind.
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""
@@ -289,7 +330,7 @@ class GraphNode(_Sparse):
     # The node's links counted, every one the reader may read; left out of a page that
     # continues past the node's first 20,001 links, which counts from its position.
     degree: int | None = Field(default=None, ge=0)
-    # True: the count stopped before the node's links ended.
+    # True: the node has at least `degree` links; the count stops at that bound.
     degree_bounded: bool | None = None
     # True: not every link of the node was served.
     truncated: bool | None = None
@@ -300,6 +341,10 @@ class GraphNode(_Sparse):
     # node names no namespace: `live.query` needs the record's, which `knowledge.get` of
     # the node's address answers in `entity_record.namespace`.
     live: EntityLive | None = None
+    # `per_item` on a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names its collection. Left
+    # out on every other node.
+    access: str | None = None
     # Where the item is stored, a mirror's name and a copy's suffix kept: its field-class
     # masking reads the values stored there (`field_masking`). None for an entity.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)

@@ -7,9 +7,8 @@ the source and listing state alone of an item read per item that its access does
 admit, and nothing of a mirror copy named only by its link, so hidden copies change no
 answer and reach no later read; keep-out entries are read from the home namespace, a
 mirror copy's included, as are exclusion lists, at the address a write tests; a copy in the
-namespace whose worker has not verified its source within the bound answers withheld, as
-does, to a platform admin, a live mirror copy whose source's listing, or own list, is past
-its bound; every list a read binds fits one parameter; every read, the mirror's copy
+namespace whose worker has not verified its source within the bound answers withheld;
+every list a read binds fits one parameter; every read, the mirror's copy
 stream included, is a decision read, under the tag the transport bound; a failed read or
 access plan answers 503 with nothing partial, and no upstream is called. A link an
 assigned source's proven link pattern reads names that source's copy of its id; until a
@@ -24,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -32,12 +32,13 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import aiohttp
 import httpx
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pydantic import ValidationError
 
-from server.core import request_ids, request_work
+from server.core import label_scope, request_ids, request_work
 from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError, NotFoundError
@@ -46,10 +47,9 @@ from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
 from server.knowledge.app import conformance
 from server.knowledge.app import source_locate as app
-from server.knowledge.app.copy_freshness import SourceStamp, Withheld
+from server.knowledge.app.copy_freshness import SourceStamp, StampsUnread, Withheld
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
@@ -80,7 +80,8 @@ from server.settings import settings
 from tests.unit.test_source_conformance import DIGEST, NOW, _report
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
-# The tag the transport binds for the call: the op and its request id.
+# The tag the transport binds for the call: the op and its request id, then the call tag
+# the server mints.
 CALL_TAG = "knowledge.source.locate req-1"
 WIKI_ID = "11111111-1111-4111-8111-111111111111"
 DRIVE_ID = "22222222-2222-4222-8222-222222222222"
@@ -187,10 +188,12 @@ def fits(values: Sequence[Any]) -> bool:
 
 @dataclass
 class Plan:
-    """A caller's access plan: admits the `(namespace, source_uri)` pairs of `admits`, of
-    which those in `aged` are past their source's recheck age, and records each check."""
+    """A caller's access plan: admits the `(namespace, source_uri)` pairs of `admits`, or
+    every pair with `every`, of which those in `aged` are past their source's recheck age,
+    and records each check."""
 
     admits: set[tuple[str, str]] = field(default_factory=set)
+    every: bool = False
     failed: bool = False
     unread: bool = False
     sources: tuple[str, ...] = (DRIVE_ID,)
@@ -213,7 +216,7 @@ class Plan:
         return [
             SimpleNamespace(candidate=c)
             for c, p in zip(candidates, pairs, strict=True)
-            if p in self.admits
+            if self.every or p in self.admits
         ]
 
     def past_age(self, item: Any) -> bool:
@@ -233,6 +236,10 @@ class Stores:
     heads: dict[tuple[str, str], HeadFacts] = field(default_factory=dict)
     # The (namespace, address) of each document whose newest row the label condition hides.
     hidden: set[tuple[str, str]] = field(default_factory=set)
+    # The (namespace, address) of each tombstone a labelled write left when it moved the
+    # document into the derived shadow under a set the caller does not read: hidden only
+    # from a read that judges deleted heads (`documents.label_hidden`'s `deleted_heads`).
+    moved: set[tuple[str, str]] = field(default_factory=set)
     by_link: list[tuple[str, str]] = field(default_factory=list)
     mirror_rows: list[dict[str, Any]] = field(default_factory=list)
     # By (namespace, address): an erasure writes its entries in the namespaces it covers.
@@ -240,19 +247,19 @@ class Stores:
     causes: dict[str, str] = field(default_factory=dict)
     exclusions: dict[str, StoredList] = field(default_factory=dict)
     unread: list[dict[str, Any]] = field(default_factory=list)
-    listings: dict[str, datetime] = field(default_factory=dict)  # by source id
-    access: dict[str, str] = field(default_factory=dict)  # a copy's stored list, by address
     stamps: dict[str, tuple[SourceStamp, ...]] = field(default_factory=dict)  # by namespace
+    # The caller's access plan; None: one that admits every copy.
     plan: Plan | None = None
-    platform_admin: bool = True
     fail: str = ""
     failure: type[Exception] = OperationalError
     reads: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)  # each read's query tag
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
+    # read: whether the request held its store figures back as each call of it began
+    held: dict[str, list[bool]] = field(default_factory=dict)
     streamed: int = 0
-    cut: bool = False  # the mirror stream ends on a row it cut or garbled
+    cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
     def hold(self, address: str, *held: Holder, namespace: str = NS) -> None:
         self.holders[(namespace, address)] = held
@@ -268,6 +275,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         if not decision_reads_var.get():
             s.undecided.add(name)
         s.asked.setdefault(name, set()).update(addresses)
+        s.held.setdefault(name, []).append(request_work.store_parts_withheld())
         if s.fail == name:
             raise s.failure(name)
 
@@ -282,7 +290,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         return s.mirror
 
     async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool) -> Plan:
-        assert keeps_stale and s.plan is not None
+        assert keeps_stale
+        if s.plan is None:
+            s.plan = Plan(every=True)
         return s.plan
 
     async def uris_by_link(
@@ -308,7 +318,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
             for row in ordered:
                 if row["source_link"] in links and row["source_uri"].endswith(suffix):
                     if s.cut:
-                        raise ValueError("invalid candidate row")
+                        raise s.cut
                     s.streamed += 1
                     yield row
 
@@ -318,10 +328,13 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+    async def label_hidden(
+        org: str, namespace: str, uris: Any, *, deleted_heads: bool = False, **_: Any
+    ) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
-        return {u for ns, u in s.hidden if ns == namespace and u in uris}
+        hidden = s.hidden | s.moved if deleted_heads else s.hidden
+        return {u for ns, u in hidden if ns == namespace and u in uris}
 
     async def holding(org: str, namespace: str, addresses: Any) -> dict[str, Any]:
         read("holders", addresses)  # `holding` binds the hashes a fitting part at a time
@@ -362,21 +375,6 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     async def no_withholding_cards(org: str, namespaces: Any, **_: Any) -> list[Any]:
         return []  # read beside the stamps; no native source withholds here
 
-    async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
-        read("listings")
-        return [
-            {"namespace": ns, "source_id": sid, "started_at": s.listings[sid]}
-            for ns, sid in pairs
-            if sid in s.listings
-        ]
-
-    async def metadata(org: str, pairs: Any) -> list[dict[str, Any]]:
-        read("metadata")
-        return [
-            {"namespace": ns, "source_uri": uri, "access_json": s.access.get(uri, "")}
-            for ns, uri in pairs
-        ]
-
     def no_upstream(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("locate calls no upstream")
 
@@ -392,15 +390,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     monkeypatch.setattr(app.removals_store, "latest", latest)
     monkeypatch.setattr(app.exclusions_store, "read", exclusions)
     monkeypatch.setattr(app.unread_store, "find", find)
-    monkeypatch.setattr(app.access_store, "listings", listings)
-    monkeypatch.setattr(app.access_store, "metadata", metadata)
     monkeypatch.setattr(app.copy_freshness, "stamps", stamps)
     monkeypatch.setattr(app.copy_freshness.catalog_store, "withholding_cards", no_withholding_cards)
     monkeypatch.setattr(app.source_access.pg, "enabled", lambda: False)
-    monkeypatch.setattr(app, "current_auth", lambda: object())
-    monkeypatch.setattr(app.authz, "is_platform_admin", lambda auth: s.platform_admin)
-    # The worker source's registration: copies trusted an hour after their list was read.
-    monkeypatch.setattr(app.source_access, "copy_bound", lambda src: 3600)
     monkeypatch.setattr(httpx.AsyncClient, "send", no_upstream)
     monkeypatch.setattr(httpx.Client, "send", no_upstream)
     yield s
@@ -614,11 +606,56 @@ def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> 
     ]
 
 
+def test_a_document_a_labelled_write_moved_into_the_shadow_is_not_located(
+    stores: Stores,
+) -> None:
+    """Fails when the tombstone a labelled write left under the namespace, once it moved the
+    document into the derived shadow under a set the caller does not read, is located as a
+    deleted document, or stands as a stored-link match: the heads are judged as a read of
+    deleted heads judges them (`documents.label_hidden` with `deleted_heads`), so found by
+    its stored link or named by its address it answers as an address Loom never held a
+    document at, with the same reads."""
+    stores.sources = [WIKI]
+    stores.by_link = [("notion:open", LINK)]
+    stores.heads = {(NS, "notion:open"): head(link=LINK, tags=("source:wiki",))}
+    never = locate(LINK, "notion:moved"), dict(stores.asked), list(stores.reads)
+    stores.asked.clear()
+    stores.reads.clear()
+    stores.by_link.append(("notion:moved", LINK))
+    stores.heads[(NS, "notion:moved")] = head(deleted=True, link=LINK, tags=("source:wiki",))
+    stores.moved = {(NS, "notion:moved")}
+    by_link, by_address = locate(LINK, "notion:moved")
+    assert states(by_link) == [("indexed", "wiki", "notion:open", "")]
+    assert states(by_address) == [("not_seen", "", "notion:moved", "not_listed")]
+    assert ([by_link, by_address], stores.reads) == (never[0], never[2])
+    assert stores.asked["label"] >= {"notion:moved", "notion:open"}
+
+
+def test_the_home_namespace_reads_come_after_the_hold(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the home namespace's link read or head read runs before the request
+    holds its store figures back: both take every row at an address whatever label columns
+    it carries, and the heads are judged by the label condition after them, so under a
+    scope whose condition reads a label column the hold comes first
+    (`documents.judged_scope`)."""
+
+    async def scope_of(org: str, names: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(names), unheld={NS: ("legal#0:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    stores.by_link = [("notion:a", LINK)]
+    stores.heads = {(NS, "notion:a"): head(link=LINK, tags=("source:wiki",))}
+    [entry] = locate(LINK)
+    assert states(entry) == [("indexed", "wiki", "notion:a", "")]
+    assert (stores.held["by_link"], stores.held["heads"]) == ([True], [True])
+
+
 def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(
     stores: Stores,
 ) -> None:
     stores.sources = [WIKI, DRIVE]
-    stores.mirror, stores.platform_admin = MIRROR, False
+    stores.mirror = MIRROR
     shut, open_ = f"gdrive:shut#{DRIVE_ID}", f"gdrive:open#{DRIVE_ID}"
     stores.heads = {(MIRROR, shut): head(), (MIRROR, open_): head()}
     stores.plan = Plan(admits={(MIRROR, open_)})
@@ -642,7 +679,7 @@ def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(
 
 def test_a_mirror_copy_named_by_its_link_shows_only_once_admitted(stores: Stores) -> None:
     stores.sources = [WIKI, DRIVE]
-    stores.mirror, stores.platform_admin = MIRROR, False
+    stores.mirror = MIRROR
     shut, open_ = f"gdrive:shut#{DRIVE_ID}", f"gdrive:open#{DRIVE_ID}"
     stores.mirror_rows = [
         {"namespace": MIRROR, "source_uri": u, "source_link": LINK} for u in (open_, shut)
@@ -656,19 +693,23 @@ def test_a_mirror_copy_named_by_its_link_shows_only_once_admitted(stores: Stores
     assert entry["more"] is False
 
 
-def test_a_platform_admin_sees_every_mirror_copy(stores: Stores) -> None:
+def test_a_retired_mirror_copy_answers_its_source_alone(stores: Stores) -> None:
+    """The check admits only a copy stored live, so a retired one's state and address go
+    to no caller, one whose plan admits every copy included."""
     stores.sources = [WIKI, DRIVE]
     stores.mirror = MIRROR
     shut = f"gdrive:shut#{DRIVE_ID}"
     stores.heads = {(MIRROR, shut): head(deleted=True)}
     [entry] = locate(shut)
-    assert states(entry) == [("retired", "drive", shut, "")]
+    assert [(m["source"], m["state"], m["address"]) for m in entry["matches"]] == [
+        ("drive", "", "")
+    ]
 
 
 @pytest.mark.parametrize("broken", ["failed", "unread"])
 def test_a_failed_access_plan_answers_503(stores: Stores, broken: str) -> None:
     stores.sources = [WIKI, DRIVE]
-    stores.mirror, stores.platform_admin = MIRROR, False
+    stores.mirror = MIRROR
     stores.heads = {(MIRROR, f"gdrive:a#{DRIVE_ID}"): head()}
     stores.plan = Plan(**{broken: True})
     with pytest.raises(BackendUnavailableError):
@@ -737,7 +778,7 @@ def test_a_call_about_one_source_streams_only_its_mirror_copies(stores: Stores) 
     box = KnowledgeSource(
         org=ORG, namespace=NS, name="box", kind="gdrive", source_id=box_id, access="mirrored"
     )
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE, box], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE, box], MIRROR
     ours, theirs = copy("ours"), copy("theirs", box_id)
     stores.mirror_rows = [
         {"namespace": MIRROR, "source_uri": u, "source_link": LINK} for u in (ours, theirs)
@@ -823,7 +864,7 @@ def test_resolve_entry_answers_both_addresses_of_a_link_two_sources_store(stores
 
 
 def test_resolve_entry_answers_only_the_source_of_an_item_not_admitted(stores: Stores) -> None:
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     shut = copy("shut")
     stores.heads = {(MIRROR, shut): head()}
     stores.plan = Plan()
@@ -835,13 +876,11 @@ def test_resolve_entry_answers_only_the_source_of_an_item_not_admitted(stores: S
     )
 
 
-def test_with_sign_in_off_no_caller_is_a_platform_admin(
-    stores: Stores, monkeypatch: pytest.MonkeyPatch
+def test_with_sign_in_off_a_mirror_match_answers_its_listing_state_alone(
+    stores: Stores,
 ) -> None:
     """No auth context gives the plan an empty scope: a mirror match answers its listing
     state alone, as to any namespace admin the plan admits nothing."""
-    monkeypatch.setattr(app, "current_auth", lambda: None)
-    monkeypatch.setattr(app.authz, "is_platform_admin", lambda auth: auth is not None)
     stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     stores.plan = Plan(sources=())
     shut = copy("shut")
@@ -854,11 +893,11 @@ def test_with_sign_in_off_no_caller_is_a_platform_admin(
 
 def test_a_mirrored_drive_file_answers_once_at_its_suffixed_address(stores: Stores) -> None:
     """Held, it answers one `indexed` match at its `mirror_uri` address to an admitted
-    admin, never a second `not_seen` for its stored link; purged and kept out by an entry
-    of the home namespace, `excluded`/`person` with that entry to a platform admin, and its
-    listing state alone to an admin the check does not admit, held or not."""
+    admin, never a second `not_seen` for its stored link; and its listing state alone to an
+    admin the check does not admit, held, or purged and kept out by an entry of the home
+    namespace."""
     stored = f"{FILE}#{DRIVE_ID}"
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     stores.heads = {(MIRROR, stored): head(link=FILE, tags=(f"source-id:{DRIVE_ID}",))}
     stores.mirror_rows = [{"namespace": MIRROR, "source_uri": stored, "source_link": FILE}]
     stores.plan = Plan(admits={(MIRROR, stored)})
@@ -876,20 +915,13 @@ def test_a_mirrored_drive_file_answers_once_at_its_suffixed_address(stores: Stor
     stores.hold(stored, Holder("sx_9", AT, True))
     [purged_hidden] = locate(FILE)
     assert purged_hidden == hidden
-    stores.platform_admin = True
-    [purged] = locate(FILE)
-    assert states(purged) == [("excluded", "drive", stored, "person")]
-    assert [h["entry_id"] for h in purged["matches"][0]["holders"]] == ["sx_9"]
-    # An entry is never looked for in the mirror: `holding` answers for the home namespace.
-    stores.holders = {(MIRROR, stored): (Holder("sx_9", AT, True),)}
-    [unheld] = locate(FILE)
-    assert states(unheld) == [("not_seen", "drive", stored, "not_listed")]
 
 
 def test_a_mirrored_worker_copy_is_held_at_its_address_in_the_namespace(stores: Stores) -> None:
     """A worker's put tests the keep-out entries at the copy's address in the namespace,
     without the suffix its mirrored source stores the copy under: an entry there keeps the
-    retired copy out, found by its link and by its stored address alike."""
+    retired copy out, found by its link where the check admits it. By its stored address
+    the retired copy is no live one the check admits, and answers its source alone."""
     stores.sources, stores.mirror = [WIKI, NOTES], MIRROR
     stored, plain = copy_uri(NOTES, "doc-1"), assigned_uri(NOTES_ID, "doc-1")
     assert stored != plain
@@ -897,29 +929,32 @@ def test_a_mirrored_worker_copy_is_held_at_its_address_in_the_namespace(stores: 
         (MIRROR, stored): head(deleted=True, link=LINK, tags=(f"source-id:{NOTES_ID}",))
     }
     stores.mirror_rows = [{"namespace": MIRROR, "source_uri": stored, "source_link": LINK}]
+    stores.plan = Plan(admits={(MIRROR, stored)})
     stores.hold(plain, Holder("sx_7", AT, True))
     by_link, by_address = locate(LINK, stored)
-    for entry in (by_link, by_address):
-        assert states(entry) == [("excluded", "notes", stored, "person")]
-        assert [h["entry_id"] for h in entry["matches"][0]["holders"]] == ["sx_7"]
+    assert states(by_link) == [("excluded", "notes", stored, "person")]
+    assert [h["entry_id"] for h in by_link["matches"][0]["holders"]] == ["sx_7"]
+    assert [(m["source"], m["state"], m["address"]) for m in by_address["matches"]] == [
+        ("notes", "", "")
+    ]
     assert stores.asked["holders"] == {plain}
 
 
 def test_a_mirrored_worker_copy_on_its_exclusion_list_answers_excluded(stores: Stores) -> None:
     """A worker source's exclusion list names a document by its address in the namespace,
     without the suffix its mirrored source stores the copy under: the retired copy answers
-    `excluded` by that list, found by its link and by its stored address alike."""
+    `excluded` by that list, found by its link where the check admits it."""
     stores.sources, stores.mirror = [WIKI, NOTES], MIRROR
     stored, plain = copy_uri(NOTES, "doc-1"), assigned_uri(NOTES_ID, "doc-1")
     stores.heads = {
         (MIRROR, stored): head(deleted=True, link=LINK, tags=(f"source-id:{NOTES_ID}",))
     }
     stores.mirror_rows = [{"namespace": MIRROR, "source_uri": stored, "source_link": LINK}]
+    stores.plan = Plan(admits={(MIRROR, stored)})
     stores.exclusions = {"notes": StoredList(NOTES_ID, encode([Exclusion(plain, "doc-1", "")]))}
-    by_link, by_address = locate(LINK, stored)
-    for entry in (by_link, by_address):
-        assert states(entry) == [("excluded", "notes", stored, "excluded")]
-        assert entry["matches"][0]["rule_id"] == EXCLUDE_LIST_RULE
+    [by_link] = locate(LINK)
+    assert states(by_link) == [("excluded", "notes", stored, "excluded")]
+    assert by_link["matches"][0]["rule_id"] == EXCLUDE_LIST_RULE
 
 
 HANDBOOK_ID = "77777777-7777-4777-8777-777777777777"
@@ -929,8 +964,8 @@ def test_an_owners_copy_a_worker_source_keeps_is_its_own_read_per_item(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A worker source whose owner's copy the sync keeps stores it under its suffix
-    (`resource_uri`): the address is that source's and is read in the mirror, so a platform
-    admin is told its state there, and an admin the check does not admit its source and
+    (`resource_uri`): the address is that source's and is read in the mirror, so an admin
+    the check admits is told its state there, and one it does not admit its source and
     listing state alone, stored or not."""
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
     config = WorkerSourceConfig(
@@ -957,11 +992,10 @@ def test_an_owners_copy_a_worker_source_keeps_is_its_own_read_per_item(
     stored = resource_uri(HANDBOOK_ID, "doc-1")
     stores.sources, stores.mirror = [WIKI, handbook], MIRROR
     stores.heads = {(MIRROR, stored): head(tags=(f"source-id:{HANDBOOK_ID}",))}
-    stores.listings = {HANDBOOK_ID: datetime.now(UTC) - timedelta(minutes=5)}
     [indexed] = locate(stored)
     assert states(indexed) == [("indexed", "handbook", stored, "")]
 
-    stores.platform_admin, stores.plan = False, Plan(sources=(HANDBOOK_ID,))
+    stores.plan = Plan(sources=(HANDBOOK_ID,))
     [hidden] = locate(stored)
     assert [
         (m["source"], m["kind"], m["state"], m["address"], m["listing_state"])
@@ -1049,9 +1083,20 @@ def test_copy_stamps_that_cannot_be_read_answer_503(stores: Stores) -> None:
     assert states(locate("notion:live")[0]) == [("indexed", "wiki", "notion:live", "")]
 
 
+async def test_a_live_head_judged_with_no_withhold_state_read_refuses() -> None:
+    """Fails when `_withheld` answers a live document of the home namespace while the call
+    read no withhold state for it: read as nothing, the document would answer `indexed`.
+    An address with no live head is judged by nothing and needs no state."""
+    view: Any = SimpleNamespace(org=ORG, namespace=NS)
+    found = app._Found(heads={(NS, "x"): head(), (NS, "gone"): head(deleted=True)})
+    with pytest.raises(StampsUnread):
+        await app._withheld(view, {"x"}, found)
+    assert await app._withheld(view, {"gone", "unheld"}, found) == {}
+
+
 def test_a_namespace_admin_is_shown_the_first_shared_unread_row(stores: Stores) -> None:
-    """Each address reads its first row the caller may be shown: a namespace admin's is
-    the first shared one, a platform admin's the first of all."""
+    """Each address reads its first row the caller may be shown, the first shared one: a
+    private item's row goes to no caller."""
     stores.sources = [WIKI, DRIVE]
     stores.unread = [
         {
@@ -1066,42 +1111,8 @@ def test_a_namespace_admin_is_shown_the_first_shared_unread_row(stores: Stores) 
         }
         for sid, reason, private in ((DRIVE_ID, "excluded", True), (WIKI_ID, "too_large", False))
     ]
-    stores.platform_admin = False
     [shared] = locate("notion:big")
-    stores.platform_admin = True
-    [every] = locate("notion:big")
-    assert (states(shared), states(every)) == (
-        [("not_seen", "wiki", "notion:big", "too_large")],
-        [("excluded", "drive", "notion:big", "excluded")],
-    )
-
-
-def test_a_platform_admin_is_told_a_copy_is_withheld_only_past_its_bound(stores: Stores) -> None:
-    """A copy the sync read with its listing is judged by that listing's start, never by a
-    `checked_at` it does not carry; a worker copy by its own list's `checked_at` against its
-    source's bound."""
-    now = datetime.now(UTC)
-    stores.sources, stores.mirror = [WIKI, DRIVE, NOTES], MIRROR
-    synced, late, fresh_worker = copy("synced"), copy_uri(NOTES, "late"), copy_uri(NOTES, "fresh")
-    tags = {synced: DRIVE_ID, late: NOTES_ID, fresh_worker: NOTES_ID}
-    stores.heads = {(MIRROR, u): head(tags=(f"source-id:{sid}",)) for u, sid in tags.items()}
-    stores.access = {
-        synced: to_json(AccessList(anyone=True)),
-        late: to_json(AccessList(anyone=True, checked_at=(now - timedelta(hours=2)).isoformat())),
-        fresh_worker: to_json(AccessList(anyone=True, checked_at=now.isoformat())),
-    }
-    stores.listings = {DRIVE_ID: now - timedelta(minutes=5)}
-    out = locate(synced, late, fresh_worker)
-    assert [states(e) for e in out] == [
-        [("indexed", "drive", synced, "")],
-        [("withheld", "notes", late, "acl_stale")],
-        [("indexed", "notes", fresh_worker, "")],
-    ]
-    # A listing older than the permission bound withholds every copy it read.
-    bound = settings.knowledge_source_acl_stale_seconds
-    stores.listings = {DRIVE_ID: now - timedelta(seconds=bound + 60)}
-    [old] = locate(synced)
-    assert states(old) == [("withheld", "drive", synced, "acl_stale")]
+    assert states(shared) == [("not_seen", "wiki", "notion:big", "too_large")]
 
 
 def _mirror_link(stores: Stores, admitted: Sequence[str], hidden: Sequence[str]) -> None:
@@ -1118,7 +1129,7 @@ def _mirror_link(stores: Stores, admitted: Sequence[str], hidden: Sequence[str])
 def test_copies_the_admin_may_not_read_change_no_byte_of_the_answer(
     stores: Stores, admitted: int, shown: int, more: bool
 ) -> None:
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     visible = [copy(f"doc-{i:02}") for i in range(admitted)]
     # Interleaved with the visible ones in address order.
     hidden = [copy("doc-00a"), copy(f"doc-{admitted // 2:02}a"), copy(f"doc-{admitted - 1:02}a")]
@@ -1141,7 +1152,7 @@ def test_copies_the_admin_may_not_read_change_no_byte_of_the_answer(
 
 
 def test_copies_after_many_hidden_ones_still_show(stores: Stores) -> None:
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     hidden = [copy(f"a-{i:03}") for i in range(600)]
     visible = [copy(f"b-{i}") for i in range(3)]
     _mirror_link(stores, visible, hidden)
@@ -1152,7 +1163,7 @@ def test_copies_after_many_hidden_ones_still_show(stores: Stores) -> None:
 
 
 def test_the_stream_closes_once_every_pool_is_full(stores: Stores) -> None:
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy(f"doc-{i:03}") for i in range(200)], [])
     [entry] = locate(LINK)
     assert (len(entry["matches"]), entry["more"]) == (MATCHES_MAX, True)
@@ -1160,7 +1171,7 @@ def test_the_stream_closes_once_every_pool_is_full(stores: Stores) -> None:
 
 
 def test_a_check_that_fails_leaves_the_stream_at_once(stores: Stores) -> None:
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     hidden = [copy(f"doc-{i:03}") for i in range(300)]
     _mirror_link(stores, [], hidden)
     stores.plan = Plan(fail_at=0)
@@ -1180,13 +1191,11 @@ def test_a_mirror_pool_that_filled_answers_more_whatever_it_confirms(stores: Sto
     assert (len(entry["matches"]), entry["more"]) == (MATCHES_MAX, True)
 
 
-@pytest.mark.parametrize("platform_admin", [False, True])
-def test_every_list_a_read_binds_fits_one_parameter(stores: Stores, platform_admin: bool) -> None:
+def test_every_list_a_read_binds_fits_one_parameter(stores: Stores) -> None:
     """20 links, each stored by 501 mirror copies with 120-byte addresses, all admitted:
     each check takes at most `CHECK_BATCH` rows and every bound list fits `FIELD_BYTES`
     (the fakes assert both), and the answer is the one 17 copies a link give."""
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, platform_admin
-    stores.listings = {DRIVE_ID: datetime.now(UTC)}
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     links = [f"https://example.com/page/{i:02}" for i in range(20)]
 
     def stored(n: int) -> None:
@@ -1211,11 +1220,10 @@ def test_every_list_a_read_binds_fits_one_parameter(stores: Stores, platform_adm
     stored(501)
     assert all(len(u) >= 120 for _, u in stores.plan.admits)  # type: ignore[union-attr]
     many = locate(*links)
-    checks = list(stores.plan.checked)  # type: ignore[union-attr]
+    assert stores.plan.checked  # type: ignore[union-attr]
     stored(MATCHES_MAX + 1)
     assert locate(*links) == many
     assert [(len(e["matches"]), e["more"]) for e in many] == [(MATCHES_MAX, True)] * 20
-    assert (checks == []) is platform_admin
 
 
 def test_a_call_about_one_source_drops_another_sources_address_and_link_form(
@@ -1252,7 +1260,6 @@ def test_a_call_about_one_source_answers_an_address_in_another_sources_form(stor
     for entry in locate(mirrored, worker, source="wiki"):
         assert entry["matches"] == [] and entry["unrecognised"]["message"] == OTHER_SOURCE_WORDS
     assert "heads" not in stores.reads
-    stores.listings = {DRIVE_ID: datetime.now(UTC)}
     [whole] = locate(mirrored)
     assert states(whole) == [("indexed", "drive", mirrored, "")]
 
@@ -1279,7 +1286,7 @@ def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(stores:
 def test_every_read_is_a_decision_read(stores: Stores) -> None:
     """Each read decides a match or its state, the copy stream included: a row the query
     condition cache skipped would drop a copy from the answer."""
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy("doc")], [])
     stores.heads[(NS, "notion:live")] = head(tags=("source:wiki",))
     locate(LINK, "notion:live")
@@ -1292,7 +1299,7 @@ def test_every_read_is_a_decision_read(stores: Stores) -> None:
 def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     """The stream and each access check tag their own statements; every other read keeps
     the call's tag, so it joins the call's ledger row."""
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy("doc")], [])
     stores.heads[(MIRROR, copy("placed"))] = head()  # an address `_admit` checks
     stores.plan.admits.add((MIRROR, copy("placed")))  # type: ignore[union-attr]
@@ -1300,13 +1307,23 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert states(by_link) == [("indexed", "drive", copy("doc"), "")]
     assert states(placed) == [("indexed", "drive", copy("placed"), "")]
     assert len(stores.plan.checked) == 2  # type: ignore[union-attr]
-    assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
+    [tag] = set(stores.tags)
+    assert "holders" in stores.reads and re.fullmatch(f"{CALL_TAG} [0-9a-f]{{32}}", tag)
 
 
-def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores) -> None:
+@pytest.mark.parametrize(
+    "cut",
+    [
+        ValueError("invalid candidate row"),
+        # A streamed body that breaks once the response has opened: the driver raises its
+        # HTTP library's error unwrapped, neither a ClickHouse error nor an OSError.
+        aiohttp.ClientPayloadError("Response payload is not completed"),
+    ],
+)
+def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores, cut: Exception) -> None:
     stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy("doc")], [])
-    stores.cut = True
+    stores.cut = cut
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
     assert "heads" not in stores.reads
@@ -1355,7 +1372,7 @@ def test_a_mirrored_sources_pattern_places_its_suffixed_copy_read_per_item(store
     suffix: an admin the check admits is told its state there, one it does not admit the
     listing state alone, whether or not the copy is stored."""
     src = pages(access="mirrored")
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, src], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, src], MIRROR
     stores.details = {"pages": declared(passed=True)}
     held, never = "https://pages.example.com/p/held", "https://pages.example.com/p/never"
     stored = copy_uri(src, "held")
@@ -1405,7 +1422,7 @@ def test_a_copy_whose_link_a_pattern_places_in_another_copy_answers_as_that_copy
     admin the check admits to neither is told Y's source and listing state alone, the same
     bytes as when X is not stored, and X reaches no read past the check."""
     src = pages(access="mirrored")
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, src], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, src], MIRROR
     stores.details = {"pages": declared(passed=True)}
     stores.plan = Plan(sources=(PAGES_ID,))
     link, x = "https://pages.example.com/p/y", copy_uri(src, "x")
@@ -1507,7 +1524,7 @@ def test_a_mirror_copy_past_its_recheck_age_is_not_admitted(stores: Stores) -> N
     """Only a live recheck of its source serves such a copy, and locate asks none: the
     copy answers its listing state alone by its address, and its stored link adds
     nothing."""
-    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     fresh, aged = copy("fresh"), copy("aged")
     _mirror_link(stores, [fresh, aged], [])
     stores.plan.aged = {(MIRROR, aged)}  # type: ignore[union-attr]

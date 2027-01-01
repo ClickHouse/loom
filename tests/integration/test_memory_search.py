@@ -484,7 +484,7 @@ async def detector_agent(control_plane_url: str):
 
     ns = f"ms-{uuid.uuid4().hex[:8]}"
     async with Agent(
-        org="clickhouse",
+        org="test-org",
         namespace=ns,
         agent="detector",
         base_url=control_plane_url,
@@ -497,7 +497,7 @@ async def validator_agent(detector_agent, control_plane_url: str):
     from loom import Agent
 
     async with Agent(
-        org="clickhouse",
+        org="test-org",
         namespace=detector_agent.namespace,
         agent="validator",
         base_url=control_plane_url,

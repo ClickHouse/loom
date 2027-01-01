@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,9 +27,10 @@ import pytest
 from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
 from server.memory.domain import pr_block
 from tests.integration._in_process import stores
+from tests.integration._indexed_repo import unindexed  # noqa: F401 — fixture reuse
 from tests.integration._resources import as_person, unique_org
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required", "unindexed")]
 
 REMOTE = "https://github.com/acme/pr-block.git"
 REPO = "github.com/acme/pr-block"
@@ -49,17 +50,6 @@ _MADE = (
 async def ch() -> AsyncIterator[Any]:
     async with stores() as client:
         yield client
-
-
-@pytest.fixture(autouse=True)
-def registry_read() -> Iterator[None]:
-    """A registry read that lists no repository: the PR's repository is one Loom does not
-    index, so the block reads the runs that linked themselves to the PR."""
-    from server.code.domain.index.repos import set_registry_repos
-
-    set_registry_repos([], frozenset())
-    yield
-    set_registry_repos([], frozenset())
 
 
 @pytest.fixture
@@ -165,11 +155,16 @@ async def _row_id(ch: Any, s: dict[str, str], key: str) -> str:
 
 
 async def _supersede(ch: Any, s: dict[str, str], old: str, new: str) -> None:
-    """`new` supersedes `old`, as conflicts.resolve settles a conflict between them."""
+    """`new` supersedes `old`, as conflicts.resolve settles a conflict between them, once
+    the step that lands each decision's conflict verdict after its answer has ended
+    (`set_after_answer`): the settle writes only over the heads it read, so a verdict that
+    lands between its read and its write refuses it."""
     from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import after_write
     from server.memory.app.conflicts_ops import handle_conflicts_resolve
     from server.memory.store import lifecycle
 
+    await after_write.drain()
     ids = {k: await _row_id(ch, s, k) for k in (old, new)}
     peers = {ids[old]: ids[new], ids[new]: ids[old]}
     await lifecycle.write_versions_by_ids(

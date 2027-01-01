@@ -14,27 +14,43 @@ never clears after a rewrite stopped between its conflict and its second record.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import keyed_hash
-from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.errors import ErasureUnfinished, PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.api.erasure import ErasureStatusOutput
-from server.erasure.app import handlers, hold_waits, saga_steps, speaker_entries, speaker_saga
+from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusOutput
+from server.erasure.app import (
+    handlers,
+    hold_waits,
+    saga,
+    saga_steps,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.person_hash import hash_prefix, person_hash
 from server.erasure.domain.receipts import HELD_OUTSIDE
 from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
 from server.erasure.domain.scopes import in_reach, read_speaker_scope
-from server.erasure.store import census, speaker_items
-from server.knowledge.app import document_state, legal_holds, speaker_documents, suppression
+from server.erasure.store import census, pg_ledger, speaker_items, steps_pg
+from server.erasure.store import mutations as erasure_mutations
+from server.knowledge.app import (
+    document_state,
+    legal_holds,
+    speaker_documents,
+    suppression,
+    writes,
+)
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
@@ -42,7 +58,7 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.speaker_matches import Pending
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import Judged
 from server.memory.domain.lineage import MemoryKey
 from tests.unit import speaker_world as sw
@@ -54,6 +70,8 @@ INTERVIEW = "zoom://acme/meetings/interview"
 STANDUP = "zoom://acme/meetings/standup"
 # The hold read by address itself, kept before the world stands it in.
 _HELD_DOCUMENTS = legal_holds.held_documents
+# The rewrite through the document funnel, kept before the world stands it in.
+_REWRITE_DOCUMENT = speaker_documents.rewrite_document
 
 
 @pytest.fixture
@@ -92,6 +110,7 @@ def test_the_steps_run_suppress_decisions_derived_added_entities_rewrite_code_ro
         "speaker.rewrite",
         "speaker.code_rows",
         "speaker.receipts",
+        "speaker.pg_reads",
         "speaker.purge_versions",
     ]
     assert speaker_saga.SPEAKER_STEP_NAMES == tuple(n for n, _ in speaker_saga.SPEAKER_STEPS)
@@ -175,15 +194,42 @@ SLACK_ID = "U0ACME42"
 async def test_receipts_bind_the_scope_and_every_mirror_it_had(world: World) -> None:
     world.mirrors = {"m-7f3a": "eng", "m-01bc": "eng"}
     world.receipt_values = [f"unmapped:{SLACK_ID}", "unmapped:U0OTHER"]
-    world.receipt_rows = {"loom.read_receipts_private": 2, "loom.agent_events": 1}
+    world.receipt_rows = {
+        "loom.read_receipts_private": 2,
+        "loom.agent_events": 1,
+        "loom.run_reads": 1,
+        "loom.memory_exposures": 2,
+    }
     run = _run(world, slack_ids=[SLACK_ID], namespaces=[NS, "sales"])
-    assert await speaker_saga.step_receipts(run) == 3
+    assert await speaker_saga.step_receipts(run) == 6
     # Deleted mirrors too: the registry is read with live_only False.
     assert world.calls[0] == f"mirrors:{NS},sales:False"
     assert world.receipt_scopes == [
         ([NS, "sales", "m-7f3a", "m-01bc"], [f"unmapped:{SLACK_ID}".lower()])
     ]
-    assert world.calls[-2:] == ["receipts", "events"]
+    assert world.calls[-3:] == ["receipts", "events", "reads"]
+
+
+async def test_receipts_move_the_run_reads_watermark_on_every_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose deletes landed before it was cut short leaves no row to find again: its
+    rerun, with no spelling left, still moves the org's watermark of runs' reads, so no
+    process takes a read it remembers storing as still recorded."""
+    moved: list[tuple[str, str]] = []
+
+    async def changed(org: str, subjects: Any = None, *, kind: str) -> None:
+        moved.append((org, kind))
+
+    monkeypatch.setattr(speaker_saga.grant_cache, "changed", changed)
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    world.receipt_rows = {"loom.run_reads": 1}
+    run = _run(world, slack_ids=[SLACK_ID])
+    assert await speaker_saga.step_receipts(run) == 1
+    world.receipt_values = []
+    assert await speaker_saga.step_receipts(run) == 0
+    assert moved == [(sw.ORG, "run_reads"), (sw.ORG, "run_reads")]
+    assert world.calls.count("reads") == 1
 
 
 async def test_an_address_of_a_loom_principal_is_dropped_and_another_kept(world: World) -> None:
@@ -222,7 +268,7 @@ async def test_an_unreadable_principal_check_sends_no_statement(
     run = _run(world)
     with pytest.raises(RuntimeError):
         await speaker_saga.step_receipts(run)
-    assert "receipts" not in world.calls and "events" not in world.calls
+    assert not {"receipts", "events", "reads"} & set(world.calls)
     assert world.receipt_rows == {"loom.read_receipts": 1}
 
 
@@ -239,10 +285,10 @@ async def test_no_spelling_sends_no_statement(
 ) -> None:
     world.receipt_values = values
     world.principals = principals
-    world.receipt_rows = {"loom.read_receipts": 1}
+    world.receipt_rows = {"loom.read_receipts": 1, "loom.search_misses": 1}
     run = _run(world, names=["Ana Ruiz"])
     assert await speaker_saga.step_receipts(run) == 0
-    assert "receipts" not in world.calls and "events" not in world.calls
+    assert not {"receipts", "events", "reads"} & set(world.calls)
 
 
 async def test_the_census_counts_receipts_and_ledger_rows_and_reopens_their_step(
@@ -254,18 +300,421 @@ async def test_the_census_counts_receipts_and_ledger_rows_and_reopens_their_step
         "loom.read_receipts_private": 2,
         "loom.agent_events_private": 3,
         "loom.agent_spend_hourly": 1,
+        "loom.run_reads": 4,
+        "loom.answer_feedback": 1,
+        "loom.search_misses": 2,
+        "loom.memory_exposures": 5,
     }
     run = _run(world, slack_ids=[SLACK_ID])
     residue = await speaker_saga.speaker_residue(run)
+    # A table with a census row of its own keys as itself; the ledger and the rollup as
+    # `events:`.
     assert residue == {
         "loom.read_receipts": 1,
         "loom.read_receipts_private": 2,
         "events:loom.agent_events_private": 3,
         "events:loom.agent_spend_hourly": 1,
+        "loom.run_reads": 4,
+        "loom.answer_feedback": 1,
+        "loom.search_misses": 2,
+        "loom.memory_exposures": 5,
     }
     assert census.steps_to_reopen(residue, "speaker") == {"speaker.receipts"}
     await speaker_saga.step_receipts(run)
     assert await speaker_saga.speaker_residue(run) == {}
+
+
+# ---- speaker.pg_reads ----
+
+
+def _under_postgres(world: World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The saga under the Postgres authority, every other module as the world has it: the
+    runs' reads Postgres holds name the world's values too. The org watermark moves it
+    makes, returned."""
+    moved: list[tuple[str, str]] = []
+
+    async def changed(org: str, subjects: Any = None, *, kind: str) -> None:
+        moved.append((org, kind))
+
+    async def pg_values(org: str, namespaces: Sequence[str], **_: Any) -> list[str]:
+        return list(world.receipt_values)
+
+    monkeypatch.setattr(speaker_saga, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(speaker_saga.grant_cache, "changed", changed)
+    monkeypatch.setattr(steps_pg, "speaker_pg_values", pg_values)
+    return moved
+
+
+class _LongSession:
+    """`pg.dedicated` as the store opens it, faked: the arguments of each session opened,
+    its statements answered by `fetch` and `fetchval`, whether one runs in a transaction,
+    and two sessions open at once refused, as a saga's reservation refuses them. The pooled
+    path is refused outright: a person's pages outlast its statement timeout."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        fetch: Any,
+        fetchval: Any = None,
+    ) -> None:
+        self.opened: list[dict[str, Any]] = []
+        self.open = False
+        self.in_transaction = False
+        self.fetch, self.fetchval = fetch, fetchval
+        monkeypatch.setattr(steps_pg.pg, "dedicated", self.dedicated)
+        for name in ("transaction", "fetch", "fetchrow", "fetchval"):
+            monkeypatch.setattr(steps_pg.pg, name, self.pooled)
+
+    @contextlib.asynccontextmanager
+    async def dedicated(self, **kw: Any) -> Any:
+        assert not self.open, "a second session while one is open"
+        self.opened.append(kw)
+        self.open = True
+        try:
+            yield self
+        finally:
+            self.open = False
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> Any:
+        self.in_transaction = True
+        try:
+            yield self
+        finally:
+            self.in_transaction = False
+
+    @staticmethod
+    def pooled(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a person's Postgres pages ran on a pooled connection")
+
+
+async def test_pg_reads_deletes_the_runs_reads_postgres_holds_and_nothing_else(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Postgres step deletes or scrubs a ClickHouse row, which a replay after
+    a Postgres restore would do against rows written after the erasure, deletes over other
+    namespaces or spellings than the receipts step's, or marks under another erasure's id
+    or before the org's watermark of runs' reads moves: a crash between that mark and the
+    move would leave the step done with every process still taking the person's deleted
+    reads as recorded. It reads the person's spellings from ClickHouse and Postgres, as
+    the receipts step does."""
+    moved = _under_postgres(world, monkeypatch)
+    sent: list[tuple[str, Any, Any]] = []
+
+    async def delete(org: str, namespaces: Sequence[str], spellings: Sequence[str]) -> int:
+        sent.append(("delete", list(namespaces), list(spellings)))
+        return 3
+
+    async def mark(on: speaker_saga.SpeakerRun, name: str) -> None:
+        sent.append(("mark", f"{on.erasure_id}/{name}", list(moved)))
+
+    monkeypatch.setattr(steps_pg, "delete_pg_speaker_reads", delete)
+    monkeypatch.setattr(speaker_saga, "_mark_pg_step", mark)
+    world.mirrors = {"m-7f3a": "eng"}
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    world.receipt_rows = {"loom.run_reads": 1, "loom.read_receipts": 1}
+    run = _run(world, slack_ids=[SLACK_ID], namespaces=[NS, "sales"])
+    assert await speaker_saga.step_pg_reads(run) == 3
+    assert sent == [
+        ("delete", [NS, "sales", "m-7f3a"], [f"unmapped:{SLACK_ID}".lower()]),
+        ("mark", f"{sw.ERASURE_ID}/speaker.pg_reads", [(sw.ORG, "run_reads")]),
+    ]
+    assert moved == [(sw.ORG, "run_reads")]
+    assert not {"receipts", "events", "reads"} & set(world.calls)
+    assert world.receipt_rows == {"loom.run_reads": 1, "loom.read_receipts": 1}
+
+
+async def test_pg_reads_under_clickhouse_sends_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def delete(*_: Any) -> int:
+        raise AssertionError("a ClickHouse deployment holds no runs' reads in Postgres")
+
+    monkeypatch.setattr(steps_pg, "delete_pg_speaker_reads", delete)
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    assert await speaker_saga.step_pg_reads(_run(world, slack_ids=[SLACK_ID])) == 0
+    assert world.calls == []
+
+
+async def test_receipts_under_postgres_delete_and_mark_nothing_in_postgres(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipts step deletes in ClickHouse alone: it is no Postgres step, so a replay
+    after a Postgres restore never runs it, and its run deletes no runs' reads Postgres
+    holds and marks nothing in the Postgres ledger. Its one Postgres write is the org's
+    watermark of runs' reads (`grant_cache.changed`), which `_under_postgres` records."""
+    moved = _under_postgres(world, monkeypatch)
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the receipts step wrote to Postgres")
+
+    monkeypatch.setattr(steps_pg, "delete_pg_speaker_reads", refused)
+    monkeypatch.setattr(pg_ledger, "mark_step", refused)
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    world.receipt_rows = {"loom.run_reads": 2}
+    assert await speaker_saga.step_receipts(_run(world, slack_ids=[SLACK_ID])) == 2
+    assert moved == [(sw.ORG, "run_reads")]
+    assert "speaker.receipts" not in speaker_saga.SPEAKER_PG_STEPS
+    assert speaker_saga.SPEAKER_PG_ONLY_STEPS == {"speaker.pg_reads"}
+    assert speaker_saga.SPEAKER_PG_ONLY_STEPS <= speaker_saga.SPEAKER_PG_STEPS
+
+
+async def test_a_replay_of_the_postgres_step_marks_it_in_the_erasures_ledger_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `speaker.pg_reads` run by a reconcile's replay leaves its ledger row
+    unmarked: the replay runs outside the saga scope, so a mark by the running saga's id
+    marks nothing, `pg_ledger.complete` closes the row without the step, and the next
+    reconcile counts the person's reads served since as later writes and refuses, or
+    under `--allow-live` deletes them. The step marks by the erasure's id, in a
+    transaction of its own after its deletes and its move of the org's watermark."""
+    moved = _under_postgres(world, monkeypatch)
+    marks: list[tuple[str, str, str, bool]] = []
+    pages: list[tuple[str, bool]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        pages.append((sql.split("FROM ", 1)[1].split()[0], session.in_transaction))
+        return []
+
+    session = _LongSession(monkeypatch, fetch)
+    conn = SimpleNamespace(in_transaction=False)
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        conn.in_transaction = True
+        try:
+            yield conn
+        finally:
+            conn.in_transaction = False
+
+    async def mark_step(on: Any, org: str, erasure_id: str, step: str) -> None:
+        done = on.in_transaction and not session.open and moved == [(org, "run_reads")]
+        marks.append((org, erasure_id, step, done))
+
+    @contextlib.asynccontextmanager
+    async def claim(org: str, erasure_id: str) -> Any:
+        yield
+
+    run = _run(world, slack_ids=[SLACK_ID])
+
+    async def start_run(*_: Any, **__: Any) -> speaker_saga.SpeakerRun:
+        return run
+
+    # The pages run on the store's long session, the mark in a transaction of the saga's.
+    monkeypatch.setattr(
+        speaker_saga, "pg", SimpleNamespace(enabled=lambda: True, transaction=transaction)
+    )
+    monkeypatch.setattr(pg_ledger, "mark_step", mark_step)
+    monkeypatch.setattr(speaker_saga, "saga_claim", claim)
+    monkeypatch.setattr(speaker_saga, "start_run", start_run)
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    assert erasure_mutations.current_saga()[0] == ""
+    pg_step = [(n, step) for n, step in speaker_saga.SPEAKER_STEPS if n == "speaker.pg_reads"]
+    await speaker_saga.replay_steps(sw.ORG, sw.ERASURE_ID, "{}", {}, pg_step)
+    assert pages == [("loom.run_reads", True), ("loom.run_read_items", True)]
+    assert session.opened == [{"session_class": "long"}]
+    assert marks == [(sw.ORG, sw.ERASURE_ID, "speaker.pg_reads", True)]
+
+
+async def test_the_later_writes_of_the_postgres_step_are_its_rows_first_read_since(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reconcile counts the Postgres step's later writes over other namespaces
+    or spellings than the step deletes, bounds them by another instant than the one asked,
+    or counts a row naming a Loom user in a role of the person read for, which the step
+    keeps: a restore would then refuse over rows the step never takes. The candidates
+    include the reads of the person's end-user token, whose `subjects` hold `user:<id>`."""
+    _under_postgres(world, monkeypatch)
+    after = datetime(2026, 1, 2, 3, 4, 5, 678000)
+    asked: list[tuple[str, list[Any]]] = []
+    unmapped = f"unmapped:{SLACK_ID}"
+    token = f"user:{sw.EMAIL}"
+    found = {
+        "loom.run_reads": [
+            {"at": "(0,1)", "user_id": unmapped, "actor": "svc:bot", "audience": ""},
+            {"at": "(0,2)", "user_id": "bob", "actor": "svc:bot", "audience": ""},
+            {"at": "(0,3)", "user_id": "-", "actor": token, "audience": ""},
+        ],
+        "loom.run_read_items": [
+            {
+                "at": "(0,1)",
+                "user_id": unmapped,
+                "actor": "svc:bot",
+                "audience": "",
+                "reader_person": "",
+                "delegator": "",
+            },
+        ],
+    }
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        table = sql.split("FROM ", 1)[1].split()[0]
+        asked.append((table, list(args)))
+        assert " AND first_read_at >= $6 " in sql
+        return found[table]
+
+    session = _LongSession(monkeypatch, fetch)
+    world.mirrors = {"m-7f3a": "eng"}
+    world.receipt_values = [unmapped, token]
+    scope_value = sw.stored(sw.request(slack_ids=[SLACK_ID], namespaces=[NS, "sales"]))
+    assert await speaker_saga.pg_reads_written_after(sw.ORG, scope_value, after) == 3
+    spellings = sorted([sw.EMAIL, unmapped.lower(), token, f"user:{unmapped.lower()}"])
+    bound = as_aware_utc(after)
+    assert [(t, a[:3], a[5]) for t, a in asked] == [
+        ("loom.run_reads", [sw.ORG, sorted([NS, "sales", "m-7f3a"]), spellings], bound),
+        ("loom.run_read_items", [sw.ORG, sorted([NS, "sales", "m-7f3a"]), spellings], bound),
+    ]
+    assert session.opened == [{"session_class": "long"}]
+
+
+async def test_the_persons_postgres_pages_run_on_one_long_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres step's pages or the census's run on a pooled connection,
+    whose statement timeout a person served heavily outlasts on every attempt (no plan
+    returns rows in `ctid` order, so each page reads and sorts every candidate of the
+    person past its cursor), or when a page's delete leaves the transaction its rows were
+    locked in. The step's pages of both tables share one long session, each page a
+    transaction of its own; the census's share another."""
+    unmapped = f"unmapped:{SLACK_ID}"
+    person = {"user_id": unmapped, "actor": "svc:bot", "audience": ""}
+    person |= {"reader_person": "", "delegator": ""}
+    rows = {
+        "loom.run_reads": [
+            {"at": "(0,1)", **person},
+            {"at": "(0,2)", **person, "user_id": "bob"},
+            {"at": "(0,3)", **person},
+        ],
+        "loom.run_read_items": [{"at": "(0,1)", **person}],
+    }
+    sent: list[tuple[str, str, bool]] = []
+
+    def at(cursor: str) -> int:
+        return int(cursor.strip("()").split(",")[1])
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        table = sql.split("FROM ", 1)[1].split()[0]
+        sent.append((table, "page", session.in_transaction))
+        return [r for r in rows[table] if at(r["at"]) > at(args[3])][: args[4]]
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        table = sql.split("DELETE FROM ", 1)[1].split()[0]
+        sent.append((table, f"delete {args[1]}", session.in_transaction))
+        return len(args[1])
+
+    session = _LongSession(monkeypatch, fetch, fetchval)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+    assert await steps_pg.delete_pg_speaker_reads(sw.ORG, [NS], [unmapped]) == 3
+    assert session.opened == [{"session_class": "long"}]
+    assert sent == [
+        ("loom.run_reads", "page", True),
+        ("loom.run_reads", "delete ['(0,1)']", True),
+        ("loom.run_reads", "page", True),
+        ("loom.run_reads", "delete ['(0,3)']", True),
+        ("loom.run_read_items", "page", True),
+        ("loom.run_read_items", "delete ['(0,1)']", True),
+    ]
+    sent.clear()
+    recorded = datetime(2026, 1, 2, 3, 4, 5)
+    counted = await steps_pg.count_pg_speaker_reads(sw.ORG, [NS], [unmapped], recorded)
+    assert counted == {"pg:loom.run_reads": 2, "pg:loom.run_read_items": 1}
+    assert session.opened == [{"session_class": "long"}] * 2
+    assert [s[:2] for s in sent] == [
+        ("loom.run_reads", "page"),
+        ("loom.run_reads", "page"),
+        ("loom.run_read_items", "page"),
+    ]
+    # Nothing to bind: no session.
+    assert await steps_pg.delete_pg_speaker_reads(sw.ORG, [NS], []) == 0
+    assert await steps_pg.count_pg_speaker_reads(sw.ORG, [NS], [], recorded) == {}
+    assert len(session.opened) == 2
+
+
+async def test_the_postgres_values_are_one_statement_on_a_long_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the person's values are read from the runs' reads Postgres holds on a
+    pooled connection, whose statement timeout cuts off a read of a namespace's rows whole
+    (no term narrows it to the person's rows), or in more than one statement, which reads
+    more than one snapshot. One statement over both tables, on a dedicated long session,
+    the distinct values it returns sorted; with no hash, no session is taken."""
+    opened: list[dict[str, Any]] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            return [
+                {"v": "unmapped:u0acme42"},
+                {"v": "fay@example.com"},
+                {"v": "émile@example.com"},
+                {"v": ""},
+            ]
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**kw: Any) -> Any:
+        opened.append(kw)
+        yield Conn()
+
+    async def pooled(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the values read ran on a pooled connection")
+
+    monkeypatch.setattr(steps_pg.pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg.pg, "fetch", pooled)
+    monkeypatch.setattr(steps_pg.pg, "fetchrow", pooled)
+    got = await steps_pg.speaker_pg_values(
+        sw.ORG, [NS, "sales", NS], emails=["e-hash"], slack_ids=["s-hash"]
+    )
+    assert got == ["fay@example.com", "unmapped:u0acme42", "émile@example.com"]
+    assert opened == [{"session_class": "long"}]
+    [(sql, args)] = sent
+    assert args == (
+        sw.ORG,
+        sorted({NS, "sales"}),
+        hash_prefix(sw.ORG, "email"),
+        hash_prefix(sw.ORG, "slack_id"),
+        ["e-hash"],
+        ["s-hash"],
+    )
+    assert "FROM loom.run_reads" in sql and "FROM loom.run_read_items" in sql
+    assert "LIMIT" not in sql and "ctid" not in sql
+    assert await steps_pg.speaker_pg_values(sw.ORG, [NS], emails=[], slack_ids=[]) == []
+    assert len(opened) == 1 and len(sent) == 1
+
+
+async def test_under_postgres_the_census_adds_the_runs_reads_postgres_holds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the census leaves out the runs' reads Postgres holds, keys them as a
+    ClickHouse table or an `events:` key, or bounds them by another second than the one
+    the erasure was recorded in; their residue reopens the Postgres step and the
+    ClickHouse rows' the receipts step."""
+    _under_postgres(world, monkeypatch)
+    asked: list[Any] = []
+
+    async def count(
+        org: str, namespaces: Sequence[str], spellings: Sequence[str], recorded: datetime
+    ) -> dict[str, int]:
+        asked.append((list(spellings), recorded))
+        return {"pg:loom.run_reads": 2, "pg:loom.run_read_items": 1}
+
+    monkeypatch.setattr(steps_pg, "count_pg_speaker_reads", count)
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    world.receipt_rows = {"loom.run_reads": 1, "loom.agent_events": 3}
+    run = _run(world, slack_ids=[SLACK_ID])
+    recorded = datetime(2026, 1, 2, 3, 4, 5)
+    with erasure_mutations.recorded_scope(recorded):
+        residue = await speaker_saga.speaker_residue(run)
+    assert residue == {
+        "loom.run_reads": 1,
+        "events:loom.agent_events": 3,
+        "pg:loom.run_reads": 2,
+        "pg:loom.run_read_items": 1,
+    }
+    assert asked == [([f"unmapped:{SLACK_ID}".lower()], recorded)]
+    monkeypatch.setattr(census.pg, "enabled", lambda: True)
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.receipts", "speaker.pg_reads"}
+    assert census.steps_to_reopen({"pg:loom.run_read_items": 1}, "speaker") == {"speaker.pg_reads"}
 
 
 # ---- speaker.suppress ----
@@ -530,13 +979,13 @@ def _late_purged_at_a_shared_key(world: World, monkeypatch: pytest.MonkeyPatch) 
     world.judged[late.key] = Judged("quoting", quoted=frozenset({"r2"}), clear=True)
     other = (NS, "planner", "-", "-", "late")
     world.people_rows = {other: {"loom.memory_records": 1, "loom.memory": 1}}
-    clear = speaker_decisions.clear_people
+    clear = decision_purge.clear_people
 
     async def cleared(org: str, key: MemoryKey, person_keys: Any) -> int:
         world.calls.append("clear_people")
         return await clear(org, key, person_keys)
 
-    monkeypatch.setattr(speaker_decisions, "clear_people", cleared)
+    monkeypatch.setattr(decision_purge, "clear_people", cleared)
     return late.key
 
 
@@ -816,6 +1265,137 @@ async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step
     assert SHIP in world.head(PLANNING).text
 
 
+def _held_as_planning_is_written(world: World, monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    """A hold is placed on `uri` as the rewrite of PLANNING is stored, with the hold read
+    by address itself: a held set handed to it holds only what that set read."""
+    rewrite = speaker_documents.rewrite_document
+
+    async def placing(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        r = await rewrite(org, ns, d, *args, **kw)
+        if d.source_uri == PLANNING:
+            world.holds[(NS, uri)] = (7,)
+        return r
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", placing)
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+
+
+async def test_a_hold_placed_as_a_page_is_rewritten_is_read_by_the_next_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page reads the holds after its load: a document of the second page that a
+    hold placed during the first page's writes covers is listed and left, its head as it
+    was, with a `held` item and a wait row that name the hold."""
+    kept = sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(_planning(), kept)
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    _held_as_planning_is_written(world, monkeypatch, STANDUP)
+    run = _run(world, selection=_selected(PLANNING, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert world.rewritten == [PLANNING]
+    assert world.head(STANDUP) == kept
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert wait["turns"] == {STANDUP: 1}
+
+
+async def test_holds_that_cannot_be_read_at_a_later_page_fail_the_rewrite_step(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second page's read of the holds fails: the step raises, and that page's
+    document is neither recorded nor written."""
+    kept = sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(_planning(), kept)
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    held_set = legal_holds.held_set
+    reads: list[str] = []
+
+    async def unreadable_from_the_second(org: str, ns: str) -> HeldSet:
+        reads.append(ns)
+        if len(reads) > 1:
+            raise HoldsUnreadable("ConnectionError")
+        return await held_set(org, ns)
+
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds, "held_set", unreadable_from_the_second)
+    run = _run(world, selection=_selected(PLANNING, STANDUP))
+    with pytest.raises(HoldsUnreadable):
+        await speaker_saga.step_rewrite(run)
+    assert reads == [NS, NS]
+    assert world.rewritten == [PLANNING]
+    assert world.head(STANDUP) == kept
+    assert STANDUP not in world.recorded("document", NS)
+
+
+async def test_a_deleted_page_reads_the_holds_before_its_removal_records(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of deleted documents reads the holds before it records a removal: one a
+    hold placed during the live page's writes covers is listed and left with a wait row,
+    with no `deleted` item and no removal record, and the removal of the page's other
+    deleted document is handed the set that read."""
+    world.add(_planning())
+    world.add(
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        deleted=True,
+    )
+    _held_as_planning_is_written(world, monkeypatch, STANDUP)
+    remove_deleted = speaker_documents.remove_deleted
+    handed: list[HeldSet] = []
+
+    async def with_its_set(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        handed.append(kw["held"])
+        return await remove_deleted(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_documents, "remove_deleted", with_its_set)
+    run = _run(world, selection=_selected(INTERVIEW, PLANNING, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert set(world.recorded("deleted", NS)) == {INTERVIEW}
+    assert set(world.privacy) == {(NS, INTERVIEW)}
+    removals = [c for c in world.calls if c.startswith("remove_deleted:")]
+    assert [c.partition(":")[2].split(",") for c in removals] == [[INTERVIEW]]
+    assert [h.covers(None, STANDUP) for h in handed] == [(7,)]
+
+
+async def test_each_deleted_page_reads_the_holds_for_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page of deleted documents reads the holds before it records a removal: the
+    second page's document, which a hold placed as the first page's removal is recorded
+    covers, is listed and left with a wait row, with no `deleted` item and no removal
+    record."""
+    world.add(
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        deleted=True,
+    )
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    remove_deleted = speaker_documents.remove_deleted
+
+    async def placing(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        res = await remove_deleted(org, ns, docs, **kw)
+        world.holds[(NS, STANDUP)] = (7,)
+        return res
+
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(speaker_documents, "remove_deleted", placing)
+    run = _run(world, selection=_selected(INTERVIEW, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert set(world.recorded("deleted", NS)) == {INTERVIEW}
+    assert set(world.privacy) == {(NS, INTERVIEW)}
+    removals = [c for c in world.calls if c.startswith("remove_deleted:")]
+    assert [c.partition(":")[2].split(",") for c in removals] == [[INTERVIEW]]
+
+
 async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_held(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -850,6 +1430,67 @@ async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_
     assert inside.is_set()
     waiting = {u for wait in world.waits for u in wait["docs"]}
     assert set(world.recorded("held", NS)) <= waiting
+
+
+async def _nothing(**_: Any) -> None:
+    return None
+
+
+# Fails when a speaker run whose rewrite the document funnel holds back for another
+# erasure of the namespace counts its attempt: five such runs abandon the speaker erasure
+# while the other one, which writes through no held path, is still finishing.
+async def test_a_rewrite_an_unfinished_erasure_holds_back_gives_its_attempt_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning())
+    sent: list[str] = []
+
+    async def held(body: Any, **kw: Any) -> Any:
+        sent.append(body.source_uri)
+        raise ErasureUnfinished("An unfinished erasure of the namespace holds the write")
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", _REWRITE_DOCUMENT)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    run = _run(world, selection=_selected(PLANNING))
+    completed: set[str] = set()
+    row = {"id": "e1", "org": sw.ORG, "actor": "human:ada", "attempts": 1}
+    with pytest.raises(saga_steps.ErasureStepError) as failed:
+        await saga._do_step(
+            step_name="speaker.rewrite",
+            step_fn=lambda: speaker_saga.step_rewrite(run),
+            completed=completed,
+            row=row,  # type: ignore[arg-type]
+        )
+    assert sent == [PLANNING]
+    assert failed.value.step == "speaker.rewrite"
+    assert isinstance(failed.value.cause, ErasureUnfinished)
+    assert isinstance(failed.value.cause, saga._TRANSIENT_FAILURES)  # one warning line
+    assert completed == set()
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    # The failed row the run records gives back the attempt the recovery pass counted.
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(dict(kw, attempts=kw["row"]["attempts"]))
+
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit", _nothing)
+    saga_run = saga._Run(
+        input=ErasureRequestInput.model_construct(
+            org=sw.ORG, scope_type="speaker", scope_value="{}", requester="ci"
+        ),
+        row=row,  # type: ignore[arg-type]
+        erasure_id="e1",
+        requested_at=naive_utc_now(),
+        completed=completed,
+        scope_value="{}",
+    )
+    out = await saga._record_failed(saga_run, failed.value)
+    assert out.status == "failed"
+    [recorded] = checkpoints
+    assert (recorded["status"], recorded["attempts"]) == ("failed", 0)
+    assert recorded["failure_reason"].startswith("speaker.rewrite: ")
 
 
 async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:
@@ -969,6 +1610,185 @@ async def test_a_hold_through_the_committed_head_placed_since_the_rewrite_wins_o
     assert run.counts["documents_rewritten"] == 0
 
 
+def _purges_below(world: World, uri: str) -> list[str]:
+    """The purge calls below a head that name `uri`."""
+    return [c for c in world.calls if c.startswith("purge_below:") and uri in c]
+
+
+def _listed_above_a_version(world: World) -> None:
+    """PLANNING with Ana's turn in its head and in one version below it, listed `held` in
+    the saga's items."""
+    world.below_head(_planning(revision=1))
+    world.add(_planning())
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+
+
+def _wait_row_reads(world: World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Each read of the wait rows from here on, as (org, namespace, erasure id, addresses),
+    answered by the world."""
+    stored_rows = hold_waits.store.stored_rows
+    asked: list[Any] = []
+
+    async def recorded(
+        org: str, ns: str, erasure_id: str, uris: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        asked.append((org, ns, erasure_id, list(uris)))
+        return await stored_rows(org, ns, erasure_id, uris)
+
+    monkeypatch.setattr(hold_waits.store, "stored_rows", recorded)
+    return asked
+
+
+async def test_the_saga_holds_an_address_it_listed_that_a_wait_row_of_the_erasure_names(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_held` answers the addresses the saga listed `held` that a wait row of the erasure
+    names: an address with the item alone or the row alone is not among them, the wait
+    rows are read for the run's org, the namespace asked about and the erasure, and a page
+    with no address listed reads no wait row."""
+    run = _run(world, selection=_selected(PLANNING, STANDUP, INTERVIEW))
+    await run.record([("held", NS, u, "") for u in (PLANNING, STANDUP)])
+    world.rows([PLANNING, INTERVIEW], speaker_entries.entry_id_of(sw.ERASURE_ID, NS))
+    asked = _wait_row_reads(world, monkeypatch)
+    assert await speaker_saga._held(run, NS, [PLANNING, STANDUP, INTERVIEW]) == {PLANNING}
+    assert asked == [(sw.ORG, NS, sw.ERASURE_ID, [PLANNING, STANDUP])]
+    assert await speaker_saga._held(run, NS, [INTERVIEW]) == set()
+    assert len(asked) == 1
+
+
+async def test_a_listed_address_no_wait_row_names_is_purged_below_its_head_and_counted(
+    world: World,
+) -> None:
+    """An address listed `held` that no wait row of the erasure names is read as any
+    other: with no hold on it, the purge takes the versions below the rewritten head,
+    counts the document, and the census counts nothing there."""
+    _listed_above_a_version(world)
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 1
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 0
+    assert f"purge_below:{PLANNING}" in world.calls
+    assert world.waits == []
+    assert run.counts["documents_rewritten"] == 1
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_the_purge_lists_again_a_listed_address_no_wait_row_names_that_a_hold_covers(
+    world: World,
+) -> None:
+    """The census counts an address listed `held` that no wait row names, and the purge
+    reads the holds before it purges there: under a hold it writes the wait row, lists
+    the address and purges nothing, and from then on the saga holds it."""
+    _listed_above_a_version(world)
+    world.holds[(NS, PLANNING)] = (7,)
+    run = _run(world, selection=_selected(PLANNING))
+    rewritten = {
+        "rev": 2,
+        "turns": 1,
+        "participants": 1,
+        "retitled": False,
+        "new": False,
+        "removed": [],
+    }
+    await run.record([("document", NS, PLANNING, speaker_items.dumps(rewritten))])
+    assert await speaker_saga.speaker_residue(run) == {
+        "loom.discussion_turns": 2,
+        "versions:loom.chunks": 1,
+    }
+    await speaker_saga.step_purge_versions(run)
+    assert [w["docs"] for w in world.waits] == [{PLANNING: (7,)}]
+    assert PLANNING in world.wait_rows
+    assert world.below[(NS, PLANNING)] == 1
+    assert _purges_below(world, PLANNING) == []
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_a_document_listed_under_a_hold_stays_held_once_the_hold_is_released(
+    world: World,
+) -> None:
+    """A rewritten document the purge listed under a hold has its wait row and its item:
+    with the hold released, a second purge takes no version below its head and counts no
+    document there, and the census leaves the address to the release of its wait row."""
+    world.below_head(_planning(revision=1))
+    world.add(_planning())
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert set(world.recorded("document", NS)) == {PLANNING}
+    world.holds[(NS, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    assert PLANNING in world.wait_rows
+    del world.holds[(NS, PLANNING)]
+    await speaker_saga.step_purge_versions(run)
+    # The version stored below the head and the head the rewrite replaced.
+    assert world.below[(NS, PLANNING)] == 2
+    assert _purges_below(world, PLANNING) == []
+    assert run.counts["documents_rewritten"] == 0
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_a_done_wait_row_holds_its_listed_address(world: World) -> None:
+    """A wait row the release leg finished names its address as a waiting one does: the
+    saga holds the listed address, the purge takes no version below its recorded head,
+    and the census counts nothing there."""
+    _listed_above_a_version(world)
+    [row] = world.rows([PLANNING], speaker_entries.entry_id_of(sw.ERASURE_ID, NS))
+    row["state"] = hold_waits.DONE
+    run = _run(world, selection=_selected(PLANNING))
+    await run.record([("document", NS, PLANNING, speaker_items.dumps({"rev": 2}))])
+    assert await speaker_saga._held(run, NS, [PLANNING]) == {PLANNING}
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert _purges_below(world, PLANNING) == []
+    assert world.waits == []
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_wait_rows_that_cannot_be_read_fail_the_purge_and_the_census(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of the wait rows that fails raises out of the purge and the census: nothing
+    is purged below the listed head, and no wait row is written."""
+    _listed_above_a_version(world)
+    run = _run(world, selection=_selected(PLANNING))
+    await run.record([("document", NS, PLANNING, speaker_items.dumps({"rev": 2}))])
+
+    async def unreadable(*a: Any, **kw: Any) -> dict[str, dict[str, Any]]:
+        raise RuntimeError("the wait rows cannot be read")
+
+    monkeypatch.setattr(hold_waits.store, "stored_rows", unreadable)
+    with pytest.raises(RuntimeError, match="the wait rows cannot be read"):
+        await speaker_saga.step_purge_versions(run)
+    with pytest.raises(RuntimeError, match="the wait rows cannot be read"):
+        await speaker_saga.speaker_residue(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert _purges_below(world, PLANNING) == []
+    assert world.waits == [] and world.wait_rows == {}
+
+
+async def test_an_erased_address_listed_held_that_no_wait_row_names_is_purged_below_its_head(
+    world: World,
+) -> None:
+    """A listed document whose head holds none of the person's turns above a version that
+    does is recorded `erased`; listed `held` with no wait row and no hold, the purge
+    takes the version below its head and counts the copy."""
+    d = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.add(d)
+    world.preview(d)
+    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3))
+    world.below_head(d)
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+    run = _from_preview(world)
+    await _all_steps(run)
+    assert set(world.recorded("erased", NS)) == {PLANNING}
+    assert world.below[(NS, PLANNING)] == 0
+    assert f"purge_below:{PLANNING}" in world.calls
+    assert run.counts["copies_purged"] == 1
+    assert world.waits == []
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
 def _kept_out_of_planning(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """PLANNING a live meeting held through its committed head (H-7 on `plans`), in a
     namespace whose one entry keeps the person out: what `after_mined` reads."""
@@ -1077,6 +1897,25 @@ async def test_the_census_counts_a_turn_a_decision_and_a_row_below_a_head(
     with pytest.raises(saga_steps.ErasureResidueError):
         await speaker_saga.step_verify(run, holder)
     assert holder["count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("deleted", "counted"),
+    [(False, {"loom.discussion_turns": 2}), (True, {"loom.documents": 1})],
+    ids=["live", "deleted"],
+)
+async def test_the_census_counts_a_listed_head_until_a_wait_row_of_the_erasure_names_it(
+    world: World, deleted: bool, counted: dict[str, int]
+) -> None:
+    """The census counts what a selected head listed `held` holds of the person, live
+    (her turn and her participant) or deleted (the document), and nothing there once a
+    wait row of the erasure names the address."""
+    world.add(_planning(), deleted=deleted)
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.speaker_residue(run) == counted
+    world.rows([PLANNING], speaker_entries.entry_id_of(sw.ERASURE_ID, NS))
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 async def test_a_removed_turn_back_under_another_label_is_residue(world: World) -> None:
@@ -2259,6 +3098,30 @@ async def test_a_held_copy_in_an_included_mirror_is_erased_once_its_hold_is_rele
     assert DEMO in world.head(PLANNING, ns=MIRROR).text
 
 
+async def test_the_census_reads_a_held_copy_in_an_included_mirror_by_its_wait_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a hold covers in an included mirror, whose documents the census reads from
+    the versions alone, is listed `held` there with a wait row in the mirror: the census
+    reads the wait rows of the mirror for it, counts nothing of it while the row names it,
+    and her turn and her participant in the copy's head where none does."""
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert set(world.recorded("held", MIRROR)) == {PLANNING}
+    assert PLANNING in world.wait_rows
+    asked = _wait_row_reads(world, monkeypatch)
+    assert await speaker_saga.speaker_residue(run) == {}
+    # The copy is listed in the mirror alone, so the wait rows are read there alone.
+    assert asked == [(sw.ORG, MIRROR, sw.ERASURE_ID, [PLANNING])]
+    world.wait_rows.clear()
+    assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 2}
+
+
 # ---- an included mirror's versions below the head ----
 
 
@@ -3315,7 +4178,7 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_gets_no_
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The second try reads no hold for a head written since with nothing to change: the
-    page's read, which is handed the namespace's held set, is the step's only one."""
+    page's read, which reads the namespace's holds itself, is the step's only one."""
     read, _written = _written_during_the_rewrite(world, monkeypatch, NS)
     world.preview(read)
     run = _from_preview(world)
@@ -3333,7 +4196,7 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_gets_no_
     monkeypatch.setattr(legal_holds, "held_documents", counted)
     assert await speaker_saga.step_rewrite(run) == 0
     assert world.rewritten == []
-    assert reads == [([PLANNING], True)]
+    assert reads == [([PLANNING], False)]
 
 
 # Fails when a rerun of `speaker.rewrite` after a stop between the conflict and the second

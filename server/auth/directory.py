@@ -101,6 +101,13 @@ class NamespaceDirectory(Protocol):
         `ClassificationUnavailable` when the registry cannot be read."""
         ...
 
+    async def repositories_of(self, orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+        """`repositories` of each of `orgs`, the registry read in one statement that forces
+        no consistency: for a copy whose own refresh interval bounds its staleness (an
+        embedding route's scope). Raises `ClassificationUnavailable` when the registry
+        cannot be read."""
+        ...
+
     def restricted_code_namespaces(self, org: str) -> set[str]:
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...
@@ -136,6 +143,11 @@ class NamespaceDirectory(Protocol):
     ) -> list[str]:
         """`namespaces` in order, without the soft-deleted ones, narrowed to `kinds` (a
         comma list; the memory fan-out's by default)."""
+        ...
+
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        """Whether `namespace.delete` soft-deleted (org, namespace). Raises
+        `ClassificationUnavailable` when the directory cannot be read."""
         ...
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:

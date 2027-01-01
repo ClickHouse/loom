@@ -13,17 +13,11 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
-from clickhouse_connect.driver.external import ExternalData
-
-from server.core import ch_names, pg, pg_mirrors
-from server.core.ch_errors import error_code
+from server.core import ch_names, pg, pg_mirrors, shard_replaced_tables
+from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
-from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.insights.domain import usage_cost
 from server.observability import usage_meter
-from server.settings import settings
-
-CPU_SQL = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']"
 
 # One hour of every replica's statements, grouped by the quota key's org, by kind (a
 # publication lane's statement carries no org; a worker pass's names `worker.<name>`)
@@ -165,33 +159,6 @@ SETTINGS optimize_aggregation_in_order = 1
 """
 
 
-async def on_every_replica(
-    ch: _CHClient,
-    sql: str,
-    table: str,
-    params: dict[str, Any],
-    *,
-    external_data: ExternalData | None = None,
-) -> list[dict[str, Any]]:
-    """`sql` over `table` on every replica of LOOM_CH_CLUSTER (`clusterAllReplicas`), or
-    on the connected server alone when no cluster is set or the server does not know it.
-    A replica that does not answer fails the read: an hour read without it would be short.
-    `external_data` goes with the read (`cost.scan_table`)."""
-    cluster = settings.ch_cluster
-    if cluster:
-        source = f"clusterAllReplicas({{cluster:String}}, {table})"
-        try:
-            return await ch.query_all(
-                sql.replace("{source}", source),
-                {**params, "cluster": cluster},
-                external_data=external_data,
-            )
-        except Exception as e:
-            if error_code(e) != CLUSTER_DOESNT_EXIST:
-                raise
-    return await ch.query_all(sql.replace("{source}", table), params, external_data=external_data)
-
-
 async def read_log(
     ch: _CHClient, lo: datetime, hi: datetime, *, lane: str
 ) -> list[usage_cost.LogRow]:
@@ -284,10 +251,14 @@ async def write(
 async def held_ch_bytes(ch: _CHClient) -> dict[str, int]:
     """Each org's bytes in the schema's tables: per table, its rows by org times the
     table's mean bytes a row on disk. Rows of no org count under UNATTRIBUTED. A security
-    mirror is counted as it stands, with no barrier: a stale row holds as many bytes."""
+    mirror is counted as it stands, with no barrier: a stale row holds as many bytes. A
+    table content shards replace (`shard_replaced_tables.guarded`) is left out: its rows
+    are metered on the shards."""
     db = ch_names.database()
     held: dict[str, float] = {}
-    tables = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    guarded = shard_replaced_tables.guarded()
+    rows = await ch.query_all(_ORG_TABLES_SQL, {"db": db})
+    tables = [t for t in rows if f"{ch_names.SCHEMA}.{t['table']}" not in guarded]
     with pg_mirrors.source_read():
         for t in tables:
             per_row = int(t["bytes"]) / int(t["rows"])

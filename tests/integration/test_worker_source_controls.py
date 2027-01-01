@@ -26,6 +26,7 @@ from tests.integration._resources import (
     GRANT_COLUMNS,
     grant_rows,
     in_postgres,
+    mirrored_sources_on,
     seed_namespaces,
     unique_org,
 )
@@ -139,7 +140,9 @@ def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> t
     )
     grant = dict(zip(GRANT_COLUMNS, (org, HOME, WORKER, "admin", WORKER, 1), strict=True))
     asyncio.run(_connected(lambda: grant_rows(get_client(), [grant])))
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     made = _post(
         base,
         host,
@@ -149,6 +152,7 @@ def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> t
             "namespace": HOME,
             "name": "notes",
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 3,
@@ -403,9 +407,9 @@ def test_remove_says_what_happens_to_the_copies(
     _store(_registration(org, name="lookup", mode="live"))
     assert remove(admin, TEAM, "handbook")["copies"] == "none"
     assert remove(admin, TEAM, "lookup")["copies"] == "none"
-    # A native source is not a worker source: no word.
+    # A native source whose copies a window bounds is purged after the answer.
     seed_source(ch_client, org, TEAM)
-    assert remove(admin, TEAM, NATIVE)["copies"] == ""
+    assert remove(admin, TEAM, NATIVE)["copies"] == "purging"
     other = worker_source_org(unique_org("wsc-remove-empty"))
     _org, other_host, _other_worker = _assigned_in(base, mint_test_token, ch_client, other)
     body = {"org": other, "namespace": HOME, "name": "notes", "confirm": "notes"}
@@ -716,7 +720,7 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> _Channel:
     monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", spellings)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 1)
     return worker
 

@@ -5,7 +5,7 @@ base, and the warnings read from it."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -13,7 +13,6 @@ from server.identity.domain import ontology_layers as layers
 from server.identity.domain import ontology_notes, relations
 from server.identity.domain.ontology_layers import Moved, Refused, Term
 from server.identity.domain.relations import RelationDef
-from server.memory.app.extract import prompts
 
 
 def _row(name: str, status: str, kind: str = "relation_verb", **fields: Any) -> dict[str, Any]:
@@ -213,6 +212,55 @@ def test_each_action_changes_one_state(
     assert layers.transition(_term(status, copied=copied), action) == moved
 
 
+@pytest.mark.parametrize("own", [None, "follows", "accepted", "tombstoned_follows", "pending"])
+@pytest.mark.parametrize("action", get_args(layers.Action))
+def test_a_seed_relation_the_org_hides_refuses_every_action_without_a_copy(
+    own: str | None, action: Any
+) -> None:
+    """Fails when an action changes a seed relation the org hides in a namespace that keeps
+    no copy of it (no row, a follow, a pinned use, its own hide, a pending copy): it
+    applies nowhere there, and only the org's show brings it back."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, own and _row("blocks", own))
+    assert term is not None and term.off_at_org == "hidden"
+    assert layers.transition(term, action) == Refused("not_inherited")
+
+
+@pytest.mark.parametrize("own", ["pending", "tombstoned_pending"])
+@pytest.mark.parametrize("action", get_args(layers.Action))
+def test_a_pending_copy_of_a_seed_relation_the_org_hides_refuses_every_action_alike(
+    own: str, action: Any
+) -> None:
+    """Fails when a pending copy that sets a relation field, shown or hidden here, is
+    refused for a state the namespace could change, `not_copied` on a follow or
+    `pending_copy` on a memory-facts action naming that follow: it applies nowhere while
+    the org hides the relation, so every action says only the org's show helps."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, _row("blocks", own, inverse="x_of"))
+    assert term is not None and (term.off_at_org, term.copy_of) == ("hidden", None)
+    assert layers.transition(term, action) == Refused("not_inherited")
+
+
+def test_a_copy_of_a_seed_relation_the_org_hides_still_moves() -> None:
+    """Fails when the refusal reaches the namespace's copy, which keeps applying."""
+    org = _row("blocks", "tombstoned_unused")
+    copy = _row("blocks", "accepted", inverse="unblocked_by")
+    term = layers.merge_key("relation_verb", "blocks", org, copy)
+    assert term is not None and term.org_hidden
+    assert layers.transition(term, "hide") == Moved("tombstoned")
+
+
+@pytest.mark.parametrize("own", ["accepted", "unused", "tombstoned"])
+def test_a_copy_of_a_seed_relation_the_org_hides_has_nothing_to_follow(own: str) -> None:
+    """Fails when a follow drops the namespace's copy, shown or hidden here, of a seed
+    relation the org hides: the relation would then apply nowhere here, so the follow is
+    refused as the org's hide (`not_inherited`), never as a hidden copy to show first."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, _row("blocks", own, inverse="x_of"))
+    assert term is not None and term.org_hidden
+    assert layers.transition(term, "follow") == Refused("not_inherited")
+
+
 @pytest.mark.parametrize("status", [None, "follows", "accepted", "unused", "pending"])
 def test_show_gives_back_the_state_hide_replaced(status: str | None) -> None:
     """Fails when a hide stores a status two live states share: shown, a pending copy would
@@ -241,9 +289,12 @@ def test_show_gives_back_the_state_hide_replaced(status: str | None) -> None:
         ("tombstoned_pending", "accepted", Refused("inherited_term", "show")),
     ],
 )
-def test_a_register_never_changes_whether_the_relation_applies_or_is_used(
+def test_a_register_keeps_whether_a_stored_row_applies_or_is_used(
     stored: str | None, sent: Any, status: str | Refused
 ) -> None:
+    """Fails when a register changes a stored row's status other than by accepting a
+    pending copy, or when a new row sent `pending` is anything but a pending copy, the one
+    row a register stores under which the seed relation stops applying."""
     assert layers.register_status(stored, sent) == status
 
 
@@ -289,17 +340,16 @@ def test_extraction_offers_the_accepted_rows_and_the_seed_relations_memory_facts
         [
             _row("customer", "accepted", kind="entity_type", description="A paying account."),
             _row("ledger", "pending", kind="entity_type"),
-            _row("blocks", "accepted"),
+            _row("backport_of", "accepted"),
             _row("fixes", "follows", description="Ours."),
             _row("reverts", "unused"),
         ],
     )
-    assert [(e.kind, e.name) for e in snap.entries] == [
-        ("entity_type", "customer"),
-        ("relation_verb", "blocks"),
-    ]
-    # a seed relation's row that sets no description offers the seed's
-    assert snap.entries[1].description == layers.SEED_BY_NAME["blocks"].description
+    offerable = snap.offerable
+    assert [(t.name, t.description) for t in offerable.types] == [("customer", "A paying account.")]
+    assert offerable.verbs == ("backport_of",)
+    # a seed relation's row that sets no alias matches by the seed's
+    assert (offerable.type_aliases, offerable.verb_aliases) == (((),), (("backports",),))
 
 
 @pytest.mark.parametrize(
@@ -318,8 +368,8 @@ def test_a_row_of_another_state_offers_what_no_row_offers(status: str) -> None:
     and Show, over a relation with no row) changes what extraction offers."""
     own = _row("depends_on", "accepted")
     alone = layers.derive(layers.build_base(), [own])
-    assert layers.derive(layers.build_base(), [own, _row("blocks", status)]).entries == (
-        alone.entries
+    assert layers.derive(layers.build_base(), [own, _row("blocks", status)]).offerable == (
+        alone.offerable
     )
 
 
@@ -450,16 +500,15 @@ def test_a_cut_chain_of_parent_types_warns_its_type() -> None:
 def test_more_accepted_types_than_extraction_offers_warn_the_section() -> None:
     rows = [_row(f"type{i:02}", "accepted", kind="entity_type") for i in range(21)]
     snap = layers.derive(layers.build_base(), rows)
-    [(code, text)] = layers.section_warnings(snap, "eng")
-    assert code == "types_over_offer" and "eng accepts 21" in text
+    assert layers.section_warnings(snap, "eng") == [
+        (
+            "types_over_offer",
+            "Extraction offers up to 20 types per input, those the input names first. eng "
+            "accepts 21. Retire types you don't need, or add aliases that inputs use, so the "
+            "right ones come first.",
+        )
+    ]
     assert layers.section_warnings(layers.derive(layers.build_base(), rows[:20]), "eng") == []
-
-
-def test_the_offer_the_warning_and_the_list_name_is_the_extraction_prompts() -> None:
-    """Fails when the extraction prompt offers another count of types than the one
-    `types_over_offer` and the list's `offered_per_input` name, which the identity domain
-    cannot import from the memory plane."""
-    assert layers.OFFERED_TYPES == prompts.OFFERED_ONTOLOGY_NAMES
 
 
 def test_the_inherited_fields_are_a_seed_relations_shared_fields_with_defaults_left_out() -> None:

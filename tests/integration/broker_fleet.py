@@ -17,7 +17,7 @@ turn as principal `sync`: the worker package's `Pacer` paces its `GET /call`s to
 reservation renewed on the store directly through the server's `TurnBudget`, as holder
 `turn-<j>`, and ends its turn at a 429, which the budget learns before the share is
 released. Every process writes its grants, with `Grant.at` on the store's clock (a
-draw's and a worker's call on the process's), to a JSON file the parent reads.
+worker's call on the process's), to a JSON file the parent reads.
 `in_process` runs one of this module's operations in a process of its own, for a test
 that needs a process to end before the next reads.
 """
@@ -164,6 +164,23 @@ async def _loop(
                 await asyncio.sleep(min(max(got.retry_after_s, interval), end - time.time()))
 
 
+def _record_grants(out: dict[str, Any]) -> None:
+    """Have each grant a draw takes in this process written to `out`, at the store's
+    time: `upstream_draw.draw` keeps the grant to itself, and the time the process reads
+    after it is later by as long as the machine held the process up."""
+    from server.core import upstream_budget
+
+    acquire = upstream_budget.acquire
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        got = await acquire(*args, **kwargs)
+        if isinstance(got, upstream_budget.Grant):
+            out["grants"].append((kwargs["principal"], got.at.timestamp()))
+        return got
+
+    upstream_budget.acquire = recorded
+
+
 async def _draw_loop(
     key: Key,
     principal: str,
@@ -202,7 +219,6 @@ async def _draw_loop(
                 except upstream_draw.BudgetDenied:
                     pass  # the next grant comes after the run's end
                 else:
-                    out["grants"].append((principal, time.time()))
                     answer = await http.get(f"{url}/call", headers=headers)
                     await upstream_draw.observed(
                         answer.status_code, dict(answer.headers), method_class
@@ -288,7 +304,10 @@ def _replica(
         out: dict[str, Any] = {"grants": [], "unavailable": 0}
         await asyncio.to_thread(start.wait, 120)
         end = time.time() + plan["seconds"]
-        loop = _draw_loop if plan["via"] == "draw" else _loop
+        loop = _loop
+        if plan["via"] == "draw":
+            _record_grants(out)
+            loop = _draw_loop
         loops = [
             loop(
                 plan["key"],
@@ -432,21 +451,30 @@ async def _holds(key: Key) -> list[str]:
     return sorted(state.holds)
 
 
-async def _sync_draw(key: Key) -> dict[str, Any]:
-    """One draw of the principal `sync` on `key`, as a native sync turn's: whether it was
-    granted, and else why and for how long."""
+async def _draw(
+    key: Key, cls: Literal["live", "sync"] = "sync", principal: str = "sync"
+) -> dict[str, Any]:
+    """One draw of `principal` in the `cls` class on `key`, a native sync turn's unless
+    they are named: whether it was granted, and else why, for how long and until when the
+    budget's pause runs (epoch seconds; None for no pause)."""
     from server.core import upstream_budget
     from server.core.upstream_budget import BudgetKey, Deny
 
-    got = await upstream_budget.acquire(BudgetKey(*key), 1, "sync", principal="sync")
+    got = await upstream_budget.acquire(BudgetKey(*key), 1, cls, principal=principal)
     if isinstance(got, Deny):
-        return {"granted": False, "reason": got.reason, "retry_after_s": got.retry_after_s}
-    return {"granted": True, "reason": "", "retry_after_s": 0.0}
+        until = None if got.paused_until is None else got.paused_until.timestamp()
+        return {
+            "granted": False,
+            "reason": got.reason,
+            "retry_after_s": got.retry_after_s,
+            "paused_until": until,
+        }
+    return {"granted": True, "reason": "", "retry_after_s": 0.0, "paused_until": None}
 
 
 _OPS: dict[str, Callable[..., Awaitable[Any]]] = {
     "state": _state,
     "call_and_report": _call_and_report,
     "holds": _holds,
-    "sync_draw": _sync_draw,
+    "draw": _draw,
 }

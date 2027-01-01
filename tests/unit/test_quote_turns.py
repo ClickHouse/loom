@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
-from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.domain import lineage
 from server.memory.domain.quote_turns import (
     flag_quote,
@@ -18,6 +19,7 @@ from server.memory.domain.quote_turns import (
     said_time,
     section_window,
     section_window_text,
+    speaker_person_keys,
     turn_labels,
 )
 
@@ -85,6 +87,22 @@ def test_a_quote_takes_its_turns_speaker_offsets_and_time():
     assert TEXT[q.char_start : q.char_end] == "We ship the beta on Friday"
 
 
+def test_a_quote_the_section_heading_repeats_takes_the_turn_that_says_it():
+    """Fails when words a transcript's heading repeats from its first turn are located in the
+    heading, which no one says: the decision is then stored with no speaker and no time."""
+    heading = "# 01:00–04:30: Morning, everyone.\n\n"
+    turns = tuple(
+        replace(t, char_start=t.char_start + len(heading), char_end=t.char_end + len(heading))
+        for t in _turns()
+    )
+    text = heading + TEXT
+    said, title = locate_quotes(["Morning, everyone", "01:00–04:30"], text, _map(turns))
+    assert (said.turn_id, said.speaker, said.said_at) == (1, "Ana", T0.replace(minute=1))
+    assert (said.char_start, said.char_end) == (turns[0].char_start + 5, turns[0].char_end - 1)
+    # Words the heading alone holds are found there and said by no one.
+    assert (title.turn_id, title.speaker, title.char_start) == (None, "", 2)
+
+
 def test_a_quote_spanning_turns_takes_the_first():
     (q,) = locate_quotes(["after the review. Ben: Agreed"], TEXT, _map(_turns()))
     assert q.turn_id == 3
@@ -117,6 +135,27 @@ def test_a_long_quote_is_cut_as_an_edge_stores_it():
     # The cut falls on a space here: none is kept, so the stored quote cuts to itself.
     assert not q.text.endswith(" ")
     assert lineage.cut_quote(q.text) == q.text
+
+
+def test_the_outcome_quote_s_speaker_takes_their_participant_s_person_keys():
+    """Fails when an edge's speaker keys are not those of the participant who said its
+    outcome quote: a person erasure then matches the speaker by label alone."""
+    people = (
+        Participant("Ana Ruiz", "ana@example.com", "", person_keys=("k-ana",)),
+        Participant("Notes bot", "", "", non_human=True, person_keys=("k-bot",)),
+    )
+    turns = list(_turns())
+    turns[2], turns[1] = replace(turns[2], speaker_ref=0), replace(turns[1], speaker_ref=1)
+    turn_map = replace(_map(tuple(turns)), participants=people)
+    said, other = locate_quotes(["We ship the beta on Friday", "Budget first"], TEXT, turn_map)
+    assert speaker_person_keys((said, other), turn_map) == ("k-ana",)
+    # A bot's turn, a turn with no known speaker, no turn and no map name no person.
+    assert speaker_person_keys((other,), turn_map) == ()
+    (first,) = locate_quotes(["Morning, everyone."], TEXT, turn_map)
+    assert speaker_person_keys((first,), turn_map) == ()
+    (lost,) = locate_quotes(["We ship on Monday"], TEXT, turn_map)
+    assert speaker_person_keys((lost,), turn_map) == speaker_person_keys((said,), None) == ()
+    assert speaker_person_keys((), turn_map) == ()
 
 
 def test_a_quote_in_a_later_recording_file_counts_from_that_files_start():
@@ -194,6 +233,16 @@ def test_precision_reads_from_the_turn():
     assert precision_of("chat", _q(offset_start_ms=None, offset_end_ms=None)) == "turn"
     assert precision_of("meeting", _q()) == "turn"
     assert precision_of("meeting", _q(offset_end_ms=None)) == "marker"
+
+
+@pytest.mark.parametrize("origin", ["email", "issue"])
+def test_a_message_of_an_email_or_issue_thread_reads_and_links_as_a_chat_message(origin):
+    """Fails when a quote of an email or issue thread loses its message's link, or reads
+    as a time marker, as a quote of an unknown origin does."""
+    assert precision_of(origin, _q(offset_start_ms=None, offset_end_ms=None)) == "turn"
+    msg = "https://mail.example.com/t/1"
+    assert quote_link(origin, permalink=msg, recording_link="", source_link="") == (msg, "chat")
+    assert quote_link(origin, permalink="", recording_link="", source_link="x") == ("", "")
 
 
 def test_quote_link_by_origin():

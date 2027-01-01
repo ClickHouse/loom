@@ -19,7 +19,7 @@ import pytest
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.store import questions as store
 from server.tasks.store import repo
-from server.tasks.store.rows import TASK_FIELDS
+from server.tasks.store.rows import NONE_LEFT_OUT, TASK_FIELDS
 from tests.unit import clickhouse_local
 
 pytestmark = pytest.mark.skipif(
@@ -190,12 +190,20 @@ async def test_the_question_reads_answer_their_rows(ch: clickhouse_local.KeptCH)
     ]
     assert await store.question_counts(ORG, [], [SAM], ch=ch) == []
 
-    listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[SAM], ch=ch)
+    listed = await repo.list_tasks(
+        ORG, inbox="questions-team", for_me=[SAM], ch=ch, left_out=NONE_LEFT_OUT
+    )
     assert mayas["task_id"] not in {r["task_id"] for r in listed}
-    listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[], ch=ch)
+    listed = await repo.list_tasks(
+        ORG, inbox="questions-team", for_me=[], ch=ch, left_out=NONE_LEFT_OUT
+    )
     assert {r["task_id"] for r in listed} == {anyones["task_id"], other_run["task_id"]}
     projected = await repo.list_tasks(
-        ORG, inbox="questions-team", fields=["q_addressed_to", "title"], ch=ch
+        ORG,
+        inbox="questions-team",
+        fields=["q_addressed_to", "title"],
+        ch=ch,
+        left_out=NONE_LEFT_OUT,
     )
     assert {r["q_addressed_to"] for r in projected} == {MAYA, ""}
     # Maya's answered question stays in the done row for Sam: only an open question for

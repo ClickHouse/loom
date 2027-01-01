@@ -85,7 +85,7 @@ def test_the_search_reads_the_set_whatever_namespaces_the_model_names(offline: l
 def test_only_a_member_read_of_a_set_offers_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     names = {"knowledge.get", "insights.query", "knowledge.search", "memory.search"}
 
     def offered(*members: str) -> dict[str, dict[str, Any]]:
@@ -112,7 +112,7 @@ def test_the_set_s_search_and_member_reads_tell_the_model_what_they_reach(
     """Over a set, the search says it reads every namespace of it and a member read that
     it reads the one its `namespace` names; over the home namespace alone, and for every
     other tool, the sentence is the one-namespace one."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     names = {"knowledge.get", "insights.query", "knowledge.search", "memory.search"}
 
     def told(*members: str) -> dict[str, str]:
@@ -185,21 +185,21 @@ def _served_for_the_audience(op: Operation, **arguments: Any) -> bool:
 def test_an_answer_for_an_audience_offers_exactly_the_tools_its_gate_serves(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
 
     def answer_tools(**kw: Any) -> tools.Tools:
         return tools.Tools("acme", HOME, "t", "r", MEMBERS, **kw)
 
     served = {op.mcp_tool_name for op in assistant_ops() if _served_for_the_audience(op)}
-    assert set(answer_tools(narrowed=True).operations) == served
+    assert set(answer_tools(destination=GROUP.audience).operations) == served
     refused = set(answer_tools().operations) - served
     assert {"loom_insights_query", "loom_namespace_summary", "loom_facts_traverse"} <= refused
     # The set's member read and its search stay offered; a refused member read does not.
     names = {"knowledge.get", "knowledge.search", "insights.query", "namespace.worklist"}
-    listed = answer_tools(narrowed=True).descriptors(names)
+    listed = answer_tools(destination=GROUP.audience).descriptors(names)
     assert {t["function"]["name"] for t in listed} == {"loom_fetch", "loom_knowledge_search"}
     # A refused tool is one the answer cannot call: refused unsent.
-    tool = answer_tools(narrowed=True)
+    tool = answer_tools(destination=GROUP.audience)
     with pytest.raises(AssistantUpstreamError) as unknown:
         _call(tool, "loom_insights_query", {"sql": "SELECT 1", "namespace": PUBLIC})
     assert unknown.value.extra["reason"] == "tool_outside_plan" and offline == []

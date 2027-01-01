@@ -8,12 +8,18 @@ no sealed value, rewrites the head with the value's mask, and deletes the docume
 versions below that rewrite and the older versions of the value's row. A rewrite that
 loses a race to another write leaves the decision to the document's next write.
 
-On a mirrored source the namespace is an access mirror: the list, a release and a purge
-admit only the documents the admin may read, and a check that cannot run refuses. A purge
-of a document a legal hold covers is refused, as `knowledge.delete` refuses its delete.
-A decision is stored only once every live replica's purge of older versions keeps it.
-The list, and a release or a purge sent without its confirm, are refused where a field
-class of the namespace is hidden from the request: they mask no title and no preview."""
+The list, a release and a purge admit only the documents the caller's label scope keeps,
+and a release or a purge answers an item of any other as an unknown id. The list's read of
+the held rows leaves out the rows of such a document, so its pages and its cursor do not
+depend on them. Each holds the request's statement count, rows and bytes read back from
+its first read of the held rows by the caller's scope and the org
+(`documents.judged_scope`). On a mirrored or observed source the namespace is an access
+mirror: they admit only the documents the admin may read, and a check that cannot run
+refuses. A purge of a document a legal hold covers is refused, as `knowledge.delete`
+refuses its delete. A decision is stored only once every live replica's purge of older
+versions keeps it. The list, and a release or a purge sent without its confirm, are
+refused where a field class of the namespace is hidden from the request: they mask no
+title and no preview."""
 
 from __future__ import annotations
 
@@ -28,6 +34,8 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
     CursorInvalidError,
+    HoldsUnreadableError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     ValidationError,
@@ -82,6 +90,13 @@ _PAGES_MAX: Final = 5
 # whose address the caller may not read.
 _POSITION: Final = "knowledge.held.cursor"
 _CURSOR_FIELDS: Final = {"at": is_text}
+# What 503 HOLDS_UNREADABLE says at a purge's second read of the legal holds: the decision
+# is stored and the head rewritten by then, so a delete's "nothing was deleted" does not
+# hold there.
+_HOLDS_UNREAD_BEFORE_DELETE: Final = (
+    "Loom couldn't check legal holds, so this call deleted no earlier version of the "
+    "document. The held value is purged. Try again in a minute."
+)
 
 
 async def handle_knowledge_source_held(
@@ -91,8 +106,8 @@ async def handle_knowledge_source_held(
         # A list answers each document's title and the text around its value, and an
         # unconfirmed call the title, none of it masked.
         await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.held")
-    # A registry row names no mirror: a mirrored source's held rows live in its
-    # namespace's live one.
+    # A registry row names no mirror: a mirrored or observed source's held rows live in
+    # its namespace's live one.
     src = await mirrors.homed(
         await source_ops._source_or_404(input.org, input.namespace, input.name)
     )
@@ -117,7 +132,8 @@ async def handle_knowledge_source_held(
         )
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
-    # A call that goes on to write answers nothing of the copy and keeps its stored answer.
+    # A call that goes on to write answers nothing of the copy and keeps its stored answer;
+    # a legal hold's refusal after this admits the copy again.
     source_publication.discard(proof)
     actor = writer_actor()
     out = KnowledgeSourceHeldOutput(item_id=str(row["item_id"]))
@@ -126,6 +142,12 @@ async def handle_knowledge_source_held(
             await _release(src, row, out)
         else:
             await _purge(src, row, actor, out)
+    except LegalHoldError:
+        # This refusal names the document, whose head a purge rewrote after the proof above:
+        # the copy is admitted again, and that proof is checked before the refusal is sent.
+        if proof is not None:
+            await _admitted_again(src, input.item_id)
+        raise
     finally:
         # Set once the decision stands, which the document's next write applies: audited
         # even when the rewrite or the purge after it fails, since the audit row is the one
@@ -166,16 +188,22 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     no count. Pages of rows are read until a page fills, the rows end or _PAGES_MAX pages
     were read; `next_cursor` then reads on after the last item listed, or, when the pages
     ran out first, after the last row read. Its position is sealed, so it names no row
-    left out."""
+    left out. A page holds no row of a document whose newest row the caller's labels hide:
+    the statement that reads it leaves such rows out (`held_items.listed`), so they fill
+    no page, end no run of pages and place no cursor. That statement reads past them, so
+    the request's store figures are held back before the first page's read by the
+    caller's scope and the org (`documents.judged_scope`): its statement count, rows and
+    bytes read. Its time and the ledger row's share wait and peak are not held back."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()
     digest = _digest(src)
     after = _after(cursor, digest) if cursor else ("", "")
+    scope = await documents_repo.judged_scope(src.org, home)
     plan = await _plan(src)
     found: list[_Listed] = []
     for _ in range(_PAGES_MAX):
-        rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE)
+        rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE, scope=scope)
         found += await _listable(src, plan, home, rows)
         if len(found) > HELD_LIST_MAX:
             last, _, _ = found[HELD_LIST_MAX - 1]
@@ -206,7 +234,9 @@ async def _listable(
     """The rows of `rows` at their document's live revision that the admin may read, each
     with its position and its copy's admission; one head read per page, and one
     admission check on a mirror. A copy a read withholds (`copy_freshness`) is left out
-    as a document that holds none, and so is a head the label condition leaves out."""
+    as a document that holds none, and so is a head the label condition leaves out: the
+    page's read judged ClickHouse's newest row, and a head committed above it under the
+    Postgres authority is judged here."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
     heads = await documents_repo.admitted_heads(src.org, home, uris)
     readable = await _readable(src, plan, home, sorted(heads))
@@ -256,15 +286,16 @@ def _after(cursor: str, digest: str) -> tuple[str, str]:
 
 
 def _home(src: KnowledgeSource) -> str:
-    """The namespace the source's documents and their held rows live in: its own, or a
-    mirrored source's mirror; '' for a source that holds no copy."""
+    """The namespace the source's documents and their held rows live in: its own, or the
+    mirror of a source whose copies live there; '' for a source that holds no copy."""
     return domain.home(src)[0] if domain.has_home(src) else ""
 
 
 async def _plan(src: KnowledgeSource) -> ReadPlan | None:
-    """A mirrored source's read plan for the caller; None for a namespace source, whose
-    documents every reader of the namespace reads."""
-    if src.access != domain.MIRRORED_ACCESS:
+    """The caller's read plan for a source whose copies live in the mirror (mirrored or
+    observed), each copy read by the readers its access admits; None for a namespace
+    source, whose documents every reader of the namespace reads."""
+    if src.access not in domain.MIRROR_ACCESS:
         return None
     return await source_access.prepare(src.org, [src.namespace])
 
@@ -273,9 +304,11 @@ async def _readable(
     src: KnowledgeSource, plan: ReadPlan | None, home: str, uris: Sequence[str]
 ) -> dict[str, Admitted | None]:
     """The addresses among `uris` the caller may read now, each with its copy's admission
-    on a mirror and None on a namespace source. On a mirror, a check that could not run
-    refuses: nothing is listed or changed on an unverified read. It retains no proof: an
-    answer that names a copy retains the proof of that copy (`_retain`)."""
+    on a mirror and None on a namespace source. It judges access alone: the label scope
+    is judged before it (`documents.admitted_heads` in a list, `documents.label_hidden`
+    for one item). On a mirror, a check that could not run refuses: nothing is listed or
+    changed on an unverified read. It retains no proof: an answer that names a copy
+    retains the proof of that copy (`_retain`)."""
     if plan is None:
         return dict.fromkeys(uris)
     if not uris:
@@ -306,21 +339,57 @@ async def _admitted_item(
     src: KnowledgeSource, item_id: str
 ) -> tuple[dict[str, Any], Proofs | None]:
     """The source's held row `item_id` names, with its `version`, once the caller may
-    read its document; an unknown id, one of a copy a read withholds and one of a
-    document the caller may not read answer alike. The copy's proof is retained and
-    answered beside the row, None on a namespace source: a refusal that names the
-    document is checked before it is sent, and a call that goes on to write discards the
-    proof and keeps its stored answer."""
+    read its document; an unknown id, one of a copy a read withholds, one of a document
+    whose newest row, a deleted one included, the caller's label scope leaves out or whose
+    tombstone a row the scope leaves out in the derived shadow outranks
+    (`documents.label_hidden` with `deleted_heads`) and one of a copy the caller may not
+    read answer alike.
+    The row is read by its id whatever the caller may read of its document, so the
+    request's store figures are held back first by the caller's scope and the org
+    (`documents.judged_scope`): neither `Server-Timing` nor the ledger row carries a
+    statement count, rows or bytes read that tell a hidden one from none. The request's
+    time (`app`, `handler`) and the ledger row's `out_ch_share_wait_ms` and
+    `out_ch_share_peak` still grow with the reads a hidden one adds. A deleted document's
+    item stays open to a purge, which empties its sealed copy, while the caller reads its
+    tombstone. The copy's proof is retained and answered beside the row, None on a
+    namespace source: a refusal that names the document is checked before it is sent,
+    and a call that goes on to write discards the proof and keeps its stored answer; a
+    release or a purge a legal hold refuses after that admits the copy again
+    (`_admitted_again`)."""
     home = _home(src)
-    row = await held_items.item(src.org, home, src.name, item_id) if home else None
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
-    if row is None or await copy_freshness.hidden(src.org, home, str(row["source_uri"])):
+    if not home:
+        raise missing
+    scope = await documents_repo.judged_scope(src.org, home)
+    row = await held_items.item(src.org, home, src.name, item_id)
+    if row is None:
+        raise missing
+    uri = str(row["source_uri"])
+    if await copy_freshness.hidden(src.org, home, uri) or await documents_repo.label_hidden(
+        src.org, home, [uri], scope=scope, deleted_heads=True
+    ):
         raise missing
     plan = await _plan(src)
-    readable = await _readable(src, plan, home, [row["source_uri"]])
+    readable = await _readable(src, plan, home, [uri])
     if not readable:
         raise missing
     return row, _retain(plan, readable.values())
+
+
+async def _admitted_again(src: KnowledgeSource, item_id: str) -> None:
+    """Admit the copy of the held row `item_id` names at its head now and retain that
+    proof, for a refusal that names the document once the decision is stored: a proof
+    names the head it was taken at, and a purge rewrites the head. A copy the caller may
+    no longer read answers as an unknown id, and a check that cannot run refuses in
+    words that hold after a write."""
+    try:
+        await _admitted_item(src, item_id)
+    except OverloadedError:
+        raise OverloadedError(
+            "The readers of the source's documents could not be checked again, so this "
+            "call's answer was not sent. What the call stored stands. Send the call again.",
+            retry_after_s=30,
+        ) from None
 
 
 async def _confirm_required(
@@ -356,7 +425,11 @@ async def _release(
 ) -> None:
     """Store `released` (`out.state`), then put the value back into the head of the
     revision the row describes. A repeat stores nothing and finishes a rewrite an
-    interrupted release left, while the row still holds the value."""
+    interrupted release left, while the row still holds the value. The decision stores
+    the row as read, label included, at a version past the relabelled row's: a relabel
+    in place that lands between the op's read of the row and its decision is undone for
+    this row, so the document's new readers read no decision on the value and their
+    writes screen it by the policy (`held_items.relabel`)."""
     if row["state"] == "purged":
         raise ValidationError(
             "This item was purged; nothing can be released.", reason="held_item_purged"
@@ -384,11 +457,17 @@ async def _purge(
     src: KnowledgeSource, row: dict[str, Any], actor: str, out: KnowledgeSourceHeldOutput
 ) -> None:
     """Store `purged` (`out.state`) with no sealed value or preview, rewrite the head with
-    the value's mask, then delete the document's versions below that rewrite, which keeps
-    every decision (`speaker_documents.purge_older_versions`), and the versions of the
-    value's row older than its decision, a removal the governance journal records first. A
-    repeat finishes what an interrupted purge left. The handler has refused a document a
-    legal hold covers."""
+    the value's mask, a write that deletes the versions of the value's row that hold it
+    sealed (`screening.retire_dropped`), then delete the document's versions below that
+    rewrite, which keeps every decision (`speaker_documents.purge_older_versions`), and
+    what is left of the versions of the value's row older than its decision, a removal the
+    governance journal records first. A repeat finishes what an interrupted purge left.
+    The legal holds are read twice, each read before what it ends: the handler's before
+    the decision, which empties the sealed copy, and the one here before the delete of the
+    document's versions. A hold that covers the document at the second read leaves the
+    decision and the rewritten head and deletes no version of the document, and holds
+    that cannot be read there answer in words that hold after the decision. The decision
+    stores the row as read, label included, as `_release`'s does."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -413,6 +492,12 @@ async def _purge(
         )
     if not out.revision and head is not None:
         out.revision = head.revision
+    # The second read, beside the delete of the document's versions: the handler's read
+    # stood before the decision, which emptied the sealed copy.
+    try:
+        await legal_holds.assert_not_held(org, ns, [uri], verb="delete", caller_is_admin=True)
+    except HoldsUnreadableError:
+        raise HoldsUnreadableError(_HOLDS_UNREAD_BEFORE_DELETE) from None
     async with governance_journal.removal(
         "knowledge.source.held",
         org=org,

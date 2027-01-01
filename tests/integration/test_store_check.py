@@ -186,7 +186,7 @@ def zoom(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def zoom_instances(token: str, meeting_id: str) -> list[dict[str, Any]]:
         return [{"uuid": u} for u in answers]
 
-    async def recording_state(token: str, uuid_: str) -> str:
+    async def recording_state(token: str, uuid_: str, **_: Any) -> str:
         asked.append(uuid_)
         found = answers[uuid_]
         if isinstance(found, Exception):

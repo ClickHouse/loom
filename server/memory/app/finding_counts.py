@@ -116,13 +116,17 @@ def _fold_knowledge(found: Counts, checks: DocumentChecks | None) -> None:
 
 
 async def _waiting(org: str, namespace: str) -> Waiting:
-    """The namespace's worklist as an admin reads it, with every kind counted and none
-    listed. The op's handler would read as the caller of a request, and a pass has
-    none. Its proposals are those `memory.proposals` shows a caller with no token
-    (`capture_review.visible_to`): where the deployment requires a token, no session
-    memory a writer captured, which waits for its own writer, since the stored count is
-    shown to readers who are not shown another writer's capture; where it requires none,
-    every proposal, all of them the single user's to see."""
+    """The namespace's worklist as an admin reads it, with every kind counted, none listed
+    and no served sum (`count_only`). The op's handler would read as the caller of a
+    request, and a pass has none. Its proposals are those `memory.proposals` shows a
+    caller with no token (`capture_review.visible_to`): where the deployment requires a
+    token, no session memory a writer captured, which waits for its own writer, since the
+    stored count is shown to readers who are not shown another writer's capture; where it
+    requires none, every proposal, all of them the single user's to see. Its `review` kind
+    derives who can act from this process's revocation list at whatever age that list has;
+    the fold keeps each kind's count, for `review` the items whose review waits for a
+    person, and never a steward, a problem or the account that should act. With no caller,
+    the wait is for every revision of the namespace."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(
@@ -132,7 +136,8 @@ async def _waiting(org: str, namespace: str) -> Waiting:
             defaults["limit"].default,
             request_scope(),
             caller=Caller("admin", ""),
-            kinds=[],
+            kinds=None,
+            count_only=True,
         )
 
 
@@ -201,7 +206,9 @@ async def scheduled(org: str, namespace: str) -> bool:
     """Whether the namespace's counts are stored from now on: the curator worker is
     among the enabled workers and the namespace's curator mode is not `off`. It says
     nothing about the days already stored."""
-    return await curator_gates.deployment_on() and await curator_gates.mode_on(org, namespace)
+    return await curator_gates.deployment_on(org, namespace) and await curator_gates.mode_on(
+        org, namespace
+    )
 
 
 @dataclass(frozen=True)

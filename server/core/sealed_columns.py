@@ -32,6 +32,7 @@ CredentialKind = Literal[
     "model_provider",
     "service_secret",
     "audit_key",
+    "embedding_route",
 ]
 # The scope a credential was created in: a namespace, the org, or the deployment.
 OwnerScope = Literal["namespace", "org", "deployment"]
@@ -221,6 +222,17 @@ STORED: Final[tuple[SealedColumn, ...]] = (
         listed=False,
         why_unlisted="the account's address, listed with its account's credential",
     ),
+    # An org's embedding route's key (`org.set_embedding_endpoint`); a cleared route holds ''.
+    SealedColumn(
+        "loom.org_embedding_endpoints",
+        "key_enc",
+        "org_embedding_endpoints.key",
+        ("org", "role"),
+        kind="embedding_route",
+        owner="updated_by",
+        scope_from="base_url",
+        serves="model_provider",
+    ),
     SealedColumn(
         "loom.provider_configuration",
         "envelope",
@@ -358,6 +370,17 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         owner="created_by",
         scope_from="repo",
     ),
+    # An org's embedding route's key (`org.set_embedding_endpoint`); a cleared route holds ''.
+    SealedColumn(
+        "loom.org_embedding_endpoints",
+        "key_enc",
+        "org_embedding_endpoints.key",
+        ("org", "role"),
+        kind="embedding_route",
+        owner="updated_by",
+        scope_from="base_url",
+        serves="model_provider",
+    ),
     SealedColumn(
         "loom.provider_configuration",
         "envelope",
@@ -392,9 +415,7 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
 # The one line every view of the inventory carries about uses, the same bytes for every
 # reader and row.
 USES_NOTE: Final = (
-    "Uses are shown only within your view (for a platform admin, a bot key's as "
-    "/v1/admin/bots.list lists its roles); a credential shown with no use may be used "
-    "outside it."
+    "Uses are shown only within your view; a credential shown with no use may be used outside it."
 )
 # What a contract-mode tracker source's row says of its feed's credentials, which Loom
 # never reads: the row names neither the repositories nor which of them hold a token.
@@ -456,4 +477,9 @@ REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
     "model_provider": "Rotated or replaced only, by a platform admin or the operator.",
     "service_secret": "Rotated or replaced only, by a platform admin or the operator.",
     "audit_key": "Rotated or replaced only, by a platform admin or the operator.",
+    "embedding_route": (
+        "Goes when an org admin clears the org's embedding route (org.set_embedding_endpoint "
+        "with an empty base_url) or a platform admin clears it "
+        "(/v1/admin/embedding_endpoint.set), or when the org is deleted."
+    ),
 }

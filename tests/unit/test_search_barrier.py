@@ -9,6 +9,7 @@ confirm."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -20,11 +21,13 @@ from server.core import pg, unconfirmed
 from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.api.models_profile import ProfileStructuredInput
 from server.memory.app import (
     blacklist_sweep,
     definition_disputes,
     namespace_rollback,
     past_time,
+    profile_schema,
     query,
 )
 from server.memory.app.search import pg_validation
@@ -158,21 +161,15 @@ _CALLERS = [
         id="definitions.disputes",
     ),
     pytest.param(
+        lambda: profile_schema.handle_profile_structured(
+            ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u")
+        ),
+        id="profile.structured",
+    ),
+    pytest.param(
         lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"
     ),
     pytest.param(lambda: past_time._admit("o", "n"), id="past_time"),
-    pytest.param(
-        lambda: blacklist_sweep.sweep_pattern(
-            org="o",
-            namespace="n",
-            pattern_id="p",
-            pattern="x",
-            pattern_type="substring",
-            scope="org",
-            ch=object(),
-        ),
-        id="blacklist_sweep",
-    ),
 ]
 
 
@@ -188,11 +185,36 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
         fake.calls.append((sql, args))
         raise _Stopped
 
+    async def _schema(org: str, namespace: str) -> dict[str, Any]:
+        zone = {"type": "string", "description": "the user's time zone"}
+        shape = {"type": "object", "properties": {"timezone": zone}}
+        return {"schema_json": json.dumps(shape), "schema_sha256": "s"}
+
     monkeypatch.setattr(pg, "fetch", _fetch)
+    monkeypatch.setattr(profile_schema.repo, "get", _schema)
     with pytest.raises(_Stopped):
         await caller()
     ((sql, _),) = fake.calls
     assert "loom.memory_deliveries" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_blacklist_sweep_reads_live_heads_without_waiting_for_delivery(fake: _PG) -> None:
+    """The sweep matches the authority's live rows, so it needs no published copy."""
+    result = await blacklist_sweep.sweep_pattern(
+        org="o",
+        namespace="n",
+        pattern_id="p",
+        pattern="x",
+        pattern_type="substring",
+        scope="org",
+        ch=object(),
+    )
+    assert result == blacklist_sweep.SweepResult("p", 0, 0, False)
+    ((sql, args),) = fake.calls
+    assert "FROM loom.memory_current" in sql
+    assert "c.org = $1" in sql and "c.row->>'tombstoned_at' IS NULL" in sql
+    assert args == ("o", blacklist_sweep.HEAD_PAGE)
 
 
 def _marked(monkeypatch: pytest.MonkeyPatch, marked: bool = True) -> None:

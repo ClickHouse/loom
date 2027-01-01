@@ -128,6 +128,25 @@ def test_the_listing_of_code_tools_alone_hints_code_read():
     assert by_name["loom_code_read"]["_meta"][HINT] == result_size_hint_chars()
 
 
+@pytest.mark.parametrize(
+    ("configured", "always_load"),
+    [("auto", None), ("code.grep", None), ("loom_op,code.grep", True)],
+)
+def test_the_bound_graph_router_keeps_size_and_loading_hints(
+    monkeypatch: pytest.MonkeyPatch, configured: str, always_load: bool | None
+) -> None:
+    monkeypatch.setattr(settings, "mcp_always_load_tools", configured)
+    bound = set_code_scope("acme/code-repo")
+    try:
+        (router,) = _listing("coding", profile="graph")
+    finally:
+        reset_code_scope(bound)
+    assert router["name"] == "loom_op"
+    metadata = router.get("_meta", {})
+    assert metadata.get("anthropic/alwaysLoad") is always_load
+    assert metadata.get(HINT) == result_size_hint_chars()
+
+
 def test_the_size_hint_keeps_the_loading_hint():
     tools = _listing("core")
     loom_op = next(t for t in tools if t["name"] == "loom_op")
@@ -145,7 +164,7 @@ def test_the_token_mint_codex_setup_carries_the_output_limits():
     parsed = tomllib.loads(str(setup["config_toml"]))
     assert parsed == setup["config"]
     server = parsed["mcp_servers"]["loom"]
-    assert server["url"] == "https://h/mcp?toolset=coding"
+    assert server["url"] == "https://h/mcp?toolset=coding&schema_profile=compact"
     assert server["tools"] == TABLES
     for tool in LARGE_REPLY_TOOLS:
         assert f"[mcp_servers.loom.tools.{tool}]\noutput_token_limit = 25000\n" in str(
@@ -194,7 +213,9 @@ def test_a_codex_mcp_add_left_to_the_user_is_followed_by_the_tables(monkeypatch,
             server_url="https://h/", name="mem", dry_run=False, toolset="coding"
         )
     command = install._shell_words(
-        install._codex_mcp_add_argv(name="mem", mcp_url="https://h/mcp?toolset=coding")
+        install._codex_mcp_add_argv(
+            name="mem", mcp_url="https://h/mcp?toolset=coding&schema_profile=compact"
+        )
     )
     heading = f"    {command}\n  then append to {tmp_path / 'config.toml'} {THEN_APPEND}"
     assert _toml_under(out.getvalue(), heading) == {"mcp_servers": {"mem": {"tools": TABLES}}}

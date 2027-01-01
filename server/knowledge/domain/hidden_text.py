@@ -377,7 +377,21 @@ def served(
     passages, the labelled ones listed. Spans that do not verify serve the stored text,
     no passage listed, `stale` set."""
     spans = _load(hidden_json)
-    if spans is None or not verified(content, spans):
+    if spans is None:
+        return Served(content, 0, (), True)
+    return served_checked(content, spans, visible, include=include)
+
+
+def served_checked(
+    content: str,
+    spans: Sequence[HiddenSpan],
+    visible: Collection[str] = (),
+    *,
+    include: bool = False,
+) -> Served:
+    """`served` of `content` for `spans` not read from a `hidden_json` (a version's
+    segments' spans), checked against it first (`verified`)."""
+    if not verified(content, spans):
         return Served(content, 0, (), True)
     if include:
         passages = tuple(_passage(s, s.start, excluded=excluded(s, visible)) for s in spans)
@@ -411,6 +425,21 @@ def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[
     across the place a cut was made covers the cut."""
     at = _stored_at(cuts, start, past=True)
     return at, max(at, _stored_at(cuts, end, past=False))
+
+
+def ranges_in_served(
+    cuts: Sequence[tuple[int, int]], ranges: Sequence[tuple[int, int]]
+) -> list[tuple[int, int] | None]:
+    """Each of `ranges` of the stored text in the served text that leaves `cuts` of it
+    out (`unfurl.served_ranges`), so that the served text's `[start:end]` is what the read
+    serves of the range. None for a range the cuts leave out whole, of which the read
+    serves nothing; an empty range stays one. It undoes `stored_span` for a range no cut
+    overlaps."""
+    served = unfurl.served_ranges(ranges, cuts)
+    return [
+        None if start < end and at == to else (at, to)
+        for (start, end), (at, to) in zip(ranges, served, strict=True)
+    ]
 
 
 def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:

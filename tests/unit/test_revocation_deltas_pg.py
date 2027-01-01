@@ -237,6 +237,24 @@ async def test_spellings_stay_revoked_while_one_outright_key_folds_to_them(store
     assert not revocation.revoked_outright_any_case("BOB", "")
 
 
+@pytest.mark.parametrize("org", ["", "acme"], ids=["scim", "org-scim-token"])
+async def test_scims_revocation_of_a_capital_sigma_holds_under_any_case(
+    store: _Store, org: str
+) -> None:
+    """SCIM's revocation of `Σ-team`, its own or an org SCIM token's, refuses each spelling
+    until SCIM narrows it: the snapshot folds the key as the `folded` column does, the
+    subject apart from its prefix."""
+    key = revocation.org_scim_key(org, "Σ-team") if org else SCIM_PREFIX + "Σ-team"
+    kind, _ = pg_revocation.split(key)
+    assert revocation._fold(key) == pg_revocation.joined(kind, pg_revocation.folded(key))
+    store.write(key)
+    await revocation.refresh()
+    assert all(revocation.revoked_outright_any_case(s, org) for s in ("Σ-team", "σ-team"))
+    store.write(key, int(time.time()))  # released: narrowed to a cutoff
+    await revocation.refresh()
+    assert not any(revocation.revoked_outright_any_case(s, org) for s in ("Σ-team", "σ-team"))
+
+
 async def test_a_burst_is_read_in_pages(store: _Store) -> None:
     store.write("tok-0")
     await revocation.refresh()
@@ -430,7 +448,8 @@ async def test_the_hourly_full_read_drops_a_key_no_row_holds(
     store.write("lost")
     for n in range(revocation._KEPT):
         store.write(f"tok-{n}")
-    clock = ManualClock(t=time.monotonic())
+    # A fractional start can round the elapsed hour down by one clock tick.
+    clock = ManualClock(t=1_000.0)
     monkeypatch.setattr(revocation.time, "monotonic", clock.monotonic)
     await revocation.refresh()
     del store.rows[("revoked_tokens", "lost")]  # below the rows kept: no delta sees it go

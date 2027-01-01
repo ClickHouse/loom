@@ -116,8 +116,8 @@ def test_the_conflict_resolver_is_off_under_none_and_refused_on(monkeypatch) -> 
 # it writes anything.
 _REFUSING = {"memory.consolidate", "knowledge.gaps.draft"}
 
-# Minimal bodies `_body` cannot build for ops whose path reaches a model step, and the
-# opt-in fields that take an op's minimal body to one.
+# Minimal bodies `_body` cannot build, so the walk reaches the op's handler, and the
+# opt-in fields that take an op's minimal body to a model step.
 _OVERRIDES: dict[str, dict[str, Any]] = {
     # Query expansion asks a model for identifiers before the search reads a row.
     "code.search": {"expand": True},
@@ -130,6 +130,12 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "memory.append_batch": {"entries": [{"memory_key": "k", "value": "v"}]},
     "memory.import": {"entries": [{"value": "v"}]},
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
+    # A declassification names the rows it selects and the namespaces it drops.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
+    # A link check names a link; an answer's label, and its close, name the run.
+    "knowledge.source.locate": {"entries": ["https://example.com/a"]},
+    "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
+    "assistant.feedback.close": {"run_id": "assistant-" + "0" * 32},
 }
 
 
@@ -570,6 +576,7 @@ def _assert_chunks(ch: RecordingCH, evidence_ids: list[str]) -> None:
             "line_start": 1,
             "line_end": 2,
             "source_url": "memory.set_from_messages:s1",
+            "source_class": "extracted",
             "created_at": _NOW,
             "tombstoned_at": None,
         }
@@ -672,6 +679,25 @@ async def test_a_replay_whose_answer_names_no_provider_without_the_skip_note_ret
     monkeypatch.setattr(handler, "handle_memory_set_from_messages", answer)
     assert await _replay() == 0
     answer.assert_awaited_once()
+
+
+async def test_a_replay_whose_rows_are_not_yet_published_returns_what_it_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a session's replay is run again for rows that are committed: the model is
+    asked again and the facts it words anew are stored beside the first."""
+    from server.core.pg_lease import PublicationPending
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput, _BulkSetResult
+    from server.memory.app.extract import handler
+
+    refusal = PublicationPending()
+    refusal.answer = MemorySetFromMessagesOutput(
+        written=[_BulkSetResult(memory_key="k", version=1, memory_id="m1")]
+    )
+    monkeypatch.setattr(
+        handler, "handle_memory_set_from_messages", AsyncMock(side_effect=[refusal])
+    )
+    assert await _replay() == 1
 
 
 async def test_a_replay_refuses_on_a_skip_its_notes_had_no_room_for(

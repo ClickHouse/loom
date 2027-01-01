@@ -95,7 +95,6 @@ async def test_plain_memory_write_has_hash_only_receipt(
             "writer_rule",
             "writer_kind",
             "label_checked",
-            "label_unchecked_reason",
             "declaration",
             "derived_from_run",
         } | (set() if high else {"content_sha256"})

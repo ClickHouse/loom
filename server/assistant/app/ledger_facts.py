@@ -3,7 +3,8 @@
 The facts ride the answer's request work bag (`RequestWork.answer_facts`), which the
 ledger flattens onto the row as `out_<key>` (`event_args.request_work_columns`): the op
 transport's row and the chat route's row each write with that bag current, so both carry
-them, whatever the request body held. A mirrored answer's row is marked and keeps none of
+them, whatever the request body held. The answer's quality trail joins them once its
+checks ran (`runtime._note_trail`). A mirrored answer's row is marked and keeps none of
 them (`event_args.marked_request_args`).
 """
 
@@ -14,14 +15,16 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, TypedDict, Unpack, get_args
 
-from server.assistant.api.models import AssistantCompletion
+from server.assistant.api.models import AssistantChart, AssistantCompletion, ChartDropped
 from server.assistant.domain import live_cites
 from server.assistant.domain.answer_set import AnswerSet
+from server.assistant.domain.receipts import bare
 from server.auth.reach import AudienceKind
 from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
 from server.live.api.models import CallStatus
 from server.observability.event_args import RESULT_PREFIX, coverage_columns
+from server.observability.ledger import composite_part_states
 
 if TYPE_CHECKING:
     from server.assistant.app.agent import State
@@ -46,6 +49,9 @@ class AnswerFacts(TypedDict, total=False):
     # Its set, and the kind of audience it read for (`self` for the asker alone).
     answer_set: AnswerSet
     audience: AudienceKind
+    # The charts it sent, and those it left out.
+    charts: Sequence[AssistantChart]
+    charts_dropped: Sequence[ChartDropped]
 
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
@@ -64,9 +70,18 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       count: unknown, never 0); once it read its catalogue, `catalogue_read`, `ok` or
       `failed`, which tells a failed read from a namespace without a corpus; once it
       fitted the caller's history, `history_used` as `read/left_out/cut`, counts alone;
-      and of its live requests (`_live`), `live_calls`, how many calls they sent, and
+      of its live requests (`_live`), `live_calls`, how many calls they sent, and
       `live_outcomes`, each way a call ended and how often (`status:n`, comma-joined in
-      order), never a row, a parameter or an operation.
+      order), never a row, a parameter or an operation; `quote_checks`, each result its
+      citations' quote checks ended in over every check of its texts and how often
+      (`result:n`, comma-joined in result order; '' when it checked no quote), never a
+      quote; `correction_turns`, `1` when it ran a correction turn, else `0`;
+      `correction_ended`, why that turn ended on the first text: the reason it would have
+      refused the answer with (such as `tool_outside_plan` or `model_failed`), or
+      `cannot_finish` ('' when it ran none or its text was checked); and, once it ran a
+      composite read, `composite_part_states`, each status its parts answered and how
+      often, as a `live.query` row counts them (`ledger.composite_part_states`), never
+      a part's id or result.
     - With `searched`: `searched_count`, how many distinct sets of search filters it used.
     - With a coverage block: `coverage_complete` and `coverage_legs` as a search's own
       row has them (`event_args.coverage_columns`): leg states and reasons, never a
@@ -78,6 +93,10 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       `namespaces_skipped`, how many it was asked to read and left out, never a name.
     - With an audience kind: `audience`, the kind alone (`self`, `user`, `group`,
       `everyone`, `public`), never who; the ledger's own audience column names it.
+    - With charts: `charts`, each as `<12 hex of its receipt digest>:<mark>:<points>`,
+      comma-joined, never a title, a column or a value.
+    - With charts left out: `charts_dropped`, each reason and how often (`reason:n`,
+      comma-joined in the order the reasons came).
     """
     out: dict[str, str] = {}
     if state is not None:
@@ -99,6 +118,13 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         sent, outcomes = _live(state.calls)
         out["live_calls"] = str(sent)
         out["live_outcomes"] = ",".join(f"{o}:{n}" for o, n in sorted(outcomes.items()))
+        checks = sorted(state.quote_checks.items())
+        out["quote_checks"] = ",".join(f"{result}:{n}" for result, n in checks)
+        out["correction_turns"] = str(state.corrections)
+        out["correction_ended"] = state.correction_ended
+        live = (r.result for r in state.receipts if r.op == live_cites.LIVE_OP)
+        if states := composite_part_states(live):
+            out["composite_part_states"] = states
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:
@@ -115,6 +141,11 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         out["namespaces_skipped"] = str(answer_set.unread_count)
     if audience := answer.get("audience"):
         out["audience"] = audience
+    if charts := answer.get("charts"):
+        out["charts"] = ",".join(f"{bare(c.receipt)[:12]}:{c.mark}:{c.points}" for c in charts)
+    if dropped := answer.get("charts_dropped"):
+        reasons = Counter(d.reason for d in dropped)
+        out["charts_dropped"] = ",".join(f"{reason}:{n}" for reason, n in reasons.items())
     return out
 
 

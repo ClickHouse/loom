@@ -17,9 +17,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Rows
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposal,
@@ -28,7 +30,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
 )
 from server.memory.app import capture_review, proposals, proposals_ops
-from server.memory.domain import served_label
+from server.memory.domain import memory_stage, served_label
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -415,6 +417,7 @@ def _located(mid: str, key: str, version: int, *, sensitivity: str = "") -> dict
     return {
         "memory_key": key,
         "mid": mid,
+        "namespace": "n",
         "version": version,
         "content_sha256": _HASH,
         "agent": "a",
@@ -544,6 +547,73 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
     assert ch.statements(_PAIRS) == []
 
 
+async def test_a_high_proposal_lists_no_people_tag(listing: Any) -> None:
+    """A people tag names a decision's owner or decision maker, and a `high` proposal is
+    listed without its text. Fails when such a proposal serves a people tag or loses
+    another tag, or a proposal that is not `high` loses one."""
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), "tags": tags},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), "tags": tags},
+    )
+    out = await listing(ch, graded={})
+    assert {p.memory_key: p.tags for p in out.proposals} == {
+        "plain": tags,
+        "secret": ["decision", "deploy"],
+    }
+
+
+async def test_a_mine_listing_keeps_no_people_tag_of_a_high_proposal(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`kept_tags` are the tags a keep writes, built from the tags the listing serves.
+    Fails when a `mine` listing serves a people tag among the `kept_tags` of a `high`
+    proposal or drops another of its tags, or a proposal that is not `high` loses one."""
+    from server.memory.domain.capture_review import epoch_seconds
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    waiting = {"session_id": "s1", "updated": epoch_seconds(_NOW) - 60, "tags": tags}
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), **waiting},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), **waiting},
+    )
+    with pipeline_actor("process:sa:agent"):
+        out = await listing(ch, graded={}, mine=True)
+    kept = {p.memory_key: p.kept_tags for p in out.proposals}
+    assert kept == {
+        "plain": memory_stage.adopted_tags(tags),
+        "secret": memory_stage.adopted_tags(["decision", "deploy"]),
+    }
+    people = ("decision:owner:", "decision:maker:")
+    assert not [t for t in kept["secret"] if t.lower().startswith(people)]
+
+
+@pytest.mark.parametrize(("tag", "kept_out"), [("Decision:Owner:ka", True), ("deploy", False)])
+async def test_a_tag_filter_naming_a_people_tag_keeps_no_high_proposal(
+    listing: Any, tag: str, kept_out: bool
+) -> None:
+    """Fails when a statement that applies the `tags` filter keeps a `high` proposal by a
+    people tag, or leaves `high` proposals out under a tag that names no person. A listing
+    whose `tags` name a person reports no store figures: fails when it answers the
+    statements counted or the bytes read, or when a listing under another tag withholds
+    them."""
+    ch = _pending()
+    bag = RequestWork()
+    with bind(bag):
+        await listing(ch, graded={}, tags=[tag])
+    filtered = [c for c in ch.calls if "hasAny(tags, {tags:Array(String)})" in c.sql]
+    assert filtered
+    for call in filtered:
+        narrowed = "hasAny(tags, {tags:Array(String)}) AND sensitivity != 'high'" in call.sql
+        assert narrowed is kept_out, call.sql
+    assert bag.store_parts_withheld is kept_out
+
+
 async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing: Any) -> None:
     """Fails when a located row that is not `high` and whose text the fetch did not
     answer is served as a proposal that cites nothing: `citation_check` null and no
@@ -609,6 +679,91 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
             "scope_uid": "u",
             "scope_sid": "s1",
         }
+
+
+def _own_kept_scope(monkeypatch: pytest.MonkeyPatch, *, shared: tuple[int, ...]) -> str:
+    """The request's label scope of `n`: its shadow's `shared` sets, and set 12, read on
+    the caller's (`human:p`) own rows alone. The shadow's name."""
+    shadow = naming.shadow_of("n")
+    held = LabelScope(
+        targets=("n",),
+        shadows={shadow: shared} if shared else {},
+        own_only={shadow: frozenset({12})},
+        own_actor="human:p",
+    )
+
+    async def scope(*_a: Any, **_k: Any) -> LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    return shadow
+
+
+@pytest.mark.parametrize("rows", [Rows.OWN, Rows.ADMITTED])
+async def test_each_statement_reads_the_callers_own_kept_rows(
+    listing: Any, monkeypatch: pytest.MonkeyPatch, rows: Rows
+) -> None:
+    """Fails when a listing or a count leaves out the caller's own kept proposals of a set
+    read on the caller's rows alone, at per-item `own` and at `true` under a collection
+    limit's clamp (`LabelScope.own_only`), as a read of a table it does not name renders
+    neither: the counts (a `mine` count's deleted captures among them), the locate and the
+    same-text read let in the shadow rows of that set the caller wrote, and the fetch and
+    the history read the shadow's name with the namespace's."""
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    shadow = _own_kept_scope(monkeypatch, shared=(11,))
+    ch = _pending(*_FIVE[:1])
+    counted = (
+        RecordingCH()
+        .on("AS expiring", [{"waiting": 1, "expiring": 0}])
+        .on("SELECT count() AS n", [{"n": 1}])
+    )
+    with label_scope.per_item_ceiling(rows):
+        await listing(ch, graded={})
+        await listing(counted, count_only=True)
+        with pipeline_actor("process:sa:agent"):
+            await listing(counted, mine=True, count_only=True, corrected=True)
+    [locate] = ch.statements(_LOCATE)
+    [same] = ch.statements(_SAME_TEXT)
+    assert len(counted.statements("tombstoned_at >=")) == 1
+    assert len(counted.calls) == 3
+    for statement in (locate, same, *counted.calls):
+        assert "AND actor = {ls_o:String}" in statement.sql
+        assert (statement.params["ls_l0"], statement.params["ls_l0_k"]) == ([11], [12])
+        assert statement.params["ls_o"] == "human:p"
+    [fetch] = ch.statements(_PAIRS)
+    [history] = ch.statements(_HISTORY)
+    for statement in (fetch, history):
+        assert statement.params["lk_n"] == ["n", shadow]
+
+
+async def test_the_barrier_waits_for_the_callers_kept_captures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres barrier of a listing at per-item `own`, or at `true` under a
+    clamp, leaves out the shadow whose only readable set is one read on the caller's own
+    rows, so a count reads ClickHouse before a kept capture committed there has landed; or
+    when one at `none`, which reads no row of that set, waits for it."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+
+    shadow = _own_kept_scope(monkeypatch, shared=())
+    waited: list[list[str]] = []
+
+    async def admit(org: str, namespaces: list[str], **_kw: object) -> bool:
+        waited.append(namespaces)
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    for rows in (Rows.OWN, Rows.ADMITTED, Rows.NONE):
+        with label_scope.per_item_ceiling(rows):
+            assert await proposals_ops._admit_proposals("o", "n") is False
+    assert waited == [["n", shadow], ["n", shadow], ["n"]]
 
 
 async def test_long_keys_are_bound_in_chunks() -> None:
@@ -812,6 +967,8 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     # Every located row is named, the high one too: the statement itself withholds it.
     previews = await store.fetch_previews(ch, "o", "n", pairs, WHOLE_NAMESPACE)
     assert (_SECRET, 1) in pairs and (_SECRET, 1) not in previews
+    # Each located row names the namespace it is stored in, which the one statement did not.
+    assert {r.pop("namespace") for r in located} == {"n"}
     new = [
         {k: v for k, v in r.items() if k != "version"}
         | {
@@ -1177,8 +1334,8 @@ async def test_without_only_the_counts_are_read_for_the_page(
     ch = _keyset(rows)
     asked: list[list[str]] = []
 
-    async def _usage(_ch: Any, _org: str, _ns: str, ids: list[str]) -> dict[str, Any]:
-        asked.append(ids)
+    async def _usage(_ch: Any, _org: str, _ns: str, page: list[dict[str, Any]]) -> dict[str, Any]:
+        asked.append([str(r["mid"]) for r in page])
         return {}
 
     out = await listing(ch, limit=50)

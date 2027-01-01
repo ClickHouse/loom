@@ -220,6 +220,11 @@ An agent that remembers what a user said, recalls it by meaning, answers with ci
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_memory.py
 ```
 
+The script declares what the user said as content from outside Loom (`labels=[]`). A bot
+token whose earlier run read another namespace, such as an earlier run's throwaway one, is
+refused that declaration, with the namespace named: run each new namespace on a newly
+minted token, or set `LOOM_NAMESPACE` to the namespace the refusal names.
+
 `Agent(org, namespace, agent)` stamps the identity tuple on every call; `user_id` is the per-call scope.
 
 1. `Agent.probe()` — the deployment serves `memory.set/search/ask/outcome`, and whether it has ops this SDK version does not know.
@@ -314,23 +319,27 @@ Per-user memory for a support agent: two customers kept apart, a fact revised, a
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python support_agent_memory.py
 ```
 
-Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`, `writer` or `admin` only, so on a local server with auth on, mint a short-lived platform-admin service token for the run:
+It declares what the customers said as agent_memory.py does, so a token whose earlier run
+read another namespace is refused here too: mint a new token for each run, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
+
+Erasing a `user_id` takes an org admin of the org; a platform admin's token reaches no namespace. On a local server with auth on, mint a short-lived token for an account that is the org's admin (the one that redeemed its owner claim, or one `loom org admin add` made):
 
 ```bash
-loom mint-token --platform-admin --subject sa:support-example --org acme --ttl-days 1
+loom mint-token --roles org_admin --subject <your account> --org acme --namespaces '*' --ttl-days 1
 ```
 
 1. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
 2. `memory.set` ×4 — two facts for each of two customers, under the same keys: `user_id` is the scope. Both customer ids are new on every run.
 3. `memory.search` narrowed to each customer — only that customer's facts come back.
 4. `memory.update_by_id` — the first customer's plan is revised in place, then read back with `memory.get`.
-5. `erasure.request` with `scope_type: "user_id"` for the second customer, then `erasure.status` until the saga is `completed` with `residue_count` 0. A `user_id` scope covers every namespace in the org, which is why the id must exist only in this run.
+5. `erasure.request` with `scope_type: "user_id"` for the second customer, then `erasure.status` until the saga is `completed` with `residue_count` 0, printed as `withheld` when the answer withholds its counts from a token (`counts_withheld`). A `user_id` scope covers every namespace in the org, which is why the id must exist only in this run.
 6. `memory.search` again — the erased customer gets nothing back; the other customer's facts are still there.
 7. `memory.delete` — in a `finally`, every key of both customers, so nothing stays behind when a step fails.
 
 The script exits 1 when a check fails.
 
-A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` embedder), with a one-day platform-admin service token. The customer ids and the erasure id change from run to run:
+A run against a local Loom server from source (ClickHouse 26.10, auth on, the `local` embedder), with a one-day org admin token. The customer ids and the erasure id change from run to run:
 
 ```text
 wrote 4 facts for customer-keep-22e75585 and customer-erase-22e75585

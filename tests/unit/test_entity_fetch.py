@@ -9,6 +9,7 @@ anything is read."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -18,7 +19,7 @@ import pytest
 from server.code.domain import units
 from server.core import request_work
 from server.core.errors import ValidationError
-from server.core.field_classes import Masking
+from server.core.field_classes import MASKED, Declaration, Masking
 from server.core.fresh import Fresh
 from server.core.read_envelope import LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
@@ -47,6 +48,7 @@ from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import metrics
 from server.operations import read_projection
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_entity_read import _record as _stored
 
@@ -88,11 +90,18 @@ class Records:
         self.held: dict[str, RecordView] = {}
         self.asked: list[str] = []
         self.described: list[str] = []
+        self.source_class = ""  # the stored writer class of every record
 
     async def served_records(self, org: str, addresses: Any) -> dict[str, Served]:
         self.asked += addresses
         return {
-            a: Served(_stored(view.namespace, view.key, kind=view.kind), view.live)
+            a: Served(
+                dataclasses.replace(
+                    _stored(view.namespace, view.key, kind=view.kind),
+                    source_class=self.source_class,
+                ),
+                view.live,
+            )
             for a in addresses
             if (view := self.held.get(a)) is not None and view.namespace in self.world.reach
         }
@@ -204,6 +213,20 @@ async def test_an_entity_answers_its_identity_and_its_live_call(
     assert [out.get(name) for name in ("content", "revision", "content_sha256")] == [None] * 3
     # The read writes no row.
     assert [s for s in ch.calls if s.kind in ("insert", "execute")] == []
+
+
+async def test_the_answer_is_labelled_by_its_records_writer_class(
+    records: Records, ch: RecordingCH
+) -> None:
+    """A catalogue's record holds upstream text: with no live call run, the answer names
+    the class its writer stored, `imported`, in `source_class` and in its label."""
+    records.source_class = "imported"
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS)
+    dumped = json.loads(
+        (await document_reads.handle_knowledge_get(inp)).model_dump_json(by_alias=True)
+    )
+    assert dumped["source_class"] == "imported"
+    assert dumped["_meta"]["ifc"]["source_class"] == "imported"
 
 
 def test_the_entity_answer_holds_identity_fields_only() -> None:
@@ -542,6 +565,30 @@ async def test_the_live_call_runs_beside_the_walk_of_the_mentions(
     assert out["fresh"]["rows"] == ROWS and out["graph"]["nodes"]
 
 
+async def test_the_records_reads_run_beside_the_walk_of_the_mentions(
+    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk waits for the record's reads: the record here is described only
+    once the walk has started."""
+    walking = asyncio.Event()
+    walk, describe = item_links_read.read_links, records.describe_served
+
+    async def read_links(*args: Any, **kw: Any) -> Any:
+        walking.set()
+        return await walk(*args, **kw)
+
+    async def describe_served(org: str, served: Served) -> RecordView:
+        await walking.wait()
+        return await describe(org, served)
+
+    monkeypatch.setattr(item_links_read, "read_links", read_links)
+    monkeypatch.setattr(entity_read, "describe_served", describe_served)
+
+    out = await asyncio.wait_for(_get(), 5)
+
+    assert out["entity_record"]["address"] == ADDRESS and out["graph"]["nodes"]
+
+
 async def test_the_fetch_counts_found_and_missing(
     world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -576,6 +623,38 @@ async def test_a_graph_page_reads_no_record_it_does_not_serve(
 
     assert records.described == [] and out.get("entity_record") is None
     assert {n["address"] for n in out["graph"]["nodes"]} >= {ADDRESS, "docs/a.md"}
+
+
+async def test_the_graph_of_a_record_masks_an_edge_and_a_node_under_a_hidden_field_class(
+    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pub` hides `customer` from the request. A document that mentions the record holds
+    a value under it, and a second document that asserts the same mention holds another:
+    in the record's graph the edge's note reads `masked` in the place of each, and the
+    title of the node in the place of its own item's, each counted once, with one values
+    read that names the `pub` items of the nodes and of the edge. Fails when the graph
+    of an entity record is served without its masking."""
+    classed = classed_world(
+        monkeypatch, [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.doc("docs/d.md", title="Call with ACME-8")
+    classed.value("docs/d.md", "ACME-8", ns="pub")
+    classed.value("docs/b.md", "ACME-9", ns="pub")
+    note = {"note": "ACME-8 with ACME-9"}
+    for owner in ("docs/d.md", "docs/b.md"):
+        world.link(
+            owner, "docs/d.md", ADDRESS, relation="mentions", authority="lead", attributes=note
+        )
+
+    graph = (await _get())["graph"]
+
+    [edge] = [e for e in graph["edges"] if e["from"] == "docs/d.md"]
+    assert edge["attributes"] == {"note": f"{MASKED} with {MASKED}"}
+    [node] = [n for n in graph["nodes"] if n["address"] == "docs/d.md"]
+    assert node["title"] == f"Call with {MASKED}"
+    items = [("pub", "docs/a.md"), ("pub", "docs/b.md"), ("pub", "docs/d.md")]
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    assert classed.counted == [("customer_id", "fetch", 2)]
 
 
 class Masked:
@@ -677,6 +756,28 @@ async def test_the_joined_records_read_masked_under_a_hidden_key_column(
     assert masked.counted == [("customer_id", "fetch", 1)]
 
 
+async def test_a_record_whose_catalogue_columns_cannot_be_read_is_refused(
+    masked: Masked, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record whose namespace hides a name from the reader is served, whole
+    or masked, while the columns its catalogue fills it from cannot be read: the read
+    refuses with 503 `field_classes_unavailable`."""
+
+    async def unread(*_: Any) -> Any:
+        raise OSError("the catalogue declaration could not be read")
+
+    monkeypatch.setattr(catalogues, "record_columns", unread)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable) as refused:
+        await _get()
+
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        503,
+        "field_classes_unavailable",
+    )
+    assert masked.counted == []
+
+
 async def test_a_reader_with_every_class_reads_the_record_whole(
     masked: Masked, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -691,6 +792,26 @@ async def test_a_reader_with_every_class_reads_the_record_whole(
 
     assert record["attributes"]["account"] == "acct-4417"
     assert record["names"] == ["abc-01 for acct-4417"]
+
+
+def test_a_record_masked_under_no_hidden_name_is_left_whole() -> None:
+    """Fails when masking under no hidden name raises (a 500) or changes a value."""
+    entity = EntityOut(
+        address=ADDRESS,
+        kind="instance",
+        key="abc",
+        namespace="cat",
+        names=["abc-01"],
+        attributes={"region": "eu-west"},
+        state="live",
+        first_seen=SEEN,
+        last_seen=LAST,
+        origin="catalog:inventory/instances",
+        joined=["entity:instance/abc-copy"],
+    )
+    whole = entity.model_copy(deep=True)
+    field_masking.mask_entity(entity, {}, None)
+    assert entity == whole
 
 
 async def test_an_item_of_several_answers_its_record_and_the_call_walks_from_it(

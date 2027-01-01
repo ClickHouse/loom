@@ -26,6 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
+from tests.unit._assistant_script import passing_check, unlabelled
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -37,7 +38,7 @@ LLM_URL = "http://llm.internal/v1/chat/completions"
 class RestrictedDirectory:
     """Restricts `restricted` in ORG; `broken` raises as an unreadable directory does."""
 
-    def __init__(self, restricted: frozenset[str] = frozenset(), *, broken: bool = False):
+    def __init__(self, restricted: frozenset[str] = frozenset(), *, broken: bool = False) -> None:
         self.restricted, self.broken = restricted, broken
 
     async def is_restricted(self, org: str, namespace: str) -> bool:
@@ -66,7 +67,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
 
 
 @pytest.fixture
-def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+def reranker(sent: list[httpx.Request], monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     """A keyless operator reranker at a plain-HTTP host (`lab`), on the model client."""
     monkeypatch.setattr(_http, "get_model_client", lambda: wire_client(sent))
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
@@ -140,7 +141,7 @@ def memory_hit(key: str, namespace: str = "", *, distance: float = 0.2) -> objec
 
 
 @pytest.fixture
-def ask(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def ask(sent: list[httpx.Request], monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """memory.ask on `open` with its answering model on the wire: `found` holds the hits
     its search returns, `passages` the hits of its knowledge block."""
     import server.llm.client as llm_client
@@ -175,7 +176,9 @@ def ask(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 @pytest.fixture
-def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[None]]:
+def assistant(
+    sent: list[httpx.Request], monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Awaitable[None]]:
     """A native answer on `open` whose model is reached keyless over plain HTTP and whose
     tools answer with no rows."""
     from server.assistant.app import agent, runtime, tools
@@ -204,12 +207,13 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
         ) -> AsyncIterator[str]:
             async with wire_client(sent) as client:
                 await client.post(LLM_URL, json={"messages": messages})
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop, turn.text = Usage(10, 1), "stop", "An answer."
             yield turn.text
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_rows)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(no_rows))
     monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
 
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:
@@ -224,6 +228,7 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
             state,
             reads_mirrors=reads_mirrors,
             reader_digest="reader",
+            check=passing_check,
         )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:

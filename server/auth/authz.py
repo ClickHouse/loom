@@ -1,22 +1,32 @@
 """Role + namespace ACL authorization.
 
-Hierarchy: VIEWER < WRITER < ADMIN < ORG_ADMIN < PLATFORM_ADMIN.
+Hierarchy: VIEWER < WRITER < ADMIN < ORG_ADMIN. PLATFORM_ADMIN is an operations role apart
+from them: it counts only at a check that asks for it (`AuthorizationClaims.has_role`), so
+at every tenant check a token counts as it would without it.
 
 The JWT carries a global role for the namespaces it covers. A per-namespace
 grant in `loom.namespace_grants` is additive: it elevates the principal above
 their JWT role for one (org, namespace) but never demotes (the shared-datapack
 "invite as Maintainer" workflow).
 
-A namespace classified `restricted` is the one exception to
-"additive": every default that widens a read — the org-readable code rule,
-`visibility=public`, a wildcard claim, a service account inheriting its
-creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant, and a token with a creator
-holds `writer` there at most (`restricted_own_role`). A token that wields
-`platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
-repository, subject to the restricted serving kill switch and classification
-availability, and covers every standard namespace of every tenant org but a
-repository, with no grant capping it (`_platform_covers`).
+A namespace classified `restricted` is the one exception to "additive": every default that
+widens a read — the org-readable code rule, `visibility=public`, a wildcard claim, a service
+account inheriting its creator's grant — is switched off there, and a read needs BOTH a
+token that names the namespace, or the person's own sign-in, AND a live direct grant, and a
+token with a creator holds `writer` there at most (`restricted_own_role`).
+
+A token reaches content in its own org only: by its claims
+(`AuthorizationClaims.claims_org`), by its grants, and on an org admin's own token by the
+org admin's reach (`org_reach`). An org admin's own token administers access (the grant ops)
+on every namespace of its org but a personal collection, a restricted one included, and
+reads it only through a grant (`_administers_access`). A trusted caller acting for a subject
+reaches that subject's grants. A platform admin reaches a namespace of another org only
+through a live platform grant there: a grant to `platform:<subject>`
+(`principals.subject_in`), which only an org admin of the org gives, on a standard namespace
+or a repository, and each namespace it admits in a request leaves an audit row in the org
+(`_check_other_org`). There a check that names no namespace admits only a platform op
+(`gates.OTHER_ORG_OPS` lists the ops whose handlers ask this gate for each namespace
+instead).
 """
 
 from __future__ import annotations
@@ -28,7 +38,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from server.auth import namespace_labels, org_host, reach, sharing, working
 from server.auth.directory import ClassificationUnavailable, directory
@@ -36,16 +46,25 @@ from server.auth.fail_closed import (
     marks_unverified,
     note_answered_unverified,
     note_unreadable,
+    noting_failures,
     reset,
     unreadable,
 )
 from server.core import naming, request_work
+from server.core.background import bounded_gather
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
-from server.core.principals import SERVICE_ACCOUNT, USER, bot_of, principal_id
+from server.core.principals import (
+    SERVICE_ACCOUNT,
+    USER,
+    bot_of,
+    is_platform,
+    principal_id,
+    subject_in,
+)
 from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
@@ -55,7 +74,6 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
     from server.auth.machines import Machine
-    from server.core.errors import AuthInsufficientError
     from server.core.grant_cache import GrantMap
     from server.operations.base import Operation
 
@@ -81,6 +99,15 @@ class _Unknown(Enum):
 
 _UNKNOWN_GRANT = _Unknown.GRANT
 
+
+class _Unread(Enum):
+    """A read that failed, kept so that a gate does not ask again."""
+
+    CREATOR = "unread"
+
+
+_UNREAD_CREATOR = _Unread.CREATOR
+
 # The most a delegated token's own role counts for on a restricted namespace.
 DELEGATED_RESTRICTED_CAP = Role.WRITER
 
@@ -101,16 +128,16 @@ def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | 
 
 
 UNWIELDED_NOTE = (
-    "This token's PLATFORM_ADMIN counts as WRITER: the role counts only on an unscoped"
+    "This token holds PLATFORM_ADMIN without wielding it: the role counts only on an unscoped"
     " token its principal uses itself, such as a dashboard or `loom login` sign-in or an"
     " operator token, never on a third-party client's session."
 )
 
 
-# The note on an org host (`server.auth.org_host`), where the role reaches that org alone.
+# The note on an org host (`server.auth.org_host`), where the operations role is not served.
 ORG_HOST_NOTE = (
-    "On an org host this token's PLATFORM_ADMIN counts as ORG_ADMIN of that org at most:"
-    " calls across orgs run on the deployment's own host."
+    "On an org host this token's PLATFORM_ADMIN counts as nothing: the platform ops run on"
+    " the deployment's own host."
 )
 
 # How a person comes to hold org_admin, for a refusal of an org's own op.
@@ -126,121 +153,23 @@ def is_platform_admin(auth: AuthInfo | None) -> bool:
     return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
-def org_wide_admin(auth: AuthInfo, org: str) -> bool:
-    """The org-wide view: a PLATFORM_ADMIN, or an org admin's own authority in `org`
-    (`org_reach`): org-wide erasure, its exports and legal holds, and namespace adoption.
-    Never a token of `*` or of another org, whose org admin role reaches no further than
-    its claim and grants at the gate, nor a scoped token, whose authority is its
-    namespaces, nor a delegated or impersonated token or a third-party client's session.
-    It admits to the org, not to what an org-wide read hides from the caller (a
-    restricted namespace without its grant, a namespace whose default label the caller
-    does not hold, a repository an org admin's reach does not cover): a request and a
-    namespace-list saga's status decide each name they hold
-    (`context.org_wide_read_shows`), where an org admin's namespace, session or
-    namespace-list erasure is refused as unknown (a platform admin's is not), and an
-    export, `erasure.list` and the speaker view read the whole set
-    (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
-    caller may not read (`context.every_namespace_scope`). A user erasure by it stays
-    complete. A speaker erasure's own check (`org_view.org_wide_view` with `erasing`)
-    admits the repositories it names, but neither a restricted namespace hidden from the
-    caller nor a namespace whose default label it does not hold: a caller that holds the
-    label erases there."""
-    return is_platform_admin(auth) or org_reach(auth, org)
-
-
 def unwielded_note(message: str, noted: bool, auth: AuthorizationClaims | None) -> str:
-    """`message`, ending with `UNWIELDED_NOTE` where `noted`: `wielding_admits`' answer for
-    the refusal, the one rule that decides it. On an org host a token that wields the role
-    elsewhere gets `ORG_HOST_NOTE` instead: there it counts as org admin."""
+    """`message`, ending with `UNWIELDED_NOTE` where `noted`: a platform check, or a refusal
+    of another org, refusing a token that holds the role without wielding it
+    (`holds_unwielded`). On an org host a token that wields the role elsewhere gets
+    `ORG_HOST_NOTE` instead."""
     if not noted:
         return message
     lowered = bool(org_host.current()) and auth is not None and auth.wields_platform_admin
     return f"{message.rstrip('.')}. {ORG_HOST_NOTE if lowered else UNWIELDED_NOTE}"
 
 
-class UnwieldedRefusal(PermissionError):
-    """A gate refusal that carries `UNWIELDED_NOTE` (`wielding_admits`), followed by a
-    repository's join hint where `_refused` adds one, so a handler or transport answering
-    it in its own words says so too."""
-
-
-def _refusal(message: str, noted: bool, auth: AuthorizationClaims) -> PermissionError:
-    """A gate refusal, with the note where `noted`."""
-    return (
-        UnwieldedRefusal(unwielded_note(message, True, auth)) if noted else PermissionError(message)
-    )
-
-
-def _holds_unwielded(auth: AuthorizationClaims | None) -> bool:
+def holds_unwielded(auth: AuthorizationClaims | None) -> bool:
     """Whether `auth` holds a `platform_admin` it does not wield
     (`AuthorizationClaims.wielded_roles`), which `/v1/whoami` lists in `roles` and not in
-    `wielded_roles`. With no token (auth off) there is no role to explain."""
+    `wielded_roles`: the note a refused platform check carries. With no token (auth off)
+    there is no role to explain."""
     return auth is not None and auth.wielded_roles != auth.roles
-
-
-def wielding_admits(
-    auth: AuthorizationClaims | None,
-    required_role: Role = Role.PLATFORM_ADMIN,
-    org: str = "",
-    namespace: str | None = None,
-    *,
-    covered: bool = False,
-    known: bool = False,
-    restricted: bool | None = None,
-) -> bool:
-    """Whether a refusal of `auth` says why its `platform_admin` counts as writer
-    (`unwielded_note`), the rule every refusal asks: the token holds the role without
-    wielding it, and the role wielded would admit the call.
-
-    With no `namespace` the role alone decides: an org-level role check, another org, or a
-    check platform_admin passes anywhere. `covered`: the refusing check found the same on
-    its namespace (the token's claim covers it, so only the role is short, or the
-    restricted gate's own factors pass). Otherwise a tenant org's namespace (not blank,
-    `-` or `*`, and no mirror's, code store's or derived shadow's name), where what kind
-    it is decides only where it is `known`: by the gate, whose refusal tells the kind
-    itself, or by a caller that reads the namespace (`wielding_admits_read`). Not known,
-    only a read's refusal has the note, from the token and the name alone, so no refusal
-    tells a restricted namespace from a missing one. Known: a repository's read, or
-    platform reach (`_reach_covers`) on the in-memory kind (`_is_code_namespace`); never
-    on a `restricted` namespace, whose gate decides its own (None reads the cached
-    classification)."""
-    if auth is None or not _holds_unwielded(auth):
-        return False
-    if namespace is None or covered:
-        return True
-    if restricted or org in ORG_FREE or is_reserved_name(namespace):
-        return False
-    if not known:
-        return required_role.value < Role.WRITER.value
-    if restricted is None and directory().is_restricted_cached(org, namespace):
-        return False
-    repository = _is_code_namespace(org, namespace)
-    if repository and _repository_read(required_role, org, namespace):
-        return True
-    return _reach_covers(auth, required_role, org, namespace, repository=repository)
-
-
-async def wielding_admits_read(
-    auth: AuthInfo | None,
-    required_role: Role,
-    org: str,
-    namespace: str,
-    *,
-    refusal: PermissionError | None = None,
-) -> bool:
-    """`wielding_admits` for a refusal made apart from the gate's facts: a handler's
-    yes-or-no check (`row_in_scope`), or a transport answering the gate's `refusal` in its
-    own words. Above viewer the namespace is `known` only where `auth` reads it (the
-    gate at viewer, a read only the wording makes); there the gate's `refusal`, where
-    given, is the answer (`UnwieldedRefusal`)."""
-    known = (
-        required_role.value >= Role.WRITER.value
-        and _holds_unwielded(auth)
-        and await reads_for_wording(auth, org, namespace)
-    )
-    if known and refusal is not None:
-        return isinstance(refusal, UnwieldedRefusal)
-    return wielding_admits(auth, required_role, org, namespace, known=known)
 
 
 async def reads_for_wording(auth: AuthInfo | None, org: str, namespace: str) -> bool:
@@ -261,20 +190,6 @@ async def _reads(auth: AuthInfo | None, org: str, namespace: str) -> bool:
     return True
 
 
-async def scope_refusal(
-    message: str, required_role: Role, org: str, *namespaces: str
-) -> AuthInsufficientError:
-    """A handler's 403 after a yes-or-no check (`row_in_scope`) refused the current
-    principal `required_role` on `namespaces` of `org`, with the note where the role
-    wielded would admit it on each (`wielding_admits_read`)."""
-    from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
-
-    auth = current_auth()
-    noted = [await wielding_admits_read(auth, required_role, org, ns) for ns in namespaces]
-    return AuthInsufficientError(unwielded_note(message, all(noted), auth))
-
-
 def require_platform_admin(refused: str) -> None:
     """Refuse (403, `refused`) anyone but a token that wields `platform_admin`, and every
     caller with auth off: the gate of a platform admin's ops that name no namespace."""
@@ -284,24 +199,27 @@ def require_platform_admin(refused: str) -> None:
     auth = current_auth()
     if settings.auth_actually_required() and is_platform_admin(auth):
         return
-    raise AuthInsufficientError(unwielded_note(refused, wielding_admits(auth), auth))
+    raise AuthInsufficientError(unwielded_note(refused, holds_unwielded(auth), auth))
 
 
 def _spans_orgs(auth: AuthorizationClaims) -> bool:
-    return auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)
+    """A token that wields platform_admin, and a `*` token a trusted caller uses for a
+    subject, which reaches only that subject's grants there: a `*` claim names no org's
+    namespaces (`AuthorizationClaims.claims_org`), so a plain `*` token acts in none."""
+    return auth.has_role(Role.PLATFORM_ADMIN) or (auth.org == "*" and bool(auth.impersonated_by))
 
 
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
-    """Whether `auth` may act outside its own org: an org-wide (`*`) token or a platform
-    admin, the cross-org part of `may_act_in_org`; never on an org host."""
+    """Whether `auth` may act outside its own org: a platform admin, or a `*` token acting
+    for a subject, the cross-org part of `may_act_in_org`; never on an org host."""
     return not org_host.current() and _spans_orgs(auth)
 
 
 def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
-    """Whether `auth` may act in `org` at all: a token of that org, an
-    org-wide (`*`) token, or a platform admin. The one cross-org rule — the
-    transports and every handler's same-org check ask this. Restricted
-    non-repository data still requires the namespace's own org. On an org host
+    """Whether `auth` may act in `org` at all: a token of that org, a platform admin, or a
+    `*` token acting for a subject (`_spans_orgs`). The one cross-org rule — the transports
+    and every handler's same-org check ask this. In another org a platform admin then
+    reaches only what a platform grant admits there (`_check_other_org`). On an org host
     (`server.auth.org_host`) every org but the host's is refused."""
     host = org_host.current()
     if host and org != host:
@@ -351,7 +269,9 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
     if not may_act_in_org(auth, scope_org):
-        raise _refusal(another_org_refusal(auth, scope_org), wielding_admits(auth), auth)
+        raise PermissionError(
+            unwielded_note(another_org_refusal(auth, scope_org), holds_unwielded(auth), auth)
+        )
     try:
         refused = await scim.refuses_auth(auth, org=scope_org)
     except login.SignInUnavailable as e:
@@ -379,7 +299,8 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     spellings: set[str] = {auth.subject}
     acting_org = org or auth.org  # one `_check_provisioning` let it act in
     if acting_org not in ("", "*"):
-        spellings.update((await grant_cache.grant_map(acting_org, auth.subject)).held)
+        held = await grant_cache.grant_map(acting_org, subject_in(auth, acting_org))
+        spellings.update(held.held)
     folded = auth.subject.lower()  # bot names are lower-case; grants are read case-folded
     bot = bot_of(folded)
     if folded.startswith(SERVICE_ACCOUNT) and not bot:
@@ -541,21 +462,24 @@ async def check_authorized(
     row_scoped: bool = False,
     known_grant: Role | None | _Unknown = _UNKNOWN_GRANT,
     grants: GrantMap | None = None,
-    allow_repository_read: bool = True,
     member_write: bool = False,
     allow_trunk_read: bool = True,
+    administers_access: bool = False,
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is a repository member's own write
     (`member_writes.CODE_MEMBER_WRITE_OPS`); it changes only a refusal's text, which can
     then name the join or grant that admits it, never what is admitted.
     `allow_trunk_read=False` decides on the namespace itself, never on the trunk whose
-    readers read a branch (`_check_caller`): a check that a write rests on."""
+    readers read a branch (`_check_caller`): a check that a write rests on.
+    `administers_access`: the op changes or lists who has access to the namespace
+    (`Operation.administers_access`), which an org admin's own token may do on every
+    namespace of its org but a personal collection (`_administers_access`)."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
         raise PermissionError("invalid auth principal")
-    await _check_authorized_claims(
+    by_platform_grant = await _check_authorized_claims(
         auth,
         required_role,
         org,
@@ -564,11 +488,15 @@ async def check_authorized(
         row_scoped=row_scoped,
         known_grant=known_grant,
         grants=grants,
-        allow_repository_read=allow_repository_read,
         member_write=member_write,
         allow_trunk_read=allow_trunk_read,
+        administers_access=administers_access,
     )
     note_admitted(auth, org, namespace, required_role)
+    # Kept for its audit row only now that every step admitted, the audience and label steps
+    # included: a refused check leaves no `namespace.platform_access` row.
+    if by_platform_grant and org and namespace:
+        request_work.note_platform_access(org, namespace)
 
 
 def note_admitted(
@@ -593,30 +521,46 @@ async def _check_authorized_claims(
     org: str | None = None,
     namespace: str | None = None,
     **kw: Any,
-) -> None:
+) -> bool:
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: a
     bot's working namespace in its delegated or strict run, at the bot's own role
     (`working.working_admits`), or else the caller's own (`_check_caller`) and then the
-    request's audience (`_audience_step`); then, on both paths, the namespace's default
-    label (`namespace_labels.filter_reach`), always last. Every request form reaches it,
-    auth off too; `claims_reach` takes the caller's alone."""
+    request's audience (`_audience_step`), which leaves a bot's working namespace in its
+    own read to the label step; then, on both paths, the namespace's default label
+    (`namespace_labels.filter_reach`), always last. Every request form reaches it, auth
+    off too; `claims_reach` takes the caller's alone. True where a platform grant
+    admitted the caller."""
+    by_platform_grant = False
     if not await working.working_admits(auth, required_role, org, namespace):
-        await _check_caller(auth, required_role, org, namespace, **kw)
+        by_platform_grant = await _check_caller(auth, required_role, org, namespace, **kw)
         await _audience_step(auth, required_role, org, namespace)
     await namespace_labels.filter_reach(auth, org, namespace, required_role)
+    return by_platform_grant
 
 
 async def _audience_step(
     auth: AuthorizationClaims | None, required_role: Role, org: str | None, namespace: str | None
 ) -> None:
-    """Under the request's narrowed audience (`reach`), refuse a namespace the audience
-    does not read, and a personal collection, in the words of a namespace the caller
-    cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
-    check, so what it withholds is always something the caller reads."""
-    if not org or not namespace or not await audience_withholds(org, namespace):
+    """Under the request's narrowed audience (`reach`), refuse a namespace it cuts
+    (`audience_cuts`) in the words of a namespace the caller cannot read
+    (`AudienceWithheld`), noting it as withheld. Runs after the caller's own check, so
+    what it withholds is always something the caller reads."""
+    if not org or not namespace or not await audience_cuts(auth, required_role, org, namespace):
         return
     reach.note_withheld(namespace, reach.AudienceWithheld.reason)
     raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_cuts(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> bool:
+    """Whether the gate's audience step refuses `namespace` to `auth` at `required_role`:
+    the request's narrowed audience does not read it (`audience_withholds`), and it is no
+    working namespace of the bot whose own read the request is, which the step leaves to
+    the label step (`working.audience_spares`)."""
+    return await audience_withholds(org, namespace) and not await working.audience_spares(
+        auth, required_role, org, namespace
+    )
 
 
 async def audience_withholds(org: str, namespace: str) -> bool:
@@ -634,15 +578,13 @@ async def audience_withholds(org: str, namespace: str) -> bool:
 def _missing_words(
     auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
 ) -> str:
-    """The words the gate refuses `auth` a namespace in that does not exist: a
-    collection's (`sharing.missing`), else `missing_namespace_message`'s, with the note
-    where wielding the role would pass."""
+    """The words the gate refuses `auth` a namespace in that does not exist: a collection's
+    (`sharing.missing`), else `missing_namespace_message`'s."""
     if auth is None:
         return f"cannot access {quoted_scope(org, namespace)}"
     if sharing.is_collection(namespace):
         return str(sharing.missing(auth, required_role, org, namespace))
-    message = missing_namespace_message(auth, required_role, org, namespace)
-    return unwielded_note(message, wielding_admits(auth, required_role, org, namespace), auth)
+    return missing_namespace_message(auth, required_role, org, namespace)
 
 
 async def _check_caller(
@@ -653,16 +595,17 @@ async def _check_caller(
     *,
     allow_trunk_read: bool = True,
     **kw: Any,
-) -> None:
+) -> bool:
     """`_check_branch_claims`, and where it refuses a read of a repository branch that
     takes its trunk's readers (`directory().trunk_of`), the same check on the trunk: who
     reads the trunk, by a grant, a claim, a join or an org-readable entry, reads the
     branch. A write, an admin op, a collection and a check with `allow_trunk_read` off (a
     read a write rests on) are never decided on a trunk. A refusal on the trunk raises the
     branch's own, so its words never name the trunk; a trunk that cannot be told refuses
-    as the branch did, marked unverified."""
+    as the branch did, marked unverified. True where a platform grant admitted the namespace
+    or its trunk: either way the caller read the namespace asked for."""
     try:
-        await _check_branch_claims(auth, required_role, org, namespace, **kw)
+        return await _check_branch_claims(auth, required_role, org, namespace, **kw)
     except PermissionError as refused:
         if (
             not allow_trunk_read
@@ -683,7 +626,7 @@ async def _check_caller(
         # The branch's grant says nothing of the trunk: the check reads the trunk's.
         kw["known_grant"] = _UNKNOWN_GRANT
         try:
-            await _check_branch_claims(auth, required_role, org, trunk, **kw)
+            return await _check_branch_claims(auth, required_role, org, trunk, **kw)
         except PermissionError:
             raise refused from None
 
@@ -694,35 +637,65 @@ async def _check_branch_claims(
     org: str | None = None,
     namespace: str | None = None,
     *,
+    grants: GrantMap | None = None,
+    **kw: Any,
+) -> bool:
+    """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
+    namespace)` itself; True where a platform grant admitted it (`_check_other_org`), which
+    `check_authorized` keeps once the whole check admitted. With `auth is None`
+    (LOOM_AUTH_REQUIRED=false) it refuses only a mirror's, a code store's or a derived
+    shadow's name and a name past the bound a call may send (`check_preamble`). A token of
+    another org that acts for no subject is decided by its platform grants there alone
+    (`_check_other_org`); any other token by its claims and grants (`_check_token`)."""
+    await check_preamble(auth, required_role, org, namespace)
+    if auth is None:
+        return False
+
+    if org is not None and org != auth.org and not auth.impersonated_by:
+        return await _check_other_org(auth, required_role, org, namespace, grants)
+    await _check_token(auth, required_role, org, namespace, grants=grants, **kw)
+    return False
+
+
+async def _check_token(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str | None,
+    namespace: str | None,
+    *,
     deployment_scoped: bool = False,
     row_scoped: bool = False,
     known_grant: Role | None | _Unknown = _UNKNOWN_GRANT,
     grants: GrantMap | None = None,
-    allow_repository_read: bool = True,
     member_write: bool = False,
+    administers_access: bool = False,
 ) -> None:
-    """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
-    namespace)` itself. Consults `loom.namespace_grants` as a fallback when the JWT role alone
-    is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's, a code store's or a derived shadow's name and a name past the bound a call
-    may send.
+    """Raise PermissionError if the token's claims and grants do not give `auth`
+    `required_role` on `(org, namespace)`. Consults `loom.namespace_grants` as a fallback
+    when the JWT role alone is insufficient.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
-    IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
-    checks the row's own namespace, or it lists rows of every namespace the caller reads
-    and its handler scopes the statement, so a scoped token passes here on its best role
-    in `org` and is decided there. `known_grant` (the grant the gate would read, the
-    creator's for a delegated token) and `grants` (the subject's cached grant map, for
-    the restricted check): what a caller that already read them hands in."""
-    await check_preamble(auth, required_role, org, namespace)
-    if auth is None:
-        return
-
+    IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler checks
+    the row's own namespace, or it lists rows of every namespace the caller reads and its
+    handler scopes the statement, so a scoped token passes here on its best role in `org`
+    and is decided there. `known_grant` (the grant the gate would read, the creator's for a
+    delegated token) and `grants` (the subject's cached grant map, for the restricted
+    check): what a caller that already read them hands in.
+    `administers_access`: as `check_authorized` takes it, asked before the collection gate,
+    the restricted gate and repository admission."""
     # A scoped token carries its authority in ns_roles keyed by
     # (org, namespace). A request that omits either leaves it unaddressable:
     # answer 400 IDENTITY_INCOMPLETE, not a misleading 403.
     if auth.has_ns_roles() and (org is None or namespace is None):
         _check_scoped_without_target(auth, required_role, org, deployment_scoped, row_scoped)
+        return
+
+    if (
+        administers_access
+        and org is not None
+        and namespace is not None
+        and await _administers_access(auth, required_role, org, namespace)
+    ):
         return
 
     # A collection is reached only through grants (server/auth/sharing.py):
@@ -739,22 +712,13 @@ async def _check_branch_claims(
 
     # Restricted reads retain their safety guards before repository admission.
     if org is not None and namespace is not None and await may_be_restricted(org, namespace):
-        await _check_restricted(
-            auth,
-            required_role,
-            org,
-            namespace,
-            grants,
-            allow_repository_read=allow_repository_read,
-        )
+        await _check_restricted(auth, required_role, org, namespace, grants)
         return
 
     if (
         org is not None
         and namespace is not None
-        and await _standard_code_read(
-            auth, required_role, org, namespace, allow_repository_read=allow_repository_read
-        )
+        and await _standard_code_read(auth, required_role, org, namespace)
     ):
         return
 
@@ -780,7 +744,7 @@ async def _check_branch_claims(
             )
 
     covered, registry_unread = (
-        await _claim_or_platform_coverage(auth, required_role, org, namespace, cap, known_grant)
+        await _claim_or_reach_coverage(auth, required_role, org, namespace, cap, known_grant)
         if org is not None and namespace is not None
         else (False, False)
     )
@@ -792,7 +756,7 @@ async def _check_branch_claims(
             and required_role is Role.ORG_ADMIN
             and not org_admin_of(auth, scope_org)
         ):
-            raise _refusal(_not_org_admin_of(auth, scope_org), wielding_admits(auth), auth)
+            raise PermissionError(_not_org_admin_of(auth, scope_org))
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -801,10 +765,13 @@ async def _check_branch_claims(
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
             how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
-            raise _refusal(
-                f"role {required_role.name} required; principal has {wielded}{how}",
-                wielding_admits(auth),
-                auth,
+            noted = required_role is Role.PLATFORM_ADMIN and holds_unwielded(auth)
+            raise PermissionError(
+                unwielded_note(
+                    f"role {required_role.name} required; principal has {wielded}{how}",
+                    noted,
+                    auth,
+                )
             )
         # A namespace with no org: there is no pair to name.
         where = quoted_name(namespace)
@@ -817,7 +784,7 @@ async def _check_branch_claims(
     if grant_role is not None and grant_role.value >= required_role.value:
         return
     if registry_unread:
-        # Only platform authority could admit it, and the read it needs has no cache: a
+        # Only an org admin's reach could admit it, and the read it needs has no cache: a
         # retry, as for a grant map past its stale window, so a default pick or a listing
         # never passes the namespace over as refused.
         from server.core.errors import BackendUnavailableError
@@ -874,6 +841,53 @@ async def check_preamble(
 
     if auth.creator:
         await _check_creator(auth, required_role, org, namespace)
+
+
+async def _check_other_org(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str | None,
+    grants: GrantMap | None = None,
+) -> bool:
+    """The gate for a token of another org that acts for no subject, which may act in `org`
+    only by wielding platform_admin (`may_act_in_org`, checked before this). A check that
+    names no namespace admits only platform_admin itself: an org-level op acts on the org,
+    which no grant consents to (`gates.OTHER_ORG_OPS` lists the ops whose handlers ask this
+    gate for each namespace instead). A namespace is admitted only by a live platform grant
+    there (`subject_in` spells it `platform:<subject>`; `grants` is that spelling's grant
+    map when the caller holds it), at writer at most and viewer on a repository, never on a
+    collection or a restricted namespace, nor on one whose classification cannot be read.
+    True where a platform grant admitted the namespace, for `check_authorized` to keep once
+    the whole check admitted, so the call leaves one `namespace.platform_access` audit row
+    per namespace in the org. Every refusal of a namespace has the same words, for a name
+    that exists and one that does not."""
+    from server.core.grant_cache import grant_map
+
+    if namespace is None:
+        if required_role is Role.PLATFORM_ADMIN and auth.has_role(Role.PLATFORM_ADMIN):
+            return False
+        raise PermissionError(another_org_refusal(auth, org))
+    refused = PermissionError(_denied_message(auth, org, namespace))
+    subject = subject_in(auth, org)
+    if not is_platform(subject) or sharing.is_collection(namespace):
+        raise refused
+    held_map = grants if grants is not None else await grant_map(org, subject)
+    held = rank_role(held_map.rank(namespace) or 0)
+    # A `platform:` row a namespace admin wrote before the prefix was reserved may name
+    # admin, which would let the operator grant others: writer at most, and viewer on a
+    # repository, where a platform grant makes no member.
+    ceiling = Role.VIEWER if _is_code_namespace(org, namespace) else Role.WRITER
+    if held is None or min(held, ceiling) < required_role:
+        raise refused
+    try:
+        restricted = await directory().is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        note_unreadable()
+        raise refused from None
+    if restricted:
+        raise refused
+    return True
 
 
 def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
@@ -936,10 +950,10 @@ def _claims_refusal(
     covered: bool,
     member_write: bool,
 ) -> PermissionError:
-    """The refusal of a claim on (org, namespace) that no grant admits (a scoped token's only
-    on a repository read): `grant_role` is the live grant held there, `capped` whether a
-    grant row caps the claim and `covered` whether the claim or platform authority covers
-    the namespace."""
+    """The refusal of a claim on (org, namespace) that no grant admits (a scoped token's
+    only on a repository read): `grant_role` is the live grant held there, `capped` whether
+    a grant row caps the claim and `covered` whether the claim or an org admin's reach
+    covers the namespace."""
     # Be specific so the failing gate is visible to debug clients. A caller holding a grant
     # there is a member already, so these refusals do not tell them to join: their remedy is
     # a raised grant, which an admin gives directly or by approving their request for it.
@@ -950,51 +964,37 @@ def _claims_refusal(
     is_read = required_role.value <= Role.VIEWER.value
     reader = is_read or (member_write and write_ceiling(auth, org, namespace) is not None)
     join = _access_hint(auth, org, namespace, reader=reader)
-    # The note offers the role wielded, so it goes only where that admits the call: on a
-    # repository at writer or above, the hint names the remedy instead. This refusal tells
-    # a repository by its hint, but for a closed one, which has none (only the note tells
-    # it then: `security.md`), and a restricted namespace went to its own gate.
-    noted = wielding_admits(
-        auth, required_role, org, namespace, covered=covered, known=True, restricted=False
-    )
     if capped:
-        # The grant step above admits on the grant alone, so raising it is one remedy;
-        # platform reach, which needs the role wielded (the note), is the other. A scoped
-        # token reaches here only on a repository read (`_code_namespace_read`) with no live
-        # grant, where the hint names that grant.
+        # The grant step above admits on the grant alone, so raising it is the remedy. A
+        # scoped token reaches here only on a repository read (`_code_namespace_read`) with
+        # no live grant, where the hint names that grant.
         raise_grant = "" if auth.has_ns_roles() else f" {_RAISE_GRANT}"
         return _refused(
             f"{_capped_message(org, namespace, required_role)}{raise_grant}",
             org,
             namespace,
             hint=join if grant_role is None else "",
-            noted=noted,
-            auth=auth,
         )
     if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
         # grant gives, not whose it is, so building it reads nothing. Beside a `*` claim too:
         # raising the grant admits the call, where a token minted naming the namespace is
         # capped at the subject's own grant there.
-        return _refusal(
+        return PermissionError(
             f"principal {quoted_name(auth.subject)} has {grant_role.name} on "
             f"{quoted_scope(org, namespace)} through a grant, which does not allow "
-            f"{required_role.name}. {_RAISE_GRANT}",
-            noted,
-            auth,
+            f"{required_role.name}. {_RAISE_GRANT}"
         )
     if not covered:
         # As `namespace.join` and `code.repos` answer it: as a name that does not exist.
         if _closed_repository(org, namespace):
-            return _refusal(_unnamed_message(auth, required_role, org, namespace), noted, auth)
+            return PermissionError(_unnamed_message(auth, required_role, org, namespace))
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
             _uncovered_message(auth, org, namespace),
             org,
             namespace,
             hint="" if principal_id(auth.subject, USER) else join,
-            noted=noted,
-            auth=auth,
         )
     # No live grant is held here, and a claim that names the namespace has no row there (`cap`
     # is None). A `*` claim's subject may hold a pending request or a revoked grant there,
@@ -1014,8 +1014,6 @@ def _claims_refusal(
         org,
         namespace,
         hint=join,
-        noted=noted,
-        auth=auth,
     )
 
 
@@ -1030,7 +1028,7 @@ def _check_scoped_without_target(
     best role anywhere for a row- or deployment-scoped op, else 400."""
     # Both admissions gate on the token's best role anywhere; the org the op
     # reads must still be the token's own.
-    if (row_scoped or deployment_scoped) and org is not None and auth.org not in ("*", org):
+    if (row_scoped or deployment_scoped) and org is not None and not auth.claims_org(org):
         raise PermissionError(
             f"scoped token of org {quoted_name(auth.org)} cannot act in org {quoted_name(org)}"
         )
@@ -1067,13 +1065,13 @@ async def _grant_role(
         if role is None:
             from server.auth.service_accounts import inheriting_creator
 
-            creator = await inheriting_creator(org, auth.subject)
+            creator = await inheriting_creator(org, subject_in(auth, org))
             if creator is not None:
                 role = await grant_role_for(org, namespace, creator)
         return role
     if known_grant is not _UNKNOWN_GRANT:
         return known_grant
-    return await _lookup_grant(org, namespace, auth.subject)
+    return await _lookup_grant(org, namespace, subject_in(auth, org))
 
 
 async def _check_creator(
@@ -1174,7 +1172,6 @@ async def _check_delegated(
                     org,
                     namespace,
                     hint=_access_hint(auth, org, namespace, reader=True),
-                    auth=auth,
                 )
             raise PermissionError(denied())
     grant = await _grant()
@@ -1198,7 +1195,6 @@ async def _check_delegated(
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=reader),
-            auth=auth,
         )
     # The creator is a member already: raising their grant is the remedy.
     raise PermissionError(
@@ -1273,9 +1269,9 @@ async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, names
 
     if auth.subject == auth.creator:
         return True
-    if await inheriting_creator(org, auth.subject) == auth.creator:
+    if await inheriting_creator(org, subject_in(auth, org)) == auth.creator:
         return True
-    return await _lookup_grant(org, namespace, auth.subject) is not None
+    return await _lookup_grant(org, namespace, subject_in(auth, org)) is not None
 
 
 async def creator_grant(org: str, namespace: str, creator: str) -> Role | None:
@@ -1309,12 +1305,31 @@ async def may_be_restricted(org: str, namespace: str) -> bool:
 def names_namespace(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """True when the token names `namespace` literally — in its `namespaces`
     claim or its `ns_roles` map. A wildcard (`*`) never counts: a restricted
-    namespace must be asked for by name at mint time."""
-    if auth.org not in ("*", org):
+    namespace must be asked for by name at mint time. A token names namespaces of
+    its own org only (`claims_org`)."""
+    if not auth.claims_org(org):
         return False
     if namespace in auth.namespaces:
         return True
     return any(ns == namespace for ns, _role in auth.ns_roles)
+
+
+async def naming_predicate(auth: AuthorizationClaims, org: str) -> Callable[[str, str], bool]:
+    """A predicate over (org, namespace): `names_namespace`, and for a person's own sign-in
+    of `org` also each namespace there its subject holds a live grant on, which the
+    restricted gate counts as named (`_sign_in_grant`). For a refusal that names a
+    restricted or closed namespace only to a caller that knows it. A grant map that cannot
+    be read leaves the claim's names alone: it only offers names."""
+    held: GrantMap | None = None
+    if auth.own_sign_in and auth.org == org:
+        held = await _for_wording(_cached_grants(org, subject_in(auth, org)))
+
+    def named(at: str, namespace: str) -> bool:
+        if names_namespace(auth, at, namespace):
+            return True
+        return held is not None and at == org and bool(held.rank(namespace))
+
+    return named
 
 
 def _scoped_role(
@@ -1337,44 +1352,21 @@ def _scoped_role(
 
 
 async def _standard_code_read(
-    auth: AuthorizationClaims,
-    required_role: Role,
-    org: str,
-    namespace: str,
-    *,
-    allow_repository_read: bool,
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
-    """Read exceptions for code after restricted safety guards have run.
-
-    Platform authority reads every repository. Org-readable entries also admit
-    the org's authenticated principals with their existing tokens. A service's
-    end user is no member of its org's code. Directory visibility affects joining,
-    never reading. Writes keep the ordinary claim and grant checks.
-    """
-    if allow_repository_read and _platform_repository_read(auth, required_role, org, namespace):
-        return True
+    """Read exceptions for code after restricted safety guards have run: an org-readable
+    entry admits the org's authenticated principals with their existing tokens. A service's
+    end user is no member of its org's code. Directory visibility affects joining, never
+    reading. Writes keep the ordinary claim and grant checks."""
     return (
         required_role.value <= Role.VIEWER.value
-        and (auth.org == org or auth.has_role(Role.PLATFORM_ADMIN))
+        and auth.org == org
         and not principal_id(auth.subject, USER)
         and await is_org_readable_code_namespace(org, namespace)
     )
 
 
-def _platform_repository_read(
-    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
-) -> bool:
-    """Repository read authority, independent of claims and membership. The
-    caller checks tenancy and restricted safety guards before admitting it."""
-    return auth.has_role(Role.PLATFORM_ADMIN) and _repository_read(required_role, org, namespace)
-
-
-def _repository_read(required_role: Role, org: str, namespace: str) -> bool:
-    """Whether platform repository read authority reaches this read at all."""
-    return not is_reserved_name(namespace) and _code_namespace_read(required_role, org, namespace)
-
-
-async def _claim_or_platform_coverage(
+async def _claim_or_reach_coverage(
     auth: AuthorizationClaims,
     required_role: Role,
     org: str,
@@ -1382,12 +1374,12 @@ async def _claim_or_platform_coverage(
     cap: int | None,
     known_grant: Role | None | _Unknown,
 ) -> tuple[bool, bool]:
-    """Whether the token's claim, or else its own platform or org admin authority, covers
-    (org, namespace) at `required_role`, and whether the registry that authority needed went
-    unread: the grant may still admit the call, else the gate answers a retry. Reads
-    check the readable set; writes (WRITER+) check the narrower writable set, so a token
-    can read an inherited parent namespace without being able to write into it (absent
-    a writer grant)."""
+    """Whether the token's claim, or else an org admin's own reach (`org_reach`), covers
+    (org, namespace) at `required_role`, and whether the registry that reach needed went
+    unread: the grant may still admit the call, else the gate answers a retry. Reads check
+    the readable set; writes (WRITER+) check the narrower writable set, so a token can read
+    an inherited parent namespace without being able to write into it (absent a writer
+    grant)."""
     covered = (
         auth.can_write(org, namespace)
         if required_role.value >= Role.WRITER.value
@@ -1396,12 +1388,12 @@ async def _claim_or_platform_coverage(
     if cap is not None:
         live = rank_role(cap)
         covered = covered and live is not None and live >= required_role
-    # Platform or org admin authority covers what the claim does not: no grant caps it, as
-    # none caps `*`. A known grant that admits the call at the grant step leaves it unasked.
+    # An org admin's reach covers what the claim does not: no grant caps it, as none caps
+    # `*`. A known grant that admits the call at the grant step leaves it unasked.
     if covered or _grant_admits(cap, known_grant, required_role):
         return covered, False
     try:
-        return await _platform_covers(auth, required_role, org, namespace), False
+        return await _reach_covers_registry(auth, required_role, org, namespace), False
     except ClassificationUnavailable:
         return False, True
 
@@ -1412,21 +1404,23 @@ def _grant_admits(cap: int | None, known_grant: Role | None | _Unknown, role: Ro
     return cap is None and isinstance(known_grant, Role) and known_grant >= role
 
 
-def platform_reach(auth: AuthorizationClaims, org: str) -> bool:
-    """Whether own platform authority can admit `auth` in `org` where its claim does not
-    (`_platform_covers`): a token that wields platform_admin
-    (`AuthorizationClaims.wielded_roles`), in a tenant org (not blank, `-` or `*`). At
-    writer or above, the token's `ns_write` claim still bounds that authority."""
-    return org not in ORG_FREE and auth.has_role(Role.PLATFORM_ADMIN)
-
-
 def org_reach(auth: AuthorizationClaims, org: str) -> bool:
     """Whether an org admin's own authority can admit `auth` in `org` where its claim does
-    not (`_platform_covers`): a token of `org` itself (never `*` or another org) that holds
-    org_admin (or counts platform_admin as org_admin on an org host) and that its principal
-    uses itself (`AuthorizationClaims.principal_own`): never a scoped or delegated token, a
-    subject acted for, or a third-party client's session. It covers what platform reach
-    covers, in that one org."""
+    not (`_reach_covers_registry`), the org-wide view: a token of `org` itself (never `*` or
+    another org) that holds org_admin and that its principal uses itself
+    (`AuthorizationClaims.principal_own`): never a scoped or delegated token, a subject
+    acted for, or a third-party client's session. platform_admin never gives it
+    (`AuthorizationClaims.has_role`). It admits org-wide erasure, its exports and legal
+    holds, and namespace adoption, but not what an org-wide read hides from the caller (a
+    restricted namespace without its grant, a namespace whose default label the caller does
+    not hold, a repository): a request and a namespace-list saga's status decide each name
+    they hold (`context.org_wide_read_shows`), and an export, `erasure.list` and the speaker
+    view read the whole set (`context.org_wide_read_hidden`). Nor does it admit to reading
+    the collections the caller may not read (`context.every_namespace_scope`). A user
+    erasure by it stays complete. A speaker erasure's own check (`org_view.org_wide_view`
+    with `erasing`) admits the repositories it names, but neither a restricted namespace
+    hidden from the caller nor a namespace whose default label it does not hold: a caller
+    that holds the label erases there."""
     return (
         org not in ORG_FREE
         and auth.org == org
@@ -1437,15 +1431,12 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
 
 def _not_org_admin_of(auth: AuthorizationClaims, org: str) -> str:
     """Why `auth`, which holds org_admin, administers none of `org`'s ops that name no
-    namespace (`org_admin_of`): a token of `*` administers no org, and one of another org
-    administers that org alone."""
+    namespace (`org_admin_of`): a token of `*` administers no org (the org check refuses
+    it in any org it names), and one of another org administers that org alone."""
     if auth.org in ORG_FREE:
-        why = f"a token of org {quoted_name(auth.org)} administers no org"
-        if org in ORG_FREE:
-            return f"{why}: use a token of the org you administer"
         return (
-            f"an org admin of org {quoted_name(org)} required; {why}: use a token of org "
-            f"{quoted_name(org)}"
+            f"a token of org {quoted_name(auth.org)} administers no org: use a token of the "
+            "org you administer"
         )
     return (
         f"an org admin of org {quoted_name(org)} required; principal "
@@ -1455,13 +1446,10 @@ def _not_org_admin_of(auth: AuthorizationClaims, org: str) -> str:
 
 def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` holds an org admin's authority over the ops of `org` that name no
-    namespace: a token that wields platform_admin, or a token of `org` itself that holds
-    org_admin (or counts platform_admin as org_admin on an org host) and may act in it
-    (`may_act_in_org`). A token of `*` is the org admin of no org: an org admin administers
-    its own org, and only a platform admin spans orgs. Unlike `org_reach`, a token its
-    principal does not use itself keeps this authority."""
-    if auth.has_role(Role.PLATFORM_ADMIN):
-        return True
+    namespace: a token of `org` itself that holds org_admin and may act in it
+    (`may_act_in_org`). A token of `*` or of another org is the org admin of no org, and
+    platform_admin makes no one an org admin (`AuthorizationClaims.has_role`). Unlike
+    `org_reach`, a token its principal does not use itself keeps this authority."""
     return (
         org not in ORG_FREE
         and auth.org == org
@@ -1470,19 +1458,44 @@ def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     )
 
 
-def own_reach(auth: AuthorizationClaims, org: str) -> bool:
-    """Whether own platform or org admin authority reaches past `auth`'s claim in `org`."""
-    return platform_reach(auth, org) or org_reach(auth, org)
+async def _administers_access(
+    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
+) -> bool:
+    """Whether an op that administers access (`Operation.administers_access`) passes on
+    (org, namespace) for `auth` as an org admin's own token of `org` (`org_reach`):
+    on every namespace of the org but a personal collection, which is its owner's alone,
+    and a `col-` name no collection holds, and at writer or above only inside the token's
+    `ns_write` claim where it has one. The namespace's classification is read first, as
+    the restricted gate reads it: the access audit row of a restricted namespace is
+    written from it (`is_restricted_cached`), so one that cannot be read admits nothing
+    here and the restricted gate refuses the call."""
+    if not org_reach(auth, org) or sharing.is_personal(namespace):
+        return False
+    if not _reach_covers(auth, required_role, org, namespace, repository=False):
+        return False
+    if sharing.is_collection(namespace):
+        # A name deleted or never created gets no grant row. A tree that cannot be read
+        # admits nothing here, and the collection gate answers its own read.
+        try:
+            return namespace in (await sharing.tree(org)).parent
+        except Exception:  # noqa: BLE001 — sharing.check reads the tree again and decides
+            return False
+    try:
+        # Fills the snapshot the access audit row reads; the answer itself is not needed.
+        await directory().is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        return False
+    return True
 
 
 def _reach_covers(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str, *, repository: bool
 ) -> bool:
-    """The shape of platform reach, whether a token wielding platform_admin covers (org,
-    namespace) at `required_role`: any namespace of a tenant org (not blank, `-` or `*`)
-    but a `repository`, and at writer or above only inside the token's `ns_write` claim
-    where it has one. `_platform_covers` asks it with the registry's answer for
-    `repository`, a refusal's note (`wielding_admits`) with the repository config's."""
+    """The shape of an org admin's reach (`org_reach`), whether it covers (org, namespace)
+    at `required_role`: any namespace of a tenant org (not blank, `-` or `*`) but a
+    `repository`, and at writer or above only inside the token's `ns_write` claim where it
+    has one. `_reach_covers_registry` asks it with the registry's answer for
+    `repository`."""
     if org in ORG_FREE or repository:
         return False
     return (
@@ -1492,39 +1505,24 @@ def _reach_covers(
     )
 
 
-async def _platform_covers(
+async def _reach_covers_registry(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
-    """Whether own platform authority covers (org, namespace), as a `*` claim covers its
-    own org's: any namespace of a tenant org but a repository, which keeps the read-only
-    authority of `_platform_repository_read`. An org admin's own authority covers its own
-    org the same way (`org_reach`). The gate asks it after reserved names, collections,
-    delegated tokens and restricted namespaces have gone to their own checks.
-
-    For a platform admin's viewer check, a repository is a configured or snapshot entry
-    (`code_entry`): it reads every repository anyway, and the read check of a member write
-    (`member_writes`) stays the grant's. At writer or above (a write, or a read's admin
-    check), a check outside the token's `ns_write` claim is not covered, and the registry
-    row is read at the call (inside `directory.repositories_read_once`, read for the whole
-    org at the scope's first check in it); so is it for an org admin's viewer check, which
-    nothing else keeps from a repository the snapshot does not hold yet. For an org admin
-    a registry row is a repository whether or not code self-service is on. When that
-    registry read fails it raises `ClassificationUnavailable`, which the gate answers with
-    a 503 unless a grant admits the call. A blank, `-` or `*` org is no tenant. Only a
-    token that wields the role holds this authority (`platform_reach`), or one of `org`
-    holding org_admin that its principal uses itself (`org_reach`)."""
-    if not own_reach(auth, org):
+    """Whether an org admin's own reach (`org_reach`) covers (org, namespace), as a `*`
+    claim covers its own org's: any namespace of its org but a repository. The gate asks it
+    after reserved names, collections, delegated tokens and restricted namespaces have gone
+    to their own checks. A check outside the token's `ns_write` claim at writer or above is
+    not covered, and the registry row is read at the call (inside
+    `directory.repositories_read_once`, read for the whole org at the scope's first check in
+    it), with code self-service off too, so nothing admits a repository the snapshot does
+    not hold yet. When that registry read fails it raises `ClassificationUnavailable`, which
+    the gate answers with a 503 unless a grant admits the call."""
+    if not org_reach(auth, org):
         return False
-    if required_role.value < Role.WRITER.value and platform_reach(auth, org):
-        repository = _is_code_namespace(org, namespace)
-    elif _reach_covers(auth, required_role, org, namespace, repository=False):
-        # Read only where it decides; for an org admin, with code self-service off too.
-        repository = await directory().is_repository(
-            org, namespace, self_service_off_too=not platform_reach(auth, org)
-        )
-    else:
+    if not _reach_covers(auth, required_role, org, namespace, repository=False):
         return False
-    return _reach_covers(auth, required_role, org, namespace, repository=repository)
+    repository = await directory().is_repository(org, namespace, self_service_off_too=True)
+    return not repository
 
 
 def _code_namespace_read(required_role: Role, org: str, namespace: str) -> bool:
@@ -1565,7 +1563,6 @@ def _scoped_refusal(
             org,
             namespace,
             hint=_access_hint(auth, org, namespace, reader=True),
-            auth=auth,
         )
     live = rank_role(cap) if cap is not None else None
     if cap is not None and own is not None and (live is None or live < required_role):
@@ -1583,7 +1580,6 @@ def _scoped_refusal(
             hint=_access_hint(auth, org, namespace, reader=False)
             if live is None and own.value >= required_role.value
             else "",
-            auth=auth,
         )
     if own is None and auth.effective_role(org, namespace) is not None:
         member_repo = member_write and _is_code_namespace(org, namespace)
@@ -1648,7 +1644,7 @@ async def claim_cap(auth: AuthorizationClaims, org: str, namespace: str) -> int 
 
     if not names_namespace(auth, org, namespace):
         return None
-    return (await grant_map(org, auth.subject)).rank(namespace)
+    return (await grant_map(org, subject_in(auth, org))).rank(namespace)
 
 
 async def live_claims(auth: AuthorizationClaims, org: str, namespaces: Iterable[str]) -> list[str]:
@@ -1664,36 +1660,35 @@ async def _check_restricted(
     org: str,
     namespace: str,
     grants: GrantMap | None = None,
-    *,
-    allow_repository_read: bool = True,
 ) -> None:
     """The two-factor gate for restricted namespaces. Raises PermissionError unless:
 
     1. the token belongs to `org` (no cross-org wildcard);
-    2. the token names `namespace` (claim or ns_roles; no wildcard), and a
-       write also needs it in the token's `ns_write` set when it has one;
-    3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat roles it wields (`wielded_roles`), at most `writer` on a delegated token
-       (`restricted_own_role`) — reaches `required_role`;
+    2. the token names `namespace` (claim or ns_roles; no wildcard), or is its person's
+       own sign-in (`own_sign_in`) whose subject holds a live direct grant there (on a
+       soft-deleted namespace, at admin); a write also needs it in the token's
+       `ns_write` set when it has one, which a sign-in never carries;
+    3. the token's own role there — the scoped `ns_roles` entry, else its tenant roles
+       (`tenant_roles`), at most `writer` on a delegated token (`restricted_own_role`) —
+       reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
-    A token that wields platform_admin (`AuthorizationClaims.wielded_roles`) also admits
-    repository viewer reads after the kill switch and classification check, within held
-    orgs.
     A token whose claim does not cover the namespace is refused in the words a name that
-    does not exist gets (`_unnamed_message`); one whose claim covers it (by name or `*`), in
-    the generic "cannot access" line, which says nothing of why. The message tells the
-    first kind of token nothing about whether the namespace exists; the second is admitted
-    to a name that does not exist, so for it the refusal itself does, and the note can.
-    For a token that holds `platform_admin` without wielding it, the refusals a wielding
-    token would pass are an `UnwieldedRefusal` (`wielding_admits`): a repository read,
-    and the own-role factor where the direct grant reaches the role (`_wielding_passes`).
-    So the note tells such a token whether a restricted namespace its claim does not name
-    is a repository.
-    `LOOM_RESTRICTED_SERVE=false` refuses everyone (kill switch: the plane
-    keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
-    when the caller already holds it, in place of a read of its own.
+    does not exist gets (`_unnamed_message`); one whose claim covers it (by name or `*`), or
+    a sign-in whose subject holds a grant there, in the generic "cannot access" line, which
+    says nothing of why. The message tells the first kind of token nothing about whether the
+    namespace exists; the second is admitted to a name that does not exist, so for it the
+    refusal itself does. An org admin's own token (`org_reach`), which administers access
+    here, gets the generic words and, where it has one, the way in: a grant to itself where
+    it holds none there (`ORG_ADMIN_GRANTS_ITSELF`), a higher one where the grant it holds
+    is what refuses (`ORG_ADMIN_RAISES_GRANT`, or `ORG_ADMIN_RAISES_TO_ADMIN` for a sign-in
+    on a soft-deleted namespace), or the tokens that reach a grant this one does not
+    (`ORG_ADMIN_OTHER_TOKENS_REACH`). Where this token reaches its grant and the token
+    itself refuses, the generic words stand alone. `LOOM_RESTRICTED_SERVE=false` refuses
+    everyone (kill switch: the plane keeps ingesting, nobody reads). `grants`: the
+    subject's cached grant map, when the caller already holds it, in place of a read of its
+    own.
     """
     # A token whose claim does not cover the namespace has not learned the name, and is
     # refused as a name that does not exist is (`_unnamed_message`). One it covers is never
@@ -1703,70 +1698,149 @@ async def _check_restricted(
         if auth.can_access(org, namespace)
         else _unnamed_message(auth, required_role, org, namespace)
     )
+    org_admin = False  # set once the namespace's classification is read
 
-    def refused(passes: bool) -> PermissionError:
-        # `passes`: the token, wielding the platform_admin it holds, would pass.
-        noted = wielding_admits(
-            auth, required_role, org, namespace, covered=passes, restricted=True
-        )
-        return _refusal(message, noted, auth)
+    async def refused(way_in: str | None = None) -> PermissionError:
+        # An org admin is told the way in: `way_in` where the refusing step decides it ("" for
+        # none), else (None) what its grant map says, read only now, so an admitted call
+        # reads nothing for the words.
+        if not org_admin:
+            return PermissionError(message)
+        if way_in is None:
+            way_in = await _org_admin_way_in(auth, org, namespace, grants)
+        return PermissionError(f"{message}: {way_in}" if way_in else message)
 
-    refusal = refused(False)
     if not settings.restricted_serve:
-        raise refusal
+        raise await refused()
     try:
         await directory().is_restricted(org, namespace)
     except ClassificationUnavailable as e:
         note_unreadable()
-        raise refusal from e
-    if allow_repository_read and _repository_read(required_role, org, namespace):
-        if auth.has_role(Role.PLATFORM_ADMIN):
-            from server.auth import tenancy
-
-            # restricted_allows also calls this gate directly, outside check_authorized.
-            await tenancy.ensure_held(org, auth)
-            return
-        refusal = refused(True)  # a token wielding the role it holds reads here
+        raise await refused() from e
+    org_admin = org_reach(auth, org)
+    if org_admin:
+        # An org admin administers access here (`_administers_access`), so it may tell the
+        # namespace exists, and is told the way in.
+        message = _denied_message(auth, org, namespace)
     if auth.org != org:
-        raise refusal
-    if not names_namespace(auth, org, namespace):
-        raise refusal
-    if required_role.value >= Role.WRITER.value and not auth.can_write(org, namespace):
-        raise refusal
+        raise await refused()
+
+    named = names_namespace(auth, org, namespace)
+    sign_in_grant: Role | None = None
+    if not named:
+        # A person's own sign-in counts as naming it where its live grant is, and as
+        # writable there: a sign-in carries no write claim, so the grant decides a write as
+        # it decides a read.
+        sign_in_grant = await _sign_in_grant(auth, org, namespace, grants)
+        if sign_in_grant is None:
+            raise await refused()
+        if sign_in_grant.value < Role.ADMIN.value and await _may_be_deleted(org, namespace):
+            # A soft-deleted namespace counts only for its admins, who decide whether it
+            # comes back. One the directory cannot answer is not called deleted, and no way
+            # in is named for it.
+            raise await refused("" if unreadable() else ORG_ADMIN_RAISES_TO_ADMIN)
+        if not org_admin:
+            # The grant tells the person the name, so the generic words say nothing new.
+            message = _denied_message(auth, org, namespace)
+    elif required_role.value >= Role.WRITER.value and not auth.can_write(org, namespace):
+        raise await refused()
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
-        own = max(auth.wielded_roles, default=None)
+        own = max(auth.tenant_roles, default=None)
     own = restricted_own_role(auth, own)
     if own is None or own.value < required_role.value:
-        if await _wielding_passes(auth, required_role, org, namespace, grants):
-            raise refused(True)
-        raise refusal
-    if grants is not None:
-        grant = rank_role(grants.rank(namespace) or 0)
-    else:
-        grant = await grant_role_for(org, namespace, auth.subject)
+        raise await refused()
+    grant = await _direct_grant(auth, org, namespace, grants) if named else sign_in_grant
     if grant is None or grant.value < required_role.value:
-        raise refusal
+        raise await refused(None if grant is None else ORG_ADMIN_RAISES_GRANT)
 
 
-async def _wielding_passes(
-    auth: AuthorizationClaims,
-    required_role: Role,
-    org: str,
-    namespace: str,
-    grants: GrantMap | None,
-) -> bool:
-    """Whether a token refused on its own role by the restricted gate would pass it
-    wielding the platform_admin it holds: its flat roles count there, and its direct grant
-    reaches the role, which a role above admin never does. The refusal stands either way,
-    so a grant read that fails only leaves the note out, and marks nothing unverified."""
-    if Role.PLATFORM_ADMIN not in auth.roles or auth.has_ns_roles():
-        return False
+async def _direct_grant(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> Role | None:
+    """The live direct grant of the token's subject as it acts in `org` (`subject_in`) on
+    (org, namespace): from `grants`, the cached grant map, when the caller holds it."""
     if grants is not None:
-        grant = rank_role(grants.rank(namespace) or 0)
-    else:
-        grant = await _for_wording(grant_role_for(org, namespace, auth.subject))
-    return grant is not None and grant.value >= required_role.value
+        return rank_role(grants.rank(namespace) or 0)
+    return await grant_role_for(org, namespace, subject_in(auth, org))
+
+
+async def _sign_in_grant(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> Role | None:
+    """The live direct grant by which a person's own sign-in reaches a restricted namespace
+    its claim does not name: the sign-in counts as naming it, so a grant made after the
+    sign-in counts too. None for any other token and for no grant. The gate then refuses one
+    below admin on a soft-deleted namespace."""
+    if not auth.own_sign_in:
+        return None
+    # The subject's grant map says where it holds a live grant at all, so a fan-out over the
+    # org's restricted namespaces reads nothing where it holds none. Where the caller passed
+    # no map, the grant itself is then read as for a token that names it.
+    held = grants if grants is not None else await _cached_grants(org, subject_in(auth, org))
+    if held is None or not held.rank(namespace):
+        return None
+    return await _direct_grant(auth, org, namespace, grants)
+
+
+async def _org_admin_way_in(
+    auth: AuthorizationClaims, org: str, namespace: str, grants: GrantMap | None
+) -> str | None:
+    """The way in the restricted gate names to an org admin's own token it refuses where the
+    refusing step leaves it to the grant map: a grant of its own where its subject holds
+    none there, or, where it holds one this token does not reach, the tokens that do (its
+    sign-in, or a token that names the namespace). None where this token reaches the grant,
+    so the token, not the grant, refused. A map that cannot be read names the first."""
+    from server.core.errors import BACKEND_NOT_NOW
+
+    held = grants
+    if held is None:
+        try:
+            held = await _for_wording(_cached_grants(org, subject_in(auth, org)))
+        except BACKEND_NOT_NOW:
+            pass  # only the words read it: the refusal stands as decided
+    if held is None or not held.rank(namespace):
+        return ORG_ADMIN_GRANTS_ITSELF
+    if auth.own_sign_in or names_namespace(auth, org, namespace):
+        return None
+    return ORG_ADMIN_OTHER_TOKENS_REACH
+
+
+async def held_grants(auth: AuthorizationClaims, org: str) -> GrantMap | None:
+    """The cached grant map of `auth`'s subject as it acts in `org` (`subject_in`). A
+    fan-out of `restricted_verdict` over many namespaces passes it as `grants`, as
+    `CachedGate` does, so the map is read once and no namespace's grant rows are read.
+    None, noting nothing, where the backend cannot answer now: each verdict then reads
+    and notes as it does without a map."""
+    from server.core.errors import BACKEND_NOT_NOW
+    from server.core.grant_cache import grant_map
+
+    try:
+        return await grant_map(org, subject_in(auth, org))
+    except BACKEND_NOT_NOW:
+        return None
+
+
+async def _cached_grants(org: str, subject: str) -> GrantMap | None:
+    """The subject's cached grant map; None, noted, where it cannot be read."""
+    from server.core.errors import BackendUnavailableError
+    from server.core.grant_cache import grant_map
+
+    try:
+        return await grant_map(org, subject)
+    except BackendUnavailableError:
+        note_unreadable()
+        return None
+
+
+async def _may_be_deleted(org: str, namespace: str) -> bool:
+    """Whether `namespace.delete` may have soft-deleted (org, namespace). A directory that
+    cannot be read answers True, noted, so the restricted gate refuses on it."""
+    try:
+        return await directory().is_deleted(org, namespace)
+    except ClassificationUnavailable:
+        note_unreadable()
+        return True
 
 
 async def restricted_refusal(
@@ -1778,10 +1852,9 @@ async def restricted_refusal(
     hides_answer: bool = True,
 ) -> PermissionError | None:
     """The restricted gate's refusal of `auth` (`_check_restricted`), or None where it
-    admits, for a handler that refuses in its own words: an `UnwieldedRefusal` where the
-    note applies, and the server's (`note_answered_unverified`) where a read it needed
-    failed, unless `hides_answer` is False: the refusal decides nothing the caller asked
-    for, as for `restricted_allows`."""
+    admits, for a handler that refuses in its own words: the server's
+    (`note_answered_unverified`) where a read it needed failed, unless `hides_answer` is
+    False: the refusal decides nothing the caller asked for, as for `restricted_allows`."""
     try:
         await _check_restricted(auth, required_role, org, namespace)
     except PermissionError as e:
@@ -1851,10 +1924,19 @@ async def gate_spellings(org: str, subject: str, grants: GrantMap) -> list[str]:
     accounts' ties (`subject_aliases`), then the others `grants`, the subject's grant map,
     holds (`GrantMap.held`, the only read that ties an alias). The gate's uncached read
     (`grant_role_for`) and a ClickHouse-only namespace list (`context._person_spellings`)
-    both take them, so the list names what the read admits."""
-    from server.auth.aliases import subject_aliases
+    both take them, so the list names what the read admits. A row under `public` is the
+    public principal's alone, as the cached map ranks it (`grant_cache._read`), which
+    reads no tie for that principal either (`aliases.grant_spellings`). So `subject` is
+    the caller, a principal, or an account under a spelling other than `public`. A
+    creator the gate reads is never `public`: no token carries one (`jwt._creator_claim`)
+    and no service account inherits from one
+    (`service_accounts.read_inheriting_creator`). A reader keyed by any other account,
+    whose stored handle can be `public`, asks under the subjects
+    `aliases.account_grant_subjects` gives it (`account_grant_role`)."""
+    from server.auth.aliases import grant_spellings, subject_aliases
 
-    return list(dict.fromkeys([*await subject_aliases(org, subject), *grants.held]))
+    tied = dict.fromkeys([*await subject_aliases(org, subject), *grants.held])
+    return grant_spellings(subject, tied)
 
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
@@ -1886,7 +1968,16 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     `spellings`, or None; raises where the read fails, for a caller that writes on the
     answer. A spelling matches whatever its case, as the cached grant maps match it
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
-    elevate."""
+    elevate. The read takes in the namespace's grant rows of every principal, and under
+    ClickHouse-only the rest of the granules they lie in, so inside a request it is private
+    work (`ch.uncounted_in_request`), as a grant map's read is; a failure still raises."""
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        return await _read_grant_role(org, namespace, spellings)
+
+
+async def _read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
     from server.auth.aliases import lowered
     from server.core import pg, pg_grants
     from server.core.ch import get_client
@@ -1915,6 +2006,45 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     return None if row is None else grant_role(row.get("role"))
 
 
+async def account_grant_role(
+    org: str, namespace: str, account: str, *, direct: bool = False
+) -> Role | None:
+    """The role the grants of `account` give it on (org, namespace) with no token, for a
+    key that is always an account and never the public principal: an invitation link's
+    maker, a source's owner, the person an access explanation names. `subject_grant_role`
+    answers it, or with `direct` `grant_role_for`, the namespace's own rows under the
+    account's spellings alone, for each subject the account's grants are read by
+    (`aliases.account_grant_subjects`); the highest counts. Any account but the one stored
+    under the handle `public` is read as itself. That one takes no role from a row under
+    `public`, which is the public principal's, and takes the role of the rows under the
+    addresses of its own rows."""
+    from server.auth.aliases import account_grant_subjects
+
+    read = grant_role_for if direct else subject_grant_role
+    subjects = await account_grant_subjects(org, account)
+    roles = [await read(org, namespace, subject) for subject in subjects]
+    return max((role for role in roles if role is not None), default=None)
+
+
+# The restricted gate's refusal of an org admin's own token: the way in it has, a grant of
+# its own where it holds none there, a higher one where the grant it holds is what refuses,
+# or the tokens that reach a grant this one does not.
+ORG_ADMIN_GRANTS_ITSELF = (
+    "it is restricted, so an org admin reads it only through a grant of its own. Give "
+    "yourself a role there with grants.create, which is audited; your sign-in then reaches it"
+)
+ORG_ADMIN_RAISES_GRANT = (
+    "it is restricted, so an org admin reads it only through a grant of its own, and yours "
+    "is below this call's role. Raise it with grants.create, which is audited"
+)
+ORG_ADMIN_RAISES_TO_ADMIN = (
+    "it is restricted and deleted, so a sign-in reaches it only through an admin grant, "
+    "and yours is below admin. Raise it with grants.create, which is audited"
+)
+ORG_ADMIN_OTHER_TOKENS_REACH = (
+    "it is restricted, so an org admin reads it only through a grant of its own. Yours "
+    "reaches it from your sign-in or a token that names the namespace, not from this token"
+)
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
 # Each join names its role, so the remedy reads the same whatever namespace.join's default.
@@ -1961,27 +2091,18 @@ def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader:
     return f" This is a repository namespace: {how}."
 
 
-def _refused(
-    message: str,
-    org: str,
-    namespace: str,
-    *,
-    hint: str,
-    auth: AuthorizationClaims,
-    noted: bool = False,
-) -> PermissionError:
+def _refused(message: str, org: str, namespace: str, *, hint: str) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
-    invitation the caller could not see. A refusal a join or grant would not lift passes
-    no hint, or is raised without this, and so does one on a closed repository
+    invitation the caller could not see. A refusal a join or grant would not lift passes no
+    hint, or is raised without this, and so does one on a closed repository
     (`_access_hint`). The kind comes from the in-memory repo config this path already
     consults (`_is_code_namespace`): no directory read, no CH, so the scoped-resolve path
-    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
-    it to, is unchanged; `noted` puts the note before the hint (`UnwieldedRefusal`)."""
-    message = unwielded_note(message, noted, auth)
+    stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps it
+    to, is unchanged."""
     if hint and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
-    return (UnwieldedRefusal if noted else PermissionError)(message)
+    return PermissionError(message)
 
 
 def _is_code_namespace(org: str, namespace: str) -> bool:
@@ -2019,10 +2140,12 @@ async def _lookup_grant(org: str, namespace: str, subject: str) -> Role | None:
     A service account with no grant of its own reads through its creator's
     when its row says it inherits (`service_accounts.inheriting_creator`) —
     the rule every namespace listing applies, so the gate admits exactly
-    what the listings include.
+    what the listings include. An own grant that could not be read is not
+    one the account lacks: its creator's is not read, and the answer is
+    None with the failure noted.
     """
-    role = await grant_role_for(org, namespace, subject)
-    if role is None:
+    role, unread = await noting_failures(grant_role_for(org, namespace, subject))
+    if role is None and not unread:
         from server.auth.service_accounts import inheriting_creator
 
         creator = await inheriting_creator(org, subject)
@@ -2041,60 +2164,143 @@ async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | N
 
 
 class CachedGate:
-    """`check_authorized` for one token in one org, for the listings that must agree
-    with the gate, and for the default, which asks it without platform or org admin reach
-    (`admits_without_reach`): the gate itself, handed the grant
-    it falls back to from the cached grant maps (`server.core.grant_cache`)
-    instead of a fresh read per namespace. Each map is read at most once per
-    gate. (A claim capped at a revoked grant still has the gate read a
-    service account's creator for itself.) A platform admin's check at writer or above
-    that no claim or grant covers reads the repository registry at each check (once per
-    org inside `directory.repositories_read_once`) and raises `BackendUnavailableError`
-    when it cannot (`_platform_covers`).
+    """`check_authorized` for one token in one org, for the listings that must agree with
+    the gate, and for the default, which asks it without an org admin's reach
+    (`admits_without_reach`): the gate itself, handed the grant it falls back to from the
+    cached grant maps (`server.core.grant_cache`) instead of a fresh read per namespace.
+    Each map, and a service account's inheriting creator, is read at most once per gate by
+    the gate's own lookups. (A claim capped at a revoked grant and `check_authorized`'s
+    trunk fallback still read the creator for themselves, through `_lookup_grant`.) An org
+    admin's check that no claim or grant covers reads the repository registry at each check
+    (once per org inside `directory.repositories_read_once`) and raises
+    `BackendUnavailableError` when it cannot (`_reach_covers_registry`).
 
     `provisioned`: a personal namespace `gates.authorize` gives this person,
     with an admin grant, before the gate runs (`caller_home`); counted as
-    that grant."""
+    that grant.
 
-    def __init__(self, auth: AuthInfo, org: str, provisioned: str = "") -> None:
+    `verdict` answers None for a refusal made because a read the check needed failed
+    (`_check`). `admits` answers False for it and marks the request the server's
+    (`fail_closed`), as `row_in_scope` does, with two exceptions:
+
+    - `unverified`, a `degraded` entry: the gate asks about namespaces Loom finds itself,
+      and the answer is whole without one it could not verify, so it notes
+      `identity: <unverified>`, naming no namespace, as `readable_among` does.
+    - `hides_answer` False: the gate's refusals decide nothing the caller asked for (a
+      listing or a default it did not scope, an optional field), or the caller notes the
+      failed read itself; it neither marks nor notes.
+
+    The two are never set together (ValueError). The label step inside the check
+    (`namespace_labels`) still marks a label it could not verify, as under
+    `row_in_scope(hides_answer=False)`."""
+
+    def __init__(
+        self,
+        auth: AuthInfo,
+        org: str,
+        provisioned: str = "",
+        *,
+        hides_answer: bool = True,
+        unverified: str | None = None,
+    ) -> None:
+        if unverified is not None and not hides_answer:
+            raise ValueError("a gate that notes `unverified` already leaves the request unmarked")
         self.auth = auth
         self.org = org
         self.provisioned = provisioned
+        self.hides_answer = hides_answer
+        self.unverified = unverified
         self._maps: dict[str, GrantMap] = {}
-        self._inherited: str | None | _Unknown = _UNKNOWN_GRANT
+        self._inherited: str | None | _Unknown | _Unread = _UNKNOWN_GRANT
 
     async def grants(self, subject: str | None = None) -> GrantMap:
-        """The grant map of `subject` (the token's own by default)."""
+        """The grant map of `subject` (the token's own in the org by default,
+        `subject_in`)."""
         from server.core.grant_cache import grant_map
 
-        subject = subject or self.auth.subject
+        subject = subject or subject_in(self.auth, self.org)
         if subject not in self._maps:
             self._maps[subject] = await grant_map(self.org, subject)
         return self._maps[subject]
 
-    async def admits(self, namespace: str, required_role: Role) -> bool:
-        return await self._admits(self.auth, namespace, required_role)
+    async def admits(
+        self, namespace: str, required_role: Role, *, administers_access: bool = False
+    ) -> bool:
+        """`verdict` as a predicate: False for a refusal that could not be verified, which
+        marks the request the server's, or notes `unverified`, unless `hides_answer` is
+        False."""
+        verdict = await self.verdict(
+            namespace, required_role, administers_access=administers_access
+        )
+        return self._noted(verdict)
 
     async def admits_without_reach(self, namespace: str, required_role: Role) -> bool:
-        """`admits` with own reach removed: the gate's answer for the same token with
-        `platform_admin`, and an `org_admin` that reaches past its claim (`org_reach`),
-        lowered to `writer`, the role a sign-in carries without them
-        (`login.platform_roles`, `login.roles_at_issue`), so every other rule applies as to
-        any token. The real token's subject check and cell check run first, in the gate's
-        order (`tenancy.acted_for_and_held`): the lowered token is scoped to its own org
-        (`tenancy.scoped_to`), so its own cell check could place an org there that the
-        real token never places."""
-        if not (self.auth.has_role(Role.PLATFORM_ADMIN) or org_reach(self.auth, self.org)):
-            return await self.admits(namespace, required_role)
+        """`verdict_without_reach` as a predicate, as `admits` is."""
+        return self._noted(await self.verdict_without_reach(namespace, required_role))
+
+    async def verdict(
+        self, namespace: str, required_role: Role, *, administers_access: bool = False
+    ) -> bool | None:
+        """`check_authorized`'s answer, None for a refusal that could not be verified, which
+        the gate leaves unmarked (the label step's own mark still applies).
+        `administers_access` as an op that administers access asks it
+        (`Operation.administers_access`)."""
+        return await self._verdict(
+            self.auth, namespace, required_role, administers_access=administers_access
+        )
+
+    async def verdict_without_reach(self, namespace: str, required_role: Role) -> bool | None:
+        """`verdict` with an org admin's reach removed: the gate's answer for the same token
+        with an `org_admin` that reaches past its claim (`org_reach`) lowered to `writer`,
+        the role a sign-in carries without it (`login.roles_at_issue`), so every other rule
+        applies as to any token. The real token's subject check and cell check run first, in
+        the gate's order (`tenancy.acted_for_and_held`): the lowered token is scoped to its
+        own org (`tenancy.scoped_to`), so its own cell check could place an org there that
+        the real token never places."""
+        if not org_reach(self.auth, self.org):
+            return await self.verdict(namespace, required_role)
         from server.auth import tenancy
 
         try:
             await tenancy.acted_for_and_held(self.org, self.auth)
         except PermissionError:
             return False
-        return await self._admits(_without_reach(self.auth), namespace, required_role)
+        return await self._verdict(_without_reach(self.auth), namespace, required_role)
 
-    async def _admits(self, auth: AuthInfo, namespace: str, required_role: Role) -> bool:
+    def _noted(self, verdict: bool | None) -> bool:
+        if verdict is None and self.unverified is not None:
+            from server.observability import degradations
+
+            degradations.partial("identity", self.unverified)
+        elif verdict is None and self.hides_answer:  # the server's failure
+            note_answered_unverified()
+        return bool(verdict)
+
+    async def _verdict(
+        self,
+        auth: AuthInfo,
+        namespace: str,
+        required_role: Role,
+        *,
+        administers_access: bool = False,
+    ) -> bool | None:
+        try:
+            await self._check(auth, namespace, required_role, administers_access)
+        except PermissionError as e:
+            return None if getattr(e, "unverified", False) else False
+        return True
+
+    @marks_unverified
+    async def _check(
+        self, auth: AuthInfo, namespace: str, required_role: Role, administers_access: bool
+    ) -> None:
+        """`check_authorized` handed the grant the cached maps hold. A refusal after a
+        failed read is unverified, the inheriting creator's before the check included: a
+        token with no grant of its own on the namespace reads its creator first, so after
+        that read failed every refusal of such a check counts as unverified, even one the
+        creator's grant could not change (a restricted namespace, a role above any grant).
+        That counts against the server where `row_reach`, which reads the creator only when
+        the gate asks for the grant, may answer a verified refusal."""
         known: Role | None
         if namespace and namespace == self.provisioned:
             known = Role.ADMIN
@@ -2106,44 +2312,59 @@ class CachedGate:
             known = None  # the gate never asks: a scoped token's role is its own
         else:
             known = await self._grant_role(namespace)
-        try:
-            await check_authorized(
-                auth,
-                required_role,
-                self.org,
-                namespace,
-                known_grant=known,
-                grants=await self.grants(),
-            )
-        except PermissionError:
-            return False
-        return True
+        await check_authorized(
+            auth,
+            required_role,
+            self.org,
+            namespace,
+            known_grant=known,
+            grants=await self.grants(),
+            administers_access=administers_access,
+        )
 
     async def _grant_role(self, namespace: str) -> Role | None:
-        """`_lookup_grant`: the subject's live grant, else the inheriting creator's."""
+        """`_lookup_grant`: the subject's live grant, else the inheriting creator's; None
+        for an operator in another org, which `_check_other_org` decides on its platform
+        grant alone. The gate's lookups read the creator once, and a read that failed is
+        kept too: every later check that needs the creator is noted unread
+        (`note_unreadable`), with no second read. A check the subject's own grant decides
+        reads no creator."""
         from server.auth.service_accounts import inheriting_creator
 
+        if is_platform(subject_in(self.auth, self.org)):
+            return None
         role = rank_role((await self.grants()).rank(namespace) or 0)
         if role is not None:
             return role
         if self._inherited is _UNKNOWN_GRANT:
-            self._inherited = await inheriting_creator(self.org, self.auth.subject)
+            creator, unread = await noting_failures(
+                inheriting_creator(self.org, subject_in(self.auth, self.org))
+            )
+            self._inherited = _UNREAD_CREATOR if unread else creator
+        if self._inherited is _UNREAD_CREATOR:
+            note_unreadable()
+            return None
         if not self._inherited:
             return None
         return rank_role((await self.grants(self._inherited)).rank(namespace) or 0)
 
 
 def _without_reach(auth: AuthInfo) -> AuthInfo:
-    """`auth` with its `platform_admin` and `org_admin` roles lowered to `writer`, the role
-    a sign-in carries without them, which reaches only what its claims and grants do."""
-    lowered = (Role.WRITER if r >= Role.ORG_ADMIN else r for r in auth.roles)
+    """`auth` with its `org_admin` role lowered to `writer`, the role a sign-in carries
+    without it, which reaches only what its claims and grants do."""
+    lowered = (Role.WRITER if r is Role.ORG_ADMIN else r for r in auth.roles)
     return dataclasses.replace(auth, roles=tuple(dict.fromkeys(lowered)))
 
 
-def scope_flags(op: Operation) -> dict[str, bool]:
-    """The op's two scoped-token gate flags, as `check_authorized` keywords —
-    both transports pass them the same way."""
-    return {"deployment_scoped": op.deployment_scoped, "row_scoped": op.row_scoped}
+def gate_flags(op: Operation) -> dict[str, bool]:
+    """The op's gate flags, as `check_authorized` keywords: its two scoped-token flags and
+    whether it administers access (`Operation.administers_access`). Both transports pass
+    them the same way."""
+    return {
+        "deployment_scoped": op.deployment_scoped,
+        "row_scoped": op.row_scoped,
+        "administers_access": op.administers_access,
+    }
 
 
 async def row_in_scope(
@@ -2187,18 +2408,46 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     return True
 
 
+# The namespaces whose reach one `reach_among` or `readable_among` asks about at once.
+# not a setting: one request's fan-out; the client pools bound the total
+REACH_CHECKS_AT_ONCE: Final = 16
+
+
+async def _reach_verdicts(
+    org: str, namespaces: Iterable[str], required_role: Role
+) -> dict[str, bool | None]:
+    """`row_reach` of each of `namespaces`, by name in sorted order, at most
+    `REACH_CHECKS_AT_ONCE` asked at once."""
+    names = sorted(set(namespaces))
+    verdicts = await bounded_gather(
+        REACH_CHECKS_AT_ONCE, (row_reach(org, n, required_role) for n in names)
+    )
+    return dict(zip(names, verdicts, strict=True))
+
+
+async def reach_among(
+    org: str, namespaces: Iterable[str], required_role: Role = Role.VIEWER
+) -> set[str] | None:
+    """The namespaces among `namespaces` on which the bound caller holds `required_role`
+    (`row_reach`), at most `REACH_CHECKS_AT_ONCE` asked at once; None when a refusal of
+    any of them could not be verified."""
+    verdicts = await _reach_verdicts(org, namespaces, required_role)
+    if None in verdicts.values():
+        return None
+    return {n for n, ok in verdicts.items() if ok}
+
+
 async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str) -> list[str]:
     """The namespaces among `namespaces` the bound caller may read (`row_reach`, viewer),
-    by name: a gate over namespaces Loom adds on its own, so a refused one is left out.
-    One whose grant could not be verified is left out too and noted as
-    `identity: <unverified>`, naming no namespace."""
+    by name, at most `REACH_CHECKS_AT_ONCE` asked at once: a gate over namespaces Loom adds
+    on its own, so a refused one is left out. One whose grant could not be verified is left
+    out too and noted as `identity: <unverified>`, naming no namespace."""
     from server.observability import degradations
 
-    names = sorted(set(namespaces))
-    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
-    if None in allowed:
+    verdicts = await _reach_verdicts(org, namespaces, Role.VIEWER)
+    if None in verdicts.values():
         degradations.partial("identity", unverified)
-    return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
+    return [n for n, ok in verdicts.items() if ok]
 
 
 # The caller's own check, branch inheritance included, with a refusal after a failed
@@ -2230,15 +2479,18 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_cuts",
     "audience_withholds",
     "check_authorized",
     "check_preamble",
     "claim_cap",
     "claims_reach",
     "creator_grant",
+    "gate_flags",
     "grant_rank",
     "grant_role",
     "grant_role_for",
+    "holds_unwielded",
     "lists_as_flat_admin",
     "live_claims",
     "may_be_restricted",
@@ -2246,8 +2498,6 @@ __all__ = [
     "note_admitted",
     "org_admin_of",
     "org_reach",
-    "own_reach",
-    "platform_reach",
     "read_grant_role",
     "readable_among",
     "restricted_allows",
@@ -2255,9 +2505,5 @@ __all__ = [
     "restricted_verdict",
     "row_in_scope",
     "row_reach",
-    "scope_flags",
-    "scope_refusal",
     "unwielded_note",
-    "wielding_admits",
-    "wielding_admits_read",
 ]

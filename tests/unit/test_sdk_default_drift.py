@@ -2,7 +2,8 @@
 server Input model's default for that field, so an unset SDK kwarg never
 overrides the deployment's settings. Each client method is called with only its required arguments
 against a recording transport; a server field without a default is skipped
-(there is nothing to drift from)."""
+(there is nothing to drift from). A method that sends one or more requests of its own, with no
+argument for a field, differs in exactly the fields `FIXED` lists for it."""
 
 from __future__ import annotations
 
@@ -53,14 +54,46 @@ ALLOWED = {
     ("memory_schema.register", "created_by"): "stamps the calling agent's name",
 }
 
+# (client, method) -> the (op, field) pairs in which its request differs from the server's
+# defaults. The method takes no argument for them: it sends the requests its guide
+# states (docs/guides/code-tools.md), `file_catalog` a listing of up to 500 files with
+# their declarations and `file_selection` a search preview with no reranker and no
+# model-backed leg, after the bare definition of a query that reads as a name, which is
+# the lookup's `name`. tests/unit/test_sdk_file_catalog.py and
+# tests/unit/test_sdk_file_selection.py compare the values.
+FIXED = {
+    ("CodeClient", "file_catalog"): {
+        ("code.files", "glob"),
+        ("code.files", "include_declarations"),
+        ("code.files", "limit"),
+    },
+    ("CodeClient", "file_selection"): {
+        ("code.search", "annotate"),
+        ("code.search", "bodies"),
+        ("code.search", "include_lessons"),
+        ("code.search", "llm_legs"),
+        ("code.search", "rerank"),
+        ("code.search", "top_k"),
+        ("code.symbol", "include_body"),
+        ("code.symbol", "include_examples"),
+        ("code.symbol", "include_history"),
+        ("code.symbol", "include_lessons"),
+        ("code.symbol", "include_relationships"),
+        ("code.symbol", "lead"),
+        ("code.symbol", "name"),
+    },
+}
+
 OPS = {op.name: op for op in so.ALL_OPERATIONS}
 
 # (client, method) -> the arguments a call needs when the method refuses a call that names
 # none of a set: `catch_up`, whose every parameter is optional, names exactly one of path,
 # prefix or symbol, and `request_speaker_from_preview` refuses a preview that names the
-# person by no identifier.
+# person by no identifier. `file_selection` sends both its requests only for a query
+# that reads as a name (`looks_named`).
 CHOSEN = {
     ("CodeClient", "catch_up"): {"path": "x"},
+    ("CodeClient", "file_selection"): {"query": "Reader"},
     ("ErasureClient", "request_speaker_from_preview"): {
         "preview": {"request": {"identifiers": {"emails": ["x"]}}}
     },
@@ -111,8 +144,10 @@ def _server_default(field: Any) -> Any:
     return field.default_factory() if field.default_factory else PydanticUndefined
 
 
-def _drift() -> set[tuple[str, str, Any, Any]]:
-    found: set[tuple[str, str, Any, Any]] = set()
+def _drift() -> dict[tuple[str, str], set[tuple[str, str, Any, Any]]]:
+    """(client, method) -> the (op, field, sdk, server) of each value it sends that is not
+    the server's default."""
+    found: dict[tuple[str, str], set[tuple[str, str, Any, Any]]] = {}
 
     async def run() -> None:
         for cls in CLIENTS:
@@ -137,14 +172,19 @@ def _drift() -> set[tuple[str, str, Any, Any]]:
                             continue
                         if sent in ([], {}, "") and default in (None, [], {}, ""):
                             continue
-                        found.add((path.removeprefix("/v1/"), key, sent, default))
+                        found.setdefault((cls.__name__, name), set()).add(
+                            (path.removeprefix("/v1/"), key, sent, default)
+                        )
 
     asyncio.run(run())
     return found
 
 
 def test_sdk_defaults_match_the_server_models() -> None:
-    drift = _drift()
+    by_method = _drift()
+    fixed = {who: {d[:2] for d in by_method.get(who, ())} for who in FIXED}
+    assert fixed == FIXED, "a method's own request differs in other fields than FIXED lists"
+    drift = {d for who, found in by_method.items() if who not in FIXED for d in found}
     unexpected = sorted(d for d in drift if d[:2] not in ALLOWED)
     assert not unexpected, (
         f"SDK default differs from the server's (op, field, sdk, server): {unexpected}"

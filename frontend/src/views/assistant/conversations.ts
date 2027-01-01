@@ -24,12 +24,23 @@ import {
 } from "../../lib/assistantStorage";
 import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
+  ANSWER_LABELS,
   amountOf,
+  chartOf,
+  clarificationOf,
   coverageOf,
+  decisionHistoryOf,
+  droppedOf,
+  runOf,
   scopeOf,
+  type AnswerLabel,
   type AnswerScope,
+  type Chart,
+  type ChartDropped,
   type Citation,
+  type Clarification,
   type Completion,
+  type DecisionHistory,
   type Step,
   type Support,
 } from "../../api/assistantChat";
@@ -48,6 +59,9 @@ export interface Turn {
   context?: AskContext;
   /** Asked with " Cite your sources." after the question ("Ask again with sources"). */
   withSources?: boolean;
+  /** A choice picked from the turn before's clarification: its answer, and its answer asked
+   *  again, may not ask which reading is meant. */
+  picked?: true;
   answer: string;
   state: TurnState;
   error?: string;
@@ -56,6 +70,9 @@ export interface Turn {
   /** The answer's citations as the server checked them; absent until the answer ends, or
    *  from a server that sends none. */
   citations?: Citation[];
+  /** The change history of each decision the answer cites two or more versions of; absent
+   *  when it cites none, and from a server that sends none. */
+  decisionHistory?: DecisionHistory[];
   /** How far the answer rests on Loom; absent until the answer ends. */
   support?: Support;
   /** Op and setting names the answer wrote that the server neither serves nor documents. */
@@ -70,14 +87,25 @@ export interface Turn {
   steps?: Step[];
   /** The run held more calls than `steps` lists. */
   stepsCut?: boolean;
-  /** How the answer ran: its cost and time; absent until it ends, and from a server that
-   *  sends none. */
+  /** How the answer ran: its cost and time, and the run a label names and whether it takes
+   *  one; absent until it ends, and from a server that sends none. */
   completion?: Completion;
   /** How many namespaces of its set the answer did not read, never named; absent when it
    *  read them all, or from a server that sends no count. */
   unreadCount?: number;
   /** Namespaces were sent but a server a release behind answered: it read the home only. */
   homeOnly?: true;
+  /** The charts the answer declared over its query results, in order; absent from a
+   *  server that sends none. Each spec is checked again when it is drawn. */
+  charts?: Chart[];
+  /** The charts the answer declared and left out, each with its reason. */
+  chartsDropped?: ChartDropped[];
+  /** How many of the answer's charts the stored copy left out to fit its size. */
+  chartsNotKept?: number;
+  /** What the answer asks in place of answering, a question with its choices; its `answer`
+   *  is then the question with the numbered choices, which the next question's history
+   *  sends. Absent for an answer. */
+  clarification?: Clarification;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -86,6 +114,9 @@ export interface Turn {
   /** The answer is done but Loom's check of its sources never finished (cut off after its
    *  text): it reads "Check didn't finish" until a label lands. */
   checkLost?: true;
+  /** The person's own label of the answer, so a reload shows the pressed thumb. The note
+   *  sent with it is never kept in the browser. */
+  feedback?: AnswerLabel;
   /** When the turn last changed (ms): two tabs' copies of one turn merge to the newer. */
   at: number;
 }
@@ -270,22 +301,42 @@ function keptCompletion(raw: unknown): Completion | undefined {
   const durationMs = amountOf(raw.durationMs);
   if (durationMs === null) return undefined;
   const { costStatus } = raw;
-  if (costStatus === "unknown") return raw.costUsd === null ? { costUsd: null, costStatus, durationMs } : undefined;
+  const run = runOf(raw.runId, raw.feedbackRecorded, raw.feedbackNoteChars);
+  if (costStatus === "unknown")
+    return raw.costUsd === null ? { costUsd: null, costStatus, durationMs, ...run } : undefined;
   const costUsd = amountOf(raw.costUsd);
   if ((costStatus === "reported" || costStatus === "estimated") && costUsd !== null)
-    return { costUsd, costStatus, durationMs };
+    return { costUsd, costStatus, durationMs, ...run };
   return undefined;
 }
 
-/** A stored turn as it is, its completion only when it reads as one, and of its steps only
- *  those with a label: an older build stored steps with none. */
+/** A stored chart read as an event's is, its spec still unchecked; null when a field is
+ *  missing or of the wrong type. */
+const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c, lower_bound: c.lowerBound }) : null);
+
+/** A stored turn as it is, its completion and its clarification only when each reads as
+ *  one, of its steps only those with a label (an older build stored steps with none), its
+ *  charts, their drops and the count not kept only when they are lists and a count, its
+ *  change histories only as they read from an answer, and its label only when this build
+ *  knows it, as no thumb could show another. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, decisionHistory, feedback, ...rest } =
+    t;
   const kept = keptCompletion(completion);
+  const asked = clarificationOf(clarification);
+  const histories = decisionHistoryOf(decisionHistory);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
     ...(kept ? { completion: kept } : {}),
+    ...(Array.isArray(charts) ? { charts: charts.map(storedChart).filter((c): c is Chart => c !== null) } : {}),
+    ...(Array.isArray(chartsDropped) ? { chartsDropped: droppedOf(chartsDropped) } : {}),
+    ...(typeof chartsNotKept === "number" && Number.isInteger(chartsNotKept) && chartsNotKept > 0
+      ? { chartsNotKept }
+      : {}),
+    ...(asked ? { clarification: asked } : {}),
+    ...(histories.length > 0 ? { decisionHistory: histories } : {}),
+    ...(feedback !== undefined && ANSWER_LABELS.includes(feedback) ? { feedback } : {}),
   };
 }
 
@@ -317,14 +368,15 @@ export function readConversation(
 }
 
 /** The stored copy: the newest KEPT_TURNS turns; until it fits, the oldest card's snapshot
- *  goes first (the card says to read it again), then the oldest turns. */
+ *  goes first (the card says to read it again), then the oldest answer's charts (the turn
+ *  counts them as not kept), then the oldest turns, never the last. */
 function storedCopy(c: Conversation): { text: string; copy: Conversation } {
   let turns = c.turns.slice(-KEPT_TURNS).map((t) => (t.card ? { ...t, card: storedCard(t.card) } : t));
   let trimmed = c.trimmed || turns.length < c.turns.length;
   for (;;) {
     const copy = { ...c, turns, trimmed };
     const text = JSON.stringify(copy);
-    if (text.length <= MAX_CONVERSATION || turns.length <= 1) return { text, copy };
+    if (text.length <= MAX_CONVERSATION) return { text, copy };
     const snapshot = turns.findIndex((t) => t.card?.data !== undefined);
     if (snapshot >= 0) {
       turns = turns.map((t, i) => {
@@ -334,6 +386,19 @@ function storedCopy(c: Conversation): { text: string; copy: Conversation } {
       });
       continue;
     }
+    if (turns.some((t) => t.charts?.length)) {
+      // Each answer's charts are measured once, and the oldest go until those gone hold the
+      // excess: one more serialisation checks the count each turn gains for them.
+      let over = text.length - MAX_CONVERSATION;
+      turns = turns.map((t) => {
+        if (over <= 0 || !t.charts?.length) return t;
+        over -= JSON.stringify(t.charts).length;
+        const { charts, ...rest } = t;
+        return { ...rest, chartsNotKept: (t.chartsNotKept ?? 0) + charts.length };
+      });
+      continue;
+    }
+    if (turns.length <= 1) return { text, copy };
     turns = turns.slice(1);
     trimmed = true;
   }

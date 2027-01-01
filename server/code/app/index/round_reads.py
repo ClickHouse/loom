@@ -17,13 +17,31 @@ not prefetched delegates to the repository: a name the round did not collect (on
 header supplied) is read on the miss, a path outside the round is read per file, and
 every other attribute is the repository's own. A `code_symbols` insert drops the names
 it carries from the cache, so a later file in the round re-reads a name this round
-redefined (headers before sources); a `code_edges` insert drops its paths. Prefetch
-failures fail open to the per-file reads.
+redefined (headers before sources); a `code_edges` insert drops its paths and the classes
+its `inherits` rows are from. Prefetch failures fail open to the per-file reads.
 
-With `embedding_model` the prefetch also reads the round's chunk index, the chunk index,
-contract rows, registration rows and file rows of the paths it did not parse
-(`parse_for_round` gives none for a file the ingest stops at before parsing; `ingest_file`
-reads those rows for the ones it tombstones), and with `reuse_from` the vectors that
+A file's SQL lane (`ingest_edges.sql_lane`: a SQL file's statements, or the SQL a Python,
+Go, Java or Ruby file runs) asks the name table for the tables, views, functions and columns
+it references. The prefetch builds each lane and reads its names with the call names, and
+the edge stage takes the lane as the prefetch built it (`sql_lanes`), so it does not build
+it again. The store sends a name read in parts that each fit one HTTP form field, so the
+lanes' names never make the round's read too long for the server. Where a file's symbol rows
+are written before its edges (a first index, or a commit that rewrites the row defining a
+name), a name the file both defines and uses is read again, as a call name is.
+
+A Python file's class hierarchy (`ingest_edges._py_class_bases`) climbs `inherits` rows a
+level at a time; the prefetch reads each level for every file of the round at once
+(`_prefetch_class_bases`), each class once.
+
+The prefetch also reads the contract facts, registration facts and file rows that
+`tombstone_file` reads, for the paths the round's parse left out (`parse_for_round` gives
+none for a file the ingest refuses, or keeps for its declarations, before parsing) and,
+outside an edges-only round, those no parser reads (`parse_for_ingest` gives no parse). A
+refused path or one no parser reads that holds none of those rows sends no statement of its
+own but its chunk read, which the round answers only with `embedding_model`.
+
+With `embedding_model` the prefetch also reads the round's chunk index (an edges-only
+round's only for the paths its parse left out), and with `reuse_from` the vectors that
 namespace holds for the round's paths with no live chunk yet, up to
 `code_ingest_round_write_rows` of them; a larger round reads them per file.
 
@@ -32,16 +50,20 @@ opens with `prefetch_live` instead: the same reads of the live rows, every path'
 row and chunk index, the registration rows of the paths it retires, and nothing parsed.
 
 The round's writes are buffered, and a read of this namespace writes the buffer first
-when it could see a buffered row. `name_candidate_views` (and `name_candidates`, which
-goes through it), `return_types_for_qualified`, `declared_types_for_symbols` and a callee
-read of `edges_for_symbols` do only when an unwritten row carries one of their keys
-(`_BufferedKeys`); a read called with a non-empty `path` or a `paths` argument does only
-when it names a buffered path; any other read, such as `symbols_by_name` without `path`
-or with an empty one, does whenever the round holds an unwritten row.
+when it could see a buffered row. `declared_types_for_symbols` and a callee read of
+`edges_for_symbols` do only when an unwritten row carries one of their keys
+(`_BufferedKeys`). `name_candidate_views` (and `name_candidates`, which goes through it)
+and `return_types_for_qualified` wait for an active flush, then fold
+a buffered key into that read in version order. A version tie requires a flush.
+A read called with a non-empty `path` or a `paths` argument writes only when it names
+a buffered path. Any other read, such as
+`symbols_by_name` without `path` or with an empty one, does whenever the round holds
+an unwritten row.
 
-Rows are the same either way: the round-wide edge read groups by the same
-full key with `path` in it, and the name read groups per key with no LIMIT,
-so a name's candidates restricted from the union equal its own read.
+Rows are the same either way: the round-wide edge read groups by the same full key with
+`path` in it, and the name read groups per key with no LIMIT, so a name's candidates
+restricted from the union equal its own read. A hierarchy read keeps every row of its
+classes, which `ordered_edges` orders and cuts as a file's own statement does.
 """
 
 from __future__ import annotations
@@ -51,17 +73,25 @@ import inspect
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.registrations import FACT_LANGS
-from server.code.store.index.symbols import NameCandidates
+from server.code.store.index.edges import EDGE_READ_IDS_MAX, ordered_edges
+from server.code.store.index.symbols import NameCandidates, PendingSymbols, UnorderedSymbols
+
+if TYPE_CHECKING:
+    from server.code.app.index.ingest_edges import SqlLane
 
 logger = logging.getLogger("loom.code_index.round_reads")
 
 # The order the caller hands `ingest_file` (headers first) is kept; the round is a
 # contiguous slice of it.
 TIER = "treesitter"
+
+# not a setting: the `inherits` rows a round's hierarchy read allows per class it binds; a
+# read that returns as many may be cut, so its classes are read per file instead
+BASE_ROWS_PER_CLASS = 20
 
 
 def round_size() -> int:
@@ -93,8 +123,6 @@ class _BufferedKeys:
     """What a set of unwritten rows is keyed by, for the reads that match on those
     keys: a read none of whose keys is here returns the same rows before the write."""
 
-    names: set[str] = field(default_factory=set)
-    qualified: set[str] = field(default_factory=set)
     symbols: set[tuple[str, str]] = field(default_factory=set)  # (qualified name, id)
     callees: set[tuple[str, str]] = field(default_factory=set)  # (edge kind, caller id)
 
@@ -102,8 +130,6 @@ class _BufferedKeys:
         if table == "code_symbols":
             for r in rows:
                 qualified = str(r.get("qualified_name") or "")
-                self.names.add(str(r.get("name") or ""))
-                self.qualified.add(qualified)
                 self.symbols.add((qualified, str(r.get("symbol_id") or "")))
         elif table == "code_edges":
             for r in rows:
@@ -120,6 +146,8 @@ class RoundReads:
         self._repo = repo
         self._org, self._ns, self._tier = org, ns, tier
         self.parsed: dict[str, Any] = {}
+        # path -> the SQL lane the prefetch built from the round's parse of it
+        self.sql_lanes: dict[str, SqlLane] = {}
         self._edges: dict[str, list[dict[str, Any]]] = {}
         self._symbols: dict[str, list[dict[str, Any]]] = {}
         self._misses: dict[str, list[dict[str, Any]]] = {}
@@ -134,6 +162,9 @@ class RoundReads:
         self._names: NameCandidates = {}
         self._read_names: NameCandidates = {}
         self._known: set[str] = set()
+        # class id -> every live `inherits` row from it, for the round's hierarchy reads; a
+        # `code_edges` insert drops the classes its `inherits` rows are from
+        self._bases: dict[str, list[dict[str, Any]]] = {}
         # For the record and the tests: per-file reads answered here / sent on.
         self.hits = 0
         self.misses = 0
@@ -148,13 +179,21 @@ class RoundReads:
         # The round's writes, one INSERT per table when a read could see them or the
         # round ends (`flush`) — not one per file.
         self._pending: dict[str, list[dict[str, Any]]] = {}
+        # The buffered symbol rows by the keys the name and return-type reads fold on,
+        # so those reads do not scan the whole buffer.
+        self._by_name: PendingSymbols = {}
+        self._by_qualified: PendingSymbols = {}
         self._pending_paths: set[str] = set()
         self._pending_rows = 0
         self.flushes = 0
-        # table -> rows a failed flush did not write: the INSERT that raised and every
-        # table queued behind it. The flush raises in whichever file's read or write
-        # started it, so only this count says how much the round lost.
+        # table -> rows a failed or cancelled flush did not write: the INSERT that raised
+        # and every table queued behind it, and the `code_files` rows of every later
+        # flush. The flush raises in whichever file's read or write started it, so only
+        # this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
+        # The error of the first flush that dropped rows, which `check_landed` raises again:
+        # the step that started the flush may have swallowed it.
+        self.dropped: Exception | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -213,9 +252,7 @@ class RoundReads:
     def _unsettled(self) -> bool:
         return bool(self._pending or self._inflight_paths)
 
-    def _buffers(
-        self, keyed_by: Literal["names", "qualified", "symbols", "callees"], keys: Iterable[Any]
-    ) -> bool:
+    def _buffers(self, keyed_by: Literal["symbols", "callees"], keys: Iterable[Any]) -> bool:
         """Whether a row buffered or being written carries one of `keys`."""
         wanted = keys if isinstance(keys, set) else set(keys)
         return not (
@@ -231,19 +268,41 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table in first-write order;
-        returns once every earlier flush is durable too. An INSERT that raises ends the
-        flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
+        """Write the buffered rows, one INSERT per table in first-write order with
+        `code_files` last; returns once every earlier flush is durable too. An INSERT that
+        raises ends the flush: its rows and the tables behind it are dropped and counted in
+        `unwritten`, and the error is kept for `check_landed`. A cancelled flush counts
+        what it did not write the same way. Once a flush has dropped rows, the round's
+        later flushes write no `code_files` row."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
+            self._by_name.clear()
+            self._by_qualified.clear()
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0
+            # A path's file row tells the reconcile which blob the path is indexed at.
+            # `ingest_file`, `tombstone_file` and the refused and oversize steps buffer it
+            # after the path's other rows, so it lands only behind them, and not at all
+            # once a failed or cancelled flush of the round has dropped rows. The shipped
+            # apply writes its file rows first, in a flush of their own.
+            files = pending.pop("code_files", None)
+            if files and not self.unwritten:
+                pending["code_files"] = files
+            elif files:
+                self.unwritten["code_files"] = self.unwritten.get("code_files", 0) + len(files)
             written = 0
             try:
                 for table, rows in pending.items():
+                    if table == "code_symbols":
+                        # The name mirror can collapse duplicate keys in one insert
+                        # by arrival order. Send the newest version last.
+                        rows.sort(key=lambda r: int(r.get("version", 0)))
                     await self._repo.insert_rows(table, rows)
                     written += 1
+            except Exception as e:
+                self.dropped = self.dropped or e
+                raise
             finally:
                 self._inflight_paths = set()
                 self._inflight_keys = _BufferedKeys()
@@ -251,6 +310,14 @@ class RoundReads:
                     self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
             if pending:
                 self.flushes += 1
+
+    def check_landed(self) -> None:
+        """Raise the error of a flush that dropped rows of the round. An owner calls it once
+        the round's last flush is done: a step that swallows its own failures also swallows
+        a flush it started, which can hold rows of any file of the round. No file row of
+        the round has landed since (`flush`)."""
+        if self.dropped is not None:
+            raise self.dropped
 
     # -- what the round's model prefetch read ------------------------------------------
 
@@ -345,31 +412,50 @@ class RoundReads:
         embedding_model: str = "",
         edges_only: bool = False,
         reuse_from: str = "",
+        edge_stage: bool = True,
     ) -> None:
-        """Parse the round's files (skipping what `ingest_file` would refuse
-        before parsing) and run the round-wide reads: edges, symbols, call
-        misses and guards, facets, and with `embedding_model` the chunk rows
-        (`_prefetch_chunk_rows`). Never raises."""
+        """Parse the round's files (skipping what `ingest_file` would refuse before parsing)
+        and run the round-wide reads: the live rows (`_read_live_rows`), with
+        `embedding_model` the chunk rows (`_prefetch_chunk_rows`), and with `edge_stage` the
+        class hierarchies (`_prefetch_class_bases`) and the names of the files' SQL lanes
+        (`sql_lanes`). A round whose unchanged files run no edge stage (a heal scoped
+        without it) passes `edge_stage=False`. Never raises."""
         from server.code.app.index.cpu_gate import off_loop
+        from server.code.app.index.ingest_edges import has_sql_lane, sql_lane
         from server.code.app.index.ingest_parse import parse_for_round
         from server.code.domain.extract.edges_treesitter import collect_call_names
 
         if not sources:
             return
         names: set[str] = set()
+        file_names: dict[str, set[str]] = {}
         for path, source in sources.items():
             parsed = await asyncio.to_thread(parse_for_round, path, source, denylist)
             if parsed is None:
                 continue
             self.parsed[path] = parsed
             pf = parsed[0]
-            if pf is not None:
-                try:
-                    names |= await off_loop(collect_call_names, pf, None)
-                except Exception:  # noqa: BLE001 — the file's own ingest reports it
-                    continue
+            if pf is None:
+                continue
+            try:
+                file_names[path] = await off_loop(collect_call_names, pf, None)
+            except Exception:  # noqa: BLE001 — the file's own ingest reports it
+                continue
+            names |= file_names[path]
+            if not edge_stage or not has_sql_lane(pf):
+                continue
+            try:
+                lane = await off_loop(sql_lane, pf)
+            except Exception:  # noqa: BLE001 — the edge stage builds it and reports it
+                continue
+            self.sql_lanes[path] = lane
+            names |= lane.names
         paths = list(sources)
-        await self._read_live_rows(paths, edges_only=edges_only)
+        # the paths whose rows `tombstone_file` may read
+        retired = [p for p in paths if p not in self.parsed]
+        if not edges_only:
+            retired += [p for p, (pf, _) in self.parsed.items() if pf is None]
+        await self._read_live_rows(paths, edges_only=edges_only, retired=retired)
         if embedding_model:
             await self._prefetch_chunk_rows(
                 paths, embedding_model, edges_only=edges_only, reuse_from=reuse_from
@@ -385,6 +471,77 @@ class RoundReads:
         except Exception as exc:  # noqa: BLE001 — a missed prefetch: each file reads its own names
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
+            return
+        if edge_stage:
+            await self._prefetch_class_bases(file_names)
+
+    async def _prefetch_class_bases(self, file_names: dict[str, set[str]]) -> None:
+        """The `inherits` rows the round's Python files' hierarchy reads ask for
+        (`ingest_edges._py_class_bases`): each level's classes of every file in one read,
+        each class read once. A file's classes come from the round's name table, kept to the
+        names the file collected, as its own read takes them from its own table. A read
+        whose classes are not all here when the file asks is sent per file."""
+        from server.code.app.index.cpu_gate import off_loop
+        from server.code.app.index.ingest_edges import (
+            PY_BASES_DEPTH,
+            PY_BASES_ROWS,
+            py_base_ids,
+            py_base_names,
+            py_bases_level,
+            py_bases_next,
+        )
+        from server.code.domain.extract.name_scope import gate_name_table
+
+        level: dict[str, list[str]] = {}
+        for path, (pf, _) in self.parsed.items():
+            if pf is None or pf.lang != "python" or not pf.inherits:
+                continue
+            own = file_names.get(path, set()) & self._names.keys()
+            table = {n: self._names[n] for n in py_base_names(pf) if n in own}
+            level[path] = py_base_ids(pf, await off_loop(gate_name_table, table, pf.lang))
+        seen: dict[str, set[str]] = {path: set() for path in level}
+        for _ in range(PY_BASES_DEPTH):
+            wanted = {p: w for p, ids in level.items() if (w := py_bases_level(ids, seen[p]))}
+            if not wanted:
+                return
+            await self._read_bases([i for w in wanted.values() for i in w])
+            level = {}
+            for path, ids in wanted.items():
+                seen[path].update(ids)
+                if all(i in self._bases for i in ids):
+                    rows = ordered_edges([r for i in ids for r in self._bases[i]], PY_BASES_ROWS)
+                    level[path] = py_bases_next(rows)
+
+    async def _read_bases(self, ids: list[str]) -> None:
+        """Every live `inherits` row from the classes of `ids` not read yet, in reads of
+        `PY_BASES_IDS` classes. A read that may have been cut at its limit leaves its
+        classes to the per-file reads; a read that fails ends this level's reads, leaving
+        every class not read yet to them."""
+        from server.code.app.index.ingest_edges import PY_BASES_IDS
+
+        todo = [i for i in dict.fromkeys(ids) if i not in self._bases]
+        for start in range(0, len(todo), PY_BASES_IDS):
+            chunk = todo[start : start + PY_BASES_IDS]
+            limit = len(chunk) * BASE_ROWS_PER_CLASS
+            try:
+                rows = await self._repo.edges_for_symbols(
+                    self._org,
+                    self._ns,
+                    chunk,
+                    direction="callees",
+                    edge_kinds=["inherits"],
+                    limit=limit,
+                )
+            except Exception as exc:  # noqa: BLE001 — a missed prefetch: each file reads its own
+                logger.debug("round reads: inherits prefetch skipped (%s)", exc)
+                return
+            self.statements += 1
+            if len(rows) >= limit:
+                continue
+            got: dict[str, list[dict[str, Any]]] = {i: [] for i in chunk}
+            for r in rows:
+                got[str(r["from_symbol_id"])].append(r)
+            self._bases.update(got)
 
     async def prefetch_live(
         self, paths: list[str], embedding_model: str, *, retired: list[str]
@@ -395,7 +552,8 @@ class RoundReads:
         ships any. Never raises: a read that fails leaves the per-file read."""
         if not paths:
             return
-        await self._read_live_rows(paths, edges_only=False)
+        # the contract and file reads below cover every path
+        await self._read_live_rows(paths, edges_only=False, retired=[])
         self._contracts = await self._round_read("live_contracts_for_paths", paths)
         await self._prefetch_registrations(retired)
         self._files = await self._round_read("live_files_for_paths", paths)
@@ -403,28 +561,31 @@ class RoundReads:
         for path, rows in index.items():
             self._chunk_index.setdefault((path, embedding_model), rows)
 
-    async def _read_live_rows(self, paths: list[str], *, edges_only: bool) -> None:
-        """The round-wide reads of the live rows each path's key-diffs compare with:
-        edges, symbols, declined sites, caller guards and facets, and the contract and
-        registration facts of the parsed paths that can state one (`is_contract_path`,
-        `FACT_LANGS`) unless the round is edges-only, whose files reconcile none."""
+    async def _read_live_rows(
+        self, paths: list[str], *, edges_only: bool, retired: list[str]
+    ) -> None:
+        """The round-wide reads of the live rows each path's key-diffs compare with: edges,
+        symbols, declined sites, caller guards and facets, and outside an edges-only round
+        the contract and registration facts of the parsed paths that can state one
+        (`is_contract_path`, `FACT_LANGS`). The contract facts, registration facts and file
+        rows of the `retired` paths, which `tombstone_file` reads, come with them."""
         self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
         self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
         self._misses = await self._round_read("live_call_misses_for_paths", paths)
         self._guards = await self._round_read("live_call_guards_for_paths", paths)
         self._facets = await self._round_read("live_facets_for_paths", paths)
-        if edges_only:
-            return
-        contract_paths = [
-            p
-            for p, (pf, _) in self.parsed.items()
-            if pf is not None and is_contract_path(p, pf.lang)
-        ]
+        contract_paths, fact_paths = list(retired), list(retired)
+        if not edges_only:
+            parsed = [(p, pf) for p, (pf, _) in self.parsed.items() if pf is not None]
+            contract_paths += [p for p, pf in parsed if is_contract_path(p, pf.lang)]
+            fact_paths += [p for p, pf in parsed if pf.lang in FACT_LANGS]
         if contract_paths:
-            self._contracts = await self._round_read("live_contracts_for_paths", contract_paths)
-        await self._prefetch_registrations(
-            [p for p, (pf, _) in self.parsed.items() if pf is not None and pf.lang in FACT_LANGS]
-        )
+            self._contracts.update(
+                await self._round_read("live_contracts_for_paths", contract_paths)
+            )
+        await self._prefetch_registrations(fact_paths)
+        if retired:
+            self._files.update(await self._round_read("live_files_for_paths", retired))
 
     async def _prefetch_registrations(self, paths: list[str]) -> None:
         from server.settings import settings
@@ -437,22 +598,17 @@ class RoundReads:
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
-        """The chunk index each file's content-addressed reconcile compares on, the
-        contract, registration and file rows of the paths the round did not parse
-        (`parse_for_round` gave none), and the vectors `reuse_from` holds for the paths
-        with no live chunk yet (every chunk of those is new, so each would ask). An
-        edges-only round reads no chunk index but an unparsed path's, which `ingest_file`
+        """The chunk index each file's content-addressed reconcile compares on, and the
+        vectors `reuse_from` holds for the paths with no live chunk yet (every chunk of
+        those is new, so each would ask). An edges-only round reads no chunk index but that
+        of a path the round did not parse (`parse_for_round` gave none), which `ingest_file`
         reads for one it tombstones."""
-        unparsed = [p for p in paths if p not in self.parsed]
-        indexed = unparsed if edges_only else paths
+        refused = [p for p in paths if p not in self.parsed]
+        indexed = refused if edges_only else paths
         if indexed:
             index = await self._round_read("live_chunk_index_for_paths", indexed, model)
             for path, rows in index.items():
                 self._chunk_index.setdefault((path, model), rows)
-        if unparsed:
-            self._contracts.update(await self._round_read("live_contracts_for_paths", unparsed))
-            await self._prefetch_registrations(unparsed)
-            self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
             return
@@ -555,9 +711,9 @@ class RoundReads:
         missing = sorted({n for n in names if n not in self._known})
         if missing:
             self.misses += 1
-            if self._buffers("names", missing):
-                await self.flush()  # a name read sees every symbol the round wrote
-            fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
+            fetched, reads_fetched = await self._symbol_read(
+                self._repo.name_candidate_views, missing, self._by_name
+            )
             self._names.update(fetched)
             self._read_names.update(reads_fetched)
             self._known.update(missing)
@@ -568,11 +724,26 @@ class RoundReads:
             {n: list(self._read_names[n]) for n in names if n in self._read_names},
         )
 
+    async def _symbol_read(self, read: Any, keys: list[str], pending: PendingSymbols) -> Any:
+        """Keep the buffered rows available until the store has compared versions."""
+        while True:
+            async with self._flush_lock:
+                if not any(k in pending for k in keys):
+                    result = await read(self._org, self._ns, keys)
+                    # A file may have appended a symbol during this read.
+                    if not any(k in pending for k in keys):
+                        return result
+                try:
+                    return await read(self._org, self._ns, keys, pending=pending)
+                except UnorderedSymbols:
+                    pass
+            await self.flush()
+
     async def return_types_for_qualified(
         self, org: str, ns: str, qualified_names: list[str]
     ) -> dict[str, str]:
-        """One read per name per round, not one per call site. A name a buffered symbol
-        row carries was dropped at its insert and is read after a flush."""
+        """One read per name per round, not one per call site. A name whose write has
+        started is read after that write; a name still only buffered is folded in."""
         if (org, ns) != (self._org, self._ns):
             other: dict[str, str] = await self._repo.return_types_for_qualified(
                 org, ns, qualified_names
@@ -581,9 +752,9 @@ class RoundReads:
         missing = sorted({q for q in qualified_names if q not in self._return_types})
         if missing:
             self.misses += 1
-            if self._buffers("qualified", missing):
-                await self.flush()
-            got = await self._repo.return_types_for_qualified(org, ns, missing)
+            got = await self._symbol_read(
+                self._repo.return_types_for_qualified, missing, self._by_qualified
+            )
             for q in missing:
                 self._return_types[q] = got.get(q)
         else:
@@ -613,9 +784,23 @@ class RoundReads:
         edge_kinds: list[str] | None = None,
         **options: Any,
     ) -> list[dict[str, Any]]:
-        """A callee read (a class's bases, once per Python file) is read after a write
-        only when an unwritten edge is one it could return: one of its kinds, from one
-        of its symbols. A caller read writes whatever the round holds first."""
+        """A file's hierarchy read (`inherits` callees, with only a limit) whose classes the
+        round read is answered from those rows, ordered and cut as its own statement orders
+        and cuts them. A callee read is read after a write only when an unwritten edge is
+        one it could return: one of its kinds, from one of its symbols. A caller read writes
+        whatever the round holds first."""
+        if (
+            (org, ns) == (self._org, self._ns)
+            and direction == "callees"
+            and edge_kinds == ["inherits"]
+            and set(options) == {"limit"}
+        ):
+            ids = list(dict.fromkeys(str(s) for s in symbol_ids[:EDGE_READ_IDS_MAX]))
+            if ids and all(i in self._bases for i in ids):
+                self.hits += 1
+                cached = [r for i in ids for r in self._bases[i]]
+                return [dict(r) for r in ordered_edges(cached, int(options["limit"]))]
+            self.misses += 1
         if (org, ns) == (self._org, self._ns) and self._unsettled():
             wanted = {(k, str(s)) for k in edge_kinds or ["calls"] for s in symbol_ids}
             if direction != "callees" or self._buffers("callees", wanted):
@@ -675,6 +860,11 @@ class RoundReads:
         if table == "code_symbols":
             for r in rows:
                 name = str(r.get("name") or "")
+                qualified = str(r.get("qualified_name") or "")
+                # A row without an identity invalidates caches but cannot define a candidate.
+                if r.get("symbol_id"):
+                    self._by_name.setdefault(name, []).append(r)
+                    self._by_qualified.setdefault(qualified, []).append(r)
                 self._known.discard(name)
                 self._names.pop(name, None)
                 self._read_names.pop(name, None)
@@ -690,6 +880,10 @@ class RoundReads:
         elif table == "code_files":
             for r in rows:
                 self._present.pop(str(r.get("path") or ""), None)
+        elif table == "code_edges":
+            for r in rows:
+                if r.get("edge_kind") == "inherits":
+                    self._bases.pop(str(r.get("from_symbol_id") or ""), None)
         if not rows:
             return
         self._pending.setdefault(table, []).extend(rows)

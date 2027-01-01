@@ -92,8 +92,8 @@ def quiet(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the reads call beside the registry: no password hash, claim, link or data, and
     a caller of the sharing summary."""
     monkeypatch.setattr(login, "verify_as_unknown", _nothing)
-    monkeypatch.setattr(me_callers, "caller_identity", _caller)
-    monkeypatch.setattr(me_callers, "lowered_aliases", _spellings)
+    monkeypatch.setattr(me_callers, "whole_namespace_caller", _caller)
+    monkeypatch.setattr(me_callers, "lowered_grant_aliases", _spellings)
     monkeypatch.setattr(served_reads, "served_7d_by_namespace", _none_served)
     monkeypatch.setattr(jit, "holds_state", _refused)
     monkeypatch.setattr(sso_links, "link", _nothing)
@@ -113,7 +113,6 @@ def _reads() -> dict[str, Callable[[], Awaitable[Any]]]:
         "namespaces.holds_login_email": lambda: namespaces.holds_login_email(ORG, "a@x.io"),
         "namespaces.labels": lambda: namespaces.labels(ORG, ["ns"]),
         "namespaces.switch": lambda: namespaces.switch(ORG, "ns", "link_suggestions"),
-        "identity_index.named": lambda: identity_index.named(ORG, "a@x.io"),
         "identity_index.holds_registry_rows": lambda: identity_index.holds_registry_rows(ORG),
         "jit.registry_row": lambda: jit.registry_row(ORG, "ns"),
         "jit.accounts_naming": lambda: jit.accounts_naming(ORG, "a@x.io"),

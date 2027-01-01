@@ -22,9 +22,11 @@ from typing import Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
-from server.core import ch, governance_journal
+from server.auth.aliases import WHOLE_TIE_ROWS, TooManySpellings
+from server.auth.jwt import AuthInfo
+from server.core import ch, governance_journal, label_scope
 from server.core.ch_params import chunks
-from server.core.errors import HoldsUnreadableError, OverloadedError
+from server.core.errors import HoldsUnreadableError, OverloadedError, PreconditionFailedError
 from server.core.logging_config import log_value
 from server.core.naming import target_of
 from server.core.vectors.index import state as index_state
@@ -45,7 +47,7 @@ from server.erasure.store.mutations import (
     step_scope,
 )
 from server.knowledge.app import legal_holds
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain.legal_holds import (
     HeldSet,
     HoldsUnreadable,
@@ -67,8 +69,8 @@ DONE_KEPT_DAYS: Final = 90
 _EXPIRED_PAGE: Final = 10_000  # not a setting: done rows one call deletes
 WAITING, DONE = "waiting", "done"
 
-# The namespaces whose released documents had vector copies in this block (`index_due`):
-# one rebuild each.
+# The namespaces whose released documents had vector copies in this block, or may have them
+# after a step or a read that failed (`index_due`): one rebuild each.
 _INDEX_DUE: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
     "loom_hold_waits_index_due", default=None
 )
@@ -76,9 +78,10 @@ _INDEX_DUE: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
 
 @contextmanager
 def index_due() -> Iterator[set[str]]:
-    """A block whose runners note the namespaces whose erased documents had vector copies
-    (`note_index_due`): the set they noted, for the block's one rebuild of each. A runner of
-    `run_released` runs in one, the leg's rebuild its own."""
+    """A block whose runners note the namespaces whose erased documents had vector copies,
+    or may have them after a step or a read that failed (`note_index_due`): the set they
+    noted, for the block's one rebuild of each. A runner of `run_released` runs in one, the
+    leg's rebuild its own."""
     due: set[str] = set()
     token = _INDEX_DUE.set(due)
     try:
@@ -89,7 +92,8 @@ def index_due() -> Iterator[set[str]]:
 
 def note_index_due(namespace: str) -> None:
     """Ask for the block's one document-index rebuild of `namespace`: a runner whose
-    documents have vector copies. RuntimeError outside an `index_due` block."""
+    documents have vector copies, or may have them after a step or a read that failed.
+    RuntimeError outside an `index_due` block."""
     due = _INDEX_DUE.get()
     if due is None:
         raise RuntimeError("note_index_due outside an index_due block")
@@ -199,7 +203,8 @@ async def require_holds_rollout(org: str, scope_type: str, scope_value: str) -> 
     """Refuse, with a retryable 503, an erasure that would skip a held document while a
     replica that does not skip them may run its steps (rolling-upgrade rule); with no held
     document in scope the erasure runs as it always has. HoldsUnreadableError when the
-    holds cannot be read: nothing is recorded."""
+    holds cannot be read, and 409 `too_many_spellings` for a user id that more pairs of
+    handle and address name than the spellings read takes: nothing is recorded."""
     if scope_type not in ("user_id", "namespace", "namespace_list"):
         return
     from server.erasure.app import saga_steps
@@ -219,6 +224,14 @@ async def require_holds_rollout(org: str, scope_type: str, scope_value: str) -> 
         )
     except HoldsUnreadable as e:
         raise HoldsUnreadableError(unreadable_message("erase")) from e
+    except TooManySpellings as e:
+        raise PreconditionFailedError(
+            f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this user id, "
+            "more than a user erasure reads: nothing is recorded; release the accounts that "
+            "store the address without holding it (`loom claim-release`), then request the "
+            "erasure again",
+            reason="too_many_spellings",
+        ) from e
     if held and not await machines.fleet_at(ch.get_client(), HOLD_WAITS_MIGRATION):
         raise OverloadedError(_NOT_READY, retry_after_s=30)
 
@@ -236,7 +249,7 @@ async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str] | No
     auth = auth_context.current_auth()
     if auth is None:
         return set(names)
-    if authz.org_wide_admin(auth, org):
+    if authz.org_reach(auth, org):
         scope = await auth_context.every_namespace_scope(org)
         if not scope.accessible:
             return None
@@ -264,7 +277,7 @@ async def holds_partial(
         return any(ns not in admitted for ns in _scope_namespaces(scope_type, scope_value))
     if scope_type != "user_id":
         return False
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return True  # a user's erasure reaches every namespace of the org
     return org_view if org_view is not None else await legal_holds.org_view_partial(org)
 
@@ -287,6 +300,23 @@ class HoldFields:
     held_skipped: int | None = None
     waiting_on_holds: list[dict[str, Any]] | None = None
     holds_partial: bool | None = None
+    # True where the two counts are withheld (`hold_counts_withheld`), None otherwise.
+    hold_counts_withheld: bool | None = None
+
+
+async def hold_counts_withheld(org: str) -> bool:
+    """Whether a caller with a principal is answered no erasure's hold counts in `org`:
+    where the org may hold a row not every reader of its namespace reads
+    (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read).
+    An erasure's held documents can sit in a namespace its scope does not name (a user's
+    erasure reaches every namespace, a namespace erasure's label reach takes rows of other
+    namespaces labelled with an erased name, a person erasure reaches its mirrors and the
+    namespaces its preview searched), and where they sit is what a hidden document would
+    tell, so no namespace's label scope (`label_scope.keeps_every_row`) can vouch for them
+    before they are read: the org's label state decides, before any wait row is read. A
+    request with no caller (a worker, auth off) has no reader to hide a row from and is
+    never asked."""
+    return await label_scope.may_hold_labelled_rows(org)
 
 
 async def _held_sets(org: str, namespaces: Sequence[str]) -> dict[str, HeldSet | None]:
@@ -357,14 +387,17 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     A derived shadow's documents are its target's own, kept by its target's holds, so they
     count under the target, for a caller who reads the target's holds. Counted in SQL per
     group of rows that attribute alike; only the rows an active hold keeps otherwise than
-    through their recorded source are read one by one."""
+    through their recorded source are read one by one. Where a caller with a principal is
+    answered no count (`hold_counts_withheld`), no wait row is read (`_withheld`)."""
+    auth = auth_context.current_auth()
+    if auth is not None and await hold_counts_withheld(org):
+        return await _withheld(org, erasures, auth)
     ids = [e for e, _, _ in erasures]
     counts = await store.hold_counts(org, ids)
     namespaces = {target_of(str(r["namespace"])) for r in counts}
     for _, scope_type, scope_value in erasures:
         namespaces.update(_scope_namespaces(scope_type, scope_value))
-    auth = auth_context.current_auth()
-    org_wide = auth is None or authz.org_wide_admin(auth, org)
+    org_wide = auth is None or authz.org_reach(auth, org)
     admitted = await admin_namespaces(org, sorted(namespaces))
     if admitted is None or (not org_wide and not admitted):
         return {}
@@ -408,13 +441,10 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     ):
         hold_id = hold_label(keeper) if keeper is not None else None
         by_erasure[eid].append({"hold_id": hold_id, "namespace": ns, "documents": d, "turns": t})
-    org_view: bool | None = None
+    partials = await _partials(org, erasures, admitted, org_wide=auth is not None and org_wide)
     out: dict[str, HoldFields] = {}
-    for erasure_id, scope_type, scope_value in erasures:
-        if scope_type == "user_id" and org_view is None and auth is not None and org_wide:
-            org_view = await legal_holds.org_view_partial(org)
-        partial = await holds_partial(org, scope_type, scope_value, admitted, org_view=org_view)
-        n = skipped.get(erasure_id, 0)
+    for erasure_id, _, _ in erasures:
+        n, partial = skipped.get(erasure_id, 0), partials[erasure_id]
         if not n and not partial:
             continue  # nothing skipped where the caller reads, and nothing hidden
         out[erasure_id] = HoldFields(
@@ -423,6 +453,45 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
             holds_partial=partial,
         )
     return out
+
+
+async def _partials(
+    org: str, erasures: Sequence[tuple[str, str, str]], admitted: set[str], *, org_wide: bool
+) -> dict[str, bool]:
+    """Per erasure id, `holds_partial` for the caller, `org_wide` when it holds a principal
+    with the org-wide view, whose view is read once, for its first user erasure."""
+    org_view: bool | None = None
+    out: dict[str, bool] = {}
+    for erasure_id, scope_type, scope_value in erasures:
+        if scope_type == "user_id" and org_view is None and org_wide:
+            org_view = await legal_holds.org_view_partial(org)
+        out[erasure_id] = await holds_partial(
+            org, scope_type, scope_value, admitted, org_view=org_view
+        )
+    return out
+
+
+async def _withheld(
+    org: str, erasures: Sequence[tuple[str, str, str]], auth: AuthInfo
+) -> dict[str, HoldFields]:
+    """The hold fields of each erasure for `auth`, a caller answered no count
+    (`hold_counts_withheld`): `holds_partial` and `hold_counts_withheld`, for an org-wide
+    caller on every erasure and for any other on one whose scope names a namespace whose
+    holds it reads. Decided by the scopes and the caller's access alone, never by where a
+    wait row sits, so the answer is the same whatever the erasure kept."""
+    org_wide = authz.org_reach(auth, org)
+    named = {ns for _, t, v in erasures for ns in _scope_namespaces(t, v)}
+    admitted = await admin_namespaces(org, sorted(named))
+    if admitted is None:
+        return {}
+    shown = [
+        e for e in erasures if org_wide or not admitted.isdisjoint(_scope_namespaces(e[1], e[2]))
+    ]
+    partials = await _partials(org, shown, admitted, org_wide=org_wide)
+    return {
+        erasure_id: HoldFields(holds_partial=partial, hold_counts_withheld=True)
+        for erasure_id, partial in partials.items()
+    }
 
 
 async def waiting_on_holds(
@@ -488,25 +557,54 @@ async def _run_docs(
 ) -> None:
     """The erasure's document steps for exactly `docs`, under their include filter, and the
     namespace's removal from a pre-copy, then their residue: ReleaseLeft naming each
-    document a row of is left of."""
+    document a row of is left of. The index rebuild is asked for (`note_index_due`) when
+    the documents have a vector copy before the steps, or after them: a fill statement of
+    the index build that read their chunks before `chunks.supersede` deleted them can write
+    their rows after the first read, and the steps' `chunk_ivf.recentre` waits out every
+    such statement before it deletes anything (`saga_steps.wait_out_fill`), so the second
+    read finds what they wrote, in the staging table or, past the build's swap, the index
+    table. Steps or a second read that fail after a first read with no vector ask for the
+    rebuild unread."""
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
+    released = {uri for _, uri in keys.filter.docs}
     # A user's runner deletes the user's chunks only, so only their vectors need the rebuild.
-    if await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id):
+    seen = await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id)
+    if seen:
         note_index_due(namespace)
-    await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
+    try:
+        await _document_steps(org, namespace, keys.filter, erasure_id=erasure_id, user_id=user_id)
+        if (
+            released
+            and not seen
+            and await steps_held.released_have_vectors(
+                org, namespace, sorted(released), user_id=user_id
+            )
+        ):
+            note_index_due(namespace)
+    except BaseException:
+        # Steps that stopped part way, or a second read that failed, may leave chunks
+        # deleted that a fill statement still writes the vectors of. A label-reached
+        # erasure's rerun no longer finds these documents, so its block asks for the
+        # rebuild unread; the release leg leaves the page's rows waiting, and its next run
+        # of them reads both tables before its steps and after them.
+        if released and not seen:
+            note_index_due(namespace)
+        raise
     scope: str = user_id or namespace
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
+    # Neither a graph table nor the staging table is counted: a vector of the documents in
+    # any of them asked for the rebuild above, which drops them all, and the count after
+    # it (`released_vectors_left`) reads them all.
     residue = await census.document_residue(
         org,
         "user_id" if user_id else "namespace",
         scope,
         keys,
-        skip=("loom.chunk_vectors",),
+        skip=(*steps_held.GRAPH_TABLES, "loom.chunk_vectors_staging"),
         spellings=spellings,
     )
-    released = {uri for _, uri in keys.filter.docs}
     still = {u for u in docs if u not in released}  # held again since the row was read
     left = sorted({u for u, n in residue.items() if n} | still)
     if left:
@@ -644,7 +742,7 @@ async def _audit_finished(org: str, namespace: str, rows: Sequence[Mapping[str, 
         subjects=[
             {
                 "erasure_id": str(r["erasure_id"]),
-                "address_sha256": address_sha256(str(r["source_uri"])),
+                "address_hmac": address_hmac(org, namespace, str(r["source_uri"])),
                 "scope_type": str(r["scope_type"]),
             }
             for r in rows

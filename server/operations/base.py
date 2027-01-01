@@ -6,13 +6,15 @@ Adding an operation = creating one declaration; both transports auto-generate.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
+from pydantic.fields import FieldInfo
 
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
@@ -70,6 +72,81 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 
+
+def marked_mcp_hidden(info: FieldInfo) -> bool:
+    """Whether an input field carries the `MCP_HIDDEN` mark."""
+    extra = info.json_schema_extra
+    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
+
+
+def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:
+    """The top-level properties of a JSON schema marked `MCP_HIDDEN`."""
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return frozenset()
+    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
+
+
+def without_properties(schema: dict[str, Any], names: AbstractSet[str]) -> dict[str, Any]:
+    """`schema` without the properties `names` names, in `properties` and `required`."""
+    out = dict(schema)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        out["properties"] = {k: v for k, v in props.items() if k not in names}
+    req = out.get("required")
+    if isinstance(req, list):
+        out["required"] = [r for r in req if r not in names]
+    return out
+
+
+def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with each nested model in `$defs` stripped of its fields marked
+    `MCP_HIDDEN`, as the MCP listing strips the top level; the assistant's tool
+    descriptors read it too, so both offer one nested shape."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    marked = {name: mcp_hidden_names(body) for name, body in defs.items() if isinstance(body, dict)}
+    if not any(marked.values()):
+        return schema
+    stripped = {
+        name: without_properties(body, marked[name]) if marked.get(name) else body
+        for name, body in defs.items()
+    }
+    return {**schema, "$defs": stripped}
+
+
+def without_keywords(schema: Any, keywords: frozenset[str], *, _in_properties: bool = False) -> Any:
+    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
+    a field NAME, so a model with a field called ``title`` (``task.create``) or
+    ``required`` keeps it — only the keyword goes. What a name holds is itself a schema,
+    so a field called ``properties`` loses its keywords as any other field does."""
+    if isinstance(schema, dict):
+        return {
+            k: without_keywords(
+                v, keywords, _in_properties=(k == "properties" and not _in_properties)
+            )
+            for k, v in schema.items()
+            if _in_properties or k not in keywords
+        }
+    if isinstance(schema, list):
+        return [without_keywords(v, keywords) for v in schema]
+    return schema
+
+
+_TITLE = frozenset({"title"})
+
+
+def strip_titles(schema: Any) -> Any:
+    """Drop pydantic's auto-generated per-field `title` keys everywhere.
+
+    694 of them across the roster ("Top K", "User Id", …) — pure token
+    noise for an LLM that already sees the property name. Field semantics
+    live in `description`; titles carry nothing. The MCP listing, the action
+    manifest and the assistant's tool descriptors all drop them."""
+    return without_keywords(schema, _TITLE)
+
+
 # An input field that carries an upstream credential: a password, token or secret. No op
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
 # the `args` of a call's ledger row are built without the field, and the hash of a body
@@ -103,20 +180,26 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
-# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
-# address or a text of such a field only as a hash keyed by the root secret; a principal
-# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
-# other readers and a longer life than the records that hold the value: a
-# namespace admin reads it through `erasure.export` but cannot read a crawl source's
-# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
-# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# an exclusion's addresses and a document check's address, a rule change's rules, a
+# suite's cases, a crawl's people, a public grant's preview hash, and an id that is an
+# unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# The op's audit row holds an address or a text of such a field only as a hash keyed by
+# the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
+# actor. The ledger row has other readers and a longer life than the records that hold the
+# value: a namespace admin reads it through `erasure.export` but cannot read a crawl
+# source's selectors, and an erasure keeps its digest (`_sha256`) after the value is gone.
+# That digest is unkeyed and names no scope, so with the value in it such a reader tests
 # guesses of the value offline. The `args` of the row and their digest are built without
 # the field, and without every argument the input does not declare, where such a value can
 # be sent under another name (`server.observability.event_args.read_args`). Written
 # `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
 # is, and read by identity from the field's metadata, so the mark changes neither
-# validation nor the schema.
+# validation nor the schema. The lists of a namespace's or collection's settings that name
+# namespaces or people carry the mark too, and the op's audit row keeps each list of
+# namespaces as how many it names, as it keeps each list of people. So do the namespace a
+# document move sends its documents to and the namespaces a declassification drops: the
+# row is filed under the namespace the call addresses and names neither, and the op's
+# audit row names them only to a reader of them.
 LEDGER_HIDDEN = _LedgerHidden()
 
 
@@ -157,9 +240,18 @@ LEDGER_WITHHELD = LedgerWithheld(_always)
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
 # erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
-# too. 300 s is also how long Node's built-in `fetch` waits for headers.
+# too, and so does memory.bulk_set, whose entries written alone can each wait for their
+# publication. 300 s is also how long Node's built-in `fetch` waits for headers.
 # not a setting: the generated TypeScript and Python op tables carry it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
+
+
+def no_dry_run(input: object) -> bool:
+    """Whether a call is sent without `dry_run` true (`Operation.keeps_answer`): a dry
+    run changes nothing and answers a read under the caller's access now, or what its
+    handler alone judges, so it keeps no stored answer and one sent again with its key
+    runs again."""
+    return getattr(input, "dry_run", False) is not True
 
 
 @dataclass(frozen=True)
@@ -180,9 +272,22 @@ class Operation:
         stores_content: the op's wire handler computes the label of each entry it
             stores from the caller's reads and declarations
             (`server.memory.app.labels`), and refuses a write whose label it cannot.
+        stores_lines: the op stores a task or run board line, which takes the per-item
+            outcome of the item reads that attribute it (`labels.line_label`) and
+            answers it as an op that stores content does.
+        stores_turns: the op stores a conversation turn, which takes the per-item
+            outcome of the item reads that attribute it (`labels.turn_label`) and
+            answers it as an op that stores content does.
+        per_item_only: the op stores memory rows that take no label from the caller's
+            reads (the derivation census lists the op as unlabelled), but the per-item
+            outcome of the item reads that attribute the write (`labels.label_for_write`),
+            answered as an op that stores content answers it. An op sets at most one of
+            `stores_content`, `stores_lines`, `stores_turns` and this.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
-            token's run recorded no read. An op sets at most one of the two.
+            token's run recorded no read, and a write that per-item reads attribute
+            refused, since a source's copy carries no item. An op sets at most one of
+            the two.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
@@ -226,6 +331,15 @@ class Operation:
     # the gate only asks that it hold the role somewhere in the org; the handler
     # decides, and hides a foreign row as not found.
     row_scoped: bool = False
+    # The op administers who has access to the namespace it names (the grant ops): an org
+    # admin's own token passes the gate on every namespace of its org but a personal
+    # collection, a restricted one, a repository and a shared collection included
+    # (`authz._administers_access`). Reading the namespace still needs a grant.
+    administers_access: bool = False
+    # A platform admin's op that an org admin of its own org may call too, on a token its
+    # principal uses itself (`authz.org_reach`): the gate admits it in its own org, and the
+    # handler refuses any org but that one (`org.delete`).
+    own_org_admin: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".
@@ -237,6 +351,9 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     stores_content: bool = False
+    stores_lines: bool = False
+    stores_turns: bool = False
+    per_item_only: bool = False
     ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and
@@ -271,10 +388,14 @@ class Operation:
     # or a repository group): the gate then checks the caller alone on its target, and
     # the handler checks each namespace. None: the gate checks the audience too.
     audience_split: Callable[[Any], bool] | None = None
+    # Top-level keys the op accepts and never reads: a call carrying one is served, with
+    # the key named in `ignored_args` and never guessed in `did_you_mean`, so a write is
+    # not refused as having meant a field the key resembles (`arg_check.refusal`).
+    discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
-    # caller that reads the namespace ends with it (`gates.authorize`, which both transports
-    # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
-    # what the gate says.
+    # caller that reads the namespace, or of any caller of an op checked on no namespace,
+    # ends with it (`gates.authorize`, which both transports run), and MCP's refusal of an
+    # op it keeps off names it too. "": the refusal says only what the gate says.
     refused_instead: str = ""
     # A function of (detail, status) applied to every coded error detail this op answers,
     # on both transports, before `category` and `retryable` are filled in. None: the
@@ -293,14 +414,18 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
-    # repeat could be checked on. A read-only op stores no answer whatever it declares, and
-    # neither does a call that kept a publication proof (`request_tail.retains_publication`).
+    # (`overloaded`), for a `row_scoped` op whose handler notes no single namespace a repeat
+    # could be checked on, and for an op whose handler alone admits its caller (a person's own
+    # call). A read-only op stores no answer whatever it declares, and neither does a call
+    # that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
-    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
-    # true. Such a call changes nothing and answers a read under the caller's access now,
-    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
-    dry_run_replays: bool = True
+    # Whether the replay cache keeps an answer of a call, from its validated input, on an
+    # op only some of whose calls keep one: a call it answers false for is neither served
+    # a stored answer nor stores one, so a retry sent with its key runs it again, and the
+    # op's other calls follow `replays`. `no_dry_run` keeps none of a dry run; an op whose
+    # handler alone decides the calls that name a field says which (`no_disclosure`).
+    # None: every call follows `replays`.
+    keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

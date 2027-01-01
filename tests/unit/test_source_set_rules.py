@@ -17,15 +17,17 @@ from typing import Any
 import pytest
 
 from server.auth import machines
-from server.core import ch
+from server.core import ch, label_scope, request_work
 from server.core.errors import (
     BadConfigError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     RuleUncheckableError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import KnowledgeSourceSetRulesInput
 from server.knowledge.app import document_removals, source_controls, source_rules
 from server.knowledge.app import source_governance as gov
@@ -39,6 +41,7 @@ from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION, Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_rules import RULE_KINDS_MIGRATION
 from server.knowledge.domain.sources import (
+    MIRROR_ACCESS,
     MIRRORED_ACCESS,
     KnowledgeSource,
     mirror_uri,
@@ -80,13 +83,22 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
         world.candidates_of.append((kw["change_id"], kw["rule_id"], list(uris)))  # type: ignore[attr-defined]
 
     async def addresses_in(
-        org: str, ns: str, values: Any, *, src: KnowledgeSource | None = None
+        org: str,
+        ns: str,
+        values: Any,
+        *,
+        src: KnowledgeSource | None = None,
+        scope: LabelScope | None = None,
     ) -> dict[str, str | None]:
+        """Each value's stored address, a copy `scope` leaves out answering as none."""
         world._log("document addresses")
         out: dict[str, str | None] = {}
         for v in values:
             at = stored_uri(src, v) if src is not None else v  # a mirrored copy's
-            out[v] = world.addresses.get(v, at if at in world.docs else None)  # type: ignore[attr-defined]
+            found = world.addresses.get(v, at if at in world.docs else None)  # type: ignore[attr-defined]
+            doc = world.docs.get(found) if found is not None else None
+            row = {"namespace": ns, "reach_removed": doc.reach_removed if doc else ()}
+            out[v] = None if scope is not None and not label_scope.admits(row, scope) else found
         return out
 
     async def zoom_token(credential: str) -> Any:
@@ -821,6 +833,69 @@ def test_a_document_that_is_no_live_copy_of_the_source_is_refused(w: GovWorld, w
     assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == ("not_a_copy", 1)
 
 
+# A removal entry of another namespace, which the caller's labels do not hold once it
+# lapsed (`label_scope.removals_admit`).
+LAPSED = "elsewhere#0:dropped"
+
+
+def _hiding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every request's label scope of `legal` leaves out a row that carries `LAPSED`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"legal": (LAPSED,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _told(w: GovWorld, **kw: Any) -> tuple[Any, ...]:
+    """What a call tells its caller: its answer, or its refusal's status and detail;
+    whether it held its store figures back; and the statements it sent."""
+    sent = len(w.sent)
+    body = KnowledgeSourceSetRulesInput(org=ORG, namespace="legal", name=NAME, **kw)
+
+    async def bound() -> tuple[Any, ...]:
+        with request_work.bind(request_work.RequestWork()):
+            try:
+                out = await op.handle_knowledge_source_set_rules(body)
+                told: tuple[Any, ...] = (out.model_dump(mode="json"),)
+            except LoomServerError as e:
+                told = (e.status_code, e.to_detail())
+            return (*told, request_work.store_parts_withheld())
+
+    return (*asyncio.run(bound()), w.sent[sent:])
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["new rule", "stored rule sent again"])
+def test_a_document_rule_on_a_copy_the_caller_s_labels_hide_answers_as_on_no_document(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """Fails when a `document` rule whose address holds a copy of the source that carries
+    a removal entry the caller does not hold, which every read of the caller leaves out,
+    is answered otherwise than the same rule on an address that holds no document:
+    accepted, counted or sampled by a dry run, written, or its copy deleted by a confirm,
+    refused with another status, message or reason, or told apart by the statements the
+    call sends or the store figures it holds back. With `stored`, the source already holds
+    the rule, unswept, as a confirm that failed after its write leaves it: sending it again
+    must not remove the copy either."""
+    src = _drive(w)
+    hidden = "https://drive/9"
+    if stored:
+        w.rule(src, "document", {"address": hidden})
+    _hiding(monkeypatch)
+    asks: list[dict[str, Any]] = [
+        {"add": [_title("salary"), _document(hidden)], "dry_run": True},
+        {"add": [_document(hidden)], "confirm": NAME},
+    ]
+    absent = [_told(w, **ask) for ask in asks]
+    w.doc(src, hidden, 3, item_type="other_document", title="Payroll", reach_removed=[LAPSED])
+    present = [_told(w, **ask) for ask in asks]
+    assert present == absent
+    for status, detail, withheld, _sent in present:
+        assert (status, detail["reason"], withheld) == (422, "unknown_document", True)
+    assert w.leased == [] and w.removals == [] and len(w.rules) == int(stored)
+    assert hidden in w.live(src)
+
+
 def test_a_transcript_document_rule_offers_its_meeting_series(w: GovWorld) -> None:
     src = w.source(NAME)
     w.doc(src, "zoom://a", 3, metadata={"source_meeting_id": "84512345678"})
@@ -1129,13 +1204,18 @@ def test_retitle_cuts_a_long_note(w: GovWorld) -> None:
 # ---- audit ----
 
 
+async def _audited(body: KnowledgeSourceSetRulesInput) -> tuple[Any, dict[str, Any]]:
+    """The op's answer and its audit subject, built after it as the transport does."""
+    out = await op.handle_knowledge_source_set_rules(body)
+    return out, op.set_rules_audit_subject(body, out.model_dump(mode="json"))
+
+
 def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
     _drive(w)
     body = KnowledgeSourceSetRulesInput(
         org=ORG, namespace="legal", name=NAME, add=[_title("salary")], dry_run=True
     )
-    dry = asyncio.run(op.handle_knowledge_source_set_rules(body))
-    subject = op.set_rules_audit_subject(body, dry.model_dump(mode="json"))
+    dry, subject = asyncio.run(_audited(body))
     assert (subject["action"], subject["dry_run"], subject["matches"]) == ("preview", True, 2)
     assert subject["added"] == [{"index": 0, "rule_id": "", "kind": "title_contains"}]
     assert "salary" not in json.dumps(subject)
@@ -1146,8 +1226,7 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
             "preview_sha256": dry.would_delete.preview_sha256,
         }
     )
-    out = asyncio.run(op.handle_knowledge_source_set_rules(confirm))
-    subject = op.set_rules_audit_subject(confirm, out.model_dump(mode="json"))
+    out, subject = asyncio.run(_audited(confirm))
     assert (subject["action"], subject["dry_run"], subject["change_ids"]) == (
         "add",
         False,
@@ -1161,15 +1240,16 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
 MIRROR = "acl-0123456789abcdef01234567"
 
 
-def _mirrored(w: GovWorld) -> tuple[KnowledgeSource, str]:
-    """A mirrored Drive source and one copy in its namespace's mirror."""
+def _mirrored(w: GovWorld, access: str = MIRRORED_ACCESS) -> tuple[KnowledgeSource, str]:
+    """A Drive source whose copies live in the namespace's mirror (`access`, mirrored by
+    default) and one copy there."""
     src = KnowledgeSource(
         org=ORG,
         namespace="legal",
         name=NAME,
         kind="gdrive",
         source_id=sid(1),
-        access=MIRRORED_ACCESS,
+        access=access,
         mirror=MIRROR,
     )
     w.sources.append(src)
@@ -1217,11 +1297,14 @@ def test_a_document_rule_on_a_mirrored_source_removes_its_copy_in_the_mirror(
     assert w.recorded[-1]["reason"] == "legal"
 
 
-def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(w: GovWorld) -> None:
-    """Fails when the answer lists a mirrored source's rule with its address: the address
-    carries the upstream's id, every admin reads the answer, and a dry run that removes a
-    guessed rule id would read the whole list back."""
-    _src, uri = _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(
+    w: GovWorld, access: str
+) -> None:
+    """Fails when the answer lists a mirrored or observed source's rule with its address:
+    the address carries the upstream's id, every admin reads the answer, and a dry run
+    that removes a guessed rule id would read the whole list back."""
+    _src, uri = _mirrored(w, access)
     out = _confirm(add=[_document("https://drive/9")])
     (rule,) = out.rules
     assert (rule.kind, rule.value) == ("document", {})
@@ -1230,12 +1313,15 @@ def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(w: GovWor
     assert "drive/9" not in back and uri not in back
 
 
-def test_a_mirrored_copy_s_title_reaches_no_admin_through_its_rule(w: GovWorld) -> None:
-    """Fails when a mirrored source's preview sample names the copy's title, or its rule
-    keeps the note the dashboard fills with that title: every namespace admin reads the
-    rules and previews, and the mirror shows the copy only to the readers its access
-    admits."""
-    _src, uri = _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_copy_s_title_reaches_no_admin_through_its_rule(
+    w: GovWorld, access: str
+) -> None:
+    """Fails when a mirrored or observed source's preview sample names the copy's title,
+    or its rule keeps the note the dashboard fills with that title: every namespace admin
+    reads the rules and previews, and the mirror shows the copy only to the readers its
+    access admits."""
+    _src, uri = _mirrored(w, access)
     w.docs[uri].title = "Offer letter"
     doc = _document("https://drive/9", note="Offer letter")
     preview = call(add=[doc], dry_run=True)
@@ -1363,8 +1449,9 @@ def test_a_reason_or_requester_it_cannot_record_is_refused(
     assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == (reason, 0)
 
 
-def test_a_mirrored_source_takes_document_rules_only(w: GovWorld) -> None:
-    _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_source_takes_document_rules_only(w: GovWorld, access: str) -> None:
+    _mirrored(w, access)
     with pytest.raises(BadConfigError) as e:
         call(add=[_title("salary")], dry_run=True)
     assert e.value.to_detail()["reason"] == "rule_kind"

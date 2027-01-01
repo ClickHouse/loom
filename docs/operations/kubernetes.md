@@ -17,25 +17,25 @@ only ([a multi-org deployment](./clickhouse-cloud.md#a-multi-org-deployment)), a
 `values-cell-postgres.yaml`, over all three, sizes a Postgres cell's web pods ([sizing a
 cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 
-| Object                                | What it does                                                                                                                                                                                                                       |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment `<release>`                | The web pods. Rolls `maxSurge` pods at a time, one by default, and takes none down before its replacement is ready.                                                                                                                |
-| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                              |
-| Secret                                | The keys the Loom pods share (the extractor's and the transcriber's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                |
-| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                           |
-| PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                                                                                     |
-| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                                                           |
-| Optional `<release>-workers`          | A StatefulSet of background workers pods, each with its own cache claim (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers. |
-| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                             |
-| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
-| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
-| Optional `<release>-transcriber`      | The transcriber's Deployment, Service and NetworkPolicy (`transcriber.enabled`, [below](#transcriber)); `<release>-transcriber-remote` with `backend: openai_compatible`.                                                          |
-| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
-| Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
-| Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
-| Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
-| Optional `<release>-fault-gate`       | Test cells only: fault proxy sidecars in the web and workers pods, and the hosted fault gate's ServiceAccount and Role (`faultProxy.enabled`, [below](#fault-proxy)).                                                              |
-| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
+| Object                                | What it does                                                                                                                                                                                                                           |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment `<release>`                | The web pods. Rolls `maxSurge` pods at a time, one by default, and takes none down before its replacement is ready.                                                                                                                    |
+| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                                  |
+| Secret                                | The keys the Loom pods share (the extractor's and the transcriber's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                    |
+| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                               |
+| PodDisruptionBudget                   | One ready pod at a time on a node drain or a node upgrade. A pod that is not ready, including one in its boot migration, can be evicted without spending the budget ([a drain during boot migration](#a-drain-during-boot-migration)). |
+| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                                                               |
+| Optional `<release>-workers`          | A StatefulSet of background workers pods, each with its own cache claim (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers.     |
+| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                                 |
+| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                    |
+| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                    |
+| Optional `<release>-transcriber`      | The transcriber's Deployment, Service and NetworkPolicy (`transcriber.enabled`, [below](#transcriber)); `<release>-transcriber-remote` with `backend: openai_compatible`.                                                              |
+| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                               |
+| Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                            |
+| Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                     |
+| Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                     |
+| Optional `<release>-fault-gate`       | Test cells only: fault proxy sidecars in the web and workers pods, and the hosted fault gate's ServiceAccount and Role (`faultProxy.enabled`, [below](#fault-proxy)).                                                                  |
+| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                              |
 
 ## Before you install
 
@@ -289,8 +289,10 @@ corrects it: size `minReplicas` for the load a rollback must carry.
 
 The workers lease moves when its holder stops: within seconds on a graceful stop, and
 within the 30 s lease TTL when a pod or node dies. Every pod is labelled
-`deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is overdue rather
-than waiting out their interval again.
+`deploy:k8s:<pod>`, so a new leader takes each worker's due time from its last pass,
+whichever pod ran it, rather than starting that wait again; a sharded worker on a workers
+pod counts from that pod's own last pass when it has one ([first pass after a
+restart](../reference/workers.md#how-workers-run)).
 
 A pod that dies without stopping leaves its provider participant row. A missing
 or replaced pod object, a Failed/Succeeded API phase and a completed rollout do
@@ -309,6 +311,46 @@ cleanup alone cannot authorize retirement.
 There is no migration Job. Every pod migrates at boot under a ClickHouse lease, so a
 Job would only repeat that step, and a pre-upgrade hook would run the new schema while
 every old pod still serves, outside the window the carry barrier protects.
+
+### A drain during boot migration
+
+The chart's PodDisruptionBudgets set `unhealthyPodEvictionPolicy: AlwaysAllow`
+(`deploy/helm/loom/templates/pdb.yaml`), so a pod that never becomes ready cannot block
+a node drain. A pod in phase Running that is not ready can be evicted even when the
+budget is already spent, and that eviction does not spend it. A web or workers pod is
+not ready through its boot, since `/v1/health/ready` passes only after the process is
+serving, and a drain can evict it then. While that boot applies ClickHouse files, the
+pod holds the migration lease (`loom._migration_lock`).
+
+SIGTERM does not release that lease. The files run in the server lifespan, and
+`install_drain_on_sigterm` (`server/boot.py`) is installed only after they return, once
+the process is about to serve. Until then SIGTERM only asks uvicorn to exit after
+startup, and uvicorn finishes startup before it shuts down, so the apply keeps running
+and its heartbeat keeps renewing the lease. The runner releases the lease in a
+`finally` when the apply returns (`server/core/schema/migrate.py`, `_apply_under_lease`;
+a view that lacks its variant takes the same lease in `_views_under_lease`), if the
+process is still alive. The steps after the files, such as the table settings, run only
+once that lease is released. The ready delay does not run on this SIGTERM.
+The pod sets no preStop hook, so the kubelet sends SIGKILL once
+`terminationGracePeriodSeconds` has passed since this SIGTERM, 95 s by default,
+the sum of the three `shutdown` values. A file waiting on a mutation can sit for
+`LOOM_MIGRATE_MUTATION_WAIT_S` (600 s), longer than that grace period, so the pod is
+killed with the file still unrecorded unless the wait ends first.
+
+A pod killed while it holds the lease leaves the lease for another process to take. The
+holder renews every third of `LOOM_BOOT_MIGRATE_LEASE_TTL_S` (100 s when that TTL is
+the default 300), including after SIGTERM, and a takeover waits until the TTL has
+passed since the last renewal. The next holder rereads the ledger and applies the files that are not
+recorded there ([how migrations run](./upgrades.md#how-migrations-run), [a replica that dies
+mid-migration](../architecture/failure-and-recovery.md#a-replica-that-dies-mid-migration-or-mid-reconfiguration)).
+Postgres files, which the boot applies first, take no such lease (`server/boot.py`,
+`start_postgres`): the advisory lock ends when the process exits.
+
+Pause voluntary disruption of the nodes for the upgrade. Set a disruption budget of
+zero on the node pool, and drain none by hand. Lift the pause once `kubectl rollout
+status` returns and no pod of the release is terminating. A cell with a connection
+budget pauses because each evicted pod keeps its Postgres connections for the grace
+period while its replacement starts ([on Kubernetes](./postgres.md#on-kubernetes)).
 
 `configGeneration` orders the release's configurations (`LOOM_CONFIG_GENERATION`, set
 only there): a repository entry's `audience_grants` is stored only from a newer
@@ -398,26 +440,31 @@ after the rollout started, the pods already carry the token and the retry does n
 every upgrade's `post-upgrade` Job reseals what is left, and `loom secrets reseal` does it
 by hand.
 
-Every upgrade first runs a `pre-upgrade` Job, before every other hook:
-`loom secrets reseal --check-open` from the new image. When a stored value does not open
+Helm runs `loom secrets reseal --check-open` from the new image in a `pre-upgrade`
+Job before every other hook. When a stored value does not open
 under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS`, the upgrade stops there with
-nothing changed, and the Job's log names each value. From a release older than 1.5.0,
-upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
-`LOOM_JWT_SECRET` to the sealing root. From 1.5.0 on, set the root that sealed them as
-`secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
-which moves those it opens, or enter each value again. When the check cannot run (no
+nothing changed, and the Job's log names each value. From 1.4 on ClickHouse alone,
+complete the [offline credential import](./upgrades.md#clickhouse-docker-deployments-on-14)
+in the destination image during the full stop, before this Job. The import does
+not support the Postgres authority. With a separate sealing root, set the root
+that sealed the values as `secrets.sealingSecretPrevious`, run `loom secrets reseal`
+in a pod of the running release to move the values it opens, or enter each value
+again. When the check cannot run (no
 sealing root set, a key manager or a store that does not answer), the upgrade stops the
 same way and the log says why. The check reads every stored value, a row per span a
 document's screening holds included, and verifies each in turn, tens of thousands a second
 on the Job's one CPU. Past `sealingCheck.activeDeadlineSeconds` (600 by default) Kubernetes
 stops the Job and the upgrade fails with nothing changed: for a deployment that holds tens
 of millions, raise it, and the upgrade's `--timeout` above it. After the upgrade from 1.5.0,
-run the check once more in a pod of this release. Argo CD would run that Job before every
-sync, the first one too, while the release's ClickHouse may not exist yet, so the Job
-carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync
-that moves to this release, see
-`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
-release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
+run the check once more in a pod of this release.
+
+Argo CD skips the Job (`argocd.argoproj.io/hook: Skip`) because the first sync
+can precede ClickHouse creation. Before syncing an upgrade from 1.4 on ClickHouse
+alone, complete the [offline import](./upgrades.md#clickhouse-docker-deployments-on-14)
+with Loom stopped. Its final `loom secrets reseal --check-open` must exit 0 in
+the destination image. For a deployment already using a separate sealing root
+on Loom 1.5.0 or later, run `kubectl exec deploy/loom -- loom secrets reseal --check-open`
+on the running release and check that it exits 0 before syncing the upgrade.
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -982,6 +1029,102 @@ address, the job count and every `LOOM_EXTRACTOR_STT_*` name, which the chart se
 the values above. The startup check transcribes a bundled clip before the pod is ready,
 which takes a minute or more; the startup probe waits up to 10 minutes.
 
+## Content embedder
+
+`contentEmbedder.enabled: true` runs a regional embedder for content namespaces under the
+Postgres authority ([the content
+embedder](../architecture/content-shards.md#the-content-embedder)): an open-source inference
+server on a GPU, serving one open-weights embedding model over the OpenAI-compatible
+embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
+`<release>-content-embedder`. It is off by default, and content then embeds with the
+embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
+answer-quality gate and the cost gate pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs the Postgres
+authority: `postgres.host`, or `LOOM_STORAGE_AUTHORITY=postgres` in `env`, `extraEnv`,
+`settingsFile` or, without `secrets.existingSecret`, `secrets.extra`. Content embeds only
+under it, so the render refuses the embedder otherwise. The render cannot read
+`secrets.existingSecret`, `envFrom` or an `extraEnv` `valueFrom`, so a release setting the
+authority only there sets it in `env` too.
+
+```yaml
+contentEmbedder:
+  enabled: true
+  model: <hub id of the model>
+  revision: <the 40-character hub commit id to read it at>
+  maxInputTokens: <the model's context in tokens>
+  download:
+    to:
+      - podSelector: { matchLabels: { app: egress-proxy } }
+        namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: proxy } }
+    port: 3128
+  env:
+    HTTPS_PROXY: http://egress-proxy.proxy:3128
+secrets:
+  contentEmbedderKey: <openssl rand -hex 24>
+```
+
+- The model answers at 1,024 dimensions. A hub id is read at start into the pod's cache (an
+  emptyDir of `cache.sizeLimit`, 8 GiB) at `revision`, a 40-character commit id, which is
+  required, through `download.to`, the hub's or a proxy's NetworkPolicy peers on
+  `download.port` (443), plus DNS unless `download.allowDns` is false. A branch or tag fails
+  the render: it can move, and a pod started later would serve other weights under the same
+  name. A model named `/models/<dir>` is read from `models.volume`, a volume of your own
+  mounted read-only at `/models`, and the pods reach nothing. The directory is the model's
+  name, so new files go in a new directory, such as `/models/<model>-<commit>`. A `/0`, an
+  empty selector and a hub id without peers fail the render.
+- `maxInputTokens`, the model's context in tokens, is required and at most
+  `maxBatchTokens`. The server cuts a longer input to its head, so the Loom pods get it as
+  `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` and fit each input within 80% of it by their own
+  cl100k count: they cut each query, bound each window and refuse a longer chunk before
+  sending it. A text the model's tokenizer splits into more than 1.25 times as many tokens
+  still passes, and the server embeds only its head; for a model whose tokenizer splits
+  your text that much finer, state less than its context.
+- The Loom web and workers pods get `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`,
+  `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
+  `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
+  answers as; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and the
+  settings file. An answer that names another model fails as the endpoint being down.
+  Content namespaces switch from the prefix to that model one at a time
+  ([a change of model](../architecture/content-shards.md#a-change-of-model)).
+- A new model or revision, or turning the embedder off, is a new embedding space that each
+  namespace switches to in turn, a few at a time, each re-embedding its chunks. In the same
+  upgrade, set `previous` to the old `model` and `revision`: a server of it,
+  `<release>-content-embedder-previous`, with its own Service and NetworkPolicy, embeds the
+  queries of the namespaces still serving it, and the Loom pods get
+  `LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL` and `_PREVIOUS_BASE_URL`. `previous.replicaCount`
+  sets its replicas, 1 by default and at least 1. It runs with `enabled` off as well, so a
+  rollback to the prefix keeps it. Without it, a namespace still serving the old model
+  searches without its vector leg, from its lexical leg alone, until its switch ends. Clear
+  `previous` once no namespace serves the old model ([a change of
+  model](../architecture/content-shards.md#a-change-of-model) has the query), and change the
+  model again only then, since only one previous model is kept.
+- The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
+  `secrets.contentEmbedderKey` (16 characters or more), or that key in
+  `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so
+  a new key restarts both. The embedder's pods read that one key, mount no service-account
+  token, run as uid 10001 on a read-only root filesystem with every capability dropped, and
+  carry labels no other policy or Service selects. Their NetworkPolicy admits the release's
+  web and workers pods on 8080, and either form of the Loom pods' policy allows egress to
+  them.
+- The server batches the inputs of every Loom pod's calls, whatever their org, and keeps no
+  state. It takes inputs in arrival order, so while it embeds a backfill a search's query
+  embed waits behind the inputs queued before it. Its log level is `warn`, which drops its
+  per-request info line, and its spans are off, so its log holds no input; it exports no
+  trace, and `contentEmbedder.env` refuses `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`.
+  Loom's own query cache is keyed by org.
+- The Service is plain HTTP inside the cluster. A call carrying a restricted namespace's
+  content goes to it only once `model_endpoint_insecure_allowed` lists its host,
+  `<release>-content-embedder`, or `<release>-content-embedder-previous`, with a reason
+  ([model endpoint posture](../architecture/security.md#model-endpoint-posture)); without
+  that, such a call answers `MODEL_ENDPOINT_INSECURE`.
+- The image is pinned by digest (`image.digest`, required): the default is the release built
+  for H100-class GPUs; another architecture takes the same release's image for it, by its
+  digest. `resources` asks for one GPU, `nodeSelector` and `tolerations` place the pods on
+  GPU nodes, and `maxBatchTokens` (16,384) bounds one batch.
+- With the endpoint down, a content embed answers `PROVIDER_UNAVAILABLE` after its retries
+  (`embedding_retry_total_s`), or `RETRY_BUDGET_EXHAUSTED` once the process's retries pass
+  their share, and nothing is cached.
+
 ## Vertex AI on GKE
 
 Use the Loom pods' Kubernetes service account as the workload identity. Configure
@@ -1026,8 +1169,9 @@ floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasur
 compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
 throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
 governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
-credential rotations (`credentials`), extractors below their precision floor (`links`)
-and assistant answer quality after a change (`answers`).
+credential rotations (`credentials`), extractors below their precision floor (`links`),
+assistant answer quality after a change (`answers`), orphan trace roots (`tracing`) and
+decision strata below the quality gate (`quality`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -1064,7 +1208,14 @@ unsupported or have a citation or name that failed its check must exceed
 `answerTrailShiftRatio` times its share over the week before, over at least
 `answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
 the change, so at 1.5 a doubling fires about 12.5 hours after it
-([runbook](./alerts.md#loomanswerqualityshift)).
+([runbook](./alerts.md#loomanswerqualityshift)). `traceOrphansThreshold` (0) is the trace
+roots one process may export in an hour, outside any request, worker pass or registered
+origin, before `LoomTraceOrphans` warns ([runbook](./alerts.md#loomtraceorphans)).
+`LoomStuckWork` warns when the oldest request, answer or live leg of a process has run
+`stuckWorkBudgetFactor` (2) times its budget for `stuckWorkFor` (`10m`): it fires about
+ten minutes after the process logs its stuck line, which the process writes at the first
+metrics export that reads the work at twice its budget
+([runbook](./alerts.md#loomstuckwork)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert
@@ -1103,7 +1254,9 @@ With the block on, the chart refuses to render when `faultProxy.clickhousePort` 
 does. The cell's embedding base URL names the gate's Service, so the gate can take the
 embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
 `app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
-`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791. The gate refuses a cell
+that runs fewer than two web pods or whose autoscaler can leave fewer
+(`autoscaling.minReplicas` below 2).
 
 ## Checks
 

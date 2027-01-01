@@ -5,7 +5,8 @@ mentions become text through `threads`' helpers, so another adapter writes the s
 form. The app's own mention is removed, and attachments follow the text as lines. A name
 is display text, never identity: a lookup that fails keeps the label the message carries,
 or a neutral word. The app's own answer reads as its text and then its sources as their
-titles on one line.
+titles on one line. `mentions` turns the mentions in an answer's text into the same plain
+text before the answer is rendered.
 """
 
 from __future__ import annotations
@@ -16,13 +17,20 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from loom_chat_app import inventory
 from loom_chat_app.adapters.base import POST_TYPE, MessageRef, ThreadMessage
-from loom_chat_app.threads import attachment_text, link_text, ref_text
+from loom_chat_app.renderer.ir import HEADER_BLOCK, OMITTED_BLOCK, SOURCES_BLOCK, link_text
+from loom_chat_app.threads import attachment_text, ref_text
 
 _TOKEN: Final = re.compile(r"<([^<>]*)>")
 _BROADCASTS: Final = frozenset({"here", "channel", "everyone"})
+# The tokens answer text may hold that can be the platform's mentions.
+_MENTION: Final = re.compile(r"<([@#!][^<>]*)>")
 # A line of the answer's sources: its number, then the source.
 _NUMBERED: Final = re.compile(r"^\[\d+\]\s*")
+# The blocks of an answer that are not its text, by their ids' prefixes: its header and
+# the line in place of the end of its body.
+_NOT_TEXT: Final = (HEADER_BLOCK + "_", OMITTED_BLOCK + "_")
 
 
 @dataclass(frozen=True)
@@ -75,6 +83,33 @@ async def plain(text: str, names: Names) -> str:
     return "".join(out).strip()
 
 
+def _is_mention(body: str) -> bool:
+    """Whether a token's body is one of the platform's mentions: a person, a conversation,
+    a group, a date or a broadcast."""
+    target = body.partition("|")[0]
+    return (
+        target.startswith(("@", "#", "!subteam^", "!date^"))
+        or target.removeprefix("!") in _BROADCASTS
+    )
+
+
+async def mentions(text: str, names: Names) -> str:
+    """Answer text with each of the platform's mentions in the plain text a message reads
+    as (`plain`): a person as their display name, a broadcast as `@here`, `@channel` or
+    `@everyone`, a group as its handle, a conversation as `#name (id C1)`, a date as its
+    label, and the app's own mention removed. Other markup, such as HTML's
+    `<!DOCTYPE html>`, keeps its text, which the renderer's escaping keeps inert."""
+    out: list[str] = []
+    last = 0
+    for token in _MENTION.finditer(text):
+        body = token.group(1)
+        said = await _token(body, names) if _is_mention(body) else token.group()
+        out += [text[last : token.start()], said]
+        last = token.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
 def _part(item: Mapping[str, Any]) -> str:
     """The `part` of the app's post metadata, "" when the post carries none."""
     meta = item.get("metadata")
@@ -84,23 +119,59 @@ def _part(item: Mapping[str, Any]) -> str:
     return str(payload.get("part") or "") if isinstance(payload, Mapping) else ""
 
 
+def _mrkdwn_text(text: str, *, urls: bool) -> str:
+    """A block's markup as plain text: each link as `label (url)`, or its label alone
+    without `urls`, and the escaping undone."""
+
+    def link(m: re.Match[str]) -> str:
+        url, _, label = m.group(1).partition("|")
+        return link_text(unescape(label), unescape(url)) if urls else unescape(label or url)
+
+    return unescape(_TOKEN.sub(link, text))
+
+
+def _block_text(block: Mapping[str, Any], *, urls: bool = True) -> str:
+    kind = block.get("type")
+    if kind in ("section", "markdown"):
+        text = block.get("text")
+        raw = text.get("text") if isinstance(text, Mapping) else text
+        return _mrkdwn_text(str(raw or ""), urls=urls)
+    if kind == "context":
+        return " ".join(
+            _mrkdwn_text(str(e.get("text") or ""), urls=urls)
+            for e in block.get("elements") or ()
+            if isinstance(e, Mapping)
+        )
+    if kind == "table":
+        return "\n".join(
+            " | ".join(str(c.get("text") or "") for c in row if isinstance(c, Mapping))
+            for row in block.get("rows") or ()
+            if isinstance(row, list)
+        )
+    return ""
+
+
 def _answer_text(item: Mapping[str, Any]) -> str:
-    """The app's answer: its text, the last markdown block, then the small print after
-    it, its sources, as `Sources: <title>; <title>`."""
+    """The app's answer: the text of its blocks, then its sources, the blocks under
+    `SOURCES_BLOCK` but their heading, as `Sources: <title>; <title>`. Its header, the
+    omitted line and the small print under it (`context` blocks, such as its support
+    lines and cost footer) are left out: none is the answer's text."""
     blocks = [b for b in item.get("blocks") or () if isinstance(b, Mapping)]
-    texts = [i for i, b in enumerate(blocks) if b.get("type") == "markdown"]
-    if not texts:
+    if not blocks:
         return unescape(str(item.get("text") or ""))
-    titles = [
-        _NUMBERED.sub("", line)
-        for block in blocks[texts[-1] + 1 :]
-        if block.get("type") == "context"
-        for element in block.get("elements") or ()
-        if isinstance(element, Mapping)
-        for line in str(element.get("text") or "").splitlines()
-        if line.strip()
-    ]
-    answer = unescape(str(blocks[texts[-1]].get("text") or ""))
+    heading = inventory.text("sources_heading", {})
+    texts: list[str] = []
+    titles: list[str] = []
+    for b in blocks:
+        block_id = str(b.get("block_id") or "")
+        if block_id.startswith(SOURCES_BLOCK + "_"):
+            if (title := _block_text(b, urls=False).strip()) and title != heading:
+                titles.append(_NUMBERED.sub("", title))
+        elif b.get("type") == "context" or block_id.startswith(_NOT_TEXT):
+            continue
+        elif text := _block_text(b).strip():
+            texts.append(text)
+    answer = "\n\n".join(texts)
     return f"{answer}\nSources: {'; '.join(titles)}" if titles else answer
 
 

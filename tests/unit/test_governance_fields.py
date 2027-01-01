@@ -28,6 +28,7 @@ from server.identity.app import namespace_classification
 from server.identity.domain import join_policy
 from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
+from server.knowledge.domain import exposure
 from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import EVIDENCE_MODES, MIRRORED_ACCESS, NAMESPACE_ACCESS
@@ -657,6 +658,25 @@ def test_a_per_item_default_ranks_off_below_people_below_any(name: str, old: str
         assert _effects(found) == {"widening" if rank(new) > rank(old) else "restrictive"}
 
 
+@pytest.mark.parametrize("name", ["recall_per_item", "bulk_per_item"])
+@pytest.mark.parametrize(("old", "new"), list(itertools.product(("", *_PER_ITEM), repeat=2)))
+def test_a_collections_per_item_limit_ranks_and_its_default_records_both(
+    name: str, old: str, new: str
+) -> None:
+    """'' is the deployment's default, which another setting decides: a change to or from it
+    may narrow or widen, so it records both."""
+    rule = gf.GOVERNED_FIELDS[("loom.namespaces", name)]
+    assert (rule.filed_on, rule.redo, rule.default) == ("namespace", "collection.settings_set", "")
+    effects, _ = gf.effect_of(rule, old, new)
+    rank = _PER_ITEM.index
+    if old == new:
+        assert effects == set()
+    elif "" in (old, new):
+        assert effects == {"restrictive", "widening"}
+    else:
+        assert effects == {"widening" if rank(new) > rank(old) else "restrictive"}
+
+
 def test_an_override_with_no_default_records_both() -> None:
     found = classify("loom.runtime_overrides", None, _override("budget.op", "250"))
     assert set(found.restrictive) == set(found.widening) == {"value"}
@@ -755,6 +775,24 @@ def test_moving_a_source_to_observed_access_restricts(old: str) -> None:
     assert not found.widening and not found.unlisted
 
 
+@pytest.mark.parametrize("rights", exposure.RIGHTS)
+def test_removing_a_sources_upstream_rights_declaration_restricts(rights: str) -> None:
+    table = "loom.knowledge_sources"
+    field = "upstream_rights"
+    declared = {**_source({}), "options_json": json.dumps({field: {"value": rights}})}
+    absent = {**_source({}), "options_json": "{}"}
+    removed = classify(table, declared, absent)
+    assert removed.restrictive == {field: {"old": rights, "new": None}}
+    assert not removed.widening and not removed.unlisted and not removed.unclassified
+    assert not classify(table, None, absent).unlisted
+
+
+def test_an_empty_upstream_rights_value_is_not_a_missing_declaration() -> None:
+    empty = {**_source({}), "options_json": json.dumps({"upstream_rights": {"value": ""}})}
+    found = classify("loom.knowledge_sources", _source({}), empty)
+    assert found.unlisted == (("upstream_rights", ""),)
+
+
 def test_a_value_a_per_value_rule_does_not_list_records_nothing() -> None:
     found = classify("loom.knowledge_sources", _source({}), _source({}, "elsewhere"))
     assert found.unlisted == (("access", "elsewhere"),)
@@ -800,6 +838,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
         ("loom.knowledge_sources", "tier"): ("", *TIERS),
+        ("loom.knowledge_sources", "upstream_rights"): exposure.RIGHTS,
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (
@@ -807,6 +846,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             inheritance.YES,
             inheritance.UNDECIDED,
         ),
+        ("loom.code_repos", "org_readable"): (0, 1),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,

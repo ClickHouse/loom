@@ -17,7 +17,9 @@ import pytest
 
 from server.code.app.index import bootstrap as bs
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
+from tests.unit.code_paths_kit import serve_state
 
 ORG, NS = "o", "code-widgets"
 
@@ -114,6 +116,9 @@ class _Repo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state.get(key, "") for key in keys}
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = value
@@ -221,6 +226,49 @@ def test_bootstrap_repairs_python_bindings_before_advancing_the_cursor(
     asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=1))
     asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=1))
     assert checked == [{"reader.py"}, {"provider.py"}]
+
+
+class _LosesAWrite(_Repo):
+    """Its first insert does not land."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written: list[str] = []
+        self.lost = False
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if not self.lost:
+            self.lost = True
+            raise ConnectionError("the insert did not land")
+        self.written += [r["path"] for r in rows]
+
+
+def test_a_slice_whose_round_lost_a_write_fails_before_its_cursor_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file's rows reach the round's row cap, so its insert writes the buffer, and that
+    write does not land. The file's error is counted and the slice goes on. Fails when the
+    cursor moves past the slice anyway: the rows the write held, of any file of the round,
+    are never written. The slice raises instead, and the next pass indexes it again."""
+    from server.code.app.index import ingest as ing
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 0)  # one round, no prefetch
+    monkeypatch.setattr(settings, "code_ingest_round_write_rows", 1)
+    _wire(monkeypatch, ["a.cpp", "b.cpp", "c.cpp"], _Real())
+
+    async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        await repo.insert_rows("code_chunks", [{"path": kw["path"]}])
+        return SimpleNamespace(embedded=1, embed_stubs=0)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _LosesAWrite()
+    with pytest.raises(ConnectionError):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert len(repo.written) == 1 and bs.CURSOR_KEY not in repo.state
+
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert sorted(repo.written[1:]) == ["a.cpp", "b.cpp"]
+    assert repo.state[bs.CURSOR_KEY] == "2"
 
 
 def test_a_slice_stores_stubs_while_the_breaker_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,6 +407,102 @@ def test_search_note_is_cached_per_namespace() -> None:
     cc._COVERAGE_NOTE_CACHE.clear()
 
 
+def _published_counts(embedded: int) -> str:
+    return json.dumps(
+        {"code_chunks": 100, "code_chunks_embeddable": 100, "code_chunks_embedded": embedded}
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_note_reuses_the_shared_row_and_warms_table_counts() -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo, counts_fingerprint
+
+    # The published row still serves while the worker catches up with the new head.
+    counts = _published_counts(41)
+    state = {"git_head": "new", "table_counts": (counts, "old||||", 1)}
+    ch = serve_state(RecordingCH(), {NS: state})
+    ch.on("state_key = 'table_counts'", [{"state_value": counts}])
+    repo = CodeRepo(ch)
+    note = await embedding_coverage_note(repo, ORG, NS)
+    assert note == "lexical only until embeddings finish (41% embedded)"
+    # A reader with the head's fingerprint can use the counts without any further I/O.
+    fingerprint = counts_fingerprint({"git_head": {"value": "new"}})
+    assert await repo.table_counts(ORG, NS, fingerprint=fingerprint) == json.loads(counts)
+    assert [call.kind for call in ch.calls] == ["query_all"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after", "elapsed"), [(41, 96, 61), (41, 96, 1), (96, 41, 1)])
+async def test_search_note_observes_counts_republished_at_the_same_head(
+    monkeypatch: pytest.MonkeyPatch, before: int, after: int, elapsed: int
+) -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.app.index_status import _counts_max_age_s
+    from server.code.store.index import CodeRepo, counts_fingerprint, status
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(status.time, "monotonic", clock.monotonic)
+    state = {"git_head": "a", "table_counts": _published_counts(before)}
+    state[bs.STAGE_KEY] = "ready" if bs.is_searchable(before / 100) else "embedding"
+    ch = serve_state(RecordingCH(), {NS: state})
+    repo = CodeRepo(ch)
+    # A status read warms the counts cache before the first search.
+    snapshot = await repo.all_state(ORG, NS)
+    fingerprint = counts_fingerprint(snapshot)
+    counts = await repo.table_counts(
+        ORG,
+        NS,
+        fingerprint=fingerprint,
+        max_age_s=_counts_max_age_s(snapshot),
+        shared_state=snapshot["table_counts"],
+    )
+    assert counts["code_chunks_embedded"] == before
+
+    state[bs.STAGE_KEY] = "ready" if bs.is_searchable(after / 100) else "embedding"
+    state["table_counts"] = _published_counts(after)
+    clock.advance(elapsed)
+    note = await embedding_coverage_note(repo, ORG, NS)
+    assert note == ("" if after == 96 else "lexical only until embeddings finish (41% embedded)")
+    counts = await repo.table_counts(ORG, NS, fingerprint=fingerprint)
+    assert counts["code_chunks_embedded"] == after
+    assert [call.kind for call in ch.calls] == ["query_all", "query_all"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "next_head"), [("embedding", "a"), ("ready", "b")])
+async def test_search_note_refreshes_counts_on_build_ttl_or_head_change(
+    monkeypatch: pytest.MonkeyPatch, stage: str, next_head: str
+) -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo, status
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(status.time, "monotonic", clock.monotonic)
+    state = {bs.STAGE_KEY: stage, "git_head": "a", "table_counts": _published_counts(41)}
+    ch = serve_state(RecordingCH(), {NS: state})
+    ch.on("state_key = 'table_counts'", lambda *_: [{"state_value": state["table_counts"]}])
+    repo = CodeRepo(ch)
+    assert (await embedding_coverage_note(repo, ORG, NS)).startswith("lexical only")
+    state.update(git_head=next_head, table_counts=_published_counts(96))
+    clock.advance(61)
+    assert await embedding_coverage_note(repo, ORG, NS) == ""
+    assert [call.kind for call in ch.calls] == ["query_all", "query_all"]
+
+
+@pytest.mark.asyncio
+async def test_search_note_picks_up_counts_published_after_the_state_read() -> None:
+    from server.code.app.common import embedding_coverage_note
+    from server.code.store.index import CodeRepo
+
+    ch = serve_state(RecordingCH(), {NS: {}})
+    ch.on("state_key = 'table_counts'", [{"state_value": _published_counts(41)}])
+    assert (await embedding_coverage_note(CodeRepo(ch), ORG, NS)).startswith("lexical only")
+    assert [call.kind for call in ch.calls] == ["query_all", "query_one"]
+
+
 def test_memo_replay_carries_this_calls_note(monkeypatch: pytest.MonkeyPatch) -> None:
     """A search stored while the index was lexical-only must not replay the
     stale sentence once the vector leg is filled, and vice versa."""
@@ -382,11 +526,13 @@ def test_memo_replay_carries_this_calls_note(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(cc, "index_as_of", _as_of)
     inp = CodeSearchInput(org=ORG, namespace=NS, query="q")
     across = cc.AsOfAcross(object(), ORG, NS, None)  # type: ignore[arg-type]
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("server.code.app.search_memo.get", AsyncMock(return_value=row))
     out = asyncio.run(
-        h._replay_memo_hit(
-            row, inp, across, embedding_model="m", started=0.0, scope=h._scope_of(inp)
-        )
+        h._probe_memo("key", inp, across, embedding_model="m", started=0.0, scope=h._scope_of(inp))
     )
+    assert out is not None
     assert out.route == "hybrid+memo" and out.note == ""
 
 

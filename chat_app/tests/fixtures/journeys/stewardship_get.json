@@ -1,0 +1,13 @@
+{
+  "op": "stewardship.get",
+  "answer": {
+    "found": true,
+    "item": {
+      "target_kind": "namespace",
+      "target_key": "",
+      "steward": "handbook-owner@example.com",
+      "state": "current"
+    },
+    "reviews": []
+  }
+}

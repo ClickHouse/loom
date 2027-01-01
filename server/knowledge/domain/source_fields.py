@@ -39,12 +39,19 @@ DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
 # The host's stable id of the item a copy holds, which a move or rename upstream keeps.
 DOCUMENT_ID_KEY = "source_document_id"
+# The partition a source worker put the copy with, a container or region the upstream
+# names, in which the absent share judges it; absent for none.
+PARTITION_KEY = "source_partition"
 # What a tracker team's turn records of a copy: the team its issue belongs to, or the data
 # set it came from, how many comments its issue held when it was written, and the newest
 # change among them, archived ones included ('' for none), which a fresh read compares.
 SOURCE_CONTAINER = "source_container"
 SOURCE_COMMENT_COUNT = "source_comment_count"
 SOURCE_COMMENTED_AT = "source_commented_at"
+# The embedded parts a mirrored copy's text holds, placed for the list it was written with
+# (`parts.inline`), by part id joined with commas; absent for none. A list refresh
+# reads it to keep such a copy from readers who may not read a part.
+PARTS_INLINE_KEY = "source_parts_inline"
 # The card's admin and item tags a write stamped on a copy and its writer did not give it
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
 CATALOG_TAGS_KEY = "source_catalog_tags"
@@ -223,6 +230,8 @@ __all__ = [
     "MAX_DATE_CHARS",
     "MAX_LINK_CHARS",
     "MCP_COPY_KIND",
+    "PARTITION_KEY",
+    "PARTS_INLINE_KEY",
     "REPO_FILE_KIND",
     "SOURCE_COMMENTED_AT",
     "SOURCE_COMMENT_COUNT",

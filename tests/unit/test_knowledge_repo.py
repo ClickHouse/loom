@@ -9,11 +9,12 @@ from typing import Any
 import pytest
 
 from server.core import rmt_carry
-from server.core.ch import _FENCE_MAX_S, DEADLINE_MESSAGE
+from server.core.ch import _FENCE_MAX_S, DEADLINE_MESSAGE, class_timeout_s
 from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.chunks import (
     ChunkRow,
+    carry_retirements,
     count_active_by_uri,
     count_active_for_doc,
     insert_chunks,
@@ -91,6 +92,30 @@ async def test_list_for_doc_filters_and_hydrates() -> None:
     assert "ORDER BY chunk_idx ASC" in sql
     assert params["em"] == "text-embedding-3-small"
     assert len(rows) == 2 and all(isinstance(r, ChunkRow) for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_list_for_doc_omits_embedding_and_keeps_model_metadata() -> None:
+    ch = StubCH()
+    row = _chunk_row()
+    row.pop("embedding")
+    ch.query_all_returns.append([row])
+    rows = await list_for_doc(
+        "clickhouse",
+        "ns",
+        "kb://policy.md",
+        embedding_model="text-embedding-3-small",
+        ch=ch,
+    )
+    sql, _ = ch.query_all_calls[0]
+    select_part = sql.split("FROM loom.chunks", 1)[0].split("SELECT", 1)[1]
+    columns = [c.strip().split()[-1] for c in select_part.split(",")]
+    assert "embedding" not in columns
+    assert "embedding_model" in columns
+    assert "embedding_dim" in columns
+    assert not hasattr(rows[0], "embedding")
+    assert rows[0].embedding_model == "text-embedding-3-small"
+    assert rows[0].embedding_dim == 1536
 
 
 @pytest.mark.asyncio
@@ -279,3 +304,25 @@ async def test_a_retirement_sent_under_a_lease_starts_by_its_end(
     unguarded = StubCH()
     await mark_docs_superseded("o", "ns", {"kb://a.md": 7}, ch=unguarded)
     assert "send_by_ms" not in unguarded.execute_calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_s_carry_of_the_retirements_runs_under_the_ddl_class_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an embedding rebuild's carry of the retirements is sent under the write
+    deadline. It groups every row of the retirement table, and a statement the write
+    deadline cuts stops the publication at the same place on every retry. With the DDL
+    deadline off the scope sets nothing, and the write deadline stands."""
+    deadlines: list[float] = []
+
+    class _Deadlines(StubCH):
+        async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
+            deadlines.append(class_timeout_s("write"))
+
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
+    await carry_retirements("embed-b", ch=_Deadlines())
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0.0)
+    await carry_retirements("embed-b", ch=_Deadlines())
+    assert deadlines == [300.0, 60.0]

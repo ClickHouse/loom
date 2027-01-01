@@ -42,6 +42,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 KINDS = ("copy", "org_deletion", "ch_only", "classification")
 
+# The sites that send the statement `grant_sql.org_links_sql` returns. The census below lists
+# the function and not its callers, so each is here with its kind.
+ORG_LINKS_CALLERS = {
+    "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+    "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
+    # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read.
+    "server/core/grant_sql.py:<module>": "ch_only",
+}
+
 MOVED: dict[str, dict[str, str]] = {
     "audit_keys": {
         # _READ_SQL, every process's read of the table.
@@ -184,7 +193,12 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
+        "server/auth/machines.py:by_client_id_url": "pg:server.auth.pg_machines.by_client_id_url",
+        "server/auth/machines.py:client_id_url_registered": (
+            "pg:server.auth.pg_machines.client_id_url_registered"
+        ),
         "server/auth/machines.py:_copy_page": "copy",
+        "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
         "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
@@ -264,8 +278,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/revocation.py:_copy_page": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
-        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -318,7 +333,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:find": "pg:server.auth.pg_scim.find",
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
+        "server/auth/scim.py:inactive": "pg:server.auth.pg_scim.inactive",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
+        "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
@@ -333,6 +350,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
         # `_NAMED`, the sets whose members a restore's event names: it reads no row.
         "server/cli/journal_widening.py:<module>": "classification",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -350,7 +368,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:record_place": "classification",
         # Whether an override holds a recorded change, judged on the row its caller read.
         "server/core/governance_fields.py:_holds_field": "classification",
-        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:stored": "pg:server.core.pg_overrides.rows",
         "server/core/runtime_overrides.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",
         # A replay plans an override from its record and the restored row: it reads no row.
@@ -391,18 +409,27 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "org_embedding_endpoints": {
+        # TABLE, which only the ClickHouse insert and the copy load.
+        "server/core/embedding_routes.py:<module>": "ch_only",
+        "server/core/embedding_routes.py:write": "pg:server.core.pg_embedding_routes.write",
+        "server/core/embedding_routes.py:get": "pg:server.core.pg_embedding_routes.row",
+        "server/core/embedding_routes.py:all_rows": "pg:server.core.pg_embedding_routes.routes",
+        "server/boot.py:_copy_embedding_routes": "copy",
+        "server/core/sealed_columns.py:<module>": "classification",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
     "sso_links": {
         # TABLE and _UNLINKED, which only the ClickHouse statements and the copy load.
         "server/auth/sso_links.py:<module>": "ch_only",
         "server/auth/sso_links.py:reached_by_sso": "pg:server.auth.pg_sso_links.reached",
         "server/auth/sso_links.py:reaching": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/sso_links.py:linked": "pg:server.auth.pg_sso_links.linked",
-        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
         "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -411,10 +438,14 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
         ),
+        # An org's contacts for a rename, which a Postgres source is refused.
+        "server/cli/consolidate_people.py:_contacts": "ch_only",
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
-        # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
-        # read pg_grants.VERIFIED_EMAIL.
-        "server/core/grant_sql.py:<module>": "ch_only",
+        # The org's links, which VERIFIED_EMAIL_SQL and ClickHouse's own reads of the links
+        # take (`reader_identity`'s two statements, `sso_links.forget_account`). Under
+        # Postgres they read pg_grants.VERIFIED_EMAIL and pg_sso_links (`reader_rows`,
+        # `reader_rows_many`, `forget`).
+        "server/core/grant_sql.py:org_links_sql": "ch_only",
         "server/core/backup_groups.py:<module>": "classification",
         "server/core/governance_replay.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
@@ -441,9 +472,9 @@ MOVED: dict[str, dict[str, str]] = {
         # The ties of several keys and addresses at once, and their Postgres form beside them.
         "server/auth/aliases.py:_ties_in_clickhouse": "pg:server.auth.aliases._ties_in_postgres",
         "server/auth/aliases.py:_ties_in_postgres": "pg:server.auth.aliases._ties_in_postgres",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
-        # The grant map's ClickHouse-only statement (`_TIES_AND_RANKS`), and its Postgres
-        # form, which `_read_in_postgres` sends instead.
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+        # A person's spellings under ClickHouse-only (`_SPELLINGS`, sent in
+        # `_PERSON_GRANTS`), and its Postgres form, which `_read_in_postgres` sends instead.
         "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
         "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
         "server/core/label_scope.py:<module>": "classification",
@@ -639,9 +670,58 @@ def test_every_site_naming_a_moved_table_is_listed() -> None:
         assert not stale, f"{table}: MOVED lists sites that no longer name it: {stale}"
 
 
-@pytest.mark.parametrize("table", sorted(MOVED))
+def _org_links_callers(paths: list[Path]) -> set[str]:
+    """The sites that load `org_links_sql`, by its name, by an import's other name for it or
+    through its module."""
+    found: set[str] = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        if "org_links_sql" not in text:
+            continue
+        tree = ast.parse(text)
+        names = {"org_links_sql"} | {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name == "org_links_sql" and alias.asname
+        }
+        found |= {
+            f"{path.relative_to(ROOT).as_posix()}:{site}"
+            for site, body in _site_nodes(tree).items()
+            for node in ast.walk(body)
+            if (isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr == "org_links_sql")
+        }
+    return found
+
+
+def test_every_caller_of_the_org_links_statement_is_listed() -> None:
+    """Fails when the sites that load `org_links_sql` are not those listed with their kind."""
+    assert _org_links_callers(sorted(SERVER.rglob("*.py"))) == set(ORG_LINKS_CALLERS)
+
+
+def test_a_caller_of_the_org_links_statement_under_another_name_is_a_site(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(f"{__name__}.ROOT", tmp_path)
+    grants = "server.core.grant_sql"
+    renamed = _module(
+        tmp_path,
+        "renamed.py",
+        f"from {grants} import org_links_sql as links\n\n\ndef read():\n    return links()\n",
+    )
+    passed = _module(
+        tmp_path,
+        "passed.py",
+        "from server.core import grant_sql\n\n\ndef read():\n    return grant_sql.org_links_sql\n",
+    )
+    assert _org_links_callers([renamed, passed]) == {"renamed.py:read", "passed.py:read"}
+
+
+@pytest.mark.parametrize("table", [*sorted(MOVED), "org_links_sql"])
 def test_each_kind_is_known_and_each_postgres_function_exists(table: str) -> None:
-    for site, kind in MOVED[table].items():
+    for site, kind in (MOVED | {"org_links_sql": ORG_LINKS_CALLERS})[table].items():
         if not kind.startswith("pg:"):
             assert kind in KINDS, (site, kind)
             continue

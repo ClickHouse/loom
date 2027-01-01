@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import ast
 import os
-import subprocess
 import sys
 from pathlib import Path
+
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
@@ -88,7 +89,13 @@ CORE_IO = (
     "server.core.audit_keys",
     "server.core.pg_audit_keys",
     "server.core.vectors.index.staging",
+    "server.core.vectors.index.class_store",
+    "server.core.vectors.index.class_index",
+    "server.core.vectors.index.access_sets",
 )
+# Core modules a CORE_IO prefix names by spelling alone, which do no I/O: the bound
+# parameter renderers a domain's SQL builder binds a list with.
+CORE_PURE = frozenset({"server.core.ch_params"})
 
 
 def _module_name(path: Path) -> str:
@@ -143,7 +150,8 @@ def allowed(importer: str, imported: str) -> bool:
                 return True
             return (tlayer or "") in rules.get(ilayer, set()) or (same and ilayer == tlayer)
         if tpkg == "core":
-            return not (ilayer == "domain" and imported.startswith(CORE_IO))
+            io = imported.startswith(CORE_IO) and imported not in CORE_PURE
+            return not (ilayer == "domain" and io)
         if ilayer == "domain":
             return tpkg == "settings"
         if ilayer == "store":
@@ -236,6 +244,8 @@ def test_classify_reads_the_layout() -> None:
     assert classify("server.operations.base") == ("operations", "")
     assert classify("server.workers.registry") == ("workers", "")
     assert not allowed("server.erasure.domain.x", "server.core.ch")
+    assert allowed("server.memory.domain.x", "server.core.ch_params")
+    assert not allowed("server.memory.domain.x", "server.core.ch_writes")
     assert allowed("server.erasure.app.saga", "server.erasure.store.census")
     assert not allowed("server.tasks.app.transitions", "server.erasure.store.census")
     assert not allowed("server.core.budgets", "server.tasks.app.transitions")
@@ -329,14 +339,10 @@ def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
     # `attribution_settings` imports `attribution_optout` where it calls it: imported at
     # module load, it closed a cycle through the memory read paths and the namespace
     # registry, and `consolidate` imported first failed on a partially initialized module.
-    done = subprocess.run(
+    done = run_inner(
         [sys.executable, "-c", "import server.memory.app.consolidate"],
         cwd=ROOT,
         env={**os.environ, "LOOM_ENV_FILE": ""},
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
 
@@ -347,13 +353,9 @@ def test_the_source_profile_modules_import_first_in_a_fresh_process() -> None:
     # `source_profile` as it loads, and either module imported first would fail on a
     # partially initialized module.
     for module in ("server.knowledge.app.source_profile", "server.knowledge.app.boilerplate"):
-        done = subprocess.run(
+        done = run_inner(
             [sys.executable, "-c", f"import {module}"],
             cwd=ROOT,
             env={**os.environ, "LOOM_ENV_FILE": ""},
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
         )
         assert done.returncode == 0, (module, done.stderr[-2000:])

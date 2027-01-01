@@ -326,7 +326,7 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
     heads = {
         "team": [{**_head("plain"), "label_set_id": 0}],
         "team~derived": [
-            {**_head("labelled"), "label_set_id": 7},
+            {**_head("labelled"), "label_set_id": 7, "input_namespaces": ["support"]},
             {**_head("items"), "label_set_id": 8},
             {**_head("items2"), "label_set_id": 8},
             {**_head("stored-since"), "label_set_id": 9},
@@ -334,7 +334,10 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
     }
     asked: list[tuple[str, dict[str, Any]]] = []
 
-    async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+    async def memory_heads(
+        ch: Any, org: str, ns: str, *, history: bool
+    ) -> AsyncIterator[dict[str, Any]]:
+        assert not history
         for r in heads[ns]:
             yield r
 
@@ -346,9 +349,16 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
             return [{"label_set_id": 7}]
 
     monkeypatch.setattr(exp, "memory_heads", memory_heads)
+
+    async def labels(w: Any, named: Any) -> None:
+        assert named == {"acme": {"support": {"team"}}}
+
+    monkeypatch.setattr(exp, "_labels", labels)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    writer = SimpleNamespace(section=lambda name: sink)
-    _, _, left = await exp._memories(writer, _CH(), {"acme": ["team"]}, {})  # type: ignore[arg-type]
+    writer = SimpleNamespace(section=lambda name: sink, with_memory_history=False)
+    fenced = {"acme": {"team"}}
+    _, _, left = await exp._memories(writer, _CH(), {"acme": ["team"]}, {}, fenced)  # type: ignore[arg-type]
+    assert fenced == {"acme": {"team", "support"}}
     assert [r["memory_key"] for r in sink.rows] == ["plain", "labelled"]
     assert left == [{"kind": "memories_with_items", "org": "acme", "namespace": "team", "n": 3}]
     # Only the shadow's label sets are read, those that carry no items.

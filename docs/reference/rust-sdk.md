@@ -243,8 +243,10 @@ reports an invalid successful response.
 kind of its own under its code, then by the code, then by the HTTP status, and
 `ApiError::reason` returns the reason. `ErrorKind::DelegationRequired` (`AUTH_INVALID`
 with reason `delegation_required`) carries `ApiError::consent_link`, the page to show the
-person the call acts for and no one else; the client neither renews the token nor resends
-the call for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
+person the call acts for and no one else. The error's message never holds it, and `Debug`
+of `ApiError`, which `unwrap` and a `main` returning the error print, shows the detail's
+`consent_link` as `<redacted>`. The client neither renews the token nor resends the call
+for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
 reason) carries `ApiError::namespaces`, what the refused write read. `ErrorKind::is_auth`
 and `ErrorKind::is_validation` count each with its code's kind
 ([refusal reasons](./errors.md#refusal-reasons)).
@@ -432,9 +434,11 @@ and `declare_session_protection` on its builder, and `with_automatic_capture`.
 such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
 `stored` is false, and sends nothing. `enforced` is kept for the client's life and its
 clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
-holds the value a `permissions` call read. Every other write of content (`knowledge.add`,
-`memory.update`, `memory.update_by_id`) computes no label and is sent and stored
-unlabelled whatever the option. The blocking builder takes the same option.
+holds the value a `permissions` call read. Other writes of content are sent whatever the
+option: `knowledge.add` computes no label and is stored unlabelled, and `memory.update`,
+`memory.update_by_id`, `memory.amend` and a `memory.move` with a `value`, `tags` or
+`entities` store what they send under the writer's label joined with the row's. The
+blocking builder takes the same option.
 
 ## Blocking client
 

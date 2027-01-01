@@ -11,23 +11,34 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    error_class,
+)
 from server.core.hashing import sha256_value
+from server.core.naming import shadow_of
 from server.knowledge.app import suite_checks
 from server.knowledge.domain.suite_pins import Current
 from server.memory import store
-from server.memory.app import suite_holds
+from server.memory.app import suite_holds, update
+from server.memory.domain import admission
 from server.memory.domain import suite_gate as gate
-from server.memory.domain.admission import admit
+from server.memory.domain.admission import admit, other_names
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.labels import Pair
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
-from server.memory.store import refusals, write_fence
+from server.memory.store import pg_memory, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
 from server.memory.store.rows import MemoryRow, identity_key
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
 from tests.unit.test_memory_verify import RULE_OFF, _row
 
@@ -510,6 +521,219 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
     assert set(await suite_checks.for_keys("o", "ns", uncovered)) == {("notes/style", sha)}
 
 
+async def test_a_derived_shadow_answers_to_the_suites_of_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row stored in a derived shadow, which has no suite of its own, is asked
+    about there: the required suite of the target would not hold it."""
+    read: list[tuple[str, str]] = []
+
+    async def _selections(_org: str, namespace: str, **_k: Any) -> list[dict[str, Any]]:
+        read.append(("selections", namespace))
+        cover = {"memory_keys": ["deploy_window"], "memory_key_prefixes": []}
+        return [{"suite": _SUITE, "revision": _REVISION, "required": 1, **cover}]
+
+    async def _counts(_org: str, namespace: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        read.append(("counts", namespace))
+        return []
+
+    async def _no_pins(_org: str, namespace: str, *_a: Any, **_k: Any) -> dict[str, list[str]]:
+        read.append(("pins", namespace))
+        return {}
+
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _no_pins)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
+    shadow, pair = shadow_of("ns"), ("deploy_window", "a" * 64)
+    answer = await suite_holds.read_required("o", shadow, [pair], ch=None)
+    assert answer.answered == {("o", shadow, *pair)}, "asked under the name the row has"
+    assert answer.checks[("o", shadow, *pair)].state == "missing"
+    assert read == [("selections", "ns"), ("pins", "ns"), ("counts", "ns")]
+
+
+def test_a_labelled_row_that_says_what_its_target_serves_is_not_held() -> None:
+    """Fails when a labelled pin or restatement, stored in the derived shadow, is held for the
+    text its key serves in the target already; or when the target's head is read for a row the
+    suites pass, or for one of the target itself."""
+    head = _row(value=_OLD)
+    label = {"namespace": shadow_of(head.namespace), "input_namespaces": ["elsewhere"]}
+    same, new = _next(head, pinned=1, **label), _next(head, value=_NEW, **label)
+
+    def judged(row: dict[str, Any], *heads: MemoryRow, state: str | None = "missing") -> bool:
+        answer = _answer(row, state=state)
+        listed, unanswered = gate.held([row], _heads(*heads), answer)
+        assert not unanswered
+        return bool(listed)
+
+    assert not judged(same, head) and judged(same) and judged(new, head)
+    # The reverse is new text: the target's readers may not read the shadow's.
+    apart = _row(value=_NEW, **label)
+    assert judged(_next(head, value=_NEW), head, apart)
+
+    def beside(row: dict[str, Any], answer: SuiteAnswer) -> list[Any]:
+        return other_names([row], {}, frozenset(), answer)
+
+    for held_by in (_answer(same), SuiteAnswer()):
+        assert beside(same, held_by) == [identity_key(head)]
+    for passed in ("satisfied", None):
+        assert beside(same, _answer(same, state=passed)) == []
+    unlabelled = _next(head, value=_NEW)
+    assert beside(unlabelled, _answer(unlabelled)) == []
+
+
+@pytest.mark.suite_gate
+def test_a_text_a_hidden_version_holds_is_refused_as_any_other() -> None:
+    """Fails when the commit lets through a write that repeats a version its request is not
+    served (`admission.unserved`), which would tell the writer that text; when it refuses
+    one that repeats a served version; or when it judges a head as hidden that is not the
+    version the request was not served, a version written since included."""
+    label = {"namespace": shadow_of("ns"), "input_namespaces": ["elsewhere"]}
+    hidden = _row(value=_NEW, **label)
+    row = _next(_row(value=_OLD), value=_NEW, **{**label, "input_namespaces": ["another"]})
+
+    def judged(*heads: MemoryRow, unserved: tuple[MemoryRow, ...] = ()) -> None:
+        with admission.unserved(unserved):
+            admit(
+                [row],
+                _heads(*heads),
+                writer="human:test",
+                rules=RULE_OFF,
+                protection=frozenset(),
+                suite=_answer(row),
+            )
+
+    judged(hidden)
+    with pytest.raises(ChecksRequiredError):
+        judged(hidden, unserved=(hidden,))
+    told = _row(value=_NEW)
+    judged(told, hidden, unserved=(hidden,))
+    judged(hidden.model_copy(update={"version": hidden.version + 1}), unserved=(hidden,))
+
+
+_PROPOSED = {"status": "proposed", "requires_review": True}
+_VERIFIED = {
+    "verified_by": "human:ann@acme.com",
+    "verified_at": datetime(2026, 1, 1),
+    "verified_sha256": sha256_value(_NEW),
+}
+
+
+def _pg_head(head: MemoryRow) -> dict[str, Any]:
+    """`head` as the Postgres commit reads it (`pg_memory.decode_head`): its stored row,
+    sealed under its content key, with its typed columns laid over it, the memory id a
+    UUID as Postgres reads that column back."""
+    stored = pg_memory.encode_row(store.build_memory_version_row(head))
+    typed = {c: stored[c] for c in TYPED_HEAD_FIELDS} | {"memory_id": UUID(head.memory_id)}
+    return pg_memory.decode_head({**typed, "row": sealed(stored), "content_key": CONTENT_KEY})
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("shape", ["row", "pg_head"])
+@pytest.mark.parametrize("written", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("proposal", [None, "live", "deleted"])
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {},
+        {"agent": ""},
+        {"user_id": ""},
+        _PROPOSED,
+        _VERIFIED,
+        _VERIFIED | {"agent": ""},
+        {**_PROPOSED, **_VERIFIED},
+    ],
+)
+def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
+    shape: str,
+    written: str,
+    held: str,
+    proposal: str | None,
+    columns: dict[str, Any],
+) -> None:
+    """Fails when a write that repeats a version its request is not served is refused
+    otherwise than another text is: the difference would tell the text. The version is held
+    under either name of the key, the write is stored under either, and the key's other head
+    may be a proposal, a deleted one included. The heads are judged as either commit reads
+    them: a `MemoryRow`, and under Postgres a head row (`_pg_head`)."""
+    hidden = _row(namespace=held, value=_NEW, **columns)
+    heads = [hidden]
+    if proposal:
+        gone = None if proposal == "live" else datetime(2026, 1, 1)
+        name = "ns" if held != "ns" else shadow_of("ns")
+        other = {"agent": hidden.agent, "user_id": hidden.user_id, "tombstoned_at": gone}
+        heads.append(_row(namespace=name, value="Later.", **other, **_PROPOSED))
+    row = {"namespace": written, "status": "active", "requires_review": False}
+    row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
+    repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
+    protection = frozenset({("o", "ns")})
+    live = tuple(h for h in heads if h.tombstoned_at is None)
+    read: Any = _pg_head if shape == "pg_head" else (lambda h: h)
+
+    def refusal(row: dict[str, Any], unserved: tuple[MemoryRow, ...]) -> LoomServerError:
+        """The commit's refusal of `row` over the heads it reads: its key's, and those of the
+        other name it compares with."""
+        suite = _answer(row)
+        asked = [identity_key(row), *other_names([row], RULE_OFF, protection, suite)]
+        with pytest.raises(LoomServerError) as refused, admission.unserved(unserved):
+            admit(
+                [row],
+                {k: read(h) for k, h in _heads(*heads).items() if k in asked},
+                writer=review_gate.writer(),
+                rules=RULE_OFF,
+                protection=protection,
+                suite=suite,
+            )
+        return refused.value
+
+    told, other = refusal(repeats, live), refusal(another, ())
+    assert type(told) is type(other)
+    assert told.message.replace(sha256_value(_NEW), "") == other.message.replace(
+        sha256_value(_OLD), ""
+    )
+
+
+@pytest.mark.suite_gate
+async def test_a_revision_to_a_hidden_versions_text_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the commit of an update of a labelled row to the text its target holds, which
+    the caller is not served, passes where another text is held (`update.unserved_over`);
+    or when an update that changes no text, or of a row of the target, reads the key's other
+    version."""
+    hidden = _row(value=_NEW)
+    labelled = _row(namespace=shadow_of("ns"), value=_OLD)
+    read: list[str] = []
+
+    async def key_pair(identity: Any, memory_key: str, **_: Any) -> Pair[MemoryRow]:
+        read.append(memory_key)
+        return Pair(labelled, (hidden,), (labelled, hidden))
+
+    def commit(row: dict[str, Any], existing: MemoryRow, unserved: tuple[MemoryRow, ...]) -> None:
+        with admission.unserved(unserved):
+            admit(
+                [row],
+                _heads(existing, hidden),
+                writer="human:test",
+                rules=RULE_OFF,
+                protection=frozenset(),
+                suite=_answer(row),
+            )
+
+    monkeypatch.setattr(update.labels, "key_pair", key_pair)
+    for existing, value in ((labelled, _OLD), (hidden, _OLD)):
+        assert await update.unserved_over(existing, _next(existing, value=value)) == ()
+    assert read == []
+    unserved = labelled.model_copy(update={"value": _NEW, "status": "duplicate"})
+    for existing in (labelled, unserved):
+        again = _next(existing, value=_NEW, status="active")
+        judged = await update.unserved_over(existing, again)
+        assert judged == (hidden,)
+        commit(again, existing, ())
+        with pytest.raises(ChecksRequiredError):
+            commit(again, existing, judged)
+
+
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -712,7 +936,7 @@ async def test_a_move_of_a_high_row_names_no_hash(monkeypatch: pytest.MonkeyPatc
     async def _load(_input: Any) -> MemoryRow:
         return source
 
-    async def _set(_input: Any) -> Any:
+    async def _set(_input: Any, **_: Any) -> Any:
         raise ChecksRequiredError([_held("moved", high=True)]).mark_value_carried()
 
     async def _no_edges(*_: Any) -> Any:

@@ -17,3 +17,8 @@ indent_style = space
 indent_size = 2
 switch_case_indent = true
 binary_next_line = true
+
+# A meeting product's export keeps its own line ends (.gitattributes).
+[tests/fixtures/transcripts/teams-recording.vtt]
+end_of_line = crlf
+insert_final_newline = false

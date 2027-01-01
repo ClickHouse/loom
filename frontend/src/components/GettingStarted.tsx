@@ -111,12 +111,12 @@ export interface GettingStartedProps {
 const STEP_META: Record<OnboardingStep, { title: string; why: string; icon: IconName }> = {
   connect: {
     title: "Connect an agent",
-    why: "Your coding agent or AI tool saves what it learns here, and reads it back in its next session.",
+    why: "Choose what your agent can read and whether it can save findings.",
     icon: "plug",
   },
   write: {
     title: "First memory",
-    why: "A memory is one fact Loom keeps: a preference, a decision, a deadline your tools should not forget. Your agent saves them as it works; you can add one too.",
+    why: "A memory is one fact Loom keeps: a preference, a decision, a deadline your tools should not forget. You or an agent with write access can save one.",
     icon: "pencil",
   },
 };
@@ -158,6 +158,7 @@ export function GettingStarted({
   const navigate = useStore((s) => s.navigate);
   const [addOpen, setAddOpen] = useState(false);
   const [minting, setMinting] = useState(false);
+  const [issuing, setIssuing] = useState(false);
   useEffect(() => {
     if (minting || !focusCreate.current) return;
     focusCreate.current = false;
@@ -244,7 +245,7 @@ export function GettingStarted({
               Continue
             </Button>
           )}
-          <Button type="empty" htmlType="button" aria-label="Hide getting started" onClick={hide}>
+          <Button type="empty" htmlType="button" aria-label="Hide getting started" disabled={issuing} onClick={hide}>
             Hide
           </Button>
         </span>
@@ -271,7 +272,7 @@ export function GettingStarted({
             read.
           </p>
         </div>
-        <Button type="empty" htmlType="button" onClick={hide} className="shrink-0">
+        <Button type="empty" htmlType="button" disabled={issuing} onClick={hide} className="shrink-0">
           Hide
         </Button>
       </div>
@@ -304,12 +305,19 @@ export function GettingStarted({
           ) : authOff ? (
             <Suspense fallback={<Loading layout="inline" label="Loading the setup commands" />}>
               <AuthOffConnect />
+              <p className="mt-2 text-xs text-text-muted">
+                After setup, ask the agent to read a known key. This server cannot detect a read-only connection
+                automatically.
+              </p>
+              <Button type="secondary" htmlType="button" onClick={() => mark("connect")}>
+                I verified a lookup
+              </Button>
             </Suspense>
           ) : connect === "waiting" ? (
             <p className="text-xs text-text-muted mt-1">
               {following
                 ? "Waiting for the first call from your agent. This updates on its own."
-                : "Waiting for your agent's first memory. Start a session in your agent; this updates when it saves one."}
+                : "Ask your agent to look up a finding, then refresh this page."}
             </p>
           ) : null}
           {/* A form opened here stays until it is done with, connected or not: its dialog is
@@ -319,6 +327,7 @@ export function GettingStarted({
               {minting ? (
                 <Suspense fallback={<Loading layout="inline" label="Loading the token form" />}>
                   <QuickConnect
+                    onMinting={setIssuing}
                     onMinted={() => {
                       setMintedAt(Date.now());
                       reloadTokens();
@@ -339,7 +348,7 @@ export function GettingStarted({
                     htmlType="button"
                     onClick={() => setMinting(true)}
                   >
-                    {connect === "none" ? "Create a token" : "Create another token"}
+                    {connect === "none" ? "Choose agent access" : "Connect another agent"}
                   </Button>
                   <ExternalLink href={docsUrl("features/integrations/mcp-clients.md")} size="sm">
                     Learn more: connecting an agent

@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.fixtures.live.canary import assert_canary_absent, tables_holding
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
@@ -196,7 +197,6 @@ async def test_a_result_loom_cannot_store_is_not_reduced(
     mint_test_token: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.auth import machines
 
     org, _ = await _source(served, mint_test_token, live_targets)
     alice = _reader(mint_test_token, org, "alice@example.com")
@@ -204,7 +204,7 @@ async def test_a_result_loom_cannot_store_is_not_reduced(
     async def behind(migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(instances, "fleet_at_cached", behind)
     call = {"op": "analytics/events/bulk", "params": {"n": 100}, "reduce": _BY_STATUS}
     out = await _query(served, alice, {"org": org, "calls": [call]})
     [c] = out["calls"]

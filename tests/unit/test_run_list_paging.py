@@ -17,6 +17,9 @@ from pydantic import ValidationError
 
 from server.tasks.api.models_run import RunListInput
 from server.tasks.store.runs import LIST_ORDERS
+from tests.unit.test_run_ledger import (
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 
 
 class StubCH:
@@ -188,7 +191,7 @@ def test_an_n_minus_1_replica_serves_the_new_inputs_and_names_them() -> None:
     """A replica a release behind has no offset / order_by / q: it serves its
     default page (run.list is a read, so no close match is refused) and names the
     keys in `ignored_args`. This build reads all three."""
-    from types import SimpleNamespace
+    from dataclasses import replace
 
     from pydantic import create_model
 
@@ -207,7 +210,7 @@ def test_an_n_minus_1_replica_serves_the_new_inputs_and_names_them() -> None:
         if name not in new
     }
     old_model = create_model("RunListInputN1", **old_fields)  # type: ignore[call-overload]
-    old_op = SimpleNamespace(name="run.list", input_model=old_model, read_only=True)
+    old_op = replace(op, input_model=old_model)
     block = ignored_block(old_op, body)
     assert block["ignored_args"] == sorted(new)
     assert refusal(old_op, block) is None

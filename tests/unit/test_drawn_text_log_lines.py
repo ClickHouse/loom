@@ -104,12 +104,13 @@ def _ask_run(question: str, ranked: list[Any]) -> Any:
     from server.memory.app.ask import pool
 
     run = pool._AskRun(
-        search_input=NS(query=question, namespace="n", org="o", observation_date=None),
+        search_input=MemorySearchInput(org="o", namespace="n", query=question),
         question=question,
         settings=settings,
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=True,
     )
     run.ranked = list(ranked)
     run.query_text = question

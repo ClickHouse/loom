@@ -21,7 +21,7 @@ from server.erasure.domain.scopes import MEMORY_ACTS, MEMORY_PRINCIPALS
 from server.erasure.store import census as erasure_census
 from server.erasure.store import memory_names, steps_memory, steps_pg
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store.predicates import memory_act, resolver_pattern
+from server.erasure.store.predicates import memory_act, pg_names_user, resolver_pattern
 from server.memory.domain.pg_followers import fence_deliveries_sql
 from server.settings import settings
 from tests.unit._pg_counts import counting
@@ -82,6 +82,11 @@ async def _count(kept: KeptCH, **kw: Any) -> dict[str, int]:
         set(counts) - {f"verified_by:{t}" for t in verifiers}, 0
     )
     return verifiers
+
+
+async def _no_proven(*_: Any, **__: Any) -> dict[str, int]:
+    """The user wrote no shared proven-query record (`census._proven_residue`)."""
+    return {}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -213,6 +218,7 @@ async def test_a_user_census_reads_the_memories_naming_the_user_once(
     monkeypatch.setattr(erasure_census, "table_residue", counted("clickhouse"))
     monkeypatch.setattr(erasure_census, "pg_residue", counted("postgres"))
     monkeypatch.setattr(erasure_census, "_pre_copy_residue", pre_copy)
+    monkeypatch.setattr(erasure_census, "_proven_residue", _no_proven)
     ch: Any = object()
     await erasure_census.residue_census("o", "user_id", "bo", ch=ch, spellings=SPELLINGS)
     evidence = await erasure_census.evidence_census(
@@ -255,6 +261,7 @@ async def test_an_evidence_census_whose_read_of_the_memories_fails_keeps_what_it
     monkeypatch.setattr(erasure_census, "table_residue", table_residue)
     monkeypatch.setattr(erasure_census, "pg_residue", unread)
     monkeypatch.setattr(erasure_census, "_pre_copy_residue", unread)
+    monkeypatch.setattr(erasure_census, "_proven_residue", _no_proven)
     out, errors = await erasure_census.evidence_census(
         "o",
         "user_id",
@@ -273,10 +280,11 @@ async def test_the_postgres_census_counts_each_row_naming_the_user_as_a_principa
     """Fails when a user's Postgres census leaves out the heads or journal rows of any writer
     that name the user as a principal: their verifier, lock holder, resolver, or the writer
     of a memory other than their own, which it counts by the memories `memory_names` reads
-    (none here)."""
+    (none here); or the deliveries and delivery markers of any memory naming the user as
+    the writer who committed them."""
     conn = counting(monkeypatch)
     out = await steps_pg._residue_no_user_id_finds(
-        conn, "o", SPELLINGS, spellings=SPELLINGS, named=memory_names.Named()
+        conn, "o", SPELLINGS, [], spellings=SPELLINGS, named=memory_names.Named()
     )
     assert {k: out[k] for k in steps_pg.PG_PRINCIPAL_CENSUS} == dict.fromkeys(
         steps_pg.PG_PRINCIPAL_CENSUS, 1
@@ -289,6 +297,11 @@ async def test_the_postgres_census_counts_each_row_naming_the_user_as_a_principa
     assert "(payload->'row')->>'locked_by'" in counted[1][0]
     named = ("o", SPELLINGS, resolver_pattern(SPELLINGS), [], [], [], [])
     assert all(args == named for _, args in counted)
+    writers = [(sql, args) for sql, args in conn.asked if " w WHERE w.org = $1 AND " in sql]
+    assert [sql.split(" w WHERE ")[0] for sql, _ in writers] == [
+        f"SELECT count(*) FROM {t}" for t in ("loom.memory_deliveries", "loom.memory_unconfirmed")
+    ]
+    assert [args for _, args in writers] == [("o", SPELLINGS)] * 2
 
 
 def _counted_table(sql: str) -> str:
@@ -310,7 +323,9 @@ class _ScrubConn:
     `found`, and whose first read of the journal past the generations finds `since`, of
     commits made after the scan; each namespace's generation moves on at each read. Each
     commit's delivery answers a lease of its seq in seconds, and one more delivery is held by
-    nobody. `fenced` is the latest fence of the org's deliveries, in seconds from now."""
+    nobody. `fenced` is the latest fence of the org's deliveries, in seconds from now. The
+    read of the names longer in bytes than in characters (`pg_spellings.wide_values`)
+    answers `wide`, and is kept apart from the statements (`wide_reads`)."""
 
     def __init__(
         self,
@@ -318,11 +333,14 @@ class _ScrubConn:
         found: Sequence[Commit] = (),
         since: Sequence[Commit] = (),
         fenced: float | None = None,
+        wide: Sequence[str] = (),
     ) -> None:
         self.heads = list(heads)
         self.found = list(found)
         self.since = list(since)
         self.fenced = fenced
+        self.wide = list(wide)
+        self.wide_reads: list[tuple[str, tuple[Any, ...]]] = []
         self.generation = 6
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
 
@@ -341,6 +359,9 @@ class _ScrubConn:
         return self.fenced
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            self.wide_reads.append((sql, args))
+            return [{"v": v} for v in self.wide]
         flat = self._record(sql, args)
         if sql == steps_pg._ORG_GENERATIONS:
             self.generation += 1
@@ -407,6 +428,55 @@ def _args(names: list[str]) -> tuple[Any, ...]:
     return ("o", names, resolver_pattern(names), *written, [], [])
 
 
+def _writers(conn: _ScrubConn) -> list[tuple[Any, ...]]:
+    """The arguments of the scrub's first two statements, each its own, that rewrite the
+    writer of the org's deliveries and then of its delivery markers (`_rewrite_writers`)."""
+    first = conn.statements[:2]
+    tables = [s.split(") UPDATE ")[1].split()[0] for s, _ in first]
+    assert tables == ["loom.memory_deliveries", "loom.memory_unconfirmed"]
+    return [args for _, args in first]
+
+
+async def test_the_postgres_scrub_rewrites_the_writer_each_delivery_and_marker_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user erasure leaves the user's name in the writer of a delivery or a
+    delivery marker, which name who committed the revision (`pg_memory.own_unpublished`
+    reads them): a copy of another's memory the user deleted or pinned names the user
+    there and its earlier writer in its journal row, so the commits a page rewrites by the
+    journal miss it. Fails too when it rewrites them after the pages, or the markers
+    before the deliveries, whose clear writes a marker with the delivery's writer; when it
+    locks them out of a clear's order; or when a bound repair dates them by other than
+    their `committed_at`."""
+    conn = _ScrubConn()
+    _scrubbing(monkeypatch, conn)
+    assert await steps_pg.scrub_pg_principals("o", ["bo"]) == 0
+    assert _writers(conn) == [("o", ["bo"])] * 2
+    deliveries, markers = (s for s, _ in conn.statements[:2])
+    named = f"WHERE w.org = $1 AND {pg_names_user('w.actor', '$2')} ORDER BY"
+    for sql, key in ((deliveries, "seq"), (markers, "id")):
+        assert sql.startswith(f"WITH locked AS (SELECT w.org, w.namespace, w.{key} FROM ")
+        assert named in sql and "committed_at" not in sql
+        assert f"ORDER BY w.org, w.namespace, w.{key} FOR UPDATE OF w)" in sql
+        assert (
+            "SET actor = CASE WHEN starts_with(w.actor, 'process:') THEN 'process:<erased>' "
+            "ELSE 'human:<erased>' END FROM locked l"
+        ) in sql
+        assert f"(w.org, w.namespace, w.{key}) = (l.org, l.namespace, l.{key})" in sql
+    # Before the fences and the pages, and in no transaction of theirs.
+    assert "max(d.fenced_until)" in conn.statements[2][0]
+
+    # Bounded by each row's `committed_at`: the commit time, or for a delivery still pointing
+    # into a journal partition that was dropped, the drop's time, which the carry-forward
+    # moved it to (`pg_journal._carry_forward`).
+    conn = _ScrubConn()
+    _scrubbing(monkeypatch, conn)
+    await steps_pg.scrub_pg_principals("o", ["bo"], before=CUT)
+    assert _writers(conn) == [("o", ["bo"], CUT)] * 2
+    bound = "AND (w.committed_at AT TIME ZONE 'UTC') < $3::timestamp ORDER BY"
+    assert all(bound in s for s, _ in conn.statements[:2])
+
+
 async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_publishers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -426,8 +496,10 @@ async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_p
         erasure_mutations.step_scope("pg_memory_principals.scrub"),
     ):
         assert await steps_pg.scrub_pg_principals("o", ["bo@x", "bo", "b\x00"]) == 4
-    sql = [s for s, _ in conn.statements]
-    bound = [a for _, a in conn.statements]
+    # First the writers of the org's deliveries and markers (`_rewrite_writers`).
+    sql = [s for s, _ in conn.statements[2:]]
+    bound = [a for _, a in conn.statements[2:]]
+    assert _writers(conn) == [("o", ["bo", "bo@x"])] * 2
     # The org's fences, then the generations and the journal, read under no lock and in no
     # transaction.
     assert "max(d.fenced_until)" in sql[0] and bound[0] == ("o",)
@@ -479,7 +551,8 @@ async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_p
     conn = _ScrubConn(heads=[_key("k1")], found=[("team", 7)])
     _scrubbing(monkeypatch, conn)
     await steps_pg.scrub_pg_principals("o", ["bo"], before=CUT)
-    reads = [(s, a) for s, a in conn.statements if "= ANY($2::text[])" in s]
+    assert _writers(conn) == [("o", ["bo"], CUT)] * 2
+    reads = [(s, a) for s, a in conn.statements[2:] if "= ANY($2::text[])" in s]
     assert len(reads) == 4
     assert all("->>'verified_at')::timestamp < $8" in s for s, _ in reads)
     assert not any("'updated_at')::timestamp" in s for s, _ in reads)
@@ -496,7 +569,8 @@ async def test_the_postgres_scrub_locks_as_a_commit_rewrites_and_waits_out_the_p
         erasure_mutations.step_scope("pg_memory_principals.scrub"),
     ):
         assert await steps_pg.scrub_pg_principals("o", ["bo"]) == 0
-    sql = [s for s, _ in conn.statements]
+    assert len(_writers(conn)) == 2
+    sql = [s for s, _ in conn.statements[2:]]
     assert len(sql) == 10 and sql[3] == "BEGIN" and sql[8:] == ["COMMIT", "WAIT"]
     assert sql[7].startswith("UPDATE loom.erasure_ledger SET pg_steps")
     assert not any("FOR UPDATE OF" in s or "lease_token" in s for s in sql)
@@ -523,6 +597,35 @@ def _pages(statements: Sequence[tuple[str, tuple[Any, ...]]]) -> list[list[tuple
     return pages
 
 
+async def test_the_postgres_scrub_binds_the_spellings_widened_by_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite binds the user's spellings alone: in a database of the C
+    locale a head `human:JOSÉ@x.io` checked keeps the name for `josé@x.io`, which
+    ClickHouse-only's lowerUTF8 rewrites. One read of the memories' names longer in bytes
+    than in characters serves the read of the memories naming the user and every page; the
+    pattern of a marker stays of the spellings as given (`pg_spellings`)."""
+    wide = ["human:JOSÈ@x.io", "human:JOSÉ@x.io"]
+    conn = _ScrubConn(heads=[_key("k1")], wide=wide)
+    _scrubbing(monkeypatch, conn)
+    given: list[Any] = []
+
+    async def named(*_: Any, **kw: Any) -> memory_names.Named:
+        given.append(kw["wide"])
+        return NAMED
+
+    monkeypatch.setattr(memory_names, "named_memories", named)
+    assert await steps_pg.scrub_pg_principals("o", ["josé@x.io"]) == 1
+    [(read, read_args)] = conn.wide_reads
+    assert read_args == ("o",) and "payload->'row'->>'verified_by'" in read
+    assert given == [wide]
+    assert _writers(conn) == [("o", ["josÉ@x.io", "josé@x.io"])] * 2
+    bound = [a for s, a in conn.statements[2:] if "= ANY($2::text[])" in s]
+    assert len(bound) == 3  # the scan, the heads' page and its read of the journal
+    for args in bound:
+        assert args[1:3] == (["josÉ@x.io", "josé@x.io"], resolver_pattern(["josé@x.io"]))
+
+
 async def test_the_postgres_scrub_runs_in_pages_each_committed_and_waited_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -545,6 +648,7 @@ async def test_the_postgres_scrub_runs_in_pages_each_committed_and_waited_out(
         erasure_mutations.step_scope("pg_memory_principals.scrub"),
     ):
         assert await steps_pg.scrub_pg_principals("o", ["bo"]) == 4 + 5
+    assert len(_writers(conn)) == 2
     sql = [s for s, _ in conn.statements]
     assert sql.count("BEGIN") == 3
     # Each page commits, then waits out the leases its fence read, before the next begins.
@@ -601,7 +705,7 @@ async def test_a_rerun_after_an_earlier_run_stopped_between_pages_waits_out_its_
         erasure_mutations.step_scope("pg_memory_principals.scrub"),
     ):
         assert await steps_pg.scrub_pg_principals("o", ["bo"]) == 2
-    sql = [s for s, _ in conn.statements]
+    sql = [s for s, _ in conn.statements[2:]]
     assert "max(d.fenced_until) - now()) FROM loom.memory_deliveries d WHERE d.org = $1" in sql[0]
     assert not sql[0].endswith("FOR UPDATE OF d") and sql.index("BEGIN") > 0
     assert waited == [[30.0, 4.0], []]
@@ -610,7 +714,7 @@ async def test_a_rerun_after_an_earlier_run_stopped_between_pages_waits_out_its_
     conn = _ScrubConn(heads=[_key("k1")], found=[("team", 3)], fenced=None)
     waited = _scrubbing(monkeypatch, conn)
     await steps_pg.scrub_pg_principals("o", ["bo"])
-    assert "max(d.fenced_until)" in conn.statements[0][0]
+    assert "max(d.fenced_until)" in conn.statements[2][0]
     assert not any("erasure_ledger" in s for s, _ in conn.statements)
     assert waited == [[3.0], []]
 
@@ -628,11 +732,18 @@ async def test_a_reconcile_counts_the_acts_made_after_the_erasure_completed(
     step = {"pg_memory_principals.scrub"}
     count = await steps_pg.pg_written_after("o", "user_id", "u", after, step, spellings=SPELLINGS)
     assert count == len(steps_pg.PG_PRINCIPAL_CENSUS)
-    assert [_counted_table(sql) for sql, _ in conn.asked] == list(steps_pg._PG_MEMORY_ROWS)
+    # The heads and journal, then the writers of the deliveries and markers by commit time.
+    acts, writers = conn.asked[:2], conn.asked[2:]
+    assert [_counted_table(sql) for sql, _ in acts] == list(steps_pg._PG_MEMORY_ROWS)
     for at in (*MEMORY_ACTS.values(), "updated_at"):
-        assert all(f"->>'{at}')::timestamp > $8" in sql for sql, _ in conn.asked), at
+        assert all(f"->>'{at}')::timestamp > $8" in sql for sql, _ in acts), at
     named = ("o", SPELLINGS, resolver_pattern(SPELLINGS), [], [], [], [], CUT)
-    assert all(args == named for _, args in conn.asked)
+    assert all(args == named for _, args in acts)
+    assert [sql.split(" w WHERE ")[0] for sql, _ in writers] == [
+        f"SELECT count(*) FROM {t}" for t in ("loom.memory_deliveries", "loom.memory_unconfirmed")
+    ]
+    assert all("(w.committed_at AT TIME ZONE 'UTC') > $3::timestamp" in s for s, _ in writers)
+    assert [args for _, args in writers] == [("o", SPELLINGS, CUT)] * 2
     # A namespace's memories go whole, and without the user's spellings nothing is read.
     conn.asked.clear()
     assert await steps_pg.pg_written_after("o", "namespace", ["team"], after, step) == 0

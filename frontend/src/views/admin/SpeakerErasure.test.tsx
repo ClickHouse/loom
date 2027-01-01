@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WhoAmI } from "../../api";
-import type {
-  SpeakerAddedRow,
-  SpeakerDerivedRow,
-  SpeakerPreview,
-  SpeakerPreviewDocument,
-  SpeakerPreviewNamespace,
+import { LONG_CALL_MS, type WhoAmI } from "../../api";
+import {
+  SPEAKER_PREVIEW_MS,
+  type SpeakerAddedRow,
+  type SpeakerDerivedRow,
+  type SpeakerPreview,
+  type SpeakerPreviewDocument,
+  type SpeakerPreviewNamespace,
 } from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
@@ -106,8 +107,11 @@ function answer(...blocks: SpeakerPreviewNamespace[]): SpeakerPreview {
   };
 }
 
-function signIn(roles: string[]) {
-  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
+function signIn(roles: string[], ownToken = true) {
+  // An org admin's own token holds the org-wide view (`org_reach`); a third-party client's
+  // session does not.
+  const org_reach = ownToken && roles.includes("org_admin");
+  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, org_reach };
   useStore.setState({
     identity: { org: "dev", namespace: "eng", agent: "loom-ui" },
     whoami,
@@ -232,6 +236,17 @@ describe("SpeakerErasure", () => {
     await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
     await preview();
     expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["*"]);
+  });
+
+  it("offers an org admin's third-party session its own namespace alone, as the server refuses more", async () => {
+    // The session keeps org_admin, but not the org-wide view that erasing across
+    // namespaces takes.
+    signIn(["org_admin"], false);
+    render(<SpeakerErasure onBack={() => undefined} />);
+    expect(screen.queryByRole("radio", { name: "All namespaces" })).toBeNull();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block()));
+    await preview();
+    expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["eng"]);
   });
 
   it("says the wait while it searches, and Cancel keeps every entry with no message", async () => {
@@ -501,6 +516,40 @@ describe("SpeakerErasure", () => {
     // zoom://a is not named, so the server selects "Ana R." wherever it matches there; the
     // narrowed zoom://b carries it beside the name kept.
     expect(body.selection).toEqual({ eng: { "zoom://b": ["Ana Ruiz", "Ana R."] } });
+  });
+
+  // Fails when an account a source's user directory found shows no step or login, or a
+  // suggestion hides the account ID that searches its source's items once given.
+  it("shows an account a user directory found with its login, and a suggestion's account ID", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(
+        block({
+          documents: [doc("issue://1", { item_type: "issue_thread", role: "authored" })],
+          matched_ids: [
+            {
+              kind: "github",
+              id: "id:4242",
+              id_sha256: "b".repeat(64),
+              step: "directory",
+              display_names: [],
+              current_name: "ana-r",
+              no_display_name: false,
+            },
+          ],
+          name_suggestions: [
+            { label: "Ana R.", sources: [{ name: "Tracker", items: 2 }], sample_turn: "", upstream_id: "linear:a0" },
+          ],
+        }),
+      ),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText("github id:4242: found from the email in the source's user directory; now ana-r."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Account linear:a0: add it under Accounts in other sources to search its items."),
+    ).toBeInTheDocument();
   });
 
   it("names the namespace of each warning and suggestion when several were previewed", async () => {
@@ -1133,6 +1182,37 @@ describe("SpeakerErasure", () => {
       expect(createUrl).toHaveBeenCalledTimes(1);
     });
 
+    it("waits for an export page past the preview's bound, as for any long call", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      let page: AbortSignal | undefined;
+      vi.mocked(exportErasureScope).mockImplementationOnce((_org, _scope, _requester, signal) => {
+        page = signal;
+        return new Promise(() => undefined);
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      vi.useFakeTimers();
+      // The runtime's timeout signal runs on a clock fake timers do not reach: this one
+      // times out on the faked clock, whatever bound the page asks for.
+      const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const timer = new AbortController();
+        setTimeout(() => timer.abort(new DOMException("signal timed out", "TimeoutError")), ms);
+        return timer.signal;
+      });
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        await vi.advanceTimersByTimeAsync(SPEAKER_PREVIEW_MS + 1_000);
+        expect(page?.aborted).toBe(false);
+        expect(screen.getByRole("status")).toHaveTextContent(/^Writing the file/);
+        await vi.advanceTimersByTimeAsync(LONG_CALL_MS);
+        expect(page?.aborted).toBe(true);
+      } finally {
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
     it("says why Export person data opened no file when the save picker refuses it", async () => {
       const picker = vi.fn(async () => {
         throw new DOMException("denied", "NotAllowedError");
@@ -1429,6 +1509,20 @@ describe("derived rows", () => {
       leaveMirrors: [],
     });
     expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
+  });
+
+  it("bounds the derived records an erasure removes when it leaves a mirror line", () => {
+    const code = "acl-0123456789abcdef0123abcd";
+    const preview = derived();
+    preview.namespaces[0].mirrors = [{ code, sources: ["Team Drive"], count: null }];
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    expect(confirmSummary(preview, choices)).toContain(
+      "1 derived record built from this person's items is erased with every version.",
+    );
+    // A row resting on the copies behind the line left is kept, and no row names its line.
+    expect(confirmSummary(preview, { ...choices, leaveMirrors: [code] })).toContain(
+      "Up to 1 derived record built from this person's items is erased with every version.",
+    );
   });
 
   const OUTSIDE = "An org-wide admin's confirmation erases these.";
@@ -1966,10 +2060,9 @@ describe("rows found by search", () => {
     expect(JSON.parse(body.scope_value).added_left_out).toEqual(["wiki/notes/a.md"]);
   });
 
-  // Fails when a row the preview's selection covers offers a leave-out, which would leave
-  // nothing out, or a carried one on it, listed or past the rows listed, is counted as a
-  // row left out.
-  it("offers no leave-out on a covered row and counts none", async () => {
+  // Fails when a covered row offers a leave-out, when one carried onto a listed covered
+  // row is counted, or when one of a row not listed yet is not.
+  it("offers no leave-out on a covered row and counts every other one", async () => {
     const covered = added({
       key: "notes/b.md",
       label: "covered_by_selection",
@@ -1990,7 +2083,7 @@ describe("rows found by search", () => {
     expect(screen.getByText(COVERED_LINE)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      screen.getByText("3 rows added from the identifier search are changed as each label says, less 1 row left out."),
+      screen.getByText("3 rows added from the identifier search are changed as each label says, less 2 rows left out."),
     ).toBeInTheDocument();
   });
 

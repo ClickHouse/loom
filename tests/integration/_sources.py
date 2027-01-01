@@ -19,11 +19,25 @@ from tests.integration._resources import in_postgres
 
 NAME = "design-decks"
 CONFIG = {"folder_ids": ["1AbCdEfGhIjKlMnOp"], "include": ["slides"]}
+# A terms attestation stored in a source's kind options: a Drive source that holds one
+# keeps its copies as any source does, so it is not rolling and may mine decisions.
+ATTESTED = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
 
 _STORED = (
     f"SELECT {', '.join(SOURCES.columns)} FROM loom.knowledge_sources FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}"
 )
+
+
+def assign_acknowledged(base: str, admin: str, body: dict[str, Any]) -> Any:
+    """`knowledge.source.worker_assign` of `body` by the person `admin`, sending the
+    acknowledgement of its readers that its preview asks for, if any: a source of a mapped
+    spec needs one, and stores nothing without it."""
+    shown = _post(base, admin, "knowledge.source.worker_assign_preview", body)
+    assert shown.status_code == 200, shown.text[:300]
+    ack = shown.json()["ack_hash"]
+    sent = {**body, "collection_wide_ack": ack} if ack else body
+    return _post(base, admin, "knowledge.source.worker_assign", sent)
 
 
 def seed_source(
@@ -34,7 +48,11 @@ def seed_source(
     credential: str = "not-a-sealed-value",
     *,
     kind: str = "gdrive",
+    kind_options: dict[str, Any] | None = None,
 ) -> None:
+    """A source row of `kind` reading the folder `CONFIG` names, with `kind_options` when
+    given (`ATTESTED`, say)."""
+    options = {"options_json": json.dumps({"kind_options": kind_options})} if kind_options else {}
     put_source(
         ch,
         {
@@ -48,6 +66,7 @@ def seed_source(
             "credential_enc": credential,
             "created_by": "alice",
             "active": True,
+            **options,
         },
     )
 

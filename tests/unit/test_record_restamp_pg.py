@@ -315,3 +315,15 @@ async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_asked(
     assert deleted == [conflict_keys]
     filtered = [sql for sql in stores.log if sql.startswith("UPDATE loom.jobs j SET payload")]
     assert len(filtered) == (conflict_keys is not None)
+
+
+async def test_conflict_keys_on_another_schema_is_refused_before_any_read(
+    stores: _Stores,
+) -> None:
+    """Fails when a rewrite of another schema's records matches its conflict rows by the
+    decision schema's ref fields and deletes none of them, with no error."""
+    with pytest.raises(ValueError, match="decision records"):
+        await record_app.restamp_records(
+            "acme", "team", "requirement", KEY, {R1: _change()}, scrub=True, conflict_keys=_PKEYS
+        )
+    assert stores.log == [] and stores.clickhouse == []

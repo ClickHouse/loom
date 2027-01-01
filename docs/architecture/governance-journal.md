@@ -21,32 +21,62 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed. A `memory.delete` that finds only versions its
-   caller is not served removes nothing and answers as for a missing key instead, so
-   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
+   retryable, and nothing is removed. A memory removal of several versions writes one
+   record per version, each with its tombstone (item 3), so when a later version's record
+   fails the versions before it are gone. A `memory.delete` answers as for a missing key
+   instead when it finds only versions its caller is not served, so the error does not
+   say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
+   version went before the record of another version it is served failed, or before
+   that version's tombstone was refused
+   ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
-3. Under the Postgres memory authority, a removal whose head commits in Postgres
+3. A removal whose store writes its record with its first write waits for that write
+   (`removal(..., at_store_write=True)`), so a write the store refuses leaves no record.
+   Under the Postgres memory authority, a removal whose head commits in Postgres
    (`memory.delete`, `memory.delete_version`, `memory.clear`, `memory.demote`,
    `knowledge.delete`, `knowledge.bulk_delete` and the source side of `knowledge.move`)
    writes its record in the head's own transaction (`commit_pending`, called by
    `pg_memory.commit_versions`, `pg_shared.commit` and `pg_documents.commit`), so the
-   removal and its record commit together. A block that writes before that commit, or
-   makes none, writes the record on its own first (`record_pending`): a `knowledge.delete`
-   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks
-   of already-deleted or orphaned sources before its tombstones, or names no live
-   document. When the block ends with no such commit, or raises, the record is written on
-   the way out: a commit may have landed although its caller saw an error, and replaying
-   a restrictive record only restricts. A block that knows it removed nothing drops the
-   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete`
-   or the source side of a `knowledge.move` whose tombstone the document store refused
-   before writing anything, because the head moved, an erasure removed the document, a
-   legal hold was placed since the call's check or the holds could not be read; a
-   `memory.demote` that found no live head; a `memory.delete_version` whose tombstone was
-   refused and whose reconciliation of the key, inside the same removal, found it moved
-   on or erased. A tombstone that reconciliation writes commits the record. A row per
-   record id is kept, so a record written twice is stored once. A failed write on the way
-   out never hides the block's own error.
+   removal and its record commit together. Under the ClickHouse authority the document
+   removals (`knowledge.delete`, `knowledge.bulk_delete` and the source side of
+   `knowledge.move`) have the document store write the record once its legal hold check
+   passed, right before its first write (`documents.insert_many`), and the memory removals
+   (`memory.delete`, the versions it removes that its caller is not served, a version that
+   reads for nobody, and `memory.delete_version`) have the write fence write it once the
+   tombstone's head compare and refusal checks passed, right before the tombstone
+   (`handlers._write_tombstone_row`), so the record still comes before anything is
+   removed. The check a `memory.delete_version` owes goes right after the record, in the
+   head's transaction or inside the fence, so no check is owed without its record
+   ([lifecycle](memory-architecture.md#lifecycle)). A block that writes before the head's
+   commit or the store's write, or makes none, writes the record on its own first
+   (`record_pending`): a `knowledge.delete` of a source with no live document, and a
+   `knowledge.bulk_delete` that retires chunks of already-deleted or orphaned sources
+   before its tombstones, or names no live document. When the block ends with no such
+   write, or raises, the record is written on the way out: a commit may have landed
+   although its caller saw an error, and replaying a restrictive record only restricts. A
+   block that knows it removed nothing drops the record instead (`removed_nothing`): a
+   `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
+   whose tombstone the document store refused before writing anything, because a legal
+   hold was placed since the call's check or the holds could not be read, or under the
+   Postgres authority because the head moved or an erasure removed the document; and under
+   the Postgres authority a `memory.demote` that found no live head. A record written
+   before the refusal stays: a `knowledge.bulk_delete` that retired chunks first keeps it.
+   Postgres keeps a row per record id, so a record written twice is stored once. A failed
+   write on the way out never hides the block's own error.
+
+   A memory removal's record goes with its tombstone, so one whose tombstone raised drops
+   it (`handlers._no_record_unless_sent`): a tombstone refused over a head that moved
+   since its read, a protection placed since the call's check or a lease not taken, or
+   cancelled, removed nothing, and one that failed later holds its record already. A
+   `memory.delete_version` whose tombstone was refused over a moved head reconciles the
+   key inside the same removal: a tombstone the reconciliation writes carries the record
+   and the check after it, and the record is dropped when the reconciliation finds the
+   key moved on or erased, or fails or is cancelled before its tombstone. A memory removal of several versions (the
+   versions a `memory.delete` caller is not served, or the version under the other name)
+   records each version with its own tombstone, so no record names a version that
+   stayed, and when a version's record cannot be written, it and the versions after it
+   stay while those before it are gone.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
@@ -55,21 +85,30 @@ document rules or under a legal hold; `knowledge.bulk_delete` refused by the rul
 hold; `namespace.delete` of a held namespace, whose hold check and record both run under
 the lock a hold's placement takes; a branch of `code.repo.remove` or
 `code.repo.remove_all` that cannot be retired, is under a legal hold or is too close to
-the call's write deadline, since each branch records its own removal under the same
-locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
-row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
-records once the stop is allowed, before its fence moves and before its row and its
-sources stop. A directory's delete of an owner records the removal of the owner's source
-worker accounts, enrollment challenges, reader links and worker source rows
-(`source_worker.owner_delete`) once the owner is found revoked, before a worker is asked
-to delete a token and before a row goes: the record is filed on the org and names the
-owner and the revocation's cutoff, which are what the deletes take. `loom reconcile`
-records it again for each owner whose rows it deletes after a Postgres restore, since the
-outbox was restored with those rows. A removal whose read runs inside its own write
-records even when it finds nothing: a working-memory block delete, a blacklist sweep's
-Postgres pages and the delete of a revoked owner's source worker rows, which records for
-an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
-names, found or not. Replaying such a record removes nothing.
+the call's write deadline, since each branch records its own removal under the same locks
+once those checks pass; and a ClickHouse `memory.demote` of a key with no live shared row.
+A connected account's stop records once the stop is allowed, before its fence moves and
+before its row and its sources stop. A directory's delete of an owner records the removal
+of the owner's source worker accounts, enrollment challenges, reader links and worker
+source rows (`source_worker.owner_delete`) once the owner is found revoked, before a
+worker is asked to delete a token and before a row goes: the record is filed on the org
+and names the owner and the revocation's cutoff, which are what the deletes take.
+`loom reconcile` records it again for each owner whose rows it deletes after a Postgres
+restore, since the outbox was restored with those rows. A removal whose read runs inside
+its own write records even when it finds nothing: a working-memory block delete and the
+delete of a revoked owner's source worker rows, which records for an owner that holds
+none. An allowed `knowledge.bulk_delete` records every source it names, found or not.
+Replaying such a record removes nothing. A blacklist sweep records whatever it matched, on
+either authority: it also removes matches its caller cannot read, and a record written
+only when it matched would say whether there were any. `loom reconcile` has no replay of a
+sweep: its record does not say which matches the call left live (rows past its 5,000-row
+page, contended rows, protected rows), so a replay would remove more than the call did. It
+lists each sweep record from the replay start, one that matched nothing included, for
+re-issue, exit 3, but after a ClickHouse restore under the Postgres authority, where the
+republication carries it ([replay after a restore](#replay-after-a-restore)). A sweep
+issued again matches the store that holds the live memory, the authority's heads under the
+Postgres authority, so after a Postgres restore it removes the heads the restore brought
+back, which ClickHouse still holds deleted.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:
@@ -135,15 +174,29 @@ the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 Inside `ch.quorum_writes()`:
 
-- Each insert is a quorum insert: `insert_quorum = 'auto'`,
-  `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`, unless its caller set
-  its own `insert_quorum`. The wait ends past Keeper's default session timeout, by when a
-  replica that died without a clean shutdown has lost its active node. Parallel quorum
-  inserts let two removals write one table at once.
-- An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
-  `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
-  count `system.replicas` reports, the same block under the same deduplication token. A
-  second failure raises.
+- Unless the caller supplies a quorum, each batch reads the table's `total_replicas` from
+  `system.replicas`. Exactly one registered replica sets `insert_quorum = 1`. An automatic
+  quorum can wait for a second acknowledgement after a replica is dropped. All other counts
+  select `insert_quorum = 'auto'`. A stopped replica still counts, and the next batch counts
+  a replacement as soon as it joins. A table that is not replicated ignores the quorum.
+  A count that fails keeps the automatic quorum.
+- These batches use `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`.
+  The wait ends past Keeper's default session timeout, by when a replica that died without
+  a clean shutdown has lost its active node. Parallel quorum inserts let two removals write
+  one table at once.
+- When `CHClient.insert` selects the quorum and the insert returns `TOO_FEW_LIVE_REPLICAS`
+  (285), `UNKNOWN_STATUS_OF_INSERT` (319) or `TIMEOUT_EXCEEDED` (159), it retries the same
+  block once with the same deduplication token. The retry sets `insert_quorum` to the
+  active replica count from `system.replicas`, with a minimum of one. A second failure
+  raises. A caller that supplies a quorum receives the first quorum error.
+- The marking of removed receipts counts replicas once per slice. It writes the markers
+  without insert deduplication and checks for unmarked receipts. If any remain, it writes
+  the missing markers under the same cutoff and quorum, up to three attempts in all.
+- The purge of a document that a label's item set holds retires the set under an automatic
+  quorum of its own (`document_purge._retire_item_sets`), so on one replica that purge
+  fails until a second one joins. Closing a deleted row's open publication requests
+  (`publication_requests.close`) asks for the same quorum: on one replica the request can
+  stay open, with a warning in the log, and the deletion stands.
 - A mutation sent with `mutations_sync = 2` that raises `UNFINISHED` (341) because some
   replicas are inactive answers as done: every active replica applied it, and the
   replicated log carries it to the inactive one when it returns. One warning per table a
@@ -178,7 +231,7 @@ check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
 writes back above the tombstone, what it retires and its done row are then quorum writes
-on the path of the record the delete's first call wrote.
+on the path of the record the delete's first call wrote before the check.
 `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
@@ -264,7 +317,9 @@ by effect:
   Postgres connection the caller passes, under a savepoint so that a refused insert does not
   abort that transaction. A widening record that fails, refused by the outbox or by the body
   bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
-  record it lacks is the audit event of a widening, which a restore never replays;
+  record it lacks is the audit event of a widening, which a restore never replays
+  (`record_widening`). A widening that writes its own record after its change (a
+  disclosure, a source's `disclosure` turned back on) records it the same way;
 - a write that changes both writes both, and an ordinary change writes none.
 
 Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
@@ -388,6 +443,10 @@ guard leaves memory version rows out. Memory deletes and redactions record throu
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
 
+The guard names a statement's unqualified table `loom.<table>`, or `content.<table>` when a
+content shard's client sent it, as the erasure census names a shard's tables
+([content shards](content-shards.md#registries)).
+
 On Postgres the guard is shown the statements of pooled connections, and reads a removal
 from a `DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a
 dedicated connection (`pg.dedicated`), such as a take-back's delete of a head and its
@@ -407,19 +466,20 @@ that closes or moves, and the row does not say which. Their removals record thro
 
 ## Evidence records
 
-Four record kinds change nothing and are kept as evidence
+Five record kinds change nothing and are kept as evidence
 (`governance_journal.EVIDENCE_KINDS`): the journal holds them beside the removals, so a
 copy of it can be checked against what the stores hold. Each is `restrictive`, since it
 widens nothing, and a restore never applies one. Each has an id derived from what it
 records (`stable_record_id`), so every attempt at it writes the same id, and the journal
 keeps the first record written under it; `evidence_change` builds each one.
 
-| Kind                 | Written by                                                                                                              | Filed on                      | Body                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Order                                                                                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `audit.checkpoint`   | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal)) | the deployment                | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                                                                                                                                                                                                                                                                       | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
-| `compliance.export`  | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                       | the org                       | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
-| `erasure.receipt`    | an erasure saga that completes                                                                                          | where its request's record is | the erasure id, scope type, requester (sealed), urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                                                                                                                                                                                                                                                   | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
-| `restore.reconciled` | an applied `loom reconcile` other than a `--journal-read-only` drill, at its end                                        | the deployment                | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them; with no other store, those of the journal), how many of those, the journal's records it made again and the index reset did not complete, whether every step completed, the journal head the run verified (none when it read no journal), when the run ended, and the audit key's note over the run, its point and its end with the key id | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
+| Kind                   | Written by                                                                                                                         | Filed on                              | Body                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Order                                                                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `audit.checkpoint`     | the audit verifier's checkpoint leg ([audit](../features/observability/audit.md#checkpoints-in-the-governance-journal))            | the deployment                        | the window as epoch seconds and its checkpoint row: counts, digests, hashes, the signed note and its key id                                                                                                                                                                                                                                                                                                                                                                                                                                       | after the checkpoint row; the next run hands a record the outbox refused                                                                                                                     |
+| `compliance.export`    | an evidence pack's stream ([evidence pack](../features/observability/evidence-pack.md#exporting))                                  | the org                               | the export id, the window, the sections, the manifest's SHA-256 and the key id                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | before `manifest.json`, naming the manifest whether or not the pack then completes: the export row, `done` or `failed`, says which; a refused record stops the pack (`evidence_unavailable`) |
+| `erasure.receipt`      | an erasure saga that completes                                                                                                     | where its request's record is         | the erasure id, scope type, requester (sealed), urgency, request and completion times, the steps completed, the residue, the mirror mark and the stores reached                                                                                                                                                                                                                                                                                                                                                                                   | before the completed ledger row; a refused record leaves the saga `in_progress`, its attempt given back, for the recovery worker                                                             |
+| `restore.reconciled`   | an applied `loom reconcile` other than a `--journal-read-only` drill, at its end                                                   | the deployment                        | a run id, the store restored with its point, how many erasures it listed to run again, open erasures it left to the recovery worker and redactions it listed (none when it stopped before listing them; with no other store, those of the journal), how many of those, the journal's records it made again and the index reset did not complete, whether every step completed, the journal head the run verified (none when it read no journal), when the run ended, and the audit key's note over the run, its point and its end with the key id | last, however a run past its refusals ends: after a step that failed, stopped the run or raised too; a refused record fails the run                                                          |
+| `source_consolidation` | a step of a `knowledge.source.consolidate` confirm ([document sources](document-sources.md#consolidating-duplicate-registrations)) | the retiring registration's namespace | the survivor's and the retiring registration's source ids, the step (`keep`, `extend`, `repoint` or `retire`) and its count: the items added, or those both hold                                                                                                                                                                                                                                                                                                                                                                                  | before the step; a refused record stops the confirm, which a resend completes, repeating no step that finished                                                                               |
 
 An erasure's receipt follows its request's record (`erasure:` + id) under the id
 `uuid5(OUTBOX_NS, "erasure.receipt:" + erasure_id)`, and names the actor of the
@@ -570,8 +630,9 @@ body parsed. Three control kinds hold no person data:
 ## Sealing
 
 The person fields of a record (actor, user and subject ids, emails, an erasure's or a
-source rule's requester, scope values, a blacklist pattern and the org-salted person hashes,
-at any depth of the body) are sealed before signing: each value becomes
+source rule's requester, scope values, a blacklist pattern, the org-salted person hashes
+and a source's audience bindings, whose members hold a digest of an accountable person's
+login handle, at any depth of the body) are sealed before signing: each value becomes
 `s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM ciphertext>`, bound to the record id and
 the field's name, under the data key of the month the record is appended in. `'-'`, empty
 values and the other fields stay plain. The data key is 32 random bytes, created on a
@@ -612,9 +673,14 @@ cluster lease `governance_journal_drain`, so one process appends at a time. A pa
    it saw, reads the window's ids a page at a time and appends the late rows (stragglers);
 5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
    record ids a pass, appending any the journal lacks, and drops the day once the journal
-   holds each: a whole ClickHouse partition, or one fenced Postgres delete. A page whose
-   rows read back short of its absent ids is checked again on the next pass, and the day
-   stays.
+   holds each: a whole ClickHouse partition, or one Postgres delete under the workers term,
+   which deletes nothing once a later term has begun ([background
+   workers](failure-and-recovery.md#background-workers)). In Postgres the read of the oldest
+   day, the check and the delete leave out the rows of each org a move fences at the cell:
+   the check reads those orgs once when it begins, and the delete also leaves out an org
+   fenced since. Those rows stay until the move has ended there ([moving an
+   org](cells.md#moving-an-org)). A page whose rows read back short of its absent ids is
+   checked again on the next pass, and the day stays.
 
 A pass reads no further page once 20 seconds have gone, and leaves steps 4 and 5 to a later
 pass while it is behind. It counts as appended only the records it wrote, never one a
@@ -699,8 +765,12 @@ lists the others for the operator
 ([the operator's steps](../operations/backup-and-recovery.md#replaying-the-governance-journal)).
 A record is selected when it was committed at or after its table group's replay start, the
 group's backup point less the write margin; a record that reaches every group (an erasure)
-from the earliest. Every restrictive record after the anchor is opened before anything is
-applied, so a fault found late cannot leave a run half done. The outbox rows the journal
+from the earliest. A table that joined a second group (`backup_groups.MOVES`, such as the
+namespaces' label settings) takes the earlier of its two groups' starts, since the restore
+took it from either path by the layouts they name, which `--point` does not carry
+([backup layouts](../operations/backup-and-recovery.md#backup-layouts)). Every restrictive
+record after the anchor is opened before anything is applied, so a fault found late cannot
+leave a run half done. The outbox rows the journal
 lacks are read whether or not the outbox's store was restored, appended, and replayed after
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing
@@ -744,37 +814,53 @@ lists them for the operator and the recovery target is not met.
 
 A removal is made again through the path that made it, for three kinds: `erasure.request`
 through the erasure replay, then, without the Postgres authority, the residue census as the
-erasure's own census counts it, bounded at the second the erasure was recorded in (under
-the authority one store was restored, and a census would count the person's later writes in
-the other); `memory.redact` through the redaction replay, except that without the Postgres
-authority a version that is the restored live head again (the write that replaced it was
-lost) is listed, since a redaction refuses a live head and no other store scrubs it;
-`memory.clear` through the bulk tombstone, bounded to rows whose version stamp falls at or
-before the clear's recorded time, to the microsecond, and weighing each lock at that time's
-second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
-again under the requester, times and mirror mark of its `erasure.receipt`; one with no
-receipt did not complete, and is left to the recovery worker, which runs its saga again
-under the requester and urgency its request record names. Without the Postgres authority,
-a speaker erasure run again finds its decisions again (`discover`): the restore took back
-the items its saga recorded, which no other store holds. It finds them from the preview
-record its saga erases by, so one whose preview record the restore took back too is listed
-for re-issue. The evidence records change nothing and are never selected; the report
-counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
-removal whose ClickHouse rows are all projections the reconcile writes again from their
-Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is
-carried by that republication. A document's chunks live in ClickHouse alone, so no
-document removal is. Every other removal (a memory or version delete, which retires a
-procedure's run ledger too, a document deletion or move, which takes its datasets, a held
-value's or an opted-out person's purge, a source removal or retirement) retires what was
-derived from its rows through its own path, has no replay here, and is listed.
+erasure's own census counts it, for every erasure but one the restored ledger shows
+completed before the restore point (under the authority one store was restored, and a
+census would count the person's later writes in the other); `memory.redact` through the
+redaction replay, except that without the Postgres authority a version that is the restored
+live head again (the write that replaced it was lost) is listed, since a redaction refuses
+a live head and no other store scrubs it; `memory.clear` through the bulk tombstone,
+bounded to rows whose version stamp falls at or before the clear's recorded time, to the
+microsecond, and weighing each lock at that time's second, so a row a lock kept from the
+clear stays once the lock has lapsed. An erasure runs again under the requester, times and
+mirror mark of its `erasure.receipt`; one with no receipt is read as one that did not
+complete (a later erasure of the same scope that ends its wait writes none for it), and is
+left to the recovery worker, which runs its saga again under the requester and urgency its
+request record names, when that record was committed in the 88 days before the run started,
+the five days for a session erasure (a day inside the days the recovery worker resumes, so
+a first pass within a day of the run's start still reads the request), and is listed for
+re-issue when it is older; the record of one the reconcile of a ClickHouse restore prints
+for a new request is skipped. Without the Postgres authority, a speaker erasure run again
+finds its decisions again (`discover`): the restore took back the items its saga recorded,
+which no other store holds. It finds them from the preview record its saga erases by, so
+one whose preview record the restore took back too is listed for re-issue. The evidence
+records change nothing and are never selected; the report counts each kind the run read.
+Under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
+are all projections the reconcile writes again from their Postgres heads (memory rows with
+their search documents and vectors: a blacklist sweep) is carried by that republication. A
+document's chunks live in ClickHouse alone, so no document removal is. Every other removal
+(a memory or version delete, which retires a procedure's run ledger too, a document
+deletion or move, which takes its datasets, a held value's or an opted-out person's purge,
+a source removal or retirement) retires what was derived from its rows through its own
+path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org that
-completed after the hold, by its receipt or by the erasure ledger under the Postgres
-authority, or that has no receipt and may have been running when the hold was placed, is
-therefore listed instead of run: the operator places the hold again, then makes those
-erasures again. A hold covers documents alone, so a redaction or a clear runs.
+its key alone) would let an erasure of its org delete them. Every erasure of that org, a
+session erasure apart, that completed after the hold, by its receipt or by the erasure
+ledger under the Postgres authority, or that has no completion and may have been running
+when the hold was placed (one with no receipt, or under the Postgres authority one the
+reconcile counts as still open), is therefore listed, and the run neither runs it nor
+writes its checkpoint again: an applied run writes the restored ledger row of each that
+would still run as `failed` with "replay after a restore pending", which no recovery
+worker resumes, and such a row from its entry for each user or namespace erasure requested
+less than 88 days before the run started that the restored ledger holds no row of, writes
+nothing to Postgres for any, and publishes no knowledge document it held for publication
+while one that completed waits; the operator places the hold again, then runs the
+reconcile again, which replays each completed one and leaves each open one to the recovery
+worker once the hold's record reads `held`. A session erasure deletes no document and
+reads no hold, so the run runs or requeues it as one of any org. A hold covers documents
+alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
@@ -816,7 +902,9 @@ The outbox holds no memory content, and is classified as such in the erasure cen
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
 row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
 ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
-the journal those values are sealed under the month's data key, and the journal's tables are
+Postgres the day's delete leaves out the rows of an org a move fences at the cell, which
+stay until the move has ended there ([moving an org](cells.md#moving-an-org)). In the
+journal those values are sealed under the month's data key, and the journal's tables are
 classified with no memory content. The erasure saga's own record goes to the outbox before
 the saga's first write, and its receipt before its completed row. `loom reconcile` writes an
 erasure's record before it runs the erasure again or requeues it (after a Postgres restore,
@@ -837,16 +925,18 @@ journal's coverage starts there: a record lost in the window is one more of the 
 N-1 never writes. The journal's Postgres tables are new and N-1 never reads them.
 
 N-1 writes no evidence record: an erasure it completes has no receipt, so a reconcile
-after a restore leaves it to the recovery worker, and a pack it exports has no record.
-N-1's erasure request record names no requester or urgency, so an erasure it requested
-that the recovery worker resumes from the journal names the reconcile as its requester and
-runs at normal urgency. A
-restore N-1 reconciles leaves no `restore.reconciled` record, so `verify-chain` reports a
-window sealed again after it as `journal_rewrite`. N-1's audit verifier writes its
-progress row without `journalled_through` and `journalled_record`, so N's next checkpoint
-leg walks from the oldest checkpoint again, handing each record under the id it had. N
-keeps an erasure's scope whole up to the request's bound where N-1 named a scope over 4 KB
-by its digest; either build's reconcile reads both forms.
+after a restore reads it as one that did not complete, and a pack it exports has no
+record. N-1's erasure request record names no requester or urgency, so an erasure it
+requested that the recovery worker resumes from the journal names the reconcile as its
+requester and runs at normal urgency. N-1's reconcile does not know the
+`source_consolidation` kind and refuses a replay window that holds one (exit 2), so a
+restore after a consolidation is reconciled with N. A restore N-1 reconciles leaves no
+`restore.reconciled` record, so `verify-chain` reports a window sealed again after it as
+`journal_rewrite`. N-1's audit verifier writes its progress row without
+`journalled_through` and `journalled_record`, so N's next checkpoint leg walks from the
+oldest checkpoint again, handing each record under the id it had. N keeps an erasure's
+scope whole up to the request's bound where N-1 named a scope over 4 KB by its digest;
+either build's reconcile reads both forms.
 
 The drainer seals `requester`, which an erasure's request and receipt and a source rule's
 governed-write record carry, by the sealed fields of its own build. The journal store

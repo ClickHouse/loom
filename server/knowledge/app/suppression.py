@@ -130,11 +130,11 @@ class Suppressor:
         return await self._held(keep_out.holders, (), address, title, text)
 
     async def _held[T](
-        self, test: _KeepOutTest[T], none: T, address: str, title: str, text: str
+        self, test: _KeepOutTest[T], unheld: T, address: str, title: str, text: str
     ) -> T:
         at = address_sha256(address)
         erased = [self.entries[i] for i in self.by_added.get(at, ())]
-        return await _held_off_loop(test, none, self.org, erased, at, title, text)
+        return await _held_off_loop(test, unheld, self.org, erased, at, title, text)
 
     async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
         """Which of `texts`, the pages a source's write quotes after a version of the
@@ -233,7 +233,7 @@ def _retitles(entry: SuppressionEntry, item: DiscussionItem, address: str) -> bo
 
 async def _held_off_loop[T](
     test: _KeepOutTest[T],
-    none: T,
+    unheld: T,
     org: str,
     erased: Sequence[SuppressionEntry],
     at: str,
@@ -243,9 +243,9 @@ async def _held_off_loop[T](
     """`test` (`keep_out.version_held` or `keep_out.holders`) of the entries that erased
     the document at address hash `at` whole, in a worker thread: hashing every form a long
     text may write takes seconds (about 1.7 s a megabyte), which the event loop must not
-    wait out. No entry, no thread: `none`, its answer when nothing holds the version."""
+    wait out. No entry, no thread: `unheld`, its answer when nothing holds the version."""
     if not erased:
-        return none
+        return unheld
     return await asyncio.to_thread(test, org, erased, at, title, text)
 
 

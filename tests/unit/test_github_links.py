@@ -380,7 +380,7 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> Gate:
     async def fleet_state_cached(migration: int) -> bool | None:
         return open_at.get(migration, False)
 
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", fleet_state_cached)
     return open_at
 
 

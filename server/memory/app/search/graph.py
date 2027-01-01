@@ -131,6 +131,23 @@ def _graph_via_path(ctx: SearchContext, ns: str, hit: Any) -> list[str]:
     return via_path(ents, entities_for(ctx, ns), ctx.graph_paths_by_ns.get(ns, {}))
 
 
+def graph_stages_open(input: Any) -> bool:
+    """Whether the graph stages run for `input`: only for a read of every row of its
+    namespaces. Namespace aggregates have no row identity; filtering their keys cannot
+    separate two users' evidence when both wrote the same key. So a read bounded to a
+    user, a session, a session set or a run, and a private read of one agent's rows, run
+    neither stage, and the work estimate counts none of their reads
+    (`plan._size_candidate_pool`)."""
+    return not (
+        any(getattr(input, axis, None) is not None for axis in ("user_id", "session_id", "run_id"))
+        or getattr(input, "session_ids", None)
+        or (
+            getattr(input, "scope", "private") == "private"
+            and getattr(input, "agent", None) not in (None, "", "*", "-")
+        )
+    )
+
+
 async def _run_graph_stages(ctx: SearchContext) -> None:
     """The two graph-mode stages that precede the vector legs, run concurrently.
 
@@ -140,18 +157,9 @@ async def _run_graph_stages(ctx: SearchContext) -> None:
     `triple_matched_by_ns`). They share the input and the namespaces and write disjoint fields,
     so the stage costs the longer of the two instead of their sum: in measured traces the
     triple call is ~566 ms at p50 and runs on every graph-mode search. Both stages return early
-    when the mode is not graph, so the gather is free elsewhere."""
-    input = ctx.input
-    # Namespace aggregates have no row identity; filtering their keys cannot separate
-    # two users' evidence when both wrote the same key.
-    if (
-        any(getattr(input, axis, None) is not None for axis in ("user_id", "session_id", "run_id"))
-        or getattr(input, "session_ids", None)
-        or (
-            getattr(input, "scope", "private") == "private"
-            and getattr(input, "agent", None) not in (None, "", "*", "-")
-        )
-    ):
+    when the mode is not graph, so the gather is free elsewhere. Neither runs for a read
+    the stages do not open for (`graph_stages_open`)."""
+    if not graph_stages_open(ctx.input):
         return
     await asyncio.gather(_run_graph_expansion(ctx), _run_triple_matching(ctx))
 
@@ -161,10 +169,15 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     from the query via LLM, then look up memory_keys whose stored triples
     match. Matches get a rank_score boost above graph_overlap and
     entity_boost — typed relations are higher-signal than co-occurrence. A namespace whose
-    graph the request reads none of (`graph_support.withheld`) matches no key."""
+    graph the request reads none of (`graph_support.withheld`) matches no key, and a
+    request that reads none of any namespace's graph makes no LLM call."""
     input = ctx.input
     # An LLM-free read makes no LLM call; graph expansion still runs.
     if input.search_mode != "graph" or ctx.llm_free:
+        return
+    withheld = await graph_support.withheld(input.org, ctx.namespaces)
+    readable = [ns for ns in ctx.namespaces if ns not in withheld]
+    if not readable:
         return
     from server.memory.app.search_llm import expand_verb_synonyms, extract_query_triples_llm
 
@@ -177,27 +190,31 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     from server.core.ch import get_client as _get_ch_t
     from server.memory.app.retrieval import fetch_triple_matched_memories
     from server.memory.domain.graph_quality import canonical_relation
+    from server.memory.domain.search_text import canonicalize_verb
 
-    # Expand each distinct verb once for every namespace: a failed expansion
-    # is not cached, so asking again would repeat the slow call. The expansion
-    # stems each verb once, the form an operand's predicate is stored in
-    # (`co-founded` is `co-found`); a triple's relation also turns punctuation
-    # into `_` (`co_found`, as `lemma_relation` does), so each set is asked in
-    # that form.
-    verbs = list(dict.fromkeys(v for (_, v, _) in ctx.query_triples))
+    # Expand each distinct stem once for every namespace, from the first verb that stems to
+    # it: `founded` and `founds` both ask for `found`, and two concurrent calls would each
+    # miss the per-org cache; a failed expansion is not cached, so asking again would repeat
+    # the slow call. The expansion stems each verb once, the form an operand's predicate is
+    # stored in (`co-founded` is `co-found`); a triple's relation also turns punctuation
+    # into `_` (`co_found`, as `lemma_relation` does), so each set is asked in that form.
+    stems = [canonicalize_verb(v) for (_, v, _) in ctx.query_triples]
+    first: dict[str, str] = {}
+    for stem, (_, verb, _) in zip(stems, ctx.query_triples, strict=True):
+        first.setdefault(stem, verb)
     expanded = await asyncio.gather(
-        *[expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call) for v in verbs]
+        *[
+            expand_verb_synonyms(v, on_llm_call=ctx.search_budget.note_llm_call)
+            for v in first.values()
+        ]
     )
     synonyms = {
-        verb: list(dict.fromkeys(canonical_relation(stem).verb for stem in stems))
-        for verb, stems in zip(verbs, expanded, strict=True)
+        stem: list(dict.fromkeys(canonical_relation(s).verb for s in found))
+        for stem, found in zip(first, expanded, strict=True)
     }
-    verb_sets = [synonyms[v] for (_, v, _) in ctx.query_triples]
+    verb_sets = [synonyms[stem] for stem in stems]
     _ch_t = _get_ch_t()
-    withheld = await graph_support.withheld(input.org, ctx.namespaces)
-    for ns in ctx.namespaces:
-        if ns in withheld:
-            continue
+    for ns in readable:
         matched = await fetch_triple_matched_memories(
             _ch_t,
             org=input.org,

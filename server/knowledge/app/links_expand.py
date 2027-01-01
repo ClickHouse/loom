@@ -18,17 +18,17 @@ import logging
 import math
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
-from server.auth.machines import fleet_at_cached
-from server.core import request_work
+from server.auth.fail_closed import private_answer
+from server.core import naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
-from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
+from server.core.instances import fleet_at_cached
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
 from server.core.request_work import ms_since
 from server.identity.app.namespace_ontology import load_relations, load_relations_of
@@ -51,7 +51,7 @@ LEG: Final = "links_expand"
 QUERY_TAG: Final = "knowledge.links.expand"
 # The request field that names the relations an expansion follows.
 RELATIONS_FIELD: Final = "expand.links.relations"
-# not a setting: one request's relation registry reads in flight, each cached a process
+# not a setting: one request's relation registry reads in flight, each cached per process
 _REGISTRY_READS_AT_ONCE: Final = 8
 
 
@@ -67,6 +67,8 @@ class Expanding:
     applied: tuple[Applied, ...]
     failed: Exception | None = None
     expired: bool = False
+    # Internal ranking reads follow whichever of their relations a namespace has.
+    registered_only: bool = False
 
 
 # Resolves the namespaces whose hits a search may serve, once a check needs them.
@@ -77,10 +79,10 @@ async def prepare(
     org: str, namespace: str, expand: ExpandRequest | None, *, op: str, reads: Reads
 ) -> Expanding | None:
     """`expand` as this server serves it, None when it asks nothing: a `limit` past
-    `knowledge_links_expand_max` is served at the setting and named in `applied`. Before
-    the search runs, a relation that neither the addressed `namespace` nor any namespace
-    `reads` resolves, those whose hits `op` may serve, registers is refused, with the
-    names the addressed namespace offers instead (`_unregistered`). The check runs within
+    `knowledge_links_expand_max` is served at the setting and named in `applied`. `reads`
+    resolves the namespaces whose hits `op` may serve. Before the search runs, a relation
+    registered neither by the addressed `namespace` nor by any of those is refused, with
+    the names the addressed namespace offers instead (`_unregistered`). The check runs within
     `op`'s latency budget. One that fails or runs out of it refuses nothing: the search
     runs, and `decorate` answers the leg with the hits as ranked."""
     if expand is None or expand.links is None:
@@ -127,7 +129,7 @@ def _expired(e: Exception, budget: asyncio.Timeout) -> bool:
 
 async def _registries(org: str, namespaces: Collection[str]) -> dict[str, RelationIndex]:
     """The relation registry of each of `namespaces`, `_REGISTRY_READS_AT_ONCE` read at
-    once, each cached a process (`load_relations`)."""
+    once, each cached per process (`load_relations`)."""
     order = tuple(namespaces)
     found = await bounded_gather(_REGISTRY_READS_AT_ONCE, (load_relations(org, ns) for ns in order))
     return dict(zip(order, found, strict=True))
@@ -136,9 +138,9 @@ async def _registries(org: str, namespaces: Collection[str]) -> dict[str, Relati
 async def _unregistered(
     org: str, namespace: str, names: Sequence[str], reads: Reads
 ) -> tuple[RelationIndex, list[str]]:
-    """The addressed `namespace`'s relation registry, and those of `names` that neither it
-    nor any namespace `reads` resolves registers, so whichever hits rank, a name one of
-    them registers is served. Every registry holds the seed relations, so `reads` is
+    """The addressed `namespace`'s relation registry, and those of `names` registered
+    neither by it nor by any namespace `reads` resolves, so whichever hits rank, a name one
+    of them registers is served. Every registry holds the seed relations, so `reads` is
     resolved, and the registries of its namespaces read in one statement
     (`load_relations_of`), only for a name the addressed one lacks. Only the registry
     reads are tagged as the expansion's: `reads` may resolve the search's own scope."""
@@ -158,35 +160,43 @@ async def _unregistered(
 
 
 def following(
-    ixs: Mapping[str, RelationIndex], names: Sequence[str] | None
+    ixs: Mapping[str, RelationIndex], names: Sequence[str] | None, *, registered_only: bool = False
 ) -> dict[str, Following]:
     """How the items shown in each namespace of `ixs` follow the relation `names` in both
     directions, as `knowledge.get` there reads them. A namespace whose registry lacks
     one of the names is left out, as the fetch there refuses it, so its hits carry no
-    linked item."""
+    linked item. An internal ranking read (`registered_only`) instead follows the
+    names the namespace registers."""
     if names is None:
         return {ns: Following(ix) for ns, ix in ixs.items()}
-    folded = [relations.fold(name) for name in names]
-    return {
-        ns: Following(ix, tuple(item_links_read.stored_pairs(ix, names, "both")))
-        for ns, ix in ixs.items()
-        if all(fold in ix.spellings for fold in folded)
-    }
+    follows = {}
+    for ns, ix in ixs.items():
+        known = [name for name in names if relations.fold(name) in ix.spellings]
+        if known and (registered_only or len(known) == len(names)):
+            follows[ns] = Following(ix, tuple(item_links_read.stored_pairs(ix, known, "both")))
+    return follows
 
 
 def _hit_at(hit: Any, namespace: str) -> HitAt:
     """The item a hit names: a search model of a mirrored copy knows where the copy is
-    stored; any other hit only the namespace and address it shows (none: no link names
-    it)."""
+    stored, and so does a hit of a labelled document, which names the derived shadow
+    that stores it until the reply presents its target: it is placed there and shown,
+    as its fetch is, in the target. Any other hit knows only the namespace and address
+    it shows (none: no link names it)."""
     if isinstance(hit, _SearchHit):
-        return HitAt(hit.namespace, hit.source_uri, hit._stored_at)
-    return HitAt(str(hit.get("namespace") or namespace), str(hit.get("source_uri") or ""))
+        ns, uri, stored = hit.namespace, hit.source_uri, hit._stored_at
+    else:
+        ns, uri = str(hit.get("namespace") or namespace), str(hit.get("source_uri") or "")
+        stored = None
+    if naming.is_shadow(ns):
+        return HitAt(naming.target_of(ns), uri, stored or (ns, uri))
+    return HitAt(ns, uri, stored)
 
 
 def _privately() -> AbstractContextManager[None]:
     """Private work once the request reads a mirror, which the scope's source plan may be
     the first read to mark: logs reduced to codes and no instrumentation."""
-    return private_work() if request_work.mirror_marked() else nullcontext()
+    return private_answer(request_work.mirror_marked())
 
 
 def _set(hit: Any, name: str, value: Any) -> None:
@@ -203,11 +213,13 @@ async def decorate(
     and answer the expansion's coverage leg; None when the request asks none or the
     answer holds no hit. `hits` are the answer's final knowledge hits, search models or
     their dumps: nothing else of them is read or changed. The reads run within what is
-    left of `op`'s latency budget; past it, or past it in `prepare`'s relation check, the
-    leg is cut off and no hit is expanded, so the outcome names no hit. When they fail, or
-    `prepare` could not check the relations, the leg is `unavailable` and no hit is
-    expanded. Run it outside the answer's coverage tally, so the copies its reads leave
-    out count nowhere."""
+    left of `op`'s latency budget. When no hit's namespace registers the relations sent,
+    the leg is searched with no hit expanded and no scope is built. Past the budget, or
+    past it in `prepare`'s relation check, the leg is cut off and no hit is expanded, so
+    the outcome names no hit. When they fail, the field classes that mask the linked
+    items cannot be read (`item_links_read.expand`), or `prepare` could not check the
+    relations, the leg is `unavailable` and no hit is expanded. Run it outside the
+    answer's coverage tally, so the copies its reads leave out count nowhere."""
     if expanding is None or not hits:
         return None
     if expanding.limit == 0:
@@ -223,8 +235,17 @@ async def decorate(
     try:
         async with budget:
             with query_tag(QUERY_TAG), plain_reads():
-                follows = following(await _registries(org, shown), expanding.req.relations)
-                scope = await item_links_read.scope_for(org, namespace, also=shown)
+                follows = following(
+                    await _registries(org, shown),
+                    expanding.req.relations,
+                    registered_only=expanding.registered_only,
+                )
+                if not follows:
+                    # No hit's namespace registers the relations sent: no hit carries a
+                    # linked item, so no scope is built and no link is read.
+                    return LegCoverage(leg=LEG, state="searched", hits=0, ms=ms_since(started))
+                # Only the namespaces whose hits it expands: another hit carries nothing.
+                scope = await item_links_read.scope_for(org, namespace, also=follows)
                 with _privately():
                     found = await item_links_read.expand(
                         scope, at, expanding.req, expanding.limit, follows
@@ -267,13 +288,16 @@ def shed_linked(
     before any hit (`ReplyShape.shed`): first its `linked`, its `linked_cut` then counting
     them with the links past them and keeping the fetch that reads them all from the
     first, rendered by `render` for the connection; then that cut, which leaves the hit as
-    a search without `expand` serves it. None for a hit that carries neither."""
+    a search without `expand` serves it. Shed graph alerts before a budget can drop
+    the hit they name."""
     if not isinstance(hit, dict):
         return None
     if not hit.get("linked"):
-        if "linked_cut" not in hit:
-            return None
-        return {k: v for k, v in hit.items() if k != "linked_cut"}
+        if "linked_cut" in hit:
+            return {k: v for k, v in hit.items() if k != "linked_cut"}
+        if hit.get("link_alerts"):
+            return {k: v for k, v in hit.items() if k != "link_alerts"}
+        return None
     shown = len(hit["linked"])
     held = hit.get("linked_cut")
     if isinstance(held, dict):

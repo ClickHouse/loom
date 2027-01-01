@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
@@ -88,9 +87,10 @@ async def page_states(
     one statement for them all, and none when no row names an indexed repository. Raises
     `LinksUnread` when the links cannot be read. With a bound (`within_s`; None: none) the
     request's shape is noted as `SHAPE` first, so an op prices that shape and calls this
-    after its other notes, except memory.list's `private`, noted after it: that shape prices
-    the page and its link read, which the private read runs beside. The read then starts
-    only with a free pool slot and is cut after `within_s`."""
+    after its other notes, except memory.list's `restore_marks` and `private`, noted after
+    it: each of those shapes prices the page and its link read too, and the private read
+    runs beside them. The read then starts only with a free pool slot and is cut after
+    `within_s`."""
     try:
         with derived_once():  # each repository is asked for its trunk, and the gate for each link's
             linkable = _linkable(org, rows) if code.code_namespaces() else []
@@ -122,18 +122,16 @@ def _linkable(
 
 
 async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[str, CodeStateOut]:
-    stored: dict[str, list[LinkRow]] = defaultdict(list)
     with stops_when_cut():
-        for a in await store.for_memories(org, [h["mid"] for h, _ in linkable]):
-            stored[a["memory_id"]].append(a)
+        stored = store.by_stored(await store.for_memories(org, [h["mid"] for h, _ in linkable]))
     links = {
         h["mid"]: [
             a
-            for a in current(org, h, stored[h["mid"]], cns=cns)
+            for a in current(org, h, stored[store.stored_at(h)], cns=cns)
             if a["state"] in code_change.STATE_RANK
         ]
         for h, cns in linkable
-        if h["mid"] in stored
+        if store.stored_at(h) in stored
     }
     seen = await readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v})
     states: dict[str, CodeStateOut] = {}

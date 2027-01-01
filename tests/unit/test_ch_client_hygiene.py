@@ -3,7 +3,8 @@
 Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
-client under a statement still running on it; the pool has a slot gate that
+client under a statement still running on it, and a disconnect cut while that
+client's close waits leaves no client open; the pool has a slot gate that
 fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
 never waits for a slot.
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import AsyncExitStack
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,7 +22,7 @@ from clickhouse_connect.driver.binding import use_form_encoding
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.core.ch as ch_mod
-from server.core import ch_errors, ch_writes
+from server.core import ch_errors, ch_writes, tenant_pool
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.core.tenant_pool import TenantPool
 from server.settings import settings
@@ -43,7 +45,7 @@ class _FakeAsync:
         self.gen = gen
         self.plan = plan or {}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
-        self.closed = False
+        self.closed = self.forced = False
 
     async def _act(self, kind: str, key: str, settings: dict[str, Any] | None) -> None:
         self.calls.append((kind, key, dict(settings or {})))
@@ -60,6 +62,8 @@ class _FakeAsync:
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         await self._act("query", sql, settings)
+        if sql == ch_mod.TOTAL_REPLICAS:
+            return SimpleNamespace(column_names=("n",), result_rows=[(2,)])
         return _Result()
 
     async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
@@ -85,6 +89,9 @@ class _FakeAsync:
 
     async def close(self) -> None:
         self.closed = True
+
+    def _force_close(self) -> None:
+        self.closed = self.forced = True
 
 
 class _Stream:
@@ -558,7 +565,9 @@ async def test_a_bound_that_cuts_a_quorum_insert_between_its_two_sends_knows_it_
         with ch_mod.quorum_writes():
             await c.insert("loom.t", [{"a": 1}])
 
-    cut = await _cut_once(lambda: [k for _, k, _s in fake.calls if "system.replicas" in k], _insert)
+    cut = await _cut_once(
+        lambda: [k for _, k, _s in fake.calls if k == ch_mod._ACTIVE_REPLICAS], _insert
+    )
     assert ch_mod.timeout_cut_a_write(cut) is True
     assert [k for k, _key, _s in fake.calls].count("insert") == 1
 
@@ -875,6 +884,42 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it(
     assert after is claim
 
 
+async def _free_stream_slots(c: Any) -> int:
+    """How many streams open at once before the gate refuses one; all of them are closed
+    again. It tries one past `STREAM_SLOTS`, so a slot given back twice shows too."""
+    free = 0
+    async with AsyncExitStack() as stack:
+        for _ in range(ch_mod.STREAM_SLOTS + 1):
+            try:
+                await stack.enter_async_context(c.raw_stream("SELECT data FORMAT RawBLOB"))
+            except OverloadedError:
+                break
+            free += 1
+    return free
+
+
+async def _hold_a_stream(c: Any, org: str, opened: list[str], leave: asyncio.Event) -> None:
+    """Open a stream as `org`, note the org in `opened` and hold the stream until `leave`."""
+    before = tenant_pool.set_key(org)
+    try:
+        async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+            opened.append(org)
+            await leave.wait()
+    finally:
+        tenant_pool.set_key(before)
+
+
+async def _open_a_stream(c: Any, org: str) -> None:
+    """Open a stream as `org` and close it at once. A stream a case expects refused is
+    opened this way: it waits on no event, so a case that is wrong fails and never hangs."""
+    before = tenant_pool.set_key(org)
+    try:
+        async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+            pass
+    finally:
+        tenant_pool.set_key(before)
+
+
 async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -891,6 +936,206 @@ async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate
                 pass
     async with c.raw_stream("SELECT data FORMAT RawBLOB"):
         pass
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS
+
+
+async def test_under_a_reserve_one_org_holds_three_streams_and_an_org_holding_none_opens_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The four stream slots keep one at a reserve of a quarter: an org opens a stream while
+    the slots, with it, hold at most three, and past that only an org that holds none."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake, tenant_pool_reserve=0.25, ch_pool_wait_ms=100)
+    opened: list[str] = []
+    leave = asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(3)]
+    await _until(lambda: len(opened) == 3)
+    sent = len(fake.calls)
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError) as refused:
+        await _open_a_stream(c, "org-a")
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    assert refused.value.status_code == 503
+    assert refused.value.to_detail() == {
+        "code": "OVERLOADED",
+        "message": "every streaming read of this process is busy; retry shortly",
+        "retry_after_s": 1,
+    }
+    assert len(fake.calls) == sent  # refused before its statement is sent
+    # No stream closes meanwhile, so a stream that opens found its slot free.
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave)))
+    await _until(lambda: opened == ["org-a", "org-a", "org-a", "org-b"])
+    # All four slots are held: this stream finds the slots full.
+    with pytest.raises(OverloadedError):
+        await _open_a_stream(c, "org-b")
+    assert c._stream_slots.held == {"org-a": 3, "org-b": 1}
+    leave.set()
+    await asyncio.gather(*holders)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_past_the_unreserved_slots_only_an_org_that_holds_no_stream_takes_the_free_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the unreserved part of the slots an org that holds a stream gets none while a
+    slot is free, and an org that holds none takes it."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=0.25, ch_pool_wait_ms=100)
+    opened: list[str] = []
+    leave = asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(2)]
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave)))
+    await _until(lambda: len(opened) == 3)
+    assert c._stream_slots.held == {"org-a": 2, "org-b": 1}
+    assert c._stream_slots.has_room()  # three of the four are held
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError):
+        await _open_a_stream(c, "org-b")
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    assert c._stream_slots.has_room()
+    # No stream closes meanwhile, so a stream that opens found its slot free.
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-c", opened, leave)))
+    await _until(lambda: len(opened) == 4)
+    assert c._stream_slots.held == {"org-a": 2, "org-b": 1, "org-c": 1}
+    leave.set()
+    await asyncio.gather(*holders)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_a_freed_stream_slot_goes_to_the_waiting_org_that_holds_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a reserve a freed slot goes to the waiting org that holds the fewest, not to
+    the oldest waiter, which is refused after its wait."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=0.25, ch_pool_wait_ms=300)
+    opened: list[str] = []
+    leave, first_of_b = asyncio.Event(), asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(3)]
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-b", opened, first_of_b)))
+    await _until(lambda: len(opened) == 4)
+    # The older waiter is the org that holds three, the newer one the org left with none.
+    waiting_a = asyncio.create_task(_open_a_stream(c, "org-a"))
+    await asyncio.sleep(0.01)
+    waiting_b = asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave))
+    await asyncio.sleep(0.01)
+    first_of_b.set()
+    await _until(lambda: len(opened) == 5)
+    assert opened == ["org-a", "org-a", "org-a", "org-b", "org-b"]
+    with pytest.raises(OverloadedError):
+        await asyncio.wait_for(waiting_a, 1)
+    leave.set()
+    await asyncio.gather(*holders, waiting_b)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+@pytest.mark.parametrize(("reserve", "at_once"), [(0.25, 3), (0.5, 2)])
+async def test_streams_of_one_org_past_its_part_wait_for_one_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, reserve: float, at_once: int
+) -> None:
+    """A stream past the org's part of the slots waits for one of its own to close: three
+    at a time at a reserve up to a quarter, two above it, and every stream is read."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=reserve, ch_pool_wait_ms=500)
+    open_now: list[int] = []
+    most = 0
+
+    async def _read(n: int) -> int:
+        nonlocal most
+        before = tenant_pool.set_key("org-a")
+        try:
+            async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+                open_now.append(n)
+                most = max(most, len(open_now))
+                await asyncio.sleep(0.03)
+                open_now.remove(n)
+        finally:
+            tenant_pool.set_key(before)
+        return n
+
+    assert await asyncio.gather(*(_read(n) for n in range(5))) == [0, 1, 2, 3, 4]
+    assert most == at_once
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+@pytest.mark.parametrize(("serving", "reserve"), [(True, 0.0), (False, 0.25)])
+async def test_without_a_reserve_the_stream_slots_admit_on_room_alone(
+    monkeypatch: pytest.MonkeyPatch, serving: bool, reserve: float
+) -> None:
+    """At a reserve of 0, and in a process that serves no request whatever the setting
+    says, the slots admit on room alone: four streams of one org, and the fifth waits."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: serving)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=reserve, ch_pool_wait_ms=60)
+    opened: list[str] = []
+    leave = asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(4)]
+    await _until(lambda: len(opened) == 4)
+    assert c._stream_slots.held == {"org-a": 4}
+    with pytest.raises(OverloadedError):
+        await _open_a_stream(c, "org-b")
+    leave.set()
+    await asyncio.gather(*holders)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_a_stream_wait_that_is_cancelled_holds_no_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait for a stream slot that is cancelled leaves no waiter and no unit behind."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=0.25, ch_pool_wait_ms=5000)
+    opened: list[str] = []
+    leave = asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(3)]
+    await _until(lambda: len(opened) == 3)
+    fourth = asyncio.create_task(_open_a_stream(c, "org-a"))
+    await _until(lambda: c._stream_slots.waiters == 1)
+    fourth.cancel()
+    await asyncio.wait({fourth}, timeout=1)
+    assert fourth.cancelled()
+    assert c._stream_slots.waiters == 0 and c._stream_slots.held == {"org-a": 3}
+    leave.set()
+    await asyncio.gather(*holders)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_a_stream_slot_is_given_back_under_the_org_that_took_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slot goes back to the org that opened the stream, whatever tenant key the
+    context holds when the block exits."""
+    c = _client(monkeypatch, _FakeAsync(), ch_pool_wait_ms=60)
+    before = tenant_pool.set_key("org-a")
+    try:
+        async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+            assert c._stream_slots.held == {"org-a": 1}
+            tenant_pool.set_key("org-b")
+    finally:
+        tenant_pool.set_key(before)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_with_the_slot_wait_off_a_fifth_stream_waits_for_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a `ch_pool_wait_ms` of 0 a stream past the four waits until one closes and is
+    never refused."""
+    c = _client(monkeypatch, _FakeAsync(), ch_pool_wait_ms=0)
+    opened: list[str] = []
+    first, leave = asyncio.Event(), asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, first))]
+    holders += [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(3)]
+    await _until(lambda: len(opened) == 4)
+    fifth = asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave))
+    await asyncio.sleep(0.3)
+    assert not fifth.done() and opened == ["org-a"] * 4
+    first.set()
+    await _until(lambda: opened == [*["org-a"] * 4, "org-b"])
+    leave.set()
+    await asyncio.gather(*holders, fifth)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 20)  # the count below ends on a refusal
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS
 
 
 async def test_slot_gate_off_queues_instead_of_refusing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1389,6 +1634,28 @@ async def test_disconnect_closes_retired_and_current(monkeypatch: pytest.MonkeyP
     await slow
 
 
+async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retired driver's close waits for the statement still running on it, so a cut
+    can land there: every retired driver and the current one are force-closed."""
+    c = _client(monkeypatch, _FakeAsync())
+    slow = []
+    for generation in range(2):  # each is retired under a slow statement
+        c.fakes[generation].plan = {"SELECT slow": [0.5], "SELECT fail": [OperationalError(_NET)]}
+        slow.append(asyncio.create_task(c.query_all("SELECT slow")))
+        await asyncio.sleep(0.02)
+        await c.query_all("SELECT fail")
+    first, later, current = c.fakes
+    assert list(c._retired.values()) == [first, later]
+    monkeypatch.setattr(first, "close", asyncio.Event().wait)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await c.disconnect()
+    assert (first.forced, later.forced, current.forced, c.connected) == (True, True, True, False)
+    await asyncio.gather(*slow)
+
+
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1479,3 +1746,63 @@ async def test_a_stream_keeps_the_client_it_opened_on_through_a_reconnect(
     stream = await asyncio.wait_for(reader, 2)
     assert stream.owner is fake and stream.closed_on_enter is False
     assert fake.closed and c._retired == {}, "generation 0 closes once its stream ends"
+
+
+class _ClosingAsync(_FakeAsync):
+    """A driver whose close() raises `error`, or with none waits on an event nothing sets."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.closing = asyncio.Event()
+
+    async def close(self) -> None:
+        self.closing.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+
+async def _leave_a_stream_on_a_retired_client(c: Any, fake: _ClosingAsync) -> asyncio.Task[None]:
+    """A task whose stream opened on `fake`, which a reconnect retired while the stream was
+    open, and whose block has exited as far as `fake.close()`."""
+    opened, leave = asyncio.Event(), asyncio.Event()
+
+    async def _read() -> None:
+        async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+            opened.set()
+            await leave.wait()
+
+    reader = asyncio.create_task(_read())
+    await asyncio.wait_for(opened.wait(), 1)
+    await c._reconnect()
+    assert c._retired == {0: fake}, "generation 0 stays open under its stream"
+    leave.set()
+    await asyncio.wait_for(fake.closing.wait(), 1)
+    return reader
+
+
+async def test_a_stream_cancelled_while_a_retired_client_closes_releases_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation delivered while the retired client closes reaches the caller with
+    the stream slot and every in-flight count given back."""
+    fake = _ClosingAsync()
+    c = _client(monkeypatch, fake, ch_pool_wait_ms=20)
+    reader = await _leave_a_stream_on_a_retired_client(c, fake)
+    reader.cancel()
+    await asyncio.wait({reader}, timeout=1)
+    assert reader.cancelled(), "the cancellation reaches the caller"
+    assert not any(count > 0 for count in c._inflight.values())
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS
+
+
+async def test_a_stream_whose_retired_client_fails_to_close_releases_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _ClosingAsync(OSError("connection reset by peer"))
+    c = _client(monkeypatch, fake, ch_pool_wait_ms=20)
+    reader = await _leave_a_stream_on_a_retired_client(c, fake)
+    await asyncio.wait_for(reader, 1)  # a failed close is not the caller's error
+    assert not any(count > 0 for count in c._inflight.values())
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS

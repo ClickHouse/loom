@@ -392,13 +392,18 @@ async def _file_lookup(
         """The rows of one namespace among the linked memories the statement names."""
         return [
             file_fixtures._row(
-                h["memory_key"], json.dumps(h["value"]), tags=h["tags"], matched_files=[]
+                h["memory_key"],
+                json.dumps(h["value"]),
+                namespace=h["namespace"],
+                tags=h["tags"],
+                matched_files=[],
             )
             for h in heads
-            if h["mid"] in params["linked"] and h["namespace"] == params.get("ls_t0")
+            if (h["namespace"], h["mid"]) in params["linked"]
+            and h["namespace"] == params.get("ls_t0")
         ]
 
-    ch = listings._directory().on("memory_id IN {linked:Array(UUID)}", linked)
+    ch = listings._directory().on("(namespace, memory_id) IN {linked:", linked)
     ch.install(monkeypatch, "server.memory.app.for_file")
     monkeypatch.setattr(code_link_reads.store, "for_paths", for_paths)
     monkeypatch.setattr(code_link_reads.store, "heads_by_identity", heads_by_identity)
@@ -432,8 +437,10 @@ async def test_a_file_lookup_serves_the_links_in_the_trunks_the_caller_may_read(
     reaches is not a hit."""
     asked, hits = await _file_lookup(monkeypatch)
     trunks = ["code-widgets", "code-gears"]
-    # the two reads run side by side: which one reaches the store first is not the answer
-    assert sorted(asked) == [(trunks, ["notes"]), (trunks, ["personal", "code-widgets-26-1"])]
+    # the two reads run side by side: which one reaches the store first is not the answer.
+    # Each reads under the names of its label scope (`code_plane_reads.lesson_names`): its
+    # namespaces sorted, and no shadow, as the caller reads none.
+    assert sorted(asked) == [(trunks, ["code-widgets-26-1", "personal"]), (trunks, ["notes"])]
     assert hits == [("personal", "retries", "fresh")]
 
 
@@ -571,7 +578,8 @@ async def _gap_pass(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str
         )
 
     monkeypatch.setattr(settings, "tracker_code_namespace_bindings_json", BOUND)
-    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock())  # no maintainer's link
+    # a held read of the links with no maintainer's link: the pass asks the store check
+    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
     written = gap_fixtures._GapsRepo()
     result = backport_gaps.BackportGapsResult()

@@ -19,7 +19,7 @@ from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store.code_links import LinkedMemory
+from server.memory.store.code_links import LinkedMemory, StoredAt
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 
@@ -29,7 +29,7 @@ async def served_excerpts(
     memories: Sequence[LinkedMemory],
     *,
     limit: int,
-    changed: Sequence[str] = (),
+    changed: Sequence[StoredAt] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The best `limit` served rows of `namespaces` among `memories` (live, unexpired,
@@ -40,8 +40,11 @@ async def served_excerpts(
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
     confident: a file with many linked memories reads no more excerpts than the answer
-    serves. Each slice of `memories` keeps its own `limit`, so the caller ranks and cuts
-    again."""
+    serves. `changed` names each memory by its name and id (`code_links.stored_at`), so
+    another row of its id under the other name, a person's kept version, ranks no row
+    here. Each slice of `memories` keeps its own `limit`, so the caller ranks and cuts
+    again. The caller's own rows are read (`own`), and no version an open publication
+    request lets in (`label_scope.without_requested`): a lesson is read beside the code."""
     if not memories or not namespaces:
         return []
     params: dict[str, Any] = {
@@ -50,7 +53,9 @@ async def served_excerpts(
         "changed": sorted(set(changed)),
         "limit": limit,
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -68,7 +73,8 @@ async def served_excerpts(
           AND NOT {UNDECIDED_SQL}
           AND NOT {NOT_CURRENT_SQL}
           AND NOT {SCOPED_SQL}
-        ORDER BY memory_id IN {{changed:Array(UUID)}}, pinned DESC, confidence DESC
+        ORDER BY (namespace, memory_id) IN {{changed:Array(Tuple(String, UUID))}},
+                 pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -87,12 +93,15 @@ async def user_file_paths(
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
     name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org but
-    the reserved ones (no caller to bound it)."""
+    the reserved ones (no caller to bound it). The user's own rows are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
@@ -129,9 +138,9 @@ async def _in_scope(
         "exact": exact,
         "prefix": prefix,
     }
-    label = await label_scope.scope(org, [trunk])
-    names = label_scope.namespaces_sql(label, params)
-    linked = label_scope.key_sql(label, params)
+    label = label_scope.without_requested(await label_scope.scope(org, [trunk]))
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    linked = label_scope.key_sql(label, params, table="loom.memory")
     rows = f"""
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND {names}
@@ -165,12 +174,13 @@ async def scope_decided(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
-    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
+    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`, each
+    with the class it stores, which its decision is read by."""
     rows, params = await _in_scope(org, trunk, path, exact, prefix)
     sql = f"""
 SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
        content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
-       sensitivity, files
+       sensitivity, files, source_class
 {rows}
   AND NOT {UNDECIDED_SQL}
 ORDER BY updated_at DESC
@@ -214,13 +224,15 @@ async def undecided_pr_decisions(
     counts: dict[str, int] = {}
     for piece in label_scope.pieces(namespaces):
         params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
-        label = await label_scope.scope(org, piece)
+        label = label_scope.without_requested(await label_scope.scope(org, piece))
+        key = label_scope.key_sql(label, params, table="loom.memory")
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
         rows = await ch.query_all(
             f"""
             SELECT namespace, count() AS n FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+            PREWHERE org = {{org:String}} AND {key}
               AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
-            WHERE {label_scope.namespaces_sql(label, params)}
+            WHERE {names}
               AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
               AND tombstoned_at IS NULL AND {served_status_sql()}
             GROUP BY namespace

@@ -10,6 +10,7 @@ not refused.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -28,12 +29,14 @@ from server.memory.api.models_bulk import (
     REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
+    MemoryBulkSetOutput,
     _BulkSetEntry,
     _BulkSetResult,
 )
+from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
+from server.memory.app import bulk_labels, labels
 from server.memory.app import bulk_set as _bulk_set_mod
-from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
 from server.memory.domain import temporal_sql
@@ -41,9 +44,14 @@ from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.import_keys import import_key, is_import_key
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.item_link_rows import insert_sql
 from tests.unit.memory_rows import projection_row
 
 _IDENT = {
@@ -356,6 +364,171 @@ async def test_a_restatement_of_an_imported_key_is_embedded_as_the_import_was(ha
     assert {text for batch in rec.embedder.batches for text in batch} == {stored}
     (embedding,) = rec.embedded
     assert (embedding["content_excerpt"], embedding["memory_key_embedding_dim"]) == (stored, 0)
+
+
+# ---- a long item ------------------------------------------------------------
+
+# About 5 KB of notes whose one distinctive term sits past the excerpt.
+_LONG_ITEM = (
+    "\n\n".join(
+        f"Note {i}: the nightly export retried its upload and the queue drained by morning."
+        for i in range(60)
+    )
+    + "\n\nThe export bucket is named saffron-ledger."
+)
+_UNSTORED = "Embedder down: "
+
+
+@pytest.fixture
+def chunk_writes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
+    """Each chunk write the batch asks for: the write and the row it is over. A write
+    over a value holding `_UNSTORED` stores no chunk, as one whose embedder failed."""
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def _write(input: Any, *, head: dict[str, Any], **_: Any) -> int:
+        calls.append((input, head))
+        return 0 if _UNSTORED in input.value else 1
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_long_item_is_also_cut_into_chunks_over_its_row(harness, chunk_writes) -> None:
+    """An item its excerpt does not hold whole is written as memory.set writes a long value:
+    the row, then its chunks under its key, in the caller's identity and labelled as the
+    row; a short item writes none."""
+    assert "saffron" not in build_excerpt(json.dumps(_LONG_ITEM), memory_key=import_key("x"))
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}, {"value": "Likes tea."}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    rows = {r["memory_key"]: r for r in ch.rows_for("loom.memory")}
+    ((write, head),) = chunk_writes
+    assert head == rows[import_key(_LONG_ITEM)]
+    assert {k: getattr(write, k) for k in (*_IDENT, "memory_key", "memory_type", "value")} == {
+        **_IDENT,
+        "memory_key": import_key(_LONG_ITEM),
+        "memory_type": "semantic",
+        "value": _LONG_ITEM,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_counts_a_long_item_and_writes_no_chunk(harness, chunk_writes) -> None:
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(
+        _input({"value": _LONG_ITEM}, {"value": "Likes tea."}, dry_run=True)
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    assert chunk_writes == [] and ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_item_past_the_chunk_cap_counts_as_clipped(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert (dry.chunked, dry.clipped) == (out.chunked, out.clipped) == (1, 1)
+    assert len(chunk_writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counts are of the chunks stored: an item whose chunk write stores none (its
+    embedder failed, or the key's head changed meanwhile) is neither chunked nor clipped,
+    though its dry run counts it."""
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    lost = _UNSTORED + _LONG_ITEM
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (dry.chunked, dry.clipped) == (2, 2)
+    assert (out.chunked, out.clipped) == (1, 1)
+    assert sorted(w.memory_key for w, _ in chunk_writes) == sorted(
+        map(import_key, (lost, _LONG_ITEM))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_import_cancels_its_chunk_writes(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call cancelled while its follow-ups run (its client gone, a shutdown) cancels the
+    chunk writes beside them, rather than waiting them out first."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def _write(input: Any, **_: Any) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 1
+
+    async def _follow_ups(*_: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    monkeypatch.setattr(_bulk_set_mod, "_bulk_follow_ups", _follow_ups)
+    harness(_StoreCH())
+    call = asyncio.create_task(handle_memory_import(_input({"value": _LONG_ITEM})))
+    await asyncio.wait_for(started.wait(), 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 5)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_only_a_written_embedded_item_that_is_no_duplicate_is_chunked(
+    harness, chunk_writes
+) -> None:
+    """A `high` item is never embedded, a duplicate's canonical answers for it, and a
+    re-run writes no row: none of them is chunked."""
+    secret, near = "Badge 4242. " + _LONG_ITEM, "Again: " + _LONG_ITEM
+    ch = _StoreCH()
+    rec = harness(ch)
+    rec.verdicts[near] = ConflictResult(verdict="duplicate", peers=[], duplicate_of_id="m-peer")
+    out = await handle_memory_import(
+        _input({"value": secret, "sensitivity": "high"}, {"value": near}, {"value": _LONG_ITEM})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "duplicate"), ("written", "")]
+    assert out.chunked == 1
+    assert [w.memory_key for w, _ in chunk_writes] == [import_key(_LONG_ITEM)]
+    again = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert _outcomes(again) == [("skipped", "unchanged")]
+    assert again.chunked == 0 and len(chunk_writes) == 1
+
+
+def test_an_entry_written_alone_answers_its_write_chunk_plan() -> None:
+    """A labelled entry is written alone by memory.set, which writes its chunks: the
+    entry's result carries what that write's chunk step did, or on a dry run would do, and
+    nothing for a merge, which stores no row."""
+    entry = _BulkSetEntry(memory_key=import_key(_LONG_ITEM), value=_LONG_ITEM)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="", writer_kind="")
+    out = MemoryBulkSetOutput(written=[])
+    for verdict, dry_run, chunks in [
+        ("clear", False, SetChunks(chunked=True)),
+        ("clear", True, SetChunks(chunked=True)),
+        ("merge", True, SetChunks()),
+    ]:
+        done = MemorySetOutput(version=7, conflict_verdict=verdict, dry_run=dry_run)
+        done._set_chunks = SetChunks(chunked=True)
+        result = bulk_labels._answer_alone(entry, label, done, out, skipped=())
+        assert result._set_chunks == chunks
 
 
 # ---- writes ----------------------------------------------------------------
@@ -863,7 +1036,9 @@ async def test_the_conflict_verdicts_that_write_or_hold_are_named(harness, monke
         return "conflict"
 
     monkeypatch.setattr("server.memory.app.conflicts.mark_peers_conflicted", _mark)
-    rec.verdicts[same] = ConflictResult(verdict="merge", peers=[], existing_memory_id="m-keep")
+    rec.verdicts[same] = ConflictResult(
+        verdict="merge", peers=[], existing_memory_id="m-keep", existing_namespace="personal"
+    )
     rec.verdicts[near] = ConflictResult(verdict="duplicate", peers=[], duplicate_of_id="m-peer")
     rec.verdicts[other] = ConflictResult(
         verdict="conflict",
@@ -1084,7 +1259,7 @@ async def test_a_dry_run_answers_every_outcome_the_real_run_does(harness) -> Non
         verdict="rejected", peers=[], pinned_blocker_id="m-pin"
     )
     rec.verdicts[texts["same"]] = ConflictResult(
-        verdict="merge", peers=[], existing_memory_id="m-keep"
+        verdict="merge", peers=[], existing_memory_id="m-keep", existing_namespace="personal"
     )
     rec.verdicts[texts["near"]] = ConflictResult(
         verdict="duplicate", peers=[], duplicate_of_id="m-peer"
@@ -1175,11 +1350,46 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
     assert subject["labels"] == {
         import_key("Dog is Biscuit."): {
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
         }
     }
+
+
+@pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
 
 
 @pytest.mark.asyncio
@@ -1585,7 +1795,9 @@ async def test_a_key_is_judged_against_the_version_its_writer_is_served(
         return heads[ns]
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("c",), shadows={"c~derived": (7,)})
+        return label_scope.LabelScope(
+            targets=("c",), shadows={"c~derived": (7,)}, loaded={"c~derived": frozenset({7, 9})}
+        )
 
     monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -1623,16 +1835,118 @@ async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_ser
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
 
 
+async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import leaves out a derived shadow whose label sets the loader capped,
+    or judges a version there without its `input_namespaces`: a read admits that version,
+    so a re-run would not find the entry an earlier run stored there and would write it
+    again. The version's set, which the capped loader did not reach, is read by id in the
+    import's org and holds no kept entry (`labels.with_capped_kept`)."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    entries = ["r1#0"]
+    read: list[str] = []
+    by_id: list[tuple[str, str]] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        by_id.append((org, shadow))
+        return {i: tuple(entries) for i in ids}
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        if ns != "c~derived":
+            return []
+        head = {"memory_key": "k", "deleted": False, "head_version": 5}
+        return [
+            {
+                **head,
+                "head_label_set_id": label_scope.label_identity(entries, 0),
+                "head_input_namespaces": entries,
+            }
+        ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",),
+            capped=frozenset({"c~derived"}),
+            org="acme",
+            admit=label_scope.AdmitContext(allowed=frozenset(entries)),
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c", "c~derived"] and by_id == [("acme", "c~derived")]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("kind", ["own_only", "per_item_own"])
+async def test_a_key_is_judged_against_the_writers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The keys' heads read on clickhouse-local under a scope that reads set 7 of the shadow
+    on the writer's own rows alone, as a set read on those rows alone
+    (`LabelScope.own_only`) or as a readable set that carries items under per-item `own`:
+    the writer's own row there is the version its entry is compared with, as the bulk
+    write's pair read serves it (`labels.key_pairs`), and another writer's row of that set
+    is never compared. Fails when the shadow is left out, or its heads are judged with no
+    writer, which compares a re-run with no version and writes it again over the writer's
+    own row."""
+    from server.core import label_scope, per_item_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    def head(key: str, actor: str) -> dict[str, Any]:
+        return {
+            "org": "acme", "namespace": "c~derived", "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "version": 2, "actor": actor,
+            "label_set_id": 7, "input_namespaces": ["r1#0"],
+        }  # fmt: skip
+
+    ch = LocalCH(
+        ddl("memory"), insert_sql("loom.memory", [head("mine", "sa:x"), head("theirs", "sa:y")])
+    )
+    own = {"c~derived": frozenset({7})}
+    held = (
+        label_scope.LabelScope(targets=("c",), own_only=own, own_actor="sa:x", loaded=own)
+        if kind == "own_only"
+        else label_scope.LabelScope(
+            targets=("c",),
+            shadows={"c~derived": (7,)},
+            per_item=own,
+            own_actor="sa:x",
+            loaded=own,
+        )
+    )
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return held
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    facts = per_item_scope.RequestFacts(op="memory.import", transport="http", own_actor="sa:x")
+    sent = None if kind == "own_only" else "own"
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    with per_item_scope.bound(per_item_scope.resolve(per_item_scope.CensusClass.READ, sent, facts)):
+        got = await _import_mod._key_heads(body, ["mine", "theirs"], WHOLE_NAMESPACE)
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [
+        ("mine", "c~derived", 2)
+    ]
+
+
 def test_a_refused_entry_says_why_as_its_write_does() -> None:
     """Fails when a refused import entry answers its reason alone, dropping the code or
     the text the bulk result carries (a quota, the namespaces a label names)."""
     said = "QUOTA_EXCEEDED: the org holds its most memories"
     result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused", next=said)
-    assert _import_mod._entry_outcome("k", result, None) == (
-        "refused",
-        "write_refused",
-        "",
-        said,
+    assert _import_mod._entry_outcome("k", result, None) == _import_mod._Answer(
+        "refused", "write_refused", "", said
     )
     wide = _BulkSetResult(
         memory_key="k", version=0, conflict_verdict="label_too_wide", next="names 9: r1, r2"

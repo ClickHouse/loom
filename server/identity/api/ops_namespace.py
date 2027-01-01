@@ -4,6 +4,7 @@ server/identity/app/namespace*.py."""
 
 from __future__ import annotations
 
+from server.core import per_item_scope
 from server.identity.api.models import (
     NamespaceBrowseInput,
     NamespaceBrowseOutput,
@@ -129,6 +130,8 @@ from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.identity.app.namespace_snapshot import (
     handle_namespace_restore,
     handle_namespace_snapshot,
+    restore_audit_namespace,
+    restore_audit_subject,
 )
 from server.identity.app.namespace_summary import handle_namespace_summary
 from server.identity.app.namespace_tune import handle_namespace_tune
@@ -335,6 +338,8 @@ namespace_restore = Operation(
     # new name, an existing one for its admin only.
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=restore_audit_subject,
+    audit_namespace=restore_audit_namespace,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )
@@ -454,7 +459,7 @@ namespace_validate = Operation(
     session_content=True,
     input_model=NamespaceValidateInput,
     output_model=NamespaceValidateOutput,
-    handler=handle_namespace_validate,
+    handler=per_item_scope.counted(handle_namespace_validate),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

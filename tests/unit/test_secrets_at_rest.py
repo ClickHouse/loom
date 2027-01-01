@@ -9,6 +9,7 @@ import ast
 import asyncio
 import base64
 import hashlib
+import hmac
 import importlib
 from collections.abc import Iterator
 from pathlib import Path
@@ -118,6 +119,45 @@ def test_the_previous_root_still_opens_and_reseal_moves_values_to_the_new_one(
     assert resealed("code_repos.token", _legacy(b"x", "another").encrypt(b"y").decode()) is None
 
 
+def test_a_tag_verifies_under_its_root_and_the_previous_one_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a tag verifies for other data or another purpose, when one made before a
+    rotation stops verifying while the previous root is set, or when one made two rotations
+    ago still verifies."""
+    from server.core.secrets_at_rest import mac, mac_ok
+
+    monkeypatch.setattr(settings, "sealing_secret", "root-one")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    tag = mac("namespace-snapshot", '{"a":1}')
+    assert len(tag) == 64 and mac_ok("namespace-snapshot", '{"a":1}', tag)
+    assert not mac_ok("namespace-snapshot", '{"a":2}', tag)
+    assert not mac_ok("other-purpose", '{"a":1}', tag)
+    assert not mac_ok("namespace-snapshot", '{"a":1}', "")
+    # A tag a payload edited into text no tag is: not verified, never an error.
+    for edited in ("é" * 64, "z" * 64, tag.upper(), tag[:-1]):
+        assert not mac_ok("namespace-snapshot", '{"a":1}', edited)
+    # Never the purpose's sealing key: the tag key has a salt of its own.
+    fernet_key = hashlib.sha256(b"loom.namespace-snapshot:root-one").digest()
+    assert tag != hmac.new(fernet_key, b'{"a":1}', hashlib.sha256).hexdigest()
+    monkeypatch.setattr(settings, "sealing_secret", "root-two")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "root-one")
+    assert mac_ok("namespace-snapshot", '{"a":1}', tag)
+    monkeypatch.setattr(settings, "sealing_secret", "root-three")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "root-two")
+    assert not mac_ok("namespace-snapshot", '{"a":1}', tag)
+
+
+def test_no_root_makes_no_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.secrets_at_rest import mac, mac_ok
+
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    with pytest.raises(NoSealingRoot):
+        mac("namespace-snapshot", "x")
+    assert not mac_ok("namespace-snapshot", "x", "0" * 64)
+
+
 def test_a_values_seal_time_is_read_from_its_head_and_a_reseal_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -218,9 +258,15 @@ def _calls(node: ast.AST, function: str) -> bool:
 
 def _purposes_passed(path: Path, function: str) -> dict[str, object]:
     """The first argument of each `function(...)` call in the module at `path`, as
-    written and as the module holds it (`_purpose`)."""
+    written and as the module holds it (`_purpose`). A bare call in another
+    module that defines a function of that name is of its own."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    args = [n.args[0] for n in ast.walk(tree) if _calls(n, function)]
+    own = path.name != "secrets_at_rest.py" and any(
+        isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
+        for n in tree.body
+    )
+    calls = [n for n in ast.walk(tree) if _calls(n, function)]
+    args = [n.args[0] for n in calls if not (own and isinstance(n.func, ast.Name))]
     if not args:
         return {}
     module = importlib.import_module(".".join(path.with_suffix("").parts))
@@ -279,7 +325,10 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     handles = {
         purpose
         for path in sorted(Path("server").rglob("*.py"))
-        for purpose in _purposes_passed(path, "seal_handle").values()
+        # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
+        for function in ("seal_handle", "seal_bound")
+        for written, purpose in _purposes_passed(path, function).items()
+        if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
     }
     assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
@@ -390,6 +439,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     purpose = "org_oidc_connections.client_secret"
     old_root = seal(purpose, "kept")
     old_token = seal("code_repos.token", "ghp")
+    route_key = seal("org_embedding_endpoints.key", "route-key")
     lost = "gAAAA-not-a-token"
     rows = [
         {"org": "acme", "connection_id": "c-1", "client_secret_sealed": old_root},
@@ -420,6 +470,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
                 return []  # no governance journal month key here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
+            if "FROM loom.org_embedding_endpoints" in sql:
+                return [{"org": "acme", "role": "served", "key_enc": route_key}]
             if "FROM loom.code_repos" in sql:
                 return repos
             assert "FROM loom.org_oidc_connections" in sql
@@ -450,6 +502,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         keys: 0,
         key: 1,
         repo_key: 1,
+        "loom.org_embedding_endpoints.key_enc": 1,
         "loom.provider_configuration.envelope": 0,
         "loom.provider_configuration.progress": 0,
         "loom.audit_keys.sealed_private": 0,
@@ -469,6 +522,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
+    ((org, role, new_key, read_key),) = written["key_enc"]
+    assert (org, role, read_key) == ("acme", "served", route_key)
+    assert unseal("org_embedding_endpoints.key", new_key, warn=False) == "route-key"
     # With ClickHouse alone there is no table to read.
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await secrets.reseal_postgres(dry_run=False) == ({}, {})
@@ -550,9 +606,24 @@ SHORT_LIVED: dict[str, str] = {
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
     ),
+    "audit-page-cursor": (
+        "the position inside an audit listing's page cursor, which only the caller holds: "
+        "nothing is stored to reseal, and one that does not open is refused with "
+        "CURSOR_INVALID, so the listing is started again"
+    ),
+    "erasure-export-cursor": (
+        "the position inside an erasure export's cursor, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused, so the export is started "
+        "again"
+    ),
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "memory.list mirror position": (
+        "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
     "memory.changes position": (
@@ -1343,6 +1414,11 @@ async def test_an_unwrapped_root_that_is_not_there_refuses_and_never_falls_back(
     unknown = _legacy(b"loom.code_repos.token:", "somewhere-else").encrypt(b"y").decode()
     with pytest.raises(SealingUnavailable):
         unseal("code_repos.token", unknown)
+    # A tag is neither made nor read as forged until the root is there.
+    with pytest.raises(SealingUnavailable):
+        secrets_at_rest.mac("namespace-snapshot", "x")
+    with pytest.raises(SealingUnavailable):
+        secrets_at_rest.mac_ok("namespace-snapshot", "x", "0" * 64)
     # A handle still seals and opens under the signing root meanwhile.
     handle = secrets_at_rest.seal_handle("cursor", "c")
     assert secrets_at_rest.open_sealed("cursor", handle) == "c"

@@ -9,14 +9,15 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -26,8 +27,11 @@ from server.core import (
     label_scope,
     namespace_write_marks,
     naming,
+    per_item_scope,
+    pg,
     request_work,
 )
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -36,15 +40,23 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.error_summary import error_summary
+from server.core.errors import (
+    AuthInsufficientError,
+    ChecksRequiredError,
+    QuotaExceededError,
+    caller_text,
+)
 from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
-from server.core.repo_base import query_all_sliced
+from server.core.read_envelope import NextCall
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.request_scope import request_scope
+from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
     ReadFilters,
     scope_and,
     scope_where,
@@ -79,28 +91,47 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
-from server.memory.app import entity_communities, webhooks
+from server.memory.app import decision_history, decision_mirror, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
+from server.memory.app.filled_pages import filled
+from server.memory.app.labels import is_kind_row
+from server.memory.app.link_ends import unserved_ends
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
-from server.memory.app.upstream_worklist import dependents_total
+from server.memory.app.search.evidence_support import key_support_count
+from server.memory.app.upstream_worklist import (
+    counted_edges_into,
+    dependents_total,
+    held_dependents,
+)
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    without_people_tags,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    is_content_hash,
+    records_of_versions,
+    same_text,
+)
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
-from server.memory.store import protection_gate
+from server.memory.store import operator_edges as operator_edges_repo
+from server.memory.store import protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
@@ -232,7 +263,9 @@ def _day(v: Any) -> str:
 async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[str, int]:
     """The outline's live rows the request may read, by memory type."""
     params: dict[str, Any] = {"o": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     counts = await ch.query_all(
         "SELECT memory_type, count() AS c FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {names} AND tombstoned_at IS NULL "
@@ -245,7 +278,9 @@ async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[
 async def _outline_profile_chars(ch: CHClient, org: str, namespace: str, user_id: str) -> int:
     """The length of the user's newest live profile row the request may read."""
     params: dict[str, Any] = {"o": org, "u": user_id}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     prof = await ch.query_all(
         "SELECT length(value) AS chars FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {names} AND user_id = {{u:String}} "
@@ -264,6 +299,9 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace}
+    # The rows by type, the digests and the profile prune by the names and apply the label
+    # condition to the rows they read: the scope and the org decide the store figures first.
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     rows_by_type = await _outline_rows_by_type(ch, input.org, input.namespace)
     sessions: list[_OutlineSession] = []
     sessions_total = 0
@@ -279,12 +317,17 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             limit=input.sessions_limit,
             order="newest",
         )
-        total = await ch.query_all(
-            "SELECT count() AS c FROM loom.session_summaries FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
-            base,
-        )
-        sessions_total = int((total or [{}])[0].get("c") or 0)
+        if label.leaves_out(input.namespace):
+            # A count of every live digest would tell this caller of those that repeat a row
+            # it does not read: it counts the digests it reads, to one past the page.
+            sessions_total = len(digests)
+        else:
+            total = await ch.query_all(
+                "SELECT count() AS c FROM loom.session_summaries FINAL "
+                "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+                base,
+            )
+            sessions_total = int((total or [{}])[0].get("c") or 0)
         page = digests[: int(input.sessions_limit)]
         # Checking every digest's text is CPU work; it runs off the event loop.
         headlines = await asyncio.to_thread(
@@ -344,47 +387,81 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     indexed reads, no model call, and the classes of the sharing memories' keys: one read
     of the namespace's version history per form field's worth of keys, which finds a key's
     identities by its `by_key` projection, not a prefix of the table's sort key
-    (`_key_classes`). A decision key adds the resting documents' reads (the reverse link
-    table's prefix, a readability read per namespace, the readable ones' heads and the
-    listed ones' titles)."""
+    (`_key_classes`). A digest is listed only while `memory.digests` would serve it
+    (`verified_summary_page`, which reads its source rows), and a link only beside the items
+    at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
+    the sessions they name). The key is checked first: one the label scope leaves out is
+    answered as one nothing names, `found` false and nothing listed or counted, after the
+    reads of such a key: each read sends its statements through a client that finds nothing
+    (`_FindsNothing`), so none reads on from a row it found, and the statements sent after
+    the key check are those of a key nothing names. Each list of links reads on past the
+    links it leaves out, the two side by side (`filled_pages.filled`). The evidence count
+    counts the distinct turns named by the live links of the live memories at the key the
+    request is served, and none of another row of the key
+    (`evidence_support.key_support_count`). A decision key adds the resting documents'
+    reads (the reverse link table's prefix, a readability read per namespace, the readable
+    ones' heads, the listed ones' titles and, where a field class is hidden from the
+    request, the item values of the titled ones). Like memory.export_evidence it reads the
+    whole namespace: a request bound below it is refused, by the transports first
+    (`read_scope.honours_read_scope`). With `dependents_only` it reads the key check and
+    the count alone (`_dependents_alone`)."""
     from server.core.ch import get_client as _get_client
+    from server.memory.store.summary_pages import verified_summary_page
 
-    ch = _get_client()
+    if request_narrowed():
+        raise AuthInsufficientError(
+            "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
+        )
+    if input.dependents_only:
+        return MemoryBacklinksOutput(
+            memory_key=input.memory_key, dependents_total=await _dependents_alone(input)
+        )
+    ch: _CHClient = _get_client()
+    # A key the caller is not served is answered as one nothing names, whatever it holds:
+    # its lists and counts would tell of it, and so would an answer that stopped here.
+    if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
+        ch = _FindsNothing(ch)
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # The link table is read by namespace name alone: a link is listed only beside the
+        # items at both its ends, this key and the other.
+        unserved = await unserved_ends(
+            input.org, input.namespace, {str(r["memory_key"]) for r in rows}
+        )
+        return [r for r in rows if str(r["memory_key"]) not in unserved]
+
+    async def links(direction: Literal["in", "out"]) -> list[dict[str, Any]]:
+        async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
+            return await operator_edges_repo.key_links(
+                input.org,
+                input.namespace,
+                input.memory_key,
+                direction=direction,
+                limit=size,
+                after=after,
+                ch=ch,
+            )
+
+        # Read on past the links left out, so a list holds `limit` links while that many
+        # are served, and its length says nothing of those left out.
+        listed, _ = await filled(read, served, _link_at, None, lim, op="memory.backlinks")
+        return listed
+
+    links_in, links_out = await gather_or_cancel(links("in"), links("out"))
     versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
-    digests = await ch.query_all(
-        "SELECT session_id, toString(coalesce(valid_at, created_at)) AS d "
-        "FROM loom.session_summaries FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
-        "AND has(derived_from, {k:String}) ORDER BY d DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+    digests = await verified_summary_page(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        where="org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL "
+        "AND has(derived_from, {k:String})",
+        params=base,
+        limit=lim,
+        order="newest",
     )
-    # Each link once, at its newest live author row's write.
-    links_in = await ch.query_all(
-        "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND to_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY from_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    links_out = await ch.query_all(
-        "SELECT to_key AS memory_key, relation, toString(max(created_at)) AS created_at "
-        "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
-        "AND from_key = {k:String} AND tombstoned_at IS NULL "
-        "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
-    # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
-    ev = await ch.query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
-        base,
-    )
+    evidence_count = await key_support_count(input.org, input.namespace, input.memory_key, ch=ch)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 
@@ -406,7 +483,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     if is_decision_key(input.memory_key):
         try:
             resting = await resting_documents(
-                input.org, input.namespace, [input.memory_key], cap=lim
+                input.org, input.namespace, [input.memory_key], cap=lim, ch=ch
             )
         except Exception as e:  # noqa: BLE001 — backlinks are best effort per part
             log.warning("memory.backlinks: resting documents not read: %s", e)
@@ -424,7 +501,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ],
         digests=[
             _BacklinkDigest(session_id=str(r.get("session_id") or ""), date=_day(r.get("d")))
-            for r in digests
+            for r in digests[:lim]
         ],
         links_in=[
             _BacklinkEdge(
@@ -443,9 +520,9 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             for r in links_out
         ],
         dependents_total=await dependents_total(
-            input.org, input.namespace, input.memory_key, scope=request_scope()
+            input.org, input.namespace, input.memory_key, scope=request_scope(), ch=ch
         ),
-        evidence_count=int((ev or [{}])[0].get("c") or 0),
+        evidence_count=evidence_count,
         related=[
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
@@ -460,7 +537,54 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     )
 
 
-async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+class _FindsNothing:
+    """`ch` as the reads of `memory.backlinks` take it for a key the request is not served:
+    each statement goes out as it would and finds no row, so each read goes on as for a key
+    nothing names, and none reads on from a row it found (the other ends of its links, a
+    digest's sources, the sharing memories' classes, a dependent's versions, a resting
+    document's heads). A write goes out as it is."""
+
+    def __init__(self, ch: _CHClient) -> None:
+        self._ch = ch
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        await self._ch.query_one(sql, params)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await self._ch.query_all(sql, params, **kw)
+        return []
+
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> int:
+        return await self._ch.execute(sql, *args, **kw)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *args: Any, **kw: Any) -> None:
+        await self._ch.insert(table, rows, *args, **kw)
+
+
+async def _dependents_alone(input: MemoryBacklinksInput) -> int:
+    """`dependents_total` of `memory.backlinks` with nothing else read: the key check and
+    the edges into the key side by side, then the versions at the edges' source keys for a
+    key the caller is served. A key it is not is counted 0, as the whole answer counts it,
+    and the edges read for it are dropped, so the statements sent are those of a key
+    nothing names, whose edges read finds none."""
+    unserved, edges = await gather_pair_or_cancel(
+        unserved_ends(input.org, input.namespace, [input.memory_key]),
+        counted_edges_into(input.org, input.namespace, input.memory_key),
+    )
+    if input.memory_key in unserved:
+        return 0
+    return await held_dependents(input.org, input.namespace, edges, scope=request_scope())
+
+
+def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
+    """A backlinks link's place in its list, the cursor `operator_edges.key_links` reads
+    past."""
+    return str(row["created_at"]), str(row["memory_key"]), str(row["relation"])
+
+
+async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
     """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
     version under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key with no
     version is absent. A keyed read per form field's worth of keys: the graph statement
@@ -513,17 +637,15 @@ def _served_sha256(r: HistoryVersion) -> str:
     Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
     without a null member or an empty object, with a whole float as an integer and a
     dotted key nested, so the hash of the stored text can differ. Under Postgres a head
-    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
-    not what it serves."""
-    from server.core import pg
-
-    column = "" if pg.enabled() else r.value_json
-    return served_hash({"value": r.value, "value_json": column})
+    serves its stored text (`served_row_value`)."""
+    return served_hash({"value": r.value, "value_json": r.value_json})
 
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
-    `conflict_with` holds among `readable`, those the caller may read."""
+    `conflict_with` holds among `readable`, those the caller may read. A revision listed
+    without its text of a key with a `high` version is listed without its people tags,
+    which name the owner and the decision maker as the text does."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
@@ -555,7 +677,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags),
+        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
         verified_sha256=r.verified_sha256,
@@ -580,11 +702,20 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
 
 
 async def _audit_high_history(
-    input: MemoryHistoryInput, rows: list[HistoryVersion], guard: HistoryGuard
+    input: MemoryHistoryInput,
+    rows: list[HistoryVersion],
+    guard: HistoryGuard,
+    decided: decision_history.DecisionHistory,
+    namespace: str,
+    governed_by: str = "",
 ) -> None:
-    """Every served version of a row with any 'high' version is audited, as memory.get
-    audits the head: the version before a sweep labelled the row holds the same value
-    unlabelled."""
+    """Every served version of a row with any 'high' version is audited under `namespace`,
+    as memory.get audits the head: the version before a sweep labelled the row holds the
+    same value unlabelled. So is every decision version of such a row whose statement is
+    served, on the page's rows or not (`decision_history.audit_subjects`). `governed_by`:
+    the item of `input`'s namespace, a mirror, that a per-item decision read there governs
+    from, which each subject names by its keyed hash (`decision_mirror.item_hmac`) so only
+    a reader the decision is served to is served it (`audit_label.per_item_field`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -592,23 +723,38 @@ async def _audit_high_history(
     high_ids |= await memory_repo.high_memory_ids(
         input.org, input.namespace, input.memory_key, sorted(plain_ids)
     )
-    audited = [
-        {
-            "memory_key": input.memory_key,
-            "memory_id": str(r.memory_id),
-            "version": r.version,
-            **audit_label.subject_field(r),
-        }
+    served = [
+        r
         for r in rows
         # a redacted or withheld version served no value
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
+
+    item_hmac = decision_mirror.item_hmac(input.namespace, governed_by)
+    audited: list[dict[str, Any]] = [
+        {
+            "memory_key": input.memory_key,
+            "memory_id": str(r.memory_id),
+            "version": r.version,
+            **audit_label.per_item_field(r, namespace, input.namespace, item_hmac),
+        }
+        for r in served
+    ]
+    if decided.memory_id in high_ids:
+        named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
+        # a version's subject carries the label of the row its versions are served under
+        head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
+        labels = audit_label.per_item_field(head, namespace, input.namespace, item_hmac)
+        audited += [
+            {**subject, **labels}
+            for subject in decision_history.audit_subjects(input.memory_key, decided, named)
+        ]
     if audited:
         note_budget_shape("audited")
     await _audit.emit_many(
         "memory.sensitive_read",
         org=input.org,
-        namespace=input.namespace,
+        namespace=namespace,
         actor=writer_actor(input.agent),
         subjects=audited,
     )
@@ -619,18 +765,27 @@ async def _lost_versions(
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
     the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
-    which the history lists no more than a read of the key serves it. No version is lost
-    on the ClickHouse authority."""
-    from server.core import pg
+    which the history lists no more than a read of the key serves it. Each version is
+    looked for under the namespace it is stored in, a labelled one's derived shadow. No
+    version is lost on the ClickHouse authority."""
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():
         return []
     held = await pg_memory.held_revisions(
         input.org,
-        input.namespace,
         input.memory_key,
-        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+        [
+            (
+                r.namespace,
+                r.memory_id,
+                r.agent,
+                r.user_id,
+                r.session_id,
+                r.version,
+            )
+            for r in rows
+        ],
     )
     return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
 
@@ -639,16 +794,75 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
-    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and leaves out the versions the authority lost (`_lost_versions`).
+    the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows
+    that the caller's label scope admits, a write that answered at its commit among them,
+    reads sequentially when the barrier says so, and leaves out the versions the authority
+    lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
     guards (`history_guard`). A page whose revisions the guards all hide reads on, and
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
-    answers every page as a key that was never written.
+    answers every page as a key that was never written. The first page of a decision key
+    also lists the decision's versions (`decision_history.versions`).
+
+    The namespace's rows are read first: a kept per-item decision a widening moved into
+    it keeps its key and id there, and its copy in the mirror waits for its purge. A
+    per-item decision's key the namespace holds no revision of (`_holds_revision`), on
+    any page and in any period, is then read in the namespace's mirror once the list of
+    the item it governs from admits the caller (`decision_mirror.admitted_item`), its cursor
+    bound to the call as sent, audited under the namespace naming that item, with
+    `access: per_item`, and its sources named by that item alone
+    (`decision_history.versions`). Check for a live mirror first so the database
+    counts cannot distinguish a hidden revision from a missing key. Only admit a
+    mirror copy after ruling out a revision in the collection. Admission marks the
+    answer `mirrored` and notes the item as served.
     """
+    out = await _memory_history(input)
+    if out.rows:
+        return out
+    mirror = await decision_mirror.mirror_for_key(input.org, input.namespace, input.memory_key)
+    if not mirror or await _holds_revision(input):
+        return out
+    item = await decision_mirror.admitted_item(input.org, input.namespace, mirror, input.memory_key)
+    if not item:
+        return out
+    in_mirror = input.model_copy(update={"namespace": mirror})
+    out = await _memory_history(in_mirror, sent=input, governed_by=item)
+    out.access = decision_mirror.PER_ITEM
+    return out
+
+
+async def _holds_revision(input: MemoryHistoryInput) -> bool:
+    """Whether the namespace holds a revision of the key that the caller's label scope
+    reads, whatever the call's period, cursor or guards: one read of its newest. A key it
+    holds answers from the namespace on every page, never from a mirror copy."""
+    import server.memory.store as memory_repo
+
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    newest = await memory_repo.list_history(
+        identity, input.memory_key, limit=1, scope=request_scope()
+    )
+    return bool(newest)
+
+
+async def _memory_history(
+    input: MemoryHistoryInput,
+    *,
+    sent: MemoryHistoryInput | None = None,
+    governed_by: str = "",
+) -> MemoryHistoryOutput:
+    """`handle_memory_history` of the namespace's rows. `sent`: the call as sent, when
+    `input` reads its rows in a per-item decision's mirror: the page's cursor is bound to
+    it and its sensitive reads are audited under its namespace. `governed_by`: the item of
+    that mirror the decision governs from, the one document its sources are named by and
+    the item its sensitive reads' audit rows name."""
     from contextlib import nullcontext
 
     import server.memory.store as memory_repo
@@ -657,8 +871,9 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     from server.memory.store import pg_memory
 
     started_s = int(time.time())
-    cursor_scope = _history_cursor_scope(input)
-    below = _history_below(input)
+    asked = sent or input
+    cursor_scope = _history_cursor_scope(asked)
+    below = _history_below(asked)
     after_ns = None if input.since is None else record_bound_ns(input.since)
     through_ns = None if input.until is None else record_bound_ns(input.until)
     identity = memory_repo.Identity(
@@ -668,7 +883,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    sequential = await pg_validation.admit(
+        input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope
+    )
     reach = input.limit
     lost: list[tuple[str, int]] = []
     while True:
@@ -710,7 +928,16 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    await _audit_high_history(input, listed, guard)
+    # A decision's versions come with the first page of the whole history alone, under the
+    # checks its rows passed, read as its rows were: they are ordered by said time, which a
+    # period of record time does not bound.
+    decided = decision_history.NO_HISTORY
+    if input.cursor is None and input.since is None and input.until is None:
+        with sequential_reads() if sequential else nullcontext():
+            decided = await decision_history.versions(
+                input.org, input.namespace, input.memory_key, listed, guard, item=governed_by
+            )
+    await _audit_high_history(input, listed, guard, decided, asked.namespace, governed_by)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -720,11 +947,28 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         [str(p) for r in listed for p in r.conflict_with],
         request_scope(),
     )
-    return MemoryHistoryOutput(
+    output = MemoryHistoryOutput(
         rows=[history_row(r, guard, readable) for r in listed],
         next_cursor=next_cursor,
         coverage=present_read_coverage(len(listed)),
+        decision_versions=list(decided.versions),
     )
+    output._cursor_below = lambda version: encode_bound_cursor(
+        cursor_scope, bound_time(version), str(version)
+    )
+    return output
+
+
+def history_resume(args: Mapping[str, Any], out: MemoryHistoryOutput, kept: int) -> NextCall | None:
+    """The `memory.history` call that reads the rows below the last one a reply cut to its
+    budget kept of `out`, whose first `kept` items in serve order are the decision's
+    versions and then the rows. A cut that kept no row reads them from the newest, with no
+    versions, as every page with a cursor does; None when `out` lists no row."""
+    if out._cursor_below is None or not out.rows:
+        return None
+    rows = kept - len(out.decision_versions)
+    below = out.rows[rows - 1].version if rows > 0 else out.rows[0].version + 1
+    return NextCall(op="memory.history", arguments={**args, "cursor": out._cursor_below(below)})
 
 
 # When a timeline row happened: its stated start, else its write, except that a fact
@@ -746,13 +990,16 @@ async def fetch_timeline(
     top_k: int = 50,
     order: str = "desc",
     scope: ReadFilters,
+    memory_type: str = "",
+    total: bool = True,
     ch: CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """CH query behind `memory.timeline`. Returns raw rows ordered by when each
     happened (`_EVENT_AT`); `since`/`until` filter on the same time; `entities` are the
-    stored names a row may name (`EntityIdentity.matching`). Serves what
-    every other read serves: deleted, expired and retired (superseded, duplicate,
-    proposed, rejected) rows are left out.
+    stored names a row may name (`EntityIdentity.matching`); `memory_type`, when set, the
+    one type read. Serves what every other read serves: deleted, expired and retired
+    (superseded, duplicate, proposed, rejected) rows are left out. Each row carries
+    `total_matching` unless `total` is false.
 
     No scope check here — the empty-filter refusal lives in the wire handler;
     an all-empty scope yields an unscoped query the caller must not make.
@@ -761,7 +1008,9 @@ async def fetch_timeline(
     params: dict[str, Any] = {"org": org}
     where_clauses = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "embedding_dim > 0",  # embed-pending placeholders excluded
         "scope = 'private'",
         # The latest version of a deleted row keeps its vector, so tombstoned_at is
@@ -780,6 +1029,9 @@ async def fetch_timeline(
     if memory_key_prefix:
         where_clauses.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = memory_key_prefix
+    if memory_type:
+        where_clauses.append("memory_type = {memory_type:String}")
+        params["memory_type"] = memory_type
     if since is not None:
         where_clauses.append(f"{_EVENT_AT} >= {{since:DateTime}}")
         params["since"] = since
@@ -793,14 +1045,15 @@ async def fetch_timeline(
     # The names a row holds, for the identity entry, only when an entity filter already
     # reads the column.
     named = ", entities" if entities else ""
-    # count() OVER () returns the total matching alongside the top_k page,
-    # so count + page is one round-trip.
+    # count() OVER () returns the total matching alongside the top_k page, so count + page
+    # is one round-trip. The window holds every matching row before the LIMIT, so a read
+    # that wants no total leaves it out and keeps only the top rows.
+    counted = ",\n        count() OVER () AS total_matching" if total else ""
     sql = f"""
     SELECT
         memory_key, memory_type, content_excerpt, version, source_class,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
-        label_set_id, reach_removed,
-        count() OVER () AS total_matching
+        label_set_id, reach_removed, {_EVENT_AT} AS event_at{counted}
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}
     -- created_at is second-precision; tie-break by version (nanosecond write
@@ -840,18 +1093,34 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             # a person hides the name (or it has no canonical form): it matches no row
             return MemoryTimelineOutput(events=[], identity=identity.block() or None)
     scope = request_scope()
-    rows = await fetch_timeline(
+    timeline = functools.partial(
+        fetch_timeline,
         org=input.org,
-        namespace=input.namespace,
         entities=entities,
         tags=list(input.tags),
         memory_key_prefix=input.memory_key_prefix,
         since=input.since,
         until=input.until,
-        top_k=int(input.top_k),
         order=input.order,
         scope=scope,
     )
+    # The namespace's per-item decisions are read beside its own events. `gather_or_cancel`
+    # takes awaitables of one type: the results are typed apart.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        timeline(namespace=input.namespace, top_k=int(input.top_k)),
+        _per_item_events(input, timeline),
+    )
+    rows: list[dict[str, Any]]
+    legs: _PerItemEvents
+    rows, legs = await gather_or_cancel(*reads)
+    mirror, per_item = legs
+    total = (int(rows[0]["total_matching"]) if rows else 0) + len(per_item)
+    if per_item:
+        # Merged, never cutting the namespace's events: a timeline has no pages to keep in
+        # order, so a caller admitted to none of them answers as for a namespace without.
+        desc = input.order == "desc"
+        rows = sorted([*rows, *per_item], key=_event_key, reverse=desc)[: int(input.top_k)]
+    served_per_item = {id(r) for r in per_item}
     for r in rows:  # the run's record takes each served row's label columns
         request_work.note_served_row(
             str(r["namespace"]),
@@ -861,7 +1130,9 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
 
     # An event's receipt takes the version of the search document read here. The statement
     # selects no hash: a redacted row's stored hash is the removed text's.
-    note_selected(input.namespace, rows)
+    note_selected(input.namespace, [r for r in rows if id(r) not in served_per_item])
+    if mirror:
+        note_selected(mirror, [r for r in rows if id(r) in served_per_item])
     events = [
         _MemoryTimelineEntry(
             memory_key=str(r["memory_key"]),
@@ -869,13 +1140,18 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             content_excerpt=str(r["content_excerpt"]),
             valid_at=r.get("valid_at"),
             created_at=r["created_at"],
-            namespace=str(r["namespace"]),
+            # A per-item decision is shown under the namespace asked, never its mirror.
+            namespace=input.namespace if id(r) in served_per_item else str(r["namespace"]),
             source_class=copied_of(str(r.get("source_class") or "")),
+            access=decision_mirror.PER_ITEM if id(r) in served_per_item else "",
         )
         for r in rows
     ]
     await apply_head_trust(input.org, list(zip(events, rows, strict=True)))
-    total = int(rows[0]["total_matching"]) if rows else 0
+    for event in events:
+        if event.access:
+            # The read reads no quoted document, so no quote is known said in its item.
+            decision_mirror.withhold_words(event)
     block = None
     if identity is not None:
         matched = {e for r in rows for e in r.get("entities") or ()}
@@ -883,13 +1159,78 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
     return MemoryTimelineOutput(events=events, total_matching=total, identity=block)
 
 
+class _PerItemEvents(NamedTuple):
+    """The per-item decisions a timeline folds in: the namespace's mirror ('' for none)
+    and the events of those the caller is admitted to."""
+
+    mirror: str = ""
+    rows: Sequence[dict[str, Any]] = ()
+
+
+def _event_key(row: Mapping[str, Any]) -> tuple[datetime, int]:
+    """A timeline event's place in its order: when it happened, then its write."""
+    return (row["event_at"], int(row["version"]))
+
+
+def _event_memory_key(row: Mapping[str, Any]) -> str:
+    """A timeline event's key."""
+    return str(row["memory_key"])
+
+
+async def _per_item_events(
+    input: MemoryTimelineInput, timeline: Callable[..., Awaitable[list[dict[str, Any]]]]
+) -> _PerItemEvents:
+    """The per-item decisions a timeline folds in, for a request that serves per-item
+    content: of the first `leg_size(top_k)` matching decisions of the namespace's mirror in
+    the timeline's order, read with the same filters and no total, those the list of the
+    item each governs from admits the caller to, checked at once
+    (`decision_mirror.read_leg`). The read never cuts the namespace's events, so a caller
+    admitted to none answers as for a namespace without them. An admitted decision past
+    the read is not served, though it might place among `top_k`, and the refused ones
+    take places in the read: whether such a decision is served tells a caller admitted to
+    it how many refused decisions match ahead of it, up to the read's size. Nothing for a
+    namespace with no live mirror read through its items, and for a caller whose read plan
+    binds no source, which reads none of the mirror. A failed read serves none, noted
+    `item_decisions_dropped`, so the namespace's own events are served alone."""
+    if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
+        return _PerItemEvents()
+    try:
+        return await _admitted_events(input, timeline)
+    except Exception as e:  # noqa: BLE001 — an additive leg never fails the caller
+        degradations.partial("memory.timeline", decision_mirror.DROPPED, e)
+        return _PerItemEvents()
+
+
+async def _admitted_events(
+    input: MemoryTimelineInput, timeline: Callable[..., Awaitable[list[dict[str, Any]]]]
+) -> _PerItemEvents:
+    """`_per_item_events` for a request that serves per-item content, which raises what a
+    read of the mirror raises."""
+    mirror = await decision_mirror.item_mirror(input.org, input.namespace)
+    if not mirror:
+        return _PerItemEvents()
+
+    async def read(n: int) -> list[dict[str, Any]]:
+        return await timeline(namespace=mirror, top_k=n, memory_type="decision", total=False)
+
+    leg = await decision_mirror.read_leg(
+        input.org, input.namespace, mirror, int(input.top_k), read, _event_memory_key
+    )
+    return _PerItemEvents(mirror, [r for r in leg.rows if _event_memory_key(r) in leg.admitted])
+
+
 async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     """Scrub the text of a historical memory version in place, and every
     derived copy of it (see `memory_repo.redaction` for the columns).
 
-    Refuses the live head — the caller must memory.delete first, so this
-    audit-time op can't silently lose live data. A lock on the memory's key, or
-    on a profile key built from it, refuses the whole redact.
+    Refuses the live head: the caller must memory.delete first, so this audit-time op
+    scrubs no live version. It deletes the operands stated beside the redacted text at
+    the key and those stored with no content hash, the live head's among the latter,
+    unless the live head still holds the redacted text (`redaction.derived_fact_scrub`),
+    and logs how many. A lock on the memory's key, under either of its names, or on a
+    profile key built from it, refuses the whole redact. A version the caller's label
+    scope of its target does not admit is scrubbed all the same and answered as a missing
+    one, with no announcement.
     """
     import server.memory.store as memory_repo
 
@@ -897,26 +1238,51 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     target = await memory_repo.find_history_target(input.org, input.memory_id, version)
     if target is None:
         return MemoryRedactOutput(redacted=False)
-    # Addressed by org-wide id: ADMIN on the row's namespace is checked here
-    # (the transport had no namespace to bind).
+    # Addressed by org-wide id: ADMIN on the row's namespace is checked here (the
+    # transport had no namespace to bind), on the target of a version stored in its
+    # derived shadow, which no token reaches; the call is filed there.
     from server.auth.authz import row_in_scope
     from server.operations.base import Role as _Role
 
-    if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
+    home = naming.target_of(target.namespace)
+    if not await row_in_scope(input.org, home, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    admitted = await label_scope.admits_row(input.org, home, target)
     # The scrub writes no version row, so the call's audit rows name the version only to
     # its label's readers through this note; the read leaves none out.
-    await audit_label.note_admitted(input.org, naming.target_of(target.namespace), target)
-    await gate_row("memory.redact")
+    await audit_label.note_admitted(input.org, home, target)
 
-    return await redact_version(
-        input.org,
-        target,
-        version,
-        memory_id=input.memory_id,
-        reason=input.reason or "",
-        redacted_by=input.redacted_by or "",
-    )
+    async def redaction() -> MemoryRedactOutput:
+        await gate_row("memory.redact")
+        return await redact_version(
+            input.org,
+            target,
+            version,
+            memory_id=input.memory_id,
+            reason=input.reason or "",
+            redacted_by=input.redacted_by or "",
+            announce=admitted,
+        )
+
+    if admitted:
+        return await redaction()
+    # A version the caller's labels hide is scrubbed all the same, and answered as a
+    # missing one, as memory.delete removes a version it does not serve: a policy's denial,
+    # a refusal, a failure or a degradation note would tell the caller that the version
+    # exists. The log names the version for an operator to scrub it again.
+    with degradations.scoped():
+        try:
+            await redaction()
+        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
+            log.warning(
+                "memory.redact of version %s of memory %s in org %s, which the caller is "
+                "not served, failed: %s",
+                version,
+                input.memory_id,
+                input.org,
+                error_summary(e),
+            )
+    return MemoryRedactOutput(redacted=False)
 
 
 def redaction_removal(
@@ -924,8 +1290,9 @@ def redaction_removal(
 ) -> AbstractAsyncContextManager[list[str]]:
     """The removal path `memory.redact` for the scrub of `version` of the memory
     `memory_id` at `target`: one record, written before the block's first write, that
-    names the target's namespace, agent, user and session and the writing principal,
-    then the block's writes as quorum writes."""
+    names the version's agent, user and session, the writing principal and the target
+    of its namespace, the name a caller addresses whichever name the version is stored
+    under, as a delete's record names it; then the block's writes as quorum writes."""
     who = (target.namespace, target.agent, target.user_id, target.session_id)
     return redaction_removal_of(org, *who, memory_id, version)
 
@@ -945,7 +1312,7 @@ def redaction_removal_of(
     return governance_journal.removal(
         "memory.redact",
         org=org,
-        namespace=namespace,
+        namespace=naming.target_of(namespace),
         body={"ids": [memory_id], "version": version},
         actor=writer_actor(),
         agent=agent,
@@ -964,16 +1331,32 @@ def _key_identity(org: str, target: HistoryTarget) -> Identity:
     )
 
 
-async def live_head(org: str, target: HistoryTarget) -> MemoryRow | None:
-    """The live head of `target`'s key, as a redaction reads the head it refuses: the
-    target is found over every version, so the head is too, whatever the caller may read,
-    seen fresh and at its latest version. A head left out here would let a redact hit
-    live data."""
+class KeyHeads(NamedTuple):
+    """The live heads of a redacted version's key: `stored` under the name the version is
+    stored under, `other` under the other of the key's names (`naming.key_names`)."""
+
+    stored: MemoryRow | None
+    other: MemoryRow | None
+
+    def by_name(self) -> dict[str, MemoryRow]:
+        """The heads that are not redacted, by the name each is stored under."""
+        return {h.namespace: h for h in self if h is not None and h.redacted_at is None}
+
+
+async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
+    """The live heads of `target`'s key under both of its names, as a redaction reads the
+    head it refuses and the locks that refuse it: in one statement, whatever the caller
+    may read (`live_heads_of_key`), read strong. The target is found over every version,
+    so the heads are too. A head left out here would let a redact hit live data or pass a
+    lock."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.get_by_key_for_write(
-        _key_identity(org, target), target.memory_key, fresh=True, strong=True
+    heads = await memory_repo.live_heads_of_key(
+        _key_identity(org, target), target.memory_key, scope=WHOLE_NAMESPACE, strong=True
     )
+    by_name = {head.namespace: head for head in heads}
+    (other,) = (n for n in naming.key_names(target.namespace) if n != target.namespace)
+    return KeyHeads(by_name.get(target.namespace), by_name.get(other))
 
 
 def refuses_head(head: MemoryRow | None, version: int) -> bool:
@@ -993,6 +1376,7 @@ async def redact_version(
     redacted_by: str,
     gated: bool = True,
     stated_only: bool = False,
+    announce: bool = True,
 ) -> MemoryRedactOutput:
     """`redact_version_with_copies`, its answer alone."""
     out, _ = await redact_version_with_copies(
@@ -1036,12 +1420,13 @@ async def redact_version_with_copies(
     rows, the link and kind suggestions bound to its text, what agents asked to change on
     the memory, and the caches and precedents quoting them. With `gated` False (`loom
     reconcile` running a recorded redaction again, a person erasure) no lock refuses it:
-    the redaction was allowed when it was made. The live head is refused, unless `scrub_head`: `loom
-    restore-carry` in a restored copy whose head is the redacted version again, the write
-    that replaced it lost with the restore, scrubs it in place with its derived rows. With
-    `announce` False (`loom restore-carry` for every
-    redaction it carries) receivers hear of nothing: they heard of the redaction when it
-    was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
+    the redaction was allowed when it was made. The live head is refused, unless
+    `scrub_head`: `loom restore-carry` in a restored copy whose head is the redacted
+    version again, the write that replaced it lost with the restore, scrubs it in place
+    with its derived rows. With `announce` False (a version the caller is not served, and
+    `loom restore-carry` for every redaction it carries, whose receivers heard of it when
+    it was made) no webhook hears of it, as `memory.delete` announces no version it does
+    not serve. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
     `shared_carried` names shared copies of the key the copy may hold no row of and
@@ -1049,18 +1434,16 @@ async def redact_version_with_copies(
     `shared_kept` the copies the store holds unscrubbed, which stay, and
     `shared_promoted_by` the version stamp past which a copy of the text the record names
     neither way is a later promotion, which stays too (`_scrub_shared_copies`, which puts
-    in `shared_used` those it takes), and
-    `kept_records` the typed records of the key the store's redaction kept, though the
-    copy's history may lack the version they were written with (`_purge_kind_records`),
-    `reason_mark` the store's mark, `reason|actor` as it holds it, written in place of the
-    one `reason` and `redacted_by` join, and `requests_through` bounds the change requests
-    deleted to those asked by then, less
-    the rows the store holds on each key the call purges (`requests_kept`).
-    With `stated_only` (a person erasure's
-    scrub of a version of a decision it keeps, and its replay) only a typed record that
-    states a redacted version's text is purged: the erasure judged each record of the
-    decision by its own texts, emptied those it scrubbed and keeps the others as written,
-    one stamped in the redacted version's span included.
+    in `shared_used` those it takes), and `kept_records` the typed records of the key the
+    store's redaction kept, though the copy's history may lack the version they were
+    written with (`_purge_kind_records`), `reason_mark` the store's mark, `reason|actor` as
+    it holds it, written in place of the one `reason` and `redacted_by` join, and
+    `requests_through` bounds the change requests deleted to those asked by then, less the
+    rows the store holds on each key the call purges (`requests_kept`).
+    With `stated_only` (a person erasure's scrub of a version of a decision it keeps, and
+    its replay) only a typed record that states a redacted version's text is purged: the
+    erasure judged each record of the decision by its own texts, emptied those it scrubbed
+    and keeps the others as written, one stamped in the redacted version's span included.
     Returns the answer and the later versions of the key scrubbed with the named one,
     which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
@@ -1069,16 +1452,20 @@ async def redact_version_with_copies(
     # A hashed search row stamped after this is a newer write's, unless it carries the
     # redacted text.
     through = memory_repo.next_version()
-    head = await live_head(org, target)
+    heads = await live_heads(org, target)
+    head = heads.stored
     if refuses_head(head, version) and not scrub_head:
         return MemoryRedactOutput(redacted=False, refused_head=True), ()
-    if head is not None and gated:
+    if gated:
         # Scrubbing a historical version of a locked key is a deletion of its
-        # evidence: both lock modes refuse it.
+        # evidence: both lock modes refuse it, on the key's head under either name.
         from server.memory.domain import lock as _lock
 
-        hidden = await label_scope.hides(org, target.namespace, head)
-        _lock.assert_unlocked(head, "delete", op="memory.redact", hidden=hidden)
+        for locked in heads:
+            # Judged by the caller's scope of the target: a shadow's own plain filter
+            # admits every row of it.
+            hidden = await label_scope.hides(org, naming.target_of(target.namespace), locked)
+            _lock.assert_unlocked(locked, "delete", op="memory.redact", hidden=hidden)
     # A lock on a profile key built from this memory refuses the redact before
     # anything is scrubbed, as a lock on the memory's own key does.
     profiles = await _profiles_built_from(org, target, memory_id, gated=gated)
@@ -1097,7 +1484,7 @@ async def redact_version_with_copies(
                 version,
                 memory_id=memory_id,
                 identity=identity,
-                head=head,
+                heads=heads,
                 profiles=profiles,
                 through=through,
                 reason=reason,
@@ -1124,7 +1511,7 @@ async def _scrub_version(
     *,
     memory_id: str,
     identity: Identity,
-    head: MemoryRow | None,
+    heads: KeyHeads,
     profiles: list[_ProfileScrub],
     through: int,
     reason: str,
@@ -1142,16 +1529,15 @@ async def _scrub_version(
     reason_mark: str,
     stated_only: bool,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
-    """`redact_version_with_copies`'s writes, once nothing refuses it."""
+    """`redact_version_with_copies`'s writes, once nothing refuses it; `heads` are the
+    key's live heads it read (`live_heads`)."""
     import server.memory.store as memory_repo
 
+    head = heads.stored
     now = naive_utc_now()
     # A carried redaction writes the store's mark as it is, whatever its separators.
     mark = reason_mark or f"{reason[:REASON_MAX]}|{redacted_by[:REDACTED_BY_MAX]}"
-    # The named version, its copies on the key and every profile version built from it go
-    # in one call: two mutations. A failure after them is reported, and a retry reaches
-    # the same rows, since the lookups count redacted versions too.
-    target_key = (
+    at_key = (
         org,
         target.namespace,
         target.agent,
@@ -1159,8 +1545,18 @@ async def _scrub_version(
         target.session_id,
         target.memory_key,
     )
+    # The operands stated beside the redacted text go first, unless the head read with
+    # the refusals still serves that text, whose operands they then are: a failure here
+    # stamps nothing, and no answer cached after the deletes below reads one of them. A
+    # head scrubbed in place (`scrub_head`) serves it no more.
+    serving = None if refuses_head(head, version) else heads.by_name().get(target.namespace)
+    if not _head_holds_text(target, serving):
+        await purge_operands(at_key, target.content_sha256, memory_id, version)
+    # The named version, its copies on the key and every profile version built from it go
+    # in one call: two mutations. A failure after them is reported, and a retry reaches
+    # the same rows, since the lookups count redacted versions too.
     copies = await memory_repo.redact_versions(
-        target_key,
+        at_key,
         memory_id,
         version,
         when=now,
@@ -1176,8 +1572,10 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    # The scrub writes no row under the other name, so its head is the one read before.
+    live = heads._replace(stored=head_now).by_name()
     records = await _purge_kind_records(
-        org, target, [version, *copies], head_now, kept=kept_records, stated_only=stated_only
+        org, target, [version, *copies], live, kept=kept_records, stated_only=stated_only
     )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
@@ -1192,7 +1590,7 @@ async def _scrub_version(
         redacted_sha=target.content_sha256,
         live_sha=_live_sha(head_now),
         set_chunks_kept=(
-            await _copy_set_chunks(target_key, head_now)
+            await _copy_set_chunks(at_key, head_now)
             if restored
             else await _kept_set_chunks(
                 org, target.namespace, target.agent, target.user_id, target.memory_key
@@ -1201,9 +1599,9 @@ async def _scrub_version(
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
     if restored:  # a later version's search row of the head's text names what it named
-        await memory_repo.reemit_head_terms(target_key, head_now, apply=True)
+        await memory_repo.reemit_head_terms(at_key, head_now, apply=True)
     _, shared_keys = await _scrub_shared_copies(
-        target_key,
+        at_key,
         target.content_sha256,
         head_now,
         restored=restored,
@@ -1215,12 +1613,12 @@ async def _scrub_version(
     )
     from server.memory.app.definition_review import redact_candidates
 
-    await redact_candidates(org, target, head_now, copies)
+    await redact_candidates(org, target, _drafts_head(target, live), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
     # a kind adoption copied it there).
-    if target.content_sha256 != _live_sha(head_now):
+    if not _head_holds_text(target, head_now):
         from server.memory.app import link_suggestions
 
         await link_suggestions.scrub_redacted(
@@ -1232,22 +1630,32 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
+    # A request is filed under the name of the head it was refused on, or the target a
+    # caller names, so the key's requests are purged under both of its names.
     await change_requests.purge_keys(
-        org, target.namespace, asked_about, through=requests_through, kept=requests_kept
+        org,
+        naming.key_names(target.namespace),
+        asked_about,
+        through=requests_through,
+        kept=requests_kept,
     )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
-    # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
-    # shown, so the text leaves with the row it quoted. A failure here is reported, not
-    # swallowed: an ADMIN scrub that left the quote in place is not a completed redaction.
-    # A scrubbed profile key may be the only row of a window that quoted the text, and so
-    # may a shared copy's key, when the copy was promoted under another key. Windows hold
-    # bare keys and every user's profile shares its key, so this reach is org-wide.
+    # (30 days) or a cached code.ask answer. Every row of the org that lists the key is
+    # deleted here: windows hold bare keys, a scrubbed profile key may be the only row of a
+    # window that quoted the text, and so may a shared copy's key, when the copy was
+    # promoted under another key. Which keys a row lists:
+    # docs/features/memory/history-and-provenance.md, "Scrubbing history". A failure here
+    # is reported, not swallowed: an ADMIN scrub that left the quote in place is not a
+    # completed redaction.
     cache_rows = precedent_rows = 0
     quoted = {*shared_keys, *(p.memory_key for p in profiles)} - {target.memory_key}
+    # The reply counts the rows of the memory's own namespace, which an ask names by its
+    # target: a labelled row is stored in the target's derived shadow.
+    ns = naming.target_of(target.namespace)
     for key in [target.memory_key, *sorted(quoted)]:
-        cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key)
-        cache_rows += await memory_repo.delete_code_answers_by_key(org, key)
-        precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
+        cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key, namespace=ns)
+        cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
+        precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     if announce:
@@ -1294,49 +1702,82 @@ async def _purge_kind_records(
     org: str,
     target: HistoryTarget,
     redacted: list[int],
-    head_now: MemoryRow | None,
+    heads: Mapping[str, MemoryRow],
     *,
     kept: Collection[str] = (),
     stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
-    requirement, hypothesis or experiment), the named version and its later copies
-    (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
-    alone), but those `kept` names; returns how many records. A version of any other
-    memory reads no record table, and a key with no record of its writer reads nothing
-    more. A failed read or purge raises: the redaction is not reported as made with a
-    record left."""
+    requirement, hypothesis or experiment), the named version and its later copies, and
+    of the key's versions an earlier redaction scrubbed (`redaction_lineage.
+    records_of_versions`, with `stated_only` those stating their text alone), but those
+    `kept` names; returns how many of them the caller's label scope admits by the removal
+    entries each carries (`label_scope.kept_rows`) and, under ClickHouse, by its writer's
+    newest memory row at the key (`record_query.hidden_records`), as a record read judges
+    it and as memory.delete counts: every record goes, served or not.
+    The records are read and purged under the target of the version's namespace, where
+    every record is stored with the row it was written with: a record carries no label
+    that names a namespace (`memory.record.write` refuses one), and a write of a kind's
+    or a decision's row is refused a label stored apart (`write._set_fetch_existing`).
+    So each is paired with the key's versions under the target alone, and the live head
+    stored there keeps the records of its run of copies, served or not. A version stored
+    in the shadow is paired with no record, so it changes neither the purge nor the
+    count; a redaction of one purges the records that state its text and no text of the
+    target's versions. A version of any other memory reads no record table, and a key
+    with no record of its writer reads nothing more. A failed read or purge raises: the
+    redaction is not reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = record_schemas(target)
     if not schemas:
         return 0
-    key = (
-        org,
-        target.namespace,
-        target.agent,
-        target.user_id,
-        target.session_id,
-        target.memory_key,
-    )
-    records = await memory_repo.kind_records(key, schemas)
+    home = naming.target_of(target.namespace)
+    writer = (target.agent, target.user_id, target.session_id, target.memory_key)
+    records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
-    live = head_now.version if head_now is not None else None
-    memory_ids = {target.memory_id}
-    if head_now is not None:
-        memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
-    history = await memory_repo.key_versions(key, sorted(memory_ids))
-    tied = records_of_versions(history, redacted, records, live=live, stated_only=stated_only)
+    head = heads.get(home)
+    # A key written again takes a new id; the shadow's head names none of the target's.
+    memory_ids = sorted({target.memory_id, *([str(head.memory_id)] if head is not None else [])})
+    history = await memory_repo.key_versions((org, home, *writer), memory_ids)
+    # A version stored in the shadow pairs with no record: its text alone is named.
+    apart = target.namespace != home
+    named = is_content_hash(target.content_sha256)
+    tied = records_of_versions(
+        history,
+        () if apart else redacted,
+        records,
+        live=None if head is None else head.version,
+        apart_texts=[target.content_sha256] if apart and named else (),
+        stated_only=stated_only,
+    )
     record_ids = [r for r in tied if r not in kept]
     if not record_ids:
         return 0
-    await memory_repo.purge_kind_records(
-        org, target.namespace, target.memory_key, record_ids, schemas
+    # A record read also judges a record by its writer's newest memory row at the key,
+    # whose removals the record may lack; read before the purge, which leaves none to
+    # judge. Under Postgres the heads read carry that row's removals already.
+    hidden = (
+        set()
+        if pg.enabled()
+        else await record_query.hidden_records(
+            org,
+            home,
+            record_ids,
+            schema_name=schemas[0] if len(schemas) == 1 else "",
+            memory_keys=[target.memory_key],
+        )
     )
+    await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
-    await namespace_write_marks.bump(org, target.namespace, "record")
-    return len(record_ids)
+    await namespace_write_marks.bump(org, home, "record")
+    gone = set(record_ids) - hidden
+    purged = [
+        {"namespace": home, "reach_removed": r.reach_removed}
+        for r in records
+        if r.record_id in gone
+    ]
+    return len(await label_scope.kept_rows(org, home, purged))
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:
@@ -1399,7 +1840,7 @@ async def _profiles_built_from(
             strong=True,
         )
         if gated:
-            hidden = await label_scope.hides(org, target.namespace, p.head)
+            hidden = await label_scope.hides(org, naming.target_of(target.namespace), p.head)
             _lock.assert_unlocked(p.head, "delete", op="memory.redact", hidden=hidden)
     return profiles
 
@@ -1588,6 +2029,7 @@ async def scrub_absent_version(
     derived: bool = True,
     shared: bool = True,
     suggestions: bool = True,
+    operands: bool = True,
     shared_carried: Sequence[tuple[str, int, int]] = (),
     shared_bounds: Sequence[tuple[str, int, int]] = (),
     shared_used: set[tuple[str, int]] | None = None,
@@ -1608,9 +2050,10 @@ async def scrub_absent_version(
     under the store's bound (`shared_bounds`), and one promoted past `shared_promoted_by`,
     or one the store holds unscrubbed (`shared_kept`), left, as `_scrub_shared_copies`
     scrubs them; with
-    `suggestions`, the link and kind suggestions bound to the version's text. Of a text
-    the head holds too, the suggestions stay, and the shared copies but those the record
-    names (`named_only`). Without `apply`, counted and left. Returns whether any held
+    `suggestions`, the link and kind suggestions bound to the version's text; with
+    `operands`, the facts stated beside it on the key. Of a text the head holds too, the
+    suggestions and the facts stay, and the shared copies but those the record names
+    (`named_only`). Without `apply`, counted and left. Returns whether any held
     text, and the keys of the shared copies matched, whose cached answers and precedents the caller
     deletes with the key's own."""
     import server.memory.store as memory_repo
@@ -1628,6 +2071,8 @@ async def scrub_absent_version(
     if head is not None and head.redacted_at is not None:
         head = None
     found = False
+    if operands and not same_text(content_sha256, _live_sha(head)):  # first, as a redaction
+        found = bool(await memory_repo.purge_derived_facts(key, content_sha256, apply=apply))
     if derived:
         scrubs = await memory_repo.key_derivative_scrubs(
             org,
@@ -1643,7 +2088,7 @@ async def scrub_absent_version(
             live_sha=_live_sha(head),
             set_chunks_kept=await _copy_set_chunks(key, head),
         )
-        found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
+        found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values()) or found
         found = await memory_repo.reemit_head_terms(key, head, apply=apply) or found
     keys: set[str] = set()
     if shared:
@@ -1679,18 +2124,19 @@ async def purge_change_requests(
 ) -> bool:
     """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
     restored copy that holds no such version, or keeps it as its head: what agents asked to
-    change on the memory at `key` by `through`, which `memory.redact` deleted by the key, as
-    a request may quote the removed text (`change_requests.purge_keys`), less the rows the
-    store holds on it (`kept`, by key). Returns whether any is held. Without `apply`,
-    counted and left."""
+    change on the memory at `key` by `through`, under either of its names, which
+    `memory.redact` deleted by the key, as a request may quote the removed text
+    (`change_requests.purge_keys`), less the rows the store holds on it (`kept`, by key).
+    Returns whether any is held. Without `apply`, counted and left."""
     from server.memory.store import change_requests
 
     org, namespace, agent, user_id, session_id, memory_key = key
     asked = [(agent, user_id, session_id, memory_key)]
+    names = naming.key_names(namespace)
     bound = {"through": through, "kept": kept, "ch": ch}
-    held = await change_requests.held_on_keys(org, namespace, asked, **bound)
+    held = await change_requests.held_on_keys(org, names, asked, **bound)
     if held and apply:
-        await change_requests.purge_keys(org, namespace, asked, **bound)
+        await change_requests.purge_keys(org, names, asked, **bound)
     return held
 
 
@@ -1723,13 +2169,53 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
+async def purge_operands(key: IdentityKey, sha: str, memory_id: str, version: int) -> None:
+    """Delete the operands stated beside the text of content hash `sha` at `key` and those
+    stored there with no content hash (`redaction.derived_fact_scrub`), and log how many:
+    the first write of a scrub of `version` of the memory `memory_id`, so a failure of it
+    stamps nothing."""
+    import server.memory.store as memory_repo
+
+    facts = await memory_repo.purge_derived_facts(key, sha)
+    if facts:
+        log.info(
+            "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
+            facts,
+            memory_id,
+            version,
+            key[0],
+            key[1],
+        )
+
+
+def _head_holds_text(target: HistoryTarget, head: MemoryRow | None) -> bool:
+    """Whether the key's live `head` holds the text of the redacted `target`, under
+    whichever memory id (`redaction_lineage.same_text`)."""
+    return same_text(target.content_sha256, _live_sha(head))
+
+
+def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:
+    """The live head `redact_candidates` judges the drafts of `target`'s text by: of the
+    key's unredacted heads by the name each is stored under (`KeyHeads.by_name`), the one
+    stored under the target, whichever name holds the version; None when there is none.
+    Drafts and plans are filed under the target, where every reader of the target lists
+    them, so a head in the shadow, served only to its label's readers, spares none: kept
+    for it, they would stay listed to every reader of the target while the only live
+    version of their text is one those readers are not served. They are scrubbed as with
+    no such head, for a reader of the label too, who then loses the drafts of a text the
+    shadow's head still serves: what the redaction leaves does not depend on who calls. A
+    head stored under the target spares them even when a removal the caller lacks hides
+    it from the caller, as for a key that has no shadow: the drafts kept then show that a
+    version the caller is not served holds the text."""
+    return heads.get(naming.target_of(target.namespace))
+
+
 async def _kept_set_chunks(
     org: str, namespace: str, agent: str, user_id: str, key: str
 ) -> list[str] | None:
     """Under Postgres, the chunk hashes the key's live heads write, in any session; None
     on the ClickHouse authority, whose live chunks are the heads'."""
     import server.memory.store as memory_repo
-    from server.core import pg
     from server.memory.app.set_chunks import set_chunk_identities
     from server.memory.store import pg_memory
 
@@ -1754,8 +2240,15 @@ async def _live_link_inputs(org: str, head: MemoryRow | None) -> str:
     from server.memory.app.code_link_reads import inputs_now
     from server.memory.store import code_links
 
-    # in the head shape the link worker hashes, so the two can only agree
-    rows = await code_links.memory_heads(org, [head.memory_id]) if head is not None else []
+    if head is None:
+        return ""
+    # in the head shape the link worker hashes, so the two can only agree; where it is stored
+    at = (head.namespace, str(head.memory_id))
+    rows = [
+        h
+        for h in await code_links.memory_heads(org, [head.memory_id])
+        if code_links.stored_at(h) == at
+    ]
     return inputs_now(org, rows[0]) if rows else ""
 
 
@@ -1833,6 +2326,7 @@ async def handle_memory_import_curated(
             source_trace=f"curated_doc://{source_uri}#{heading}",
             wait_for_verdict=True,  # a section is counted by whether it deduped
         )
+        set_input._kind_row = is_kind_row(set_input.memory_type, set_input.tags)
 
         try:
             _refuse_new_text(guarded.get(memory_key), body)

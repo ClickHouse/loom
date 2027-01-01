@@ -5,8 +5,9 @@ ClickHouse statement naming the table; the upgrade's copy carries every KeeperMa
 older build's included, which `read_below` then reports, a failed page leaves it open and a
 second boot copies nothing; the leader's prune keeps the newest row of each schema version;
 attach's recent read judges live and booted rows on Postgres's clock; billing's read answers
-the oldest schema version of a day and 0 for a day with no row; and a workers pod beats
-with every other connection of its pool held."""
+the oldest schema version of a day and 0 for a day with no row; a workers pod beats with
+every other connection of its pool held; and the rollout gates read the heartbeats once a
+window for every migration they ask."""
 
 from __future__ import annotations
 
@@ -132,6 +133,34 @@ async def test_two_processes_read_each_other_and_a_stopped_one_leaves_at_once(
         params={"ids": [mine, other]},
     )
     assert keeper["n"] == 0
+
+
+async def test_the_fleet_gates_read_the_heartbeats_once_a_window(
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three gates asking three migrations send one read of Postgres's heartbeats between
+    them, and no ClickHouse statement names the table."""
+    version = instances.schema_version()
+    tag = f"it.instances_pg.{uuid.uuid4().hex}"
+    reads: list[bool] = []
+    live = pg_instances.live
+
+    async def counted(**kw: Any) -> list[dict[str, Any]]:
+        reads.append(kw["all_deployments"])
+        return await live(**kw)
+
+    with query_tag(tag):
+        await _beat_as(f"it-{uuid.uuid4().hex}", schema_version=version - 1)
+        await instances.tick(client, term=None)  # reads this deployment's rows alone
+        monkeypatch.setattr(pg_instances, "live", counted)
+        instances._fleet.clear()
+        assert await instances.fleet_state_cached(version - 1) is True
+        assert await instances.fleet_state_cached(version) is False
+        assert await instances.fleet_at_cached(version + 1) is False
+        await client.query_one("SELECT 1 AS one")  # the tag reaches the log
+    assert reads == [True]
+    sent = await _statements(client, tag)
+    assert sent and not [r for r in sent if "loom.instances" in r["tables"]], sent
 
 
 async def test_the_copy_carries_every_keepermap_row_once(dsn: str, client: CHClient) -> None:
@@ -295,21 +324,21 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A chart workers pod runs main.py's lifespan, of role `server`, with
-    LOOM_SERVES_TRAFFIC=false. Fails unless it opens the heartbeat connection beside its
-    pool: with the request places, the reserved ones and the latch proof's connection held,
-    that connection is the only one left for its beat."""
+    LOOM_SERVES_TRAFFIC=false, and keeps no reserved connection. Fails unless it opens the
+    heartbeat connection beside its pool: with the request places and the latch proof's
+    connection held, that connection is the only one left for its beat."""
     monkeypatch.setattr(retirement.get_gate(), "role", "server")
     monkeypatch.setattr(settings, "serves_traffic", False)
     monkeypatch.setattr(settings, "pg_pool_max_size", 2)
     monkeypatch.setattr(settings, "tenant_pool_reserve", 0.5)
     monkeypatch.setattr(settings, "pg_acquire_wait_ms", 200)
-    places = settings.pg_pool_max_size + pg.RESERVED_CONNECTIONS
+    places = settings.pg_pool_max_size
     leave = asyncio.Event()
     entered = [asyncio.Event() for _ in range(places + 1)]
 
     async def hold(ready: asyncio.Event, key: str) -> None:
-        # One org per connection: once the unreserved places are taken, the reserve admits
-        # only light orgs.
+        # Each holder of a request place counts under an org of its own; the request below
+        # is of an org that holds no connection.
         tenant_pool.set_key(key)
         async with pg.transaction() as conn:
             await conn.execute("SELECT 1")
@@ -335,6 +364,7 @@ async def test_a_workers_pod_beats_with_every_other_connection_held(
         assert [r["instance_id"] for r in instances.live_rows()] == [instances.instance_id()]
         reading = pg.pool_reading()
         assert reading["heartbeat_max"] == 1
+        assert reading["max"] == settings.pg_pool_max_size
         assert reading["size"] == places + pg.LATCH_PROOF_CONNECTIONS + pg.HEARTBEAT_CONNECTIONS
     finally:
         leave.set()

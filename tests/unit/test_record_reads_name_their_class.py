@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_records import MemoryRecordConflictsInput
-from server.memory.app import past_time_records
+from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
 
 # Each stored class and the class served for it: Loom's own text names none.
@@ -52,7 +52,12 @@ async def test_each_conflict_names_the_class_its_row_stores(
             for i, (stored, _) in enumerate(_SERVED)
         ]
     )
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
     monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
     out = await h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
     assert [r.source_class for r in out.rows] == [served for _, served in _SERVED]
     assert out.rows[0].prior_value == "Oslo" and out.rows[0].incoming_value == "Bergen"
@@ -74,5 +79,6 @@ def test_a_record_at_a_past_time_names_the_class_of_the_version_served(
         "since": "current",
         "source_class": stored,
     }
-    item = past_time_records._item(row, {})
+    item = past_time_records._item(row, {}, "person")
     assert item.source_class == served and item.record == {"city": "Oslo"}
+    assert item.schema_name == "person"

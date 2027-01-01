@@ -19,8 +19,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from server.auth import machines
 from server.auth import reach as auth_reach
+from server.core import instances
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.app import catalog_fetch, catalog_section
 from server.knowledge.app.catalog_section import RankedCard
@@ -738,7 +738,7 @@ async def test_a_card_read_for_an_audience_lists_no_operation_where_the_audience
     a namespace the audience does not read, which the gate admits all the same, as it
     admits a bot's working namespace in its delegated or strict run: the live reach
     refuses that namespace, so every call of the card's operations would answer
-    `not_found`. For the caller alone the card lists them."""
+    `skipped: audience`. For the caller alone the card lists them."""
     # `row_reach` admits every namespace; the audience reads `team` alone.
     _world(monkeypatch, 1, namespaces=["work"])
     real_reach(monkeypatch)
@@ -799,7 +799,7 @@ def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:
         asked.append(migration)
         return state
 
-    monkeypatch.setattr(machines, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     return asked
 
 

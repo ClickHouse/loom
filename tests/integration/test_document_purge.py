@@ -2,17 +2,20 @@
 authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
 removed document leaves every read at once, a purge batch deletes every version and copy
 of it in every table that holds one, its original and, at the purge window's rebuild,
-its vector copies, `knowledge.restore` answers `purged`, and the audit trail names the
-document by its address hash alone.
+its vector copies, `knowledge.restore` answers `purged`, the audit trail names the
+document by its address hash alone, and an ingestion run whose job row is gone deletes
+the chunk version it saved as its own clock stamp and sent no document row for, and no
+other row.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
-a read that still serves a removed document, an original or a vector copy left, a
-remaining document a search through the rebuilt index does not find, a
-document written again at the address losing its live version (before the purge or while
-it runs), a re-upload queued since the removal losing its job, a live head still carrying
-the removed `doc_id` read as written again, a record marked `purged` while a row is left,
-a per-item label set still holding the document or read whole again once its items are
-cited again, and an audit row that carries the title or the address.
+a read that still serves a removed document, an original or a vector copy left, a vector
+copy of a version with no chunk row left, a remaining document a search through the
+rebuilt index does not find, a document written again at the address losing its live
+version (before the purge or while it runs), a re-upload queued since the removal losing
+its job, a live head still carrying the removed `doc_id` read as written again, a record
+marked `purged` while a row is left, a per-item label set still holding the document or
+read whole again once its items are cited again, and an audit row that carries the title
+or the address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -24,6 +27,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -31,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from server.core import background, pg
+from server.core import background, governance_journal, pg
 from server.core.label_scope import ItemRef, item_set_id
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
@@ -39,8 +43,14 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_removals, ingest_jobs, writes
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app import (
+    chunk_writes,
+    document_removals,
+    ingest_jobs,
+    ingest_run,
+    writes,
+)
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
 from server.knowledge.domain.removals import Decided, NoHolds, Removal
@@ -252,7 +262,7 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     events = await _audit(ch_client, org, ns, 2)
     assert [e for e, _ in events] == ["knowledge.document.removed", "knowledge.document.purged"]
     for _, subject in events:
-        assert address_sha256(uri) in subject
+        assert address_hmac(org, ns, uri) in subject and address_sha256(uri) not in subject
         assert uri not in subject and TITLE not in subject
         assert json.loads(subject)["mechanism"] == "retention"
     # A write that cites the same items stores them under another id: the retired set
@@ -590,6 +600,69 @@ async def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPa
     await _only_the_removed_job_went(org, ns, uri, queued)
 
 
+async def test_a_run_whose_job_row_is_gone_deletes_its_chunk_version_alone(
+    ch_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run that finds its job's row gone deletes the chunk version it saved as its own
+    clock stamp and sent no document row for (`ingest_run._drop_unsent`), by the org,
+    namespace, address and version it holds: the address's published version and another
+    address keep every row, no retirement is written, no delete fails and each runs on
+    its journal path."""
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    uri, other = "notes/unsent.md", "notes/kept.md"
+    await _add(org, ns, uri, "The published text of the first document.")
+    await _add(org, ns, other, "The published text of the second document.")
+    assert await background.drain_task_sets(timeout_s=10)
+    head = await documents.get_one(org, ns, uri)
+    assert head is not None
+    published, kept = _left(ch_client, org, ns, uri), _left(ch_client, org, ns, other)
+    version = documents.version_past(head.version)
+
+    def stored(table: str) -> int:
+        """Rows of the address at the run's version in `table`, no FINAL."""
+        return int(
+            ch_client.query(
+                f"SELECT count() FROM loom.{table} WHERE org = {{o:String}}"
+                " AND namespace = {n:String} AND source_uri = {u:String}"
+                " AND doc_version = {v:UInt64}",
+                parameters={"o": org, "n": ns, "u": uri, "v": version},
+            ).result_rows[0][0]
+        )
+
+    # The run's chunks, as a recheck copies them to its version before its document row.
+    assert await chunk_writes.copy_revision(
+        org,
+        ns,
+        uri,
+        revision=head.revision,
+        upto_version=head.version,
+        to_namespace=ns,
+        to_version=version,
+        to_revision=head.revision,
+    )
+    assert stored("chunks") > 0 and stored("chunk_ivf") > 0
+    counted = governance_journal.bypasses()
+    job = {"org": org, "namespace": ns, "ingestion_id": str(uuid.uuid4()), "source_uri": uri}
+    noted = ingest_run._UNSENT.set((uri, version))
+    try:
+        with caplog.at_level(logging.WARNING, logger=ingest_run.log.name):
+            await ingest_run._drop_unsent(job)
+    finally:
+        ingest_run._UNSENT.reset(noted)
+
+    assert [r for r in caplog.records if r.name == ingest_run.log.name] == []
+    assert governance_journal.bypasses() == counted
+    assert (stored("chunks"), stored("chunk_ivf"), stored("chunk_supersessions")) == (0, 0, 0)
+
+    async def as_published() -> bool:  # the postings' last delete is not waited for
+        return _left(ch_client, org, ns, uri) == published
+
+    await eventually(as_published, description=f"the published rows of {uri} alone")
+    assert _left(ch_client, org, ns, other) == kept
+    after = await documents.get_one(org, ns, uri)
+    assert after is not None and (after.version, after.revision) == (head.version, head.revision)
+
+
 async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     ch_client: Any,
 ) -> None:
@@ -600,7 +673,9 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     through the rebuilt index finds that document and not the purged one."""
     from server.core import request_work
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
     from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
@@ -662,10 +737,38 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
+    index_state.forget(DOCUMENT_INDEX, org)  # this process may hold the state read before
     kept_hits = await through_the_index(kept_text)
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]
     assert uri not in purged_hits
+
+
+async def test_a_purge_deletes_the_vector_copies_of_a_version_with_no_chunk_row(
+    ch_client: Any,
+) -> None:
+    """A removed document's version that `loom.chunk_ivf` alone holds rows of, with no
+    chunk row and no retirement row: the batch reads the version from the copies and
+    deletes them, the address holds no row and its record reads `purged`."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/copied.md"
+    await _add(org, ns, uri, "The copied text names a customer.")
+    stored = _left(ch_client, org, ns, uri)
+    # a namespace that stores no copy row would pass below with nothing to delete
+    assert stored.get("chunks") and stored.get("chunk_ivf"), stored
+    ch_client.command(
+        "DELETE FROM loom.chunks WHERE org = {o:String} AND namespace = {n:String}"
+        " AND source_uri = {u:String} SETTINGS lightweight_deletes_sync = 2",
+        parameters={"o": org, "n": ns, "u": uri},
+    )
+    await _remove(org, ns, uri)
+    held = _left(ch_client, org, ns, uri)
+    assert held.get("chunk_ivf") == stored["chunk_ivf"], held
+    assert not {"chunks", "chunk_supersessions"} & set(held), held
+
+    assert await _purge(org, ns) == (1, 0, 0)
+    await _gone(ch_client, org, ns, uri)
+    (record,) = await _records(org, ns, "purged")
+    assert record.source_uri == uri
 
 
 def _hold_document(ch_client: Any, org: str, ns: str, uri: str) -> None:

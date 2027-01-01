@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import re
 import time
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
 from tests.unit.ch_fake import chdb_error, server_error
+from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -589,7 +591,7 @@ def test_an_insert_under_a_lease_starts_by_its_end_carried_or_not(
     carried one in its fenced statement, any other in one with the start guard alone, not
     buffered, and each runs no longer than the write limit an erasure waits out."""
     client, driver = _fenced_client(monkeypatch, lambda: None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     ended = rmt_carry.time.monotonic() - 10
 
     async def _publish() -> None:
@@ -623,7 +625,7 @@ def test_an_insert_carries_the_dedup_switch_of_the_mode_it_is_sent_in(
     caller's does: with `async_insert_deduplicate` alone, a server where the two
     switches decide lands a retried attempt twice."""
     client, driver = _fenced_client(monkeypatch, lambda: None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     queued = {"async_insert": 1, "wait_for_async_insert": 1}
 
     async def _sends() -> None:
@@ -768,7 +770,6 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     monkeypatch: pytest.MonkeyPatch, request_s: float, response_s: float
 ) -> None:
     from server.core import lease_writes, leases
-    from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(rmt_carry, "time", clock)
@@ -811,6 +812,95 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     clock.advance(request_s + response_s + 0.2)
     await rmt_carry._settle(ch)
     assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
+class _SampledClock:
+    """A server clock, epoch seconds, and a client that reads it: the reply to each reading
+    waits `stall` seconds to be read, on a process clock that only this moves."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.process = ManualClock(t=100.0)
+        self.ahead, self.stall, self.asked = 1_000_000.0, 0.0, 0
+        self.fail = False
+        monkeypatch.setattr(rmt_carry.time, "monotonic", self.process.monotonic)
+        monkeypatch.setattr(rmt_carry, "_server_anchor", None)
+        monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
+
+    async def query_one(self, _sql: str) -> dict[str, int]:
+        self.asked += 1
+        at = self.now()
+        await asyncio.sleep(0)
+        self.process.advance(self.stall)
+        if self.fail:
+            raise RuntimeError("no answer")
+        return {"ms": round(at * 1000)}
+
+    def now(self) -> float:
+        return self.ahead + self.process.t
+
+    async def read_after(self, wait: float, stall: float) -> tuple[bool, float]:
+        """Whether the clock was read, asked for `wait` seconds on, and how far the measure
+        kept is behind then."""
+        self.process.advance(wait)
+        self.stall, before = stall, self.asked
+        await rmt_carry.measure_server_clock(self)
+        kept = rmt_carry.server_now()
+        assert kept is not None
+        return self.asked > before, self.now() - kept
+
+
+async def test_a_send_after_a_stall_keeps_the_clock_of_the_reading_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline of a send made after a reading that waited a minute is still ahead of
+    the server's clock, so the server takes the send."""
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=0.0) == (True, 0.0)
+    assert await server.read_after(61.0, stall=60.0) == (True, 0.0)
+    assert rmt_carry.send_deadline() > server.now()
+
+
+async def test_a_slow_first_reading_is_read_again_in_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of two slow readings the later clock stays, a quick one always does, and after it the
+    clock is not read again for a minute."""
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=60.0) == (True, 60.0)
+    assert await server.read_after(1.0, stall=0.0) == (False, 60.0)
+    assert await server.read_after(5.0, stall=61.0) == (True, 60.0)
+    assert await server.read_after(6.0, stall=8.0) == (True, 8.0)
+    assert await server.read_after(6.0, stall=60.0) == (True, 8.0)
+    assert await server.read_after(6.0, stall=0.0) == (True, 0.0)
+    assert await server.read_after(6.0, stall=0.0) == (False, 0.0)
+
+
+async def test_a_quick_reading_follows_a_server_clock_that_stepped_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _SampledClock(monkeypatch)
+    assert await server.read_after(0.0, stall=0.0) == (True, 0.0)
+    server.ahead -= 30.0
+    assert await server.read_after(61.0, stall=8.0) == (True, -30.0)
+    assert await server.read_after(6.0, stall=0.0) == (True, 0.0)
+
+
+async def test_sends_that_find_the_clock_due_wait_for_one_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reading that fails is not repeated by each send that waited for it, and is by the
+    first one five seconds later."""
+    server = _SampledClock(monkeypatch)
+    await server.read_after(0.0, stall=0.0)
+    for fail in (False, True):
+        server.fail = fail
+        server.process.advance(61.0)
+        before = server.asked
+        await asyncio.gather(*(rmt_carry.measure_server_clock(server) for _ in range(5)))
+        assert server.asked == before + 1
+    server.fail = False
+    assert await server.read_after(1.0, stall=0.0) == (False, 0.0)
+    assert await server.read_after(5.0, stall=0.0) == (True, 0.0)
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
@@ -998,6 +1088,38 @@ def test_a_reply_that_the_same_query_still_runs_keeps_the_write_pinned(
     with pytest.raises(RuntimeError, match="already running"):
         asyncio.run(client.insert(TABLE, [_row("k1")]))
     assert rmt_carry._pinned
+
+
+def test_an_unknown_status_of_insert_stays_unanswered_where_a_resent_batch_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica that lost Keeper as it committed the part answers 319: the query is
+    over, so the write holds nothing back, but its part may still be served. A claim that
+    keeps a batch the driver may have sent twice (`keep_resent`, a failed text write's
+    settle) keeps the send among those the server left unanswered, to be settled as one;
+    a claim that does not, such as a source claim's block, lets it go."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+
+    async def _unknown(ctx: Any) -> Any:
+        raise RuntimeError(
+            "Code: 319. DB::Exception: Unknown status, client must retry. Reason: Connection "
+            "loss. (UNKNOWN_STATUS_OF_INSERT)"
+        )
+
+    driver.data_insert = _unknown
+
+    async def send() -> tuple[set[str], set[str]]:
+        with (
+            rmt_carry.unanswered_sends() as answered,
+            rmt_carry.unanswered_sends(keep_resent=True) as kept,
+            pytest.raises(RuntimeError, match="UNKNOWN_STATUS_OF_INSERT"),
+        ):
+            await client.insert(TABLE, [_row("k1")])
+        return answered, kept
+
+    answered, kept = asyncio.run(send())
+    assert (answered, len(kept)) == (set(), 1)
+    assert not rmt_carry._pinned
 
 
 async def test_a_boot_waits_for_the_insert_a_killed_writer_left_running() -> None:

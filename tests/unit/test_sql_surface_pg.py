@@ -2294,3 +2294,4 @@ def test_loom_migrate_says_what_the_surface_reads(
     printed = capsys.readouterr()
     assert (out in printed.out) if out else "✓" not in printed.out
     assert (err in printed.err) if err else printed.err == ""
+    assert ("LOOM_SQL_SURFACE_PG_HOST" in printed.err) == bool(verdict.closed)

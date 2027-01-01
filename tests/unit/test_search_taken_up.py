@@ -21,6 +21,7 @@ from server.memory.domain import fact_scope
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.memory_search_fakes import install_search_fakes
 
 HOME = "ns"
@@ -142,6 +143,28 @@ def _home(out: Any) -> list[tuple[str, str, float]]:
 
 def _keys(out: Any) -> list[tuple[str, str]]:
     return [(h.namespace, h.memory_key) for h in out.taken_up_results]
+
+
+async def test_taken_up_snippets_obey_the_excerpt_limit_without_another_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.domain.excerpt import build_excerpt
+
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 200)
+    text = "Routine configuration. " * 40 + "Use the rule in src/net.py. " + "More notes. " * 30
+    world.namespace("t1", ("retry", 0.9), text=text)
+    hits = world.env.hits_by_ns["t1"]
+    hits[0] = replace(hits[0], content_excerpt=build_excerpt(text, memory_key="retry"))
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", read)
+
+    out = await _search(query="rule", bodies="excerpt", snippet_chars=400)
+    read.assert_not_awaited()
+    (hit,) = out.taken_up_results
+    assert "Use the rule in src/net.py." in hit.content_excerpt
+    assert len(hit.content_excerpt) <= 200
 
 
 async def test_at_most_three_namespaces_and_three_hits(world: _World) -> None:
@@ -323,7 +346,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     """A `taken_up` request read as `all_mine` names the fan-out's limit for the
     namespaces it left unread, not the scope ceiling; fails when the reason follows the
     scope the request sent. A parked page (no settled input) settles the request's."""
-    from server.knowledge.app import coverage_tally
+    from server.knowledge.app import coverage_tally, vector_index_read
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.search import handler
     from server.memory.app.search.request import _settle_scope
@@ -334,7 +357,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     out = MemorySearchOutput(results=[], embedding_model="m", namespaces_skipped=["ops"])
     if settled:
         out._settled_input = _settle_scope(asked)
-    (leg,) = handler._coverage(asked, out, coverage_tally.Tally()).legs
+    (leg,) = handler._coverage(asked, out, coverage_tally.Tally(), vector_index_read.Report()).legs
     assert (leg.state, leg.reason, leg.namespaces) == ("partial", reason, ["ops"])
 
 
@@ -481,7 +504,7 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     already carries is answered, takes one of the three places, or goes uncounted."""
     from server.memory.app import instruction_hide
     from server.memory.domain.request_repo import set_request_client, set_request_repo
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RefRow, RepoRefs
 
     world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7))
     world.namespace("t2", ("d", 0.6))
@@ -497,8 +520,8 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     async def _has_refs(org: str, **_: Any) -> bool:
         return True
 
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        return {ref.key: ref}
+    async def _refs(org: str, repo_id: str, names: Any, **_: Any) -> RepoRefs:
+        return RepoRefs({ref.key: ref} if ref.namespace in names else {})
 
     monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
@@ -1171,7 +1194,11 @@ async def test_a_joined_answer_names_a_namespace_once(world: _World) -> None:
     await read.task
     asked = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope="taken_up")
     out = SimpleNamespace(
-        results=[], namespaces_searched=[HOME, "t2"], namespaces_skipped=[], retrieval_work={}
+        results=[],
+        namespaces_searched=[HOME, "t2"],
+        namespaces_skipped=[],
+        retrieval_work={},
+        type_check=None,
     )
     degradations.begin()
     await taken_up.finish(SimpleNamespace(taken_up=read, input=asked), out)
@@ -1573,3 +1600,47 @@ async def test_a_home_hit_a_pack_leaves_out_hides_no_taken_up_copy(
     pack = await _taken_up_pack(world, monkeypatch, "task", idea)
     assert pack.sections.keys() == {"taken_up_memories"}
     assert "memory:t1/copy " in pack.sections["taken_up_memories"]
+
+
+@pytest.mark.parametrize("op", ["memory.search", "context.pack"])
+async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and_no_count(
+    world: _World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The hide's first read of a repository's refs (`instruction_hide.present_refs`) reads
+    the namespaces the served hits sit in. The answer, the statements the request counts,
+    its ledger columns and its `Server-Timing` are the same
+    with or without a ref in a namespace the caller does not read, beside a ref in one it
+    reads or none. The refs read counts nowhere, nor would a probe of the org, and the
+    statement noted once the hide returns counts. Fails when the request counts a read of
+    the org's refs, or none past the hide."""
+    from server.core import request_work
+    from server.memory.domain.request_repo import set_request_client, set_request_repo
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    world.namespace("t1", ("stated", 0.9), ("b", 0.8))
+    refs = CountedRefs(monkeypatch)
+    set_request_repo("repo:0123456789")
+    set_request_client("claude-code")
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for shown in ([], [ref_row("t1", "stated", sha8=_sha("t1/stated")[:8])]):
+        for hidden in ([], [ref_row("platform", "stated", sha8=_sha("t1/stated")[:8])]):
+            refs.hold(*shown, *hidden)
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
+                if op == "memory.search":
+                    out = await _search()
+                    dropped = out.retrieval_work.get("in_instruction_file_dropped")
+                    answer: Any = (_home(out), _keys(out), dropped)
+                else:
+                    answer = (await _taken_up_pack(world, monkeypatch, "task")).sections
+                header = server_timing_header(0, 0, narrowed=False)
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            # One statement for each return from the hide (the search's pool and its
+            # taken-up hits each ask it), none for its reads.
+            assert refs.served and work == (refs.served, 0, 0), (op, shown, hidden)
+            columns = request_work_columns(bag)
+            seen[(len(shown), len(hidden))] = (answer, work, columns, header)
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert seen[(0, 0)][0] != seen[(1, 0)][0]  # the ref the caller reads hides its memory

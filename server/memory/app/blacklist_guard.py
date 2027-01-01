@@ -38,9 +38,9 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, naming
+from server.core import background, governance_journal, naming
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client, sequential_reads, shared_context
+from server.core.ch import get_client, sequential_reads, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -97,20 +97,29 @@ def begin_request_budget() -> None:
     _request_work.set([0])
 
 
+def per_value_budget() -> None:
+    """Check each value from here on in this context against the work budget alone, as a
+    worker does: for a task a request started that runs after the request answered, which
+    keeps the request's context and would otherwise spend its budget."""
+    _request_work.set(None)
+
+
 def regex_work_spent() -> int:
     """This request's regex work so far (0 outside a request)."""
     box = _request_work.get()
     return box[0] if box is not None else 0
 
 
-# An operator's own process (`loom instance import`) checks each value whole: no
-# request waits on it, so the work budget, which bounds a request, does not apply.
+# Values checked whole, past the work budget and not counted in it: those of an operator's
+# own process (`loom instance import`), which no request waits on, and those of a capture's
+# landing, each of which passed its own request's budget when it was accepted.
 _whole: ContextVar[bool] = ContextVar("blacklist_whole_checks", default=False)
 
 
 @contextmanager
 def whole_checks() -> Iterator[None]:
-    """Every value checked in this block is checked whole, past the regex work budget."""
+    """Every value checked in this block is checked whole, past the regex work budget, and
+    its work is left out of the request's."""
     token = _whole.set(True)
     try:
         yield
@@ -203,6 +212,10 @@ _cached_version: tuple[int, int] = (-1, -1)  # ClickHouse-only: the watermark of
 # Monotonic; throttles the version-watermark query, or under Postgres the pool read of the
 # generations in a process without a fresh listener.
 _last_version_check: float = 0.0
+# Monotonic: ClickHouse-only, when a write last asked for a watermark read that began after
+# it (`read_again`). A time of its own: a check already reading writes `_last_version_check`
+# when it ends, and would take back a request made by setting that one to 0.
+_read_again_at: float = 0.0
 _loaded_at: float = 0.0  # monotonic; when every org's rows were last read (the TTL backstop)
 _lock = threading.Lock()
 # A refresh takes its ticket after it reads the generations (or the watermark), and never
@@ -240,21 +253,26 @@ def _generation_org(org: str) -> str:
 
 
 async def _current_version() -> tuple[int, int]:
-    with sequential_reads():  # a bump another replica just wrote
+    """The deployment's watermark, read as the request's private work
+    (`ch.uncounted_in_request`), as every read of the shared cache is."""
+    with uncounted_in_request(), sequential_reads():  # a bump another replica just wrote
         return await _repo.version_watermark(ch=get_client())
 
 
 async def _generations(orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Under the Postgres authority, the `blacklist` generation of every stored org that has
-    one, or of each of `orgs` (0 when it has none), read on the pool."""
+    one, or of each of `orgs` (0 when it has none), read on the pool as the request's private
+    work (`ch.uncounted_in_request`): whether a check reads them depends on what the
+    process's other checks read and covered."""
     from server.core import pg_generations
 
-    if orgs is None:
-        read = await pg_generations.kind_rows(GENERATION_KIND)
-        return {_stored_org(org): generation for org, generation in read.items()}
-    wanted = list(orgs)
-    read = await pg_generations.kind_rows(GENERATION_KIND, [_generation_org(o) for o in wanted])
-    return {org: read.get(_generation_org(org), 0) for org in wanted}
+    with uncounted_in_request():
+        if orgs is None:
+            read = await pg_generations.kind_rows(GENERATION_KIND)
+            return {_stored_org(org): generation for org, generation in read.items()}
+        wanted = list(orgs)
+        read = await pg_generations.kind_rows(GENERATION_KIND, [_generation_org(o) for o in wanted])
+        return {org: read.get(_generation_org(org), 0) for org in wanted}
 
 
 async def _bump_version(updated_by: str = "", *, org: str = "*") -> None:
@@ -296,13 +314,22 @@ def invalidate_cache(org: str) -> None:
         _dirty = True
 
 
+def read_again() -> None:
+    """Have the next check read the watermark whatever the interval: the caller read a head a
+    blacklist sweep deleted, so a pattern this process may not have read is in force. Under
+    the Postgres authority the generations already say so."""
+    global _read_again_at
+    _read_again_at = time.monotonic()
+
+
 async def _is_stale() -> bool:
     # Cheap path first: in-process dirty flag, then a hard TTL backstop, then under
-    # ClickHouse-only a version watermark read at most once per check interval. The throttle
-    # bounds the CH read rate under busy memory.set traffic: an unchanged version restarts
-    # the interval, so a write does not pay for the read. Under the Postgres authority the
-    # generations say which orgs moved (`_ensure_loaded`), and the TTL still bounds a change
-    # none shows: one whose bump failed after its row was written.
+    # ClickHouse-only a version watermark read at most once per check interval, or at once
+    # when a write asked for it (`read_again`). The throttle bounds the CH read rate under
+    # busy memory.set traffic: an unchanged version restarts the interval, so a write does
+    # not pay for the read. Under the Postgres authority the generations say which orgs moved
+    # (`_ensure_loaded`), and the TTL still bounds a change none shows: one whose bump failed
+    # after its row was written.
     global _last_version_check
     if _dirty:
         return True
@@ -313,7 +340,10 @@ async def _is_stale() -> bool:
 
     if pg.enabled():
         return False
-    if (now - _last_version_check) >= settings.blacklist_version_check_interval_seconds:
+    if (
+        now - _last_version_check >= settings.blacklist_version_check_interval_seconds
+        or _last_version_check <= _read_again_at
+    ):
         current = await _current_version()
         if current != _cached_version:
             return True
@@ -377,7 +407,9 @@ def _by_org(patterns: Iterable[BlacklistPattern], ticket: int = -1) -> dict[str,
 
 
 async def _refresh_cache() -> None:
-    """Load every non-tombstoned blacklist row into the in-process cache (a whole load)."""
+    """Load every non-tombstoned blacklist row into the in-process cache (a whole load). It
+    reads every org's rows, so it is the request's private work (`ch.uncounted_in_request`),
+    in the single flight's task too."""
     global _cache, _dirty, _cached_version, _last_version_check, _loaded_at, _installed
     global _changed, _pool_generations
     from server.core import pg
@@ -388,7 +420,8 @@ async def _refresh_cache() -> None:
     # below sees, and so was one a refresh that took an earlier ticket saw. Both read with
     # sequential consistency: on a lagging replica the rows could otherwise predate the
     # watermark they follow.
-    with sequential_reads():
+    began = time.monotonic()
+    with uncounted_in_request(), sequential_reads():
         if pg.enabled():
             seeds, new_version = await _generations(), None
         else:
@@ -410,14 +443,15 @@ async def _refresh_cache() -> None:
             _cached_version = new_version
         else:
             _pool_generations = seeds
-        _last_version_check = _loaded_at = time.monotonic()
+        _last_version_check, _loaded_at = began, time.monotonic()
 
 
 async def _refresh_orgs(seeds: Mapping[str, int]) -> None:
     """Under the Postgres authority, read again the patterns stored under the orgs of
-    `seeds` alone, each installed at the generation its caller took before this read."""
+    `seeds` alone, each installed at the generation its caller took before this read: the
+    global ones beside the caller's org, read as the request's private work."""
     ticket = next(_tickets)
-    with sequential_reads():
+    with uncounted_in_request(), sequential_reads():
         rows = await _repo.active_patterns(orgs=sorted(seeds), ch=get_client())
     fresh = _by_org(_compiled(rows), ticket)
     with _lock:
@@ -554,7 +588,7 @@ async def find_match(
             return hit
         widest = max(regexes, key=lambda p: _SCOPE_PRECEDENCE.get(p.scope, 0)).scope
         return _over_budget(org, namespace, widest, len(data), program, alone=alone)
-    if spent_box is not None:
+    if spent_box is not None and not _whole.get():
         spent_box[0] = spent
     return await _search(org, applicable, value, data)
 
@@ -672,12 +706,15 @@ _pending_hits: dict[str, int] = {}
 _hits_written: TtlCache[str, bool] = TtlCache(
     _HIT_FLUSH_INTERVAL_S, name="memory.blacklist_hit_flushes", maxsize=10_000
 )
+# The hit-count writes still running after the refusals that started them answered.
+_hit_writes = background.TaskSet()
 
 
 async def note_hit(pattern_id: str) -> None:
-    """Count one refusal against `pattern_id`. The counter lands in
-    loom.blacklist at most once per `_HIT_FLUSH_INTERVAL_S` per pattern;
-    recording never blocks or fails the refusal it accompanies."""
+    """Count one refusal against `pattern_id`. The counter lands in loom.blacklist at most
+    once per `_HIT_FLUSH_INTERVAL_S` per pattern, written in a task the refusal does not wait
+    for (`_write_hits`): recording never delays or fails the refusal it accompanies, so
+    neither the refusal's figures nor its time tell whether another caller was refused."""
     if not pattern_id:  # a value over the regex budget: no stored pattern refused it
         return
     with _lock:
@@ -686,32 +723,42 @@ async def note_hit(pattern_id: str) -> None:
             return
         _hits_written.put(pattern_id, True)
         n = _pending_hits.pop(pattern_id, 0)
-    await _write_hits(pattern_id, n)
+    _hit_writes.spawn(_write_hits(pattern_id, n), name="blacklist-hit-write")
 
 
 async def _write_hits(pattern_id: str, n: int) -> None:
+    """Add `n` refusals to the pattern's count, as the refusing request's private work
+    (`ch.uncounted_in_request`), also when it runs after the refusal answered: whether a
+    refusal writes the count, and how many other refusals the write carries, depends on
+    what the process refused for other callers."""
     if n <= 0:
         return
     try:
         ch = get_client()
-        await governance_journal.governed_write(
-            "loom.blacklist",
-            (),
-            lambda: ch.execute(
-                "ALTER TABLE loom.blacklist "
-                "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
-                "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
-                # bound: a replicated table refuses now() in a mutation
-                params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
-            ),
-            fields=("hit_count", "last_hit_at"),
-        )
-    except Exception:  # noqa: BLE001 — hit counting must not block the refusal
+        with uncounted_in_request():
+            await governance_journal.governed_write(
+                "loom.blacklist",
+                (),
+                lambda: ch.execute(
+                    "ALTER TABLE loom.blacklist "
+                    "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
+                    "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
+                    # bound: a replicated table refuses now() in a mutation
+                    params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
+                ),
+                fields=("hit_count", "last_hit_at"),
+            )
+    except Exception:  # noqa: BLE001 — a failed hit write is dropped: it fails neither its task nor the shutdown flush
         pass
 
 
 async def flush_hits() -> int:
-    """Write every coalesced hit count now (shutdown). Returns the patterns written."""
+    """Write every coalesced hit count now (shutdown), once the hit writes still running
+    landed (at most 5 s). Returns the patterns written."""
+    if running := [t for t in _hit_writes if not t.done()]:
+        # not a setting: one shutdown step, inside the drains' budget
+        # (instances.SHUTDOWN_DRAIN_BUDGET_S)
+        await asyncio.wait(running, timeout=5.0)
     with _lock:
         pending = dict(_pending_hits)
         _pending_hits.clear()
@@ -731,21 +778,27 @@ async def capture_policy(org: str) -> dict[tuple[str, str], int]:
 @dataclass
 class Blacklisted:
     """The rows of a copy the blacklist refuses, kept while the check goes on over the
-    rest: `refuse` raises the first row's refusal as a single write's, with every refused
-    row named. The other rows' patterns are not served."""
+    rest: `refuse` raises the refusal of the first refused row its caller reads as a single
+    write's, with every refused row named. The other rows' patterns are not served, nor is
+    anything of what matched a row its caller does not read (`RefusedRows.unread`): when
+    every refused row is such a row, the refusal names no pattern."""
 
     rows: RefusedRows = field(default_factory=RefusedRows)
     first: dict[str, Any] | None = None
 
     def add(self, row: Mapping[str, Any], detail: dict[str, Any]) -> None:
-        self.rows.add(row)
-        self.first = self.first or detail
+        if self.rows.add(row):
+            self.first = self.first or detail
 
     def refuse(self) -> None:
-        if self.first is None:
+        if not self.rows.total:
             return
-        named = {"message": self.rows.message(self.first["message"]), **self.rows.detail()}
-        raise HTTPException(status_code=422, detail={**self.first, **named})
+        first = self.first or {
+            "code": "BLACKLISTED",
+            "message": "the value matches a blacklist pattern",
+        }
+        named = {"message": self.rows.message(first["message"]), **self.rows.detail()}
+        raise HTTPException(status_code=422, detail={**first, **named})
 
 
 async def enforce_rows(
@@ -772,14 +825,11 @@ async def enforce_rows(
         if pg.enabled() and policy is None and org not in captured:
             generations.update(await capture_policy(org))
             captured.add(org)
-        value = row["value"]
         try:
             await enforce_on_insert(
                 org=org,
                 namespace=namespace,
-                value=value
-                if isinstance(value, str)
-                else json.dumps(value, ensure_ascii=False, default=str),
+                value=_checked_text(row["value"]),
                 policy=generations if pg.enabled() else None,
             )
         except HTTPException as refusal:
@@ -790,6 +840,35 @@ async def enforce_rows(
                 raise
             refused.add(row, detail)
     return generations
+
+
+def _checked_text(value: Any) -> str:
+    """A row's value as a pattern is matched against it."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+async def matched_rows(
+    rows: Iterable[Mapping[str, Any]], *, policy: Mapping[tuple[str, str], int] | None = None
+) -> list[Mapping[str, Any]]:
+    """The live rows of `rows` whose value a pattern matches, or that is too long to check,
+    as `enforce_rows` finds them, counting no hit (`note_hit`): for rows a copy leaves out
+    without telling its caller of them, whose hits would tell whoever reads a pattern's
+    count that they exist."""
+    from server.core import pg
+
+    found = []
+    for row in rows:
+        if row.get("tombstoned_at") is not None:
+            continue
+        hit = await find_match(
+            org=str(row["org"]),
+            namespace=naming.target_of(str(row["namespace"])),
+            value=_checked_text(row["value"]),
+            policy=dict(policy or {}) if pg.enabled() else None,
+        )
+        if hit is not None:
+            found.append(row)
+    return found
 
 
 async def enforce_named(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], int]:

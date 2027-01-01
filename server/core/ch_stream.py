@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Sequence
 from typing import Any, Final
 
 import numpy as np
+from clickhouse_connect.driver.external import ExternalData
 
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
@@ -88,14 +89,18 @@ async def fixed_rows(
     layout: np.dtype,
     *,
     settings: dict[str, Any] | None = None,
+    external_data: ExternalData | None = None,
 ) -> AsyncGenerator[np.ndarray, None]:
     """A SELECT's rows off one streamed RowBinary response, as arrays of `layout`
     (`vector_layout`): each holds the rows one chunk of the response completed, so the
-    process holds a chunk and the rows the caller keeps. Raises ValueError when a
-    vector's length is not the layout's or when the response ends inside a row."""
+    process holds a chunk and the rows the caller keeps. `external_data` sends tables in
+    the request's body. Raises ValueError when a vector's length is not the layout's or
+    when the response ends inside a row."""
     width = layout.itemsize
     buf = bytearray()
-    async with ch.raw_stream(f"{sql}\nFORMAT RowBinary", params, settings=settings) as stream:
+    async with ch.raw_stream(
+        f"{sql}\nFORMAT RowBinary", params, settings=settings, external_data=external_data
+    ) as stream:
         async for chunk in stream:
             buf += chunk
             whole = len(buf) // width

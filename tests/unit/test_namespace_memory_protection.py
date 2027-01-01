@@ -23,8 +23,8 @@ from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import protected_reads
 from server.observability import audit, invocation
+from tests.unit.namespace_get_fake import registry_row
 from tests.unit.test_memory_verify import _token
-from tests.unit.test_namespace_get_classification import _row as namespace_row
 from tests.unit.test_namespace_register_preserve import _CH, _existing, _row
 from tests.unit.test_review_policy import ALICE, _caller
 
@@ -61,9 +61,9 @@ async def test_only_a_person_changes_it(
     asked = _caller(monkeypatch, caller)
     monkeypatch.setattr(invocation, "call_transport", lambda: transport)
     with pytest.raises(refusal, match="change whether memories are protected"):
-        await h.admit_person_rule(RULE, after, _CH({}))
+        await h.admit_person_rule("o", RULE, after, _CH({}))
     with pytest.raises(refusal, match="change whether writers must submit proposals"):
-        await h.admit_person_rule(WRITERS, "required" if after else "", _CH({}))
+        await h.admit_person_rule("o", WRITERS, "required" if after else "", _CH({}))
     assert asked == []
 
 
@@ -82,26 +82,26 @@ async def test_writer_proposals_wait_until_every_replica_can_enforce_them(
 ) -> None:
     asked = _caller(monkeypatch, PERSON, fleet=False)
     with pytest.raises(OverloadedError) as refused:
-        await h.admit_person_rule(WRITERS, "required", _CH({}))
+        await h.admit_person_rule("o", WRITERS, "required", _CH({}))
     assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
-    assert await h.admit_person_rule(WRITERS, "", _CH({})) == ALICE
+    assert await h.admit_person_rule("o", WRITERS, "", _CH({})) == ALICE
     assert asked == [WRITER_PROPOSALS_MIGRATION]
     _caller(monkeypatch, PERSON, sign_in_required=False)
     with pytest.raises(ValidationError, match="writer proposals cannot be required"):
-        await h.admit_person_rule(WRITERS, "required", _CH({}))
+        await h.admit_person_rule("o", WRITERS, "required", _CH({}))
 
 
 async def test_on_waits_for_the_fleet_and_off_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
     asked = _caller(monkeypatch, PERSON, fleet=False)
     with pytest.raises(OverloadedError) as refused:
-        await h.admit_person_rule(RULE, "people", _CH({}))
+        await h.admit_person_rule("o", RULE, "people", _CH({}))
     assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert asked == [MEMORY_PROTECTION_MIGRATION]
-    assert await h.admit_person_rule(RULE, "", _CH({})) == ALICE
+    assert await h.admit_person_rule("o", RULE, "", _CH({})) == ALICE
     assert asked == [MEMORY_PROTECTION_MIGRATION]
     _caller(monkeypatch, PERSON, sign_in_required=False)
     with pytest.raises(ValidationError, match="so memories cannot be protected"):
-        await h.admit_person_rule(RULE, "people", _CH({}))
+        await h.admit_person_rule("o", RULE, "people", _CH({}))
 
 
 @pytest.mark.parametrize(
@@ -218,7 +218,7 @@ async def test_only_an_administrator_is_answered_the_counts(
     _caller(monkeypatch, PERSON)
     monkeypatch.setattr(protected_reads, "counts", counts)
     monkeypatch.setattr(h, "_caller_administers", administers)
-    monkeypatch.setattr(h, "get_client", lambda: _CH(namespace_row("standard")))
+    monkeypatch.setattr(h, "get_client", lambda: _CH(registry_row()))
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", no_types)
     monkeypatch.setattr(h.namespace_guides, "summaries", no_guides)
     monkeypatch.setattr(h.document_rules, "served_of", no_rules)

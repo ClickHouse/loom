@@ -118,18 +118,19 @@ def session_words(
 ) -> list[str]:
     """The `--org`, `--server`, `--profile` and `--audience` the run was given, as a
     printed command repeats them; `org` and `audience`, when given, in place of the run's
-    own, '' leaving it out."""
+    own, '' leaving it out. An empty --audience from the command line clears
+    LOOM_AUDIENCE on the next command too."""
     given = {name: getattr(args, name, None) for _, name in _SESSION_OPTIONS}
     if org is not None:
         given["org"] = org
     if audience is not None:
-        given["audience"] = audience
+        given["audience"] = audience or None
     if given["server"]:
         given["server"] = server_shown(str(given["server"]))
     return [
         word
         for flag, name in _SESSION_OPTIONS
-        if given[name]
+        if given[name] or (name == "audience" and given[name] == "")
         for word in option(flag, str(given[name]))
     ]
 
@@ -359,6 +360,13 @@ def op_not_served(e: LoomError) -> bool:
     return isinstance(e, NotFound) and e.detail.get("code") in (None, "", UNKNOWN_OP)
 
 
+def refusal_json(e: LoomError) -> str:
+    """The error's code and the server's detail as `--json` prints them, less
+    `consent_link`, which goes only to the person the call acts for (`DELEGATION_LINE`)."""
+    shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
+    return json.dumps({"code": e.code, **shown}, indent=2, default=str)
+
+
 def refused_call(
     command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
 ) -> int:
@@ -372,8 +380,7 @@ def refused_call(
         print(f"{command}: {not_served}", file=sys.stderr)
         return 1
     if json_out:
-        shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
-        print(json.dumps({"code": e.code, **shown}, indent=2, default=str))
+        print(refusal_json(e))
     elif lines:
         print("\n".join(lines))
     # A script reads standard output alone, and reads it whole before this line.

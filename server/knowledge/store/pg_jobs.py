@@ -18,7 +18,7 @@ read of it. No KeeperMap lease is taken on the job's id.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -33,12 +33,17 @@ from server.knowledge.store.ingestions import TIME_COLUMNS, Lane
 
 log = logging.getLogger(__name__)
 
+# The leases this module takes (the fault gate's census reads it): none. A run holds its job
+# by the job's own row (`JobLease`), which takes no cluster lease.
+LEASE_KINDS: tuple[str, ...] = ()
+
 _KEY = "org = $1 AND namespace = $2 AND ingestion_id = $3"
 # A job no run has saved for this long is expired, as loom.knowledge_ingestions' TTL
 # drops it: `expire` deletes it, and until then no read offers or waits on it.
 TTL = timedelta(days=30)  # not a setting: the ClickHouse table's TTL
 _LIVE = f"updated_at >= now() - make_interval(days => {TTL.days})"
 _EXPIRED = f"updated_at < now() - make_interval(days => {TTL.days})"
+_UNFENCED = org_registry.pg_unfenced_sql("knowledge_jobs.org")
 # The queue's columns, from the row.
 _COLUMNS = (
     "org, namespace, ingestion_id, source_uri, state, next_attempt_at, created_at,"
@@ -217,7 +222,7 @@ _DUE_SQL: dict[Lane, str] = {lane: _due_sql(lane) for lane in Lane}
 _EXPIRE = (
     "WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE ctid IN ("
     f"SELECT ctid FROM loom.knowledge_jobs WHERE {_EXPIRED}"
-    " AND updated_at >= coalesce($2::timestamptz, '-infinity')"
+    f" AND updated_at >= coalesce($2::timestamptz, '-infinity') AND {_UNFENCED}"
     f" AND {election_fence.fence(3, 4)}"
     " ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING updated_at)"
     " SELECT count(*), max(updated_at) FROM gone"
@@ -421,20 +426,6 @@ async def earlier_open(row: dict[str, Any]) -> bool:
         row["source_uri"],
         _at(row, "created_at"),
         row["ingestion_id"],
-    )
-    return hit is not None
-
-
-async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
-    """Whether a job of the source held here is still to run or running."""
-    if pg.unstorable([org, namespace, source_uri]):
-        return False
-    hit = await pg.fetchval(
-        "SELECT 1 FROM loom.knowledge_jobs WHERE org = $1 AND namespace = $2"
-        f" AND source_uri = $3 AND {OPEN_JOB} AND {_LIVE} LIMIT 1",
-        org,
-        namespace,
-        source_uri,
     )
     return hit is not None
 
@@ -665,20 +656,24 @@ async def open_in_lane(org: str, namespaces: Sequence[str], *, lane: Lane) -> in
     return int(n or 0)
 
 
-async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[tuple[str, str], datetime]:
+async def oldest_open(
+    lane: Lane, *, refused: Sequence[str], orgs: Collection[str] | None = None
+) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out as `ingestions.oldest_open`
     leaves them (mirrors, a job its namespace's quota or spend share, or its source, holds
     back while that wait lasts), and the jobs of the `refused` orgs and of deleted ones,
-    which `due` never offers. The transcribe lane's are read on
-    `knowledge_jobs_transcribe_open`."""
+    which `due` never offers; with `orgs`, those of every other org. The transcribe lane's
+    are read on `knowledge_jobs_transcribe_open`."""
+    among = "" if orgs is None else " AND j.org = ANY($2::text[])"
     rows = await pg.fetch(
         "SELECT coalesce(row->>'format', '') AS format, j.org, min(created_at) AS oldest"
         f" FROM loom.knowledge_jobs j WHERE {_lane_open(lane)} AND {_LIVE} AND {NOT_RESERVED_PG}"
         f" AND NOT (coalesce(row->>'error_code', '') IN {ingestions.AGE_EXEMPT_WAITS_SQL}"
         " AND next_attempt_at > now())"
-        f" AND {org_registry.pg_refused_sql('j.org', 1)} GROUP BY 1, 2",
+        f" AND {org_registry.pg_refused_sql('j.org', 1)}{among} GROUP BY 1, 2",
         list(refused),
+        *([] if orgs is None else [sorted(orgs)]),
     )
     return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
 
@@ -694,7 +689,7 @@ async def expired_age(after: datetime | None = None) -> float:
     """Seconds since the first job `expire` would delete from `after` expired; 0 for none."""
     age = await pg.fetchval(
         f"SELECT extract(epoch FROM now() - updated_at - make_interval(days => {TTL.days})) "
-        f"FROM loom.knowledge_jobs WHERE {_EXPIRED} "
+        f"FROM loom.knowledge_jobs WHERE {_EXPIRED} AND {_UNFENCED} "
         "AND updated_at >= coalesce($1::timestamptz, '-infinity') ORDER BY updated_at LIMIT 1",
         after,
     )

@@ -33,6 +33,9 @@ LOG_TABLES = frozenset(
         # A model call's spend is metered under the org a `loom` command's --org names,
         # which no check may have placed: a typo would pin its name to this cell.
         "loom.usage_meter",
+        # context.pack's advice, stored under the org a `loom mentor` command's --org names
+        # as well, which no check may have placed.
+        "loom.stored_advice",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
         "loom.agent_spend_hourly",
@@ -167,9 +170,10 @@ class Topology:
         return out
 
 
-async def read_topology(ch: Any, *, tag: str = TAG) -> Topology:
-    """The configured cluster as `system.clusters` lists it, read under `tag`."""
-    cluster = settings.ch_cluster
+async def read_topology(ch: Any, *, tag: str = TAG, cluster: str | None = None) -> Topology:
+    """The configured cluster (or `cluster`, another cell's) as `system.clusters` lists it,
+    read under `tag`."""
+    cluster = settings.ch_cluster if cluster is None else cluster
     if not cluster:
         return Topology("", 0)
     with query_tag(tag):

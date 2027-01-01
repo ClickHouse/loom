@@ -5,8 +5,11 @@ A defect these fail on: a people-field read that stops at a count or skips or re
 key across pages, a step that judges every found decision at once or refuses the person
 for their number of decisions, an org-wide confirmation that reads only the namespaces
 its requester could, or not the mirror its request includes, a writer's decision read,
-judged, scrubbed or redacted by another writer's versions at its key, and a census that
-passes while a conflict row still holds the person's keys.
+judged, scrubbed or redacted by another writer's versions at its key, a census that
+passes while a conflict row still holds the person's keys, a read that passes over a
+record whose text ClickHouse's JSON functions do not read, a rewrite that leaves a ref
+the census counts by the first of two `keys` members, and a people read that serves a
+key of a ref whose first `keys` member holds none.
 """
 
 from __future__ import annotations
@@ -22,13 +25,16 @@ import pytest
 
 from server.auth import context as auth_context
 from server.auth import reach
+from server.core import pg
 from server.core.naming import not_reserved_sql
 from server.erasure.app import speaker_saga
 from server.erasure.store import speaker_items
 from server.memory.app import decision_versions_read as dvr
+from server.memory.app import records as record_app
 from server.memory.app import speaker_decisions as sd
+from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import record_rewrites
@@ -36,7 +42,7 @@ from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, KindRecord
 from tests.unit import speaker_world as sw
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.speaker_world import NS, World
 
 MANY = 20_001
@@ -128,10 +134,11 @@ async def test_an_org_wide_confirmation_reads_the_namespaces_hidden_from_its_req
     assert read.params == {"org": sw.ORG, "schema": SCHEMA_NAME}
 
 
-def _held_record(rid: str, agent: str, key: str, status: str, keys: list[str]) -> str:
-    """A decision record of `agent` at `key` whose owner ref holds `keys`."""
+def _held_record(rid: str, agent: str, key: str, status: str, keys: list[str], **more: Any) -> str:
+    """A decision record of `agent` at `key` whose owner ref holds `keys`, its text
+    holding the values `more` too, as Python writes them."""
     ref = json.dumps({"name": "Ana Ruiz", "keys": keys})
-    record = json.dumps({"outcome": "ship", "owner_ref": ref}).replace("\\", "\\\\")
+    record = json.dumps({"outcome": "ship", "owner_ref": ref, **more}).replace("\\", "\\\\")
     return (
         "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
         " memory_key, identity_agent, user_id, session_id, record_json, status, version)"
@@ -160,6 +167,194 @@ async def test_each_writer_at_a_shared_key_is_its_own_decision() -> None:
     # Each writer's decision at the key is judged as holding the keys or not on its own.
     held = await purge_store.holding_of("acme", NS, PKEYS, ["k1", "k3"], ch=ch)
     assert held == {(NS, "ext", "-", "-", "k1"), (NS, "planner", "-", "-", "k1")}
+
+
+_RECORD_TABLES = ("memory", "memory_records", "memory_record_versions")
+_DEPENDENT_TABLES = ("memory_record_fields", "memory_record_conflicts")
+# A value in a record's text that makes ClickHouse's JSON functions read no field of the
+# text: a number JSON has no token for, and the escape of a text UTF-8 cannot encode.
+_UNREAD = [
+    pytest.param({"revision": float("nan")}, id="nan"),
+    pytest.param({"revision": float("inf")}, id="infinity"),
+    pytest.param({"revision": float("-inf")}, id="negative-infinity"),
+    pytest.param({"reasoning": "\ud800"}, id="lone-surrogate"),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("more", _UNREAD)
+async def test_a_record_text_the_json_functions_do_not_read_is_found_by_the_key_it_holds(
+    more: dict[str, Any],
+) -> None:
+    """Four records, each in the record table and its version table: one whose text the
+    JSON functions do not read and whose owner ref holds the person's key, one such text
+    holding another person's key, one readable text holding the person's key, and one
+    unreadable text holding no key. The key read, the judgement's read, the census and the
+    record read find the first by the key in its text and the third by its ref, and never
+    the other two; the text the record read answers is the stored one, which Python reads.
+    Fails on a read that finds a record only by a ref it can extract, or that takes every
+    text it cannot read."""
+    rids = [f"00000000-0000-0000-0000-0000000000a{i}" for i in range(1, 5)]
+    ch = LocalCH(
+        *(ddl(t) for t in (*_RECORD_TABLES, *_DEPENDENT_TABLES)),
+        view("memory_record_versions_mv"),
+        _held_record(rids[0], "planner", "k1", "active", PKEYS, **more),
+        _held_record(rids[1], "planner", "k2", "active", ["pk-ben"], **more),
+        _held_record(rids[2], "planner", "k3", "active", PKEYS),
+        _held_record(rids[3], "planner", "k4", "active", [], **more),
+    )
+    found = await purge_store.keys_holding("acme", NS, PKEYS, after=None, limit=10, ch=ch)
+    assert found == [(NS, "planner", "-", "-", "k1"), (NS, "planner", "-", "-", "k3")]
+    keys = ["k1", "k2", "k3", "k4"]
+    assert await purge_store.holding_of("acme", NS, PKEYS, keys, ch=ch) == set(found)
+    two = {"loom.memory_records": 2, "loom.memory_record_versions": 2}
+    assert await purge_store.people_left("acme", NS, ["k1", "k3"], PKEYS, ch=ch) == two
+    assert await purge_store.people_left("acme", NS, ["k2", "k4"], PKEYS, ch=ch) == {}
+    read = {
+        key: await purge_store.records_holding(
+            "acme", NS, key, PKEYS, [], after=sd._FIRST_RECORD, limit=10, ch=ch
+        )
+        for key in ("k1", "k2")
+    }
+    assert [r.record_id for r in read["k1"]] == [rids[0]] and read["k2"] == []
+    ref = json.loads(parse_record_json(read["k1"][0].record_json)["owner_ref"])
+    assert ref["keys"] == PKEYS
+
+
+_REWRITTEN_FIELDS: list[dict[str, Any]] = [
+    {"field_name": "outcome", "field_type": "string", "required": True},
+    {"field_name": "owner_ref", "field_type": "string"},
+    {"field_name": "revision", "field_type": "integer"},
+]
+
+
+async def _rewrite_kept(ch: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kept decision at key k1 rewritten on `ch` for the person's keys, after which no
+    stored text of a record, version or field row holds the key."""
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", _REWRITTEN_FIELDS, {str(f["field_name"]): f for f in _REWRITTEN_FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    assert (
+        await sd.restamp_kept("acme", (NS, "planner", "-", "-", "k1"), [], person_keys=PKEYS) == 0
+    )
+    holding = "SELECT count() AS n FROM {} WHERE position({}, 'pk-ana') > 0"
+    for table, text in (
+        ("loom.memory_records", "record_json"),
+        ("loom.memory_record_versions", "record_json"),
+        ("loom.memory_record_fields", "value_string"),
+    ):
+        assert int((await ch.query_one(holding.format(table, text)))["n"]) == 0, table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_rewrite_leaves_no_key_in_a_record_whose_text_the_json_functions_did_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept decision whose key holds a readable record and a record row with no field
+    rows whose text holds a NaN, both naming the person. The rewrite of the kept decision
+    reads both, writes both again without the person's keys and deletes their lower rows:
+    no stored text of the key holds the key, every text is valid JSON, and the census
+    counts nothing. Fails when a stored text of the key holds the key after the rewrite,
+    or when the rewrite stores a text that is not valid JSON."""
+    good, left = (f"00000000-0000-0000-0000-0000000000a{i}" for i in (1, 2))
+    tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
+    ref = json.dumps({"keys": PKEYS, "name": "Ana Ruiz"})
+    held = {"schema_id": "00000000-0000-0000-0000-0000000000c1", "schema_name": SCHEMA_NAME}
+    held |= {"org": "acme", "namespace": NS, "memory_key": "k1", "identity_agent": "planner"}
+    texts = {
+        good: json.dumps({"outcome": "ship", "owner_ref": ref}),
+        left: json.dumps({"outcome": "hold", "owner_ref": ref, "revision": float("nan")}),
+    }
+    await ch.insert(
+        "loom.memory_records",
+        [
+            held | {"record_id": good, "record_json": texts[good], "status": "superseded"},
+            held | {"record_id": left, "record_json": texts[left], "status": "active"},
+        ],
+    )
+    stored = {"org": "acme", "namespace": NS, "schema_name": SCHEMA_NAME, "record_id": good}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [
+            stored | {"field_name": "outcome", "field_type": "string", "value_string": "ship"},
+            stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
+        ],
+    )
+    await _rewrite_kept(ch, monkeypatch)
+    rows = await ch.query_all(
+        "SELECT toString(record_id) AS rid, record_json, isValidJSON(record_json) AS valid"
+        " FROM loom.memory_records FINAL ORDER BY record_id"
+    )
+    assert [(r["rid"], r["valid"]) for r in rows] == [(good, 1), (left, 1)]
+    cleared = json.dumps({"keys": [], "name": "Ana Ruiz"}, separators=(",", ":"))
+    assert [json.loads(r["record_json"]) for r in rows] == [
+        {"outcome": "ship", "owner_ref": cleared},
+        {"outcome": "hold", "owner_ref": cleared, "revision": None},
+    ]
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
+
+
+async def _kept_with_owner_ref(path: Path, ref: str) -> KeptCH:
+    """A database kept under `path` holding the kept decision at key k1: one active record
+    whose `owner_ref` is the text `ref`, with its version row and the field rows of its
+    outcome and its owner ref."""
+    rid = "00000000-0000-0000-0000-0000000000a1"
+    tables = (*_RECORD_TABLES, *_DEPENDENT_TABLES)
+    ch = KeptCH(path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
+    held = {"schema_id": "00000000-0000-0000-0000-0000000000c1", "schema_name": SCHEMA_NAME}
+    held |= {"org": "acme", "namespace": NS, "memory_key": "k1", "identity_agent": "planner"}
+    text = json.dumps({"outcome": "ship", "owner_ref": ref})
+    await ch.insert(
+        "loom.memory_records",
+        [held | {"record_id": rid, "record_json": text, "status": "active"}],
+    )
+    stored = {"org": "acme", "namespace": NS, "schema_name": SCHEMA_NAME, "record_id": rid}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [
+            stored | {"field_name": "outcome", "field_type": "string", "value_string": "ship"},
+            stored | {"field_name": "owner_ref", "field_type": "string", "value_string": ref},
+        ],
+    )
+    return ch
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_rewrite_leaves_no_key_in_a_ref_that_names_keys_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept decision's record whose owner ref names `keys` twice: the first member holds
+    the person's key, which the stored match and the census read, and the last holds none,
+    which the rewrite reads. The census counts the record, its version and its ref's field
+    row before the rewrite. The rewrite writes the ref with one `keys` member, in the
+    record and in the field row, and deletes the lower rows: no stored text of the key
+    holds the key and the census counts nothing. Fails when the rewrite leaves the ref as
+    stored, which the census counts at every run, and when one of the three stored
+    matches reads another member than the first."""
+    ch = await _kept_with_owner_ref(tmp_path, '{"keys":["pk-ana"],"name":"Ana Ruiz","keys":[]}')
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {
+        "loom.memory_records": 1,
+        "loom.memory_record_versions": 1,
+        "loom.memory_record_fields": 1,
+    }
+    await _rewrite_kept(ch, monkeypatch)
+    rows = await ch.query_all("SELECT record_json FROM loom.memory_records FINAL")
+    cleared = json.dumps({"keys": [], "name": "Ana Ruiz"}, separators=(",", ":"))
+    assert [json.loads(r["record_json"]) for r in rows] == [
+        {"outcome": "ship", "owner_ref": cleared}
+    ]
+    refs = await ch.query_all(
+        "SELECT value_string FROM loom.memory_record_fields FINAL WHERE field_name = 'owner_ref'"
+    )
+    assert [r["value_string"] for r in refs] == [cleared]
+    assert await purge_store.people_left("acme", NS, ["k1"], PKEYS, ch=ch) == {}
 
 
 def _side(keys: list[str]) -> str:
@@ -244,8 +439,18 @@ async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_ho
     tables = ("memory_records", "memory_record_fields", "memory_record_versions")
     ch = KeptCH(tmp_path, *(ddl(t) for t in (*tables, "memory_record_conflicts")))
     await ch.insert("loom.memory_record_conflicts", rows)
+    # The record as the rewrite wrote it at 9; it holds no row, so no copy is written.
+    row = {"record_id": rid, "record_json": json.dumps({"owner_ref": _side([])}), "version": 9}
     await record_rewrites.delete_below(
-        "acme", NS, SCHEMA_NAME, "k1", [rid], ["owner_ref"], version=9, conflict_keys=PKEYS, ch=ch
+        "acme",
+        NS,
+        SCHEMA_NAME,
+        "k1",
+        {rid: row},
+        ["owner_ref"],
+        version=9,
+        conflict_keys=PKEYS,
+        ch=ch,
     )
     left = await ch.query_all("SELECT version FROM loom.memory_record_conflicts ORDER BY version")
     assert [list(sides)[r["version"]] for r in left] == [
@@ -255,7 +460,7 @@ async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_ho
     ]
 
 
-E_KEY = (NS, sd.EXTRACTOR_AGENT, "-", "-", "k1")
+E_KEY = (NS, EXTRACTOR_AGENT, "-", "-", "k1")
 P_KEY = (NS, "planner", "-", "-", "k1")
 _EXTRACTOR = E_KEY[1:4]
 _PLANNER = P_KEY[1:4]
@@ -270,9 +475,9 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two writers each hold an active record of one key: each is its own decision, read
-    under its decision key with its own records, memory versions and pending proposals.
-    Fails on a read that answers one writer a key, whichever it keeps, or another writer's
-    versions under a writer's decision key."""
+    under its decision key with its own records, memory versions and proposals, a
+    superseded one too. Fails on a read that answers one writer a key, whichever it keeps,
+    another writer's versions under a writer's decision key, or only pending proposals."""
     asked: dict[str, Any] = {}
 
     async def active(org: str, ns: str, keys: Any) -> list[DecisionRecord]:
@@ -303,18 +508,19 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     async def first(org: str, ns: str, schema: str, keys: Any) -> dict[str, int]:
         return {"e0": 10, "e1": 20, "p0": 12, "p1": 15}
 
-    async def pending(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
+    async def stored(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
         proposal = Proposal(
             key=P_KEY,
             proposal_id="prop-1",
             base_record_id="p1",
             record_json="{}",
+            source_class="derived",
             said_at=sw.WHEN,
             doc_namespace=NS,
             source_uri=PLANNING,
             doc_user_id="-",
             quotes=(),
-            state="pending",
+            state="superseded",
             decided_by="",
             decided_at=None,
             created_at=sw.WHEN,
@@ -327,7 +533,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch.setattr(dvr.decision_sources, "edges_of_decisions", edges)
     monkeypatch.setattr(dvr.records, "writer_versions", writer_versions)
     monkeypatch.setattr(dvr.records, "first_versions", first)
-    monkeypatch.setattr(dvr.decision_proposals, "pending_of", pending)
+    monkeypatch.setattr(dvr.decision_proposals, "stored_of", stored)
     read = await dvr.versions("acme", NS, ["k1"], with_proposals=True)
     assert asked == {
         "history": [("k1", *_EXTRACTOR), ("k1", *_PLANNER)],
@@ -339,6 +545,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
         E_KEY: [("e0", False, (10,)), ("e1", True, (20,))],
         P_KEY: [("p0", False, ()), ("p1", True, (15,)), ("prop-1", False, ())],
     }
+    assert (read[P_KEY][-1].proposal, read[P_KEY][-1].status) == (True, "superseded")
 
 
 async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_versions(
@@ -398,8 +605,8 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     monkeypatch.setattr(sd.store, "stamp_versions", stamp)
     monkeypatch.setattr(sd.store, "unstamped", unstamped)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     quoted = sd.quoted_in({E_KEY: {"e0"}, P_KEY: {"p0"}})
     judged = await sd.judge_keys(
         "acme", [E_KEY, P_KEY], quoted, person_keys=PKEYS, needles=frozenset()
@@ -411,4 +618,4 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     for k in (E_KEY, P_KEY):
         assert await sd.scrub_versions("acme", k, judged[k].scrub, redacted_by="erasure") == 0
     assert stamped == [(E_KEY, ["e0"], "e1"), (P_KEY, ["p0"], "p1")]
-    assert redacted == [(f"m-{sd.EXTRACTOR_AGENT}", 10), ("m-planner", 12)]
+    assert redacted == [(f"m-{EXTRACTOR_AGENT}", 10), ("m-planner", 12)]

@@ -1,7 +1,7 @@
 """A bot's working namespace, set up on the stores a server uses for the working-namespace
 integration tests: the server they run on (`served`), an org where ada holds two of three
 namespaces and two consented bots hold roles on all three (`world`), and the steps a test
-takes there (`World`, `person`, `note`)."""
+takes there (`World`, `group`, `person`, `note`)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from server.core.ch import set_query_tag
 from tests.integration import _in_process
 from tests.integration._delegation import (
@@ -29,6 +30,8 @@ from tests.integration._delegation import (
     stored_now,
 )
 from tests.integration._resources import register_rows, unique_org
+from tests.integration.label_world import boot_label_loader
+from tests.unit._fleet import lowest_live
 
 OWNER = "owner@example.com"  # the owner `add_namespace` registers each namespace under
 
@@ -38,30 +41,22 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     """The real operations over HTTP and MCP, the admin routes and the sign-in pages, on a
     server that requires a token, signs people in with a password, has delegation on and
     applies default labels; every replica runs this build."""
-    from server.auth import machines, namespace_labels, oauth, revocation
+    from server.auth import oauth, revocation
     from server.auth.context import set_current_auth
-    from server.core import label_scope
     from server.identity.app.admin_account_routes import router as admin_router
-    from server.memory.app import run_reads
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
     from server.transport.request_scope import HTTPApplication
-
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "oauth_issuer", ORIGIN)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
-    # The loader boot installs; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    boot_label_loader(monkeypatch)
+    instances._fleet.clear()
     set_query_tag("test.working_namespace")
     async with _in_process.stores() as ch:
         await revocation.refresh()
@@ -73,7 +68,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, timeout=60.0) as client:
             yield ch, client
-    machines._fleet.clear()
+    instances._fleet.clear()
     set_current_auth(None)
 
 
@@ -102,12 +97,13 @@ class World:
     grants: dict[str, str] = field(default_factory=dict)
     bot: str = ""
 
-    async def bot_token(self, bot: str = "") -> str:
+    async def bot_token(self, bot: str = "", role: str = "viewer") -> str:
+        """Bot `bot`'s own token, claiming `w`, `k` and `r` at `role`."""
         return str(
             self.mint(
                 org=self.org,
                 namespaces=[self.w, self.k, self.r],
-                roles=["viewer"],
+                roles=[role],
                 subject=f"sa:{bot or self.bot}",
             )
         )
@@ -256,6 +252,22 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
         await w.approve(bot)
     await _working_namespace(ch, org, w.w, active=True, at=at + timedelta(seconds=2))
     return w
+
+
+async def group(w: World, *members: str) -> str:
+    """A group of the world's org with `members`, so `group:<id>` names an audience; its
+    id."""
+    from server.core import pg, pg_groups
+    from server.identity.app.scim_groups import group_row
+
+    gid = f"team{uuid.uuid4().hex[:6]}"
+    row = group_row(w.org, gid, display_name=gid, external_id="", members=list(members))
+    if pg.enabled():
+        await pg_groups.write_group(row)
+    else:
+        insert = {"async_insert": 0, "wait_for_async_insert": 1}
+        await w.ch.insert("loom.principal_groups", [row], settings=insert)
+    return gid
 
 
 async def person(ch: Any, org: str, handle: str) -> None:

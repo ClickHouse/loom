@@ -62,6 +62,7 @@ _RESOLVER: Final = Job(
 
 JOBS: Final = (
     _RESOLVER,
+    Job("memory_extract_model", "Memory extraction", "No memories are extracted from messages."),
     Job(
         "memory_extract_verify_models",
         "The durability check on coding sessions",
@@ -164,6 +165,15 @@ JOBS: Final = (
         "The judge of tracker.duplicate_check",
         off="LOOM_TRACKER_DUPCHECK_JUDGE_ENABLED=false",
     ),
+    Job(
+        "outbound_screen_classifier_model",
+        "The outbound screen's classifier",
+        # content.screen runs the screen whatever outbound_screen_enabled says.
+        "A content.screen call for an audience wider than its caller that no term or detector "
+        "blocks answers screen_unavailable, and while outbound_screen_enabled is on every answer "
+        "for a shared audience is withheld.",
+        empty="off",
+    ),
 )
 
 # The other model settings, each with why no entry names it.
@@ -175,6 +185,9 @@ NOT_JOBS: Final = {
     "assistant_price_model": "a price, not a call",
     "assistant_provider": "as assistant_model",
     "embedding_model": "`embedder_key_missing`",
+    "content_embedding_model": "a prefix of the served embedder's vectors, or the model of an "
+    "endpoint whose key is optional",
+    "content_embedding_previous_model": "an endpoint's model, whose key is optional",
     "local_embedding_model_dir": "a directory",
     "local_embedding_batch_size": "a size",
     "local_rerankers": "runs on this server with no key",

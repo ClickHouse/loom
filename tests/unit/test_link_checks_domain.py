@@ -1,7 +1,8 @@
 """The pure parts of the link target checks: an address's scheme and container, the stored
-form of a source's declared unresolvable schemes, how holders settle a check, and the
-check and tombstone rows a link version gives, at that version, the worker's state keys,
-and its fence row."""
+form of a source's declared unresolvable schemes, how holders settle a check and the
+removals of the rows that hold its target, and the check and tombstone rows a link version
+gives, at that version and with its removals, the worker's state keys, and its fence
+row."""
 
 from __future__ import annotations
 
@@ -16,9 +17,12 @@ from server.knowledge.domain.link_checks import Holder, LinkEnd
 from server.knowledge.store import link_checks as store
 
 AT = datetime(2026, 12, 1, 12, 0)
+LAPSED, OTHER = "x#1:everyone", "y#2:public"
 
 
-def _end(to: str = "legacy://app/42", *, removed: bool = False) -> LinkEnd:
+def _end(
+    to: str = "legacy://app/42", *, removed: bool = False, reach_removed: tuple[str, ...] = ()
+) -> LinkEnd:
     return LinkEnd(
         org="acme",
         namespace="eng",
@@ -35,6 +39,7 @@ def _end(to: str = "legacy://app/42", *, removed: bool = False) -> LinkEnd:
         session_id="-",
         actor="process:sync",
         source_class="derived",
+        reach_removed=reach_removed,
     )
 
 
@@ -96,14 +101,32 @@ def test_a_value_that_is_no_scheme_or_site_is_refused_by_its_path(bad: str) -> N
 
 
 def test_holders_settle_a_check() -> None:
-    assert link_checks.settle([]) == ("unresolved", (), False)
+    assert link_checks.settle([]) == ("unresolved", (), False, ())
     held = [Holder("ops", False), Holder("eng", False), Holder("eng", False)]
-    assert link_checks.settle(held) == ("resolved", ("eng", "ops"), False)
+    assert link_checks.settle(held) == ("resolved", ("eng", "ops"), False, ())
     # a mirror resolves the target but is never named
-    assert link_checks.settle([Holder("mirror-x", True)]) == ("resolved", (), True)
+    assert link_checks.settle([Holder("mirror-x", True)]) == ("resolved", (), True, ())
     many = [Holder(f"ns{i:02d}", False) for i in range(link_checks.HOLDERS_MAX + 4)]
-    _, holders, _ = link_checks.settle(many)
+    _, holders, _, _ = link_checks.settle(many)
     assert holders == tuple(f"ns{i:02d}" for i in range(link_checks.HOLDERS_MAX))
+
+
+def test_the_holders_removals_are_those_of_namespaces_no_plain_row_holds_it_in() -> None:
+    """A namespace where a plain row holds the target adds none, whatever its other rows
+    carry; one whose every holding row carries removals adds the union of theirs; a mirror
+    adds none, since a target only a mirror holds counts as unresolved."""
+    plain_and_carrying = [Holder("eng", False, (LAPSED,)), Holder("eng", False)]
+    assert link_checks.settle(plain_and_carrying)[3] == ()
+    assert link_checks.settle([Holder("eng", False), Holder("eng", False, (LAPSED,))])[3] == ()
+    assert link_checks.settle([Holder("eng", False, (LAPSED,))])[3] == (LAPSED,)
+    two_rows = [Holder("eng", False, (OTHER,)), Holder("eng", False, (LAPSED,))]
+    assert link_checks.settle(two_rows)[3] == (LAPSED, OTHER)
+    across = [Holder("eng", False), Holder("ops", False, (LAPSED,))]
+    assert link_checks.settle(across) == ("resolved", ("eng", "ops"), False, (LAPSED,))
+    assert link_checks.settle([Holder("mirror-x", True, (LAPSED,))])[3] == ()
+    # a namespace past HOLDERS_MAX is named nowhere, so its removals are not kept either
+    many = [Holder(f"ns{i:02d}", False) for i in range(link_checks.HOLDERS_MAX)]
+    assert link_checks.settle([*many, Holder("zz", False, (LAPSED,))])[3] == ()
 
 
 def test_a_person_target_gets_no_check() -> None:
@@ -117,6 +140,7 @@ def test_a_check_row_copies_the_link_and_takes_its_version() -> None:
         _end(), source_name="tracker", state="resolved", holders=("eng",), mirrored=True, at=AT
     )
     assert tuple(row) == store.COLUMNS
+    assert (row["label_set_id"], row["reach_removed"], row["holder_removed"]) == (0, [], [])
     assert row["scheme"] == "legacy"
     assert row["container"] == "legacy://app"
     assert (row["state"], row["holders"], row["mirrored"], row["removed"]) == (
@@ -143,8 +167,27 @@ def test_a_check_row_copies_the_link_and_takes_its_version() -> None:
     )
 
 
+def test_a_check_row_carries_its_links_removals_and_its_holders_apart() -> None:
+    """The link's removals hide the row; the holders' only judge whether it resolves, so
+    they never join the link's."""
+    row = link_checks.check_row(
+        _end(reach_removed=(OTHER, LAPSED)),
+        source_name="tracker",
+        state="resolved",
+        holders=("ops",),
+        mirrored=False,
+        holder_removed=("z#3:public",),
+        at=AT,
+    )
+    assert row["label_set_id"] == 0
+    assert row["reach_removed"] == [LAPSED, OTHER]
+    assert row["holder_removed"] == ["z#3:public"]
+
+
 def test_a_retracted_link_gets_a_tombstone() -> None:
-    row = link_checks.tombstone_row(_end(removed=True), source_name="tracker", at=AT)
+    row = link_checks.tombstone_row(
+        _end(removed=True, reach_removed=(LAPSED,)), source_name="tracker", at=AT
+    )
     assert (row["state"], row["holders"], row["mirrored"], row["removed"], row["version"]) == (
         "unresolved",
         [],
@@ -152,6 +195,7 @@ def test_a_retracted_link_gets_a_tombstone() -> None:
         1,
         11,
     )
+    assert (row["label_set_id"], row["reach_removed"], row["holder_removed"]) == (0, [LAPSED], [])
 
 
 def test_the_link_end_cursors_come_back_from_their_json() -> None:

@@ -360,7 +360,7 @@ def test_a_copy_rule_takes_star_as_its_source_but_not_its_destination(
     from server.memory.app.copy_rules import handle_copy_rule_set
     from server.memory.domain.copy_rules import CopyRuleConditions
 
-    monkeypatch.setattr("server.memory.app.copy_rules._rule_person", lambda: "")
+    monkeypatch.setattr("server.memory.app.copy_rules._rule_person", lambda org: "")
 
     def _set(namespace: str, source: str) -> None:
         inp = MemoryCopyRuleSetInput(
@@ -448,7 +448,9 @@ def test_a_revision_through_the_shared_by_id_writer_of_a_row_under_star_is_refus
     ch = RecordingCH().install(monkeypatch, "server.memory.app.update")
     inp = MemoryUpdateByIdInput(org="o", memory_id="m", tags=["t"])
     with pytest.raises(ValidationError, match="names every namespace"):
-        asyncio.run(revise_fetched_row(inp, _row("*"), op="memory.apply_everywhere"))
+        asyncio.run(
+            revise_fetched_row(inp, _row("*"), op="memory.apply_everywhere", labelled=False)
+        )
     assert ch.calls == []
 
 

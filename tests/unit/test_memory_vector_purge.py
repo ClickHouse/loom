@@ -1,12 +1,14 @@
-"""A writer that deletes search documents asks the memory vector index to drop their
-copies: one `purge` row per namespace, written after the delete.
+"""A writer that deletes search documents asks the memory vector indexes to drop their
+copies: one `purge` row per namespace and index, written after the delete.
 
 A defect these fail on: a redaction or a refusal cleanup that deletes rows of
-`loom.memory_embeddings` and leaves their vectors in `loom.memory_vectors` with no
-request the build answers, a request written before the delete (a build that begins
-in between copies the row again), a state statement while the index is turned off,
-a request kept for a namespace that has never had an index, and a failed request
-swallowed, which answers the delete as done.
+`loom.memory_embeddings` or `loom.memory_chunks` and leaves their vectors in
+`loom.memory_vectors` or `loom.memory_chunk_vectors` with no request the build answers,
+a request of the other index, a request written before the delete (a build that begins
+in between copies the row again), a request while every index is turned off for a
+namespace whose method is not `ivf`, none then for an `ivf` namespace, whose coded
+copies keep taking rows, a request kept for a namespace that has never had an index,
+and a failed request swallowed, which answers the delete as done.
 """
 
 from __future__ import annotations
@@ -18,11 +20,12 @@ import pytest
 
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, MEMORY_SPECS
 from server.memory.store import redaction, refusals
 from server.settings import settings
 
 PURGE = index_state.sql(MEMORY_INDEX).write_purge
+CHUNK_PURGE = index_state.sql(MEMORY_CHUNK_INDEX).write_purge
 
 
 class _CH:
@@ -41,7 +44,8 @@ class _CH:
         self.calls.append((sql, dict(params or {})))
 
     def heads(self) -> list[str]:
-        return ["purge" if sql == PURGE else sql.split("\n")[0] for sql, _ in self.calls]
+        named = {PURGE: "purge", CHUNK_PURGE: "chunk purge"}
+        return [named.get(sql) or sql.split("\n")[0] for sql, _ in self.calls]
 
 
 @pytest.fixture(autouse=True)
@@ -53,9 +57,11 @@ def _on(monkeypatch: pytest.MonkeyPatch):
 
 
 def _cached(*rows: dict[str, Any]) -> None:
-    """The org's state as this process last read it."""
-    state = index_state._State(list(rows), frozenset(), 0)
-    index_state._cache[(MEMORY_INDEX, "o")] = (math.inf, state)
+    """The org's state as this process last read it, of both memory indexes: they keep
+    one state table."""
+    for spec in MEMORY_SPECS:
+        state = index_state._State(spec, list(rows), frozenset(), 0)
+        index_state._cache[(spec, "o")] = (math.inf, state)
 
 
 def _scrubs() -> list[redaction.Scrub]:
@@ -63,7 +69,7 @@ def _scrubs() -> list[redaction.Scrub]:
     params = {"org": "o", "ns": "n"}
     return [
         redaction.Scrub("loom.memory_embeddings", redaction._EMBEDDINGS_PURGE, where, params),
-        redaction.Scrub("loom.memory_chunks", redaction._CHUNKS_PURGE, where, params),
+        redaction.Scrub("loom.memory_chunks", redaction.CHUNKS_PURGE, where, params),
     ]
 
 
@@ -74,20 +80,43 @@ async def test_a_redaction_requests_a_purge_after_its_embeddings_delete() -> Non
         "DELETE FROM loom.memory_embeddings",
         "purge",
         "DELETE FROM loom.memory_chunks",
+        "chunk purge",
     ]
-    _, params = ch.calls[1]
-    assert (params["org"], params["ns"], params["actor"]) == ("o", "n", "process:memory-redact")
+    for _, params in (ch.calls[1], ch.calls[3]):
+        assert (params["org"], params["ns"], params["actor"]) == (
+            "o",
+            "n",
+            "process:memory-redact",
+        )
 
 
-async def test_a_dry_run_or_the_index_turned_off_requests_none(
+async def test_a_dry_run_or_a_graph_with_the_index_turned_off_requests_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _CH()
     await redaction.run_scrubs(_scrubs(), apply=False, ch=ch)  # type: ignore[arg-type]
     assert ch.calls == []
+    _cached({"namespace": "n", "slot": vi.METHOD, "value": vi.HNSW})
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     await redaction.run_scrubs(_scrubs(), apply=True, ch=ch)  # type: ignore[arg-type]
-    assert "purge" not in ch.heads()
+    assert ch.heads() == ["DELETE FROM loom.memory_embeddings", "DELETE FROM loom.memory_chunks"]
+
+
+async def test_an_ivf_namespace_takes_the_request_with_every_index_turned_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The coded copies of an `ivf` scope keep taking rows at a budget of 0, and only
+    its build, once the budget returns, deletes what they hold of the removed rows."""
+    _cached({"namespace": "n", "slot": vi.METHOD, "value": vi.IVF})
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    ch = _CH()
+    await redaction.run_scrubs(_scrubs(), apply=True, ch=ch)  # type: ignore[arg-type]
+    assert ch.heads() == [
+        "DELETE FROM loom.memory_embeddings",
+        "purge",
+        "DELETE FROM loom.memory_chunks",
+        "chunk purge",
+    ]
 
 
 async def test_a_failed_purge_request_fails_the_redaction() -> None:
@@ -121,7 +150,7 @@ async def test_a_namespace_with_a_method_row_takes_the_request(method: str) -> N
     _cached({"namespace": "n", "slot": vi.METHOD, "value": method})
     ch = _CH()
     await redaction.run_scrubs(_scrubs(), apply=True, ch=ch)  # type: ignore[arg-type]
-    assert "purge" in ch.heads()
+    assert {"purge", "chunk purge"} <= set(ch.heads())
 
 
 async def test_a_namespace_that_never_had_an_index_takes_no_request() -> None:

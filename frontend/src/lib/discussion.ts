@@ -61,6 +61,29 @@ export function turnLink(
   return null;
 }
 
+/** The fields of each tracker kind's issue history a source can show as History turns, in the
+ *  server's order, and those it shows when the source names none (tests/fixtures/event_fields.json
+ *  holds the server's copy). */
+export const EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee", "labels", "title", "milestone"],
+  linear: ["status", "assignee", "priority", "project", "cycle", "title", "labels"],
+} as const satisfies Record<string, readonly string[]>;
+export const DEFAULT_EVENT_FIELDS = {
+  github: ["status", "resolution", "assignee"],
+  linear: ["status", "assignee"],
+} as const satisfies Record<keyof typeof EVENT_FIELDS, readonly string[]>;
+export type EventKind = keyof typeof EVENT_FIELDS;
+
+// An event turn's text as the server writes it: who, the field, when, then the values.
+const EVENT_TEXT = / changed ([a-z]+) at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z: ([\s\S]*)$/;
+
+/** An event turn's change as a row shows it, "status: open → closed", from its text; the text
+ *  itself when it is not in the server's form. */
+export function eventChange(text: string): string {
+  const found = EVENT_TEXT.exec(text);
+  return found ? `${found[1]}: ${found[2]}` : text;
+}
+
 /** The names a cited passage shows, as the agent's `speaker=` label lists them: three, then
  *  "and N more". */
 export function speakerText(speakers: string[]): string {

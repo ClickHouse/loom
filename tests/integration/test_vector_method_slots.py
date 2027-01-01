@@ -1,9 +1,10 @@
 """Vector method slots this build reads but does not write, on a real ClickHouse (and
 Postgres under the Postgres authority) and through the server: the status reports the
 default method of every vector class; a namespace with no `method` row is scanned
-although the documents default is `hnsw`; a method a newer build may store (`ivf` of a
-class other than documents, a slot of another class, a word no build knows) is searched
-by the exact scan; and a `brute_force` set over such a row writes the class's scan.
+although the documents default is `hnsw`, named below the graph minimum; a method a
+newer build may store (`ivf` of a class other than documents, a slot of another class,
+a word no build knows) is searched by the exact scan; and a `brute_force` set over such
+a row writes the class's scan.
 
 A defect these fail on: a status that drops a class or its default, or names a table
 read exactly that the deployment holds coded (or the reverse); a search that reads a
@@ -46,9 +47,13 @@ _CODED = (
 )
 
 
-def _documents() -> list[dict[str, str]]:
+def _documents() -> list[dict[str, Any]]:
     return [
-        {"source_uri": f"doc://{s}/{p.replace(' ', '-')}", "content": f"{s} {s} at the {p}"}
+        {
+            "source_uri": f"doc://{s}/{p.replace(' ', '-')}",
+            "content": f"{s} {s} at the {p}",
+            "labels": [],
+        }
         for s in SUBJECTS
         for p in PLACES
     ]
@@ -67,6 +72,13 @@ def _ranked(answer: dict[str, Any]) -> list[tuple[float, str, int]]:
         (round(hit["distance"], 6), hit["source_uri"], hit["chunk_idx"])
         for hit in answer["results"]
     )
+
+
+def _settled(answer: dict[str, Any]) -> tuple[list[float], list[tuple[float, str, int]]]:
+    """A page's distances, and its hits nearer than its last: which of the documents tied at
+    the page's edge it holds is not stated."""
+    ranked = _ranked(answer)
+    return [hit[0] for hit in ranked], [hit for hit in ranked if hit[0] < ranked[-1][0]]
 
 
 class _Namespace:
@@ -141,10 +153,13 @@ async def test_a_fresh_deployment_reports_a_default_for_every_class(
     assert "query_nodes" in exact["other"]
 
     # The documents default is reported, and no search reads it: a namespace whose
-    # method no row sets is scanned.
+    # method no row sets is scanned, below the graph minimum, which the search names.
     await ns.filled()
     answer = await ns.search(QUERIES[0])
-    assert (answer["vector_methods"], answer["vector_index_skipped"]) == (["brute_force"], [])
+    assert (answer["vector_methods"], answer["vector_index_skipped"]) == (
+        ["brute_force"],
+        [{"namespace": NS, "reason": "below_min_size"}],
+    )
 
 
 @pytest.mark.parametrize(
@@ -161,11 +176,17 @@ async def test_a_method_this_build_does_not_serve_reads_as_the_exact_scan(
     ns = _Namespace(http, "vm-unserved", mint_test_token)
     await _write(ns.org, cls, scope, method)
     await ns.filled()
+    # A row of another class leaves the documents scope on its default, `hnsw`, below the
+    # graph minimum; a word no build knows is the exact scan, which names no reason.
+    skipped = [{"namespace": NS, "reason": "below_min_size"}] if cls != "documents" else []
     for query in QUERIES:
         served = await ns.search(query)
-        assert (served["vector_methods"], served["vector_index_skipped"]) == (["brute_force"], [])
+        assert (served["vector_methods"], served["vector_index_skipped"]) == (
+            ["brute_force"],
+            skipped,
+        )
         exact = await ns.search(query, brute_force=True)
-        assert _ranked(served) == _ranked(exact) and len(_ranked(served)) == 5, query
+        assert _settled(served) == _settled(exact) and len(_ranked(served)) == 5, query
     status = await ns.op("knowledge.vector_search_status")
     for held in (_scope(status, "documents"), _scope(status, cls, scope)):
         assert held["serving"] in ("exact", "codes_first"), status

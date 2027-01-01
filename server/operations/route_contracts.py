@@ -9,6 +9,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionAnswer,
+    ChatCompletionsRequest,
+)
 from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer, WhoamiAnswer
 
 if TYPE_CHECKING:
@@ -22,6 +27,9 @@ class RouteContract:
     contract: int
     request: type[BaseModel] | None = None
     response: type[BaseModel] | None = None
+    # The requests whose answer `response` pins, when the route answers others in other
+    # shapes; '' when it pins every answer.
+    response_of: str = ""
     error: type[BaseModel] | None = None
     # The events a streaming route sends, by event name.
     events: Mapping[str, type[BaseModel]] = field(default_factory=dict)
@@ -30,7 +38,22 @@ class RouteContract:
 ROUTE_CONTRACTS: tuple[RouteContract, ...] = (
     RouteContract("/v1/whoami", 1, response=WhoamiAnswer),
     # The token-exchange grant's answer, and the error body every grant answers.
-    RouteContract("/oauth/token", 1, response=TokenExchangeAnswer, error=OAuthErrorBody),
+    RouteContract(
+        "/oauth/token",
+        1,
+        response=TokenExchangeAnswer,
+        response_of="token-exchange grant",
+        error=OAuthErrorBody,
+    ),
+    # The assistant's chat answer, whole or streamed. Its refusals answer the shared error
+    # envelope, whose outcome rows `tests/unit/snapshots/assistant_contract.json` pins.
+    RouteContract(
+        "/v1/assistant/chat/completions",
+        1,
+        request=ChatCompletionsRequest,
+        response=ChatCompletionAnswer,
+        events=CHAT_EVENTS,
+    ),
 )
 
 

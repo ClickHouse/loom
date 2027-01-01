@@ -1,4 +1,4 @@
-"""Per-(namespace, op-class) token bucket rate limiter.
+"""Per-(org, namespace, op-class) token bucket rate limiter.
 
 A draw that names no namespace (a session end, a handshake, a lookup, a poll, an
 observation) draws a `Slot` in the namespace's place: a bucket of one kind of call and
@@ -9,13 +9,12 @@ Configured caps target the deployment-wide rate; each replica's bucket refills a
 `loom.instances` row (`replica_count()`), floored at LOOM_REPLICA_COUNT, and keeps the
 configured capacity (`_scale_for_replicas`).
 
-Within one replica the web workers share one table: a
-memory-mapped file under /tmp holds the buckets for every process of a
-`uvicorn --workers N` server, so a keep-alive client pinned to one worker
-sees the whole per-replica rate, not 1/N of it. When the table cannot be
-opened, or the server runs one worker, buckets live in this process and
-the rate is divided by the worker count too;
-`/v1/health` reports which (`ratelimit.backend`).
+Within one replica the web workers share one table: a memory-mapped file in the runtime
+directory, or at LOOM_RATELIMIT_SHARED_PATH, holds the buckets for every process of a
+`uvicorn --workers N` server, so a keep-alive client pinned to one worker sees the whole
+per-replica rate, not 1/N of it. When the table cannot be opened, or LOOM_RATELIMIT_SHARED
+leaves it off (`off`, or `auto` with one worker), buckets live in this process and the
+rate is divided by the worker count too; `/v1/health` reports which (`ratelimit.backend`).
 
 Bucket fill is per host on purpose: it refills in seconds, and a ClickHouse
 round trip per request is the wrong trade. The admin overrides are the
@@ -38,6 +37,7 @@ from server.core import bot_quota, limiter_errors
 from server.core.bot_quota import BOT_TIERS, DAY_S, BotQuota, BotTier
 from server.core.errors import RateLimitedError, error_kind
 from server.core.limiter_errors import PersonRead
+from server.core.principals import subject_in
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -93,6 +93,12 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # spend the budget of the ops filed under default (the run's own begin and close
     # among them), and a report storm stops at its own limit.
     "run.progress": "run.progress",
+    # An ontology file's plan and apply parse a document of up to 2 MiB (about 0.6 s of
+    # libyaml holding the interpreter at the bound) and check every term it names: their
+    # own bucket, so a CI run and an admin's review never spend the namespace's other
+    # budgets, and a parse storm stops at its own limit.
+    "namespace.plan_ontology": "ontology.file",
+    "namespace.apply_ontology": "ontology.file",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -242,6 +248,10 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # three times that, stays under the 250 a second one replica served, and 500 a second
     # ran out of its ClickHouse connections (docs/architecture/run-coordination.md).
     "run.progress": Limit(capacity=100, rate=50),
+    # A review is a plan, a re-plan and an apply (2 to 4 tokens), so two admins and a CI
+    # run fit the burst; one parse every 5 s sustained keeps a 2 MiB file's parse to about
+    # an eighth of a replica's second per namespace.
+    "ontology.file": Limit(capacity=12, rate=1 / 5),
     "default": Limit(capacity=50, rate=10),
 }
 
@@ -262,19 +272,17 @@ DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 # replica's copy of its buckets divides the capacity as well as the rate.
 _DIVIDED_CAPACITY = frozenset({"skill.delete"})
 
-# Per-actor tier: one verified token subject cannot spend a
-# namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
-# — a service token that legitimately spans many namespaces keeps a budget in
-# each — and sized as a FRACTION of that namespace's limit
-# (LOOM_RATELIMIT_ACTOR_FRACTION). The default fraction is 1.0, which means
-# the tier is neutral: no actor bucket is created, headers and 429s are
-# byte-identical to the two-tier limiter. An operator who wants a guarantee
-# that a second credential always has budget sets it to 0.6 (or lower). A
-# memory-extraction attack needs only a few dozen prompts, so a rate limit is
-# not the control — the exposure ledger
-# and the read scope are — but the tier is what makes one credential's sweep
-# legible next to its peers' traffic. Explicit set_actor_limit overrides
-# always create a bucket, whatever the fraction.
+# Per-actor tier: one actor (`bucket_actor`: a delegation token's bot, else the token's
+# subject as it is in the call's org) cannot spend a namespace's whole budget on its own.
+# Keyed per (org, namespace, actor, op-class) — a service token that legitimately spans many
+# namespaces keeps a budget in each — and sized as a FRACTION of that namespace's limit
+# (LOOM_RATELIMIT_ACTOR_FRACTION). The default fraction is 1.0, which means the tier is
+# neutral: no actor bucket is created, headers and 429s are byte-identical to the two-tier
+# limiter. An operator who wants a guarantee that a second credential always has budget sets
+# it to 0.6 (or lower). A memory-extraction attack needs only a few dozen prompts, so a rate
+# limit is not the control — the exposure ledger and the read scope are — but the tier is
+# what makes one credential's sweep legible next to its peers' traffic. Explicit
+# set_actor_limit overrides always create a bucket, whatever the fraction.
 
 
 def actor_fraction() -> float:
@@ -311,6 +319,17 @@ def caller_credential(auth: Any) -> str | None:
     if not credential or credential in settings.trusted_callers_set:
         return None
     return credential
+
+
+def bucket_actor(auth: Any, org: str) -> str | None:
+    """The actor whose bucket a call draws in the namespace tier: a delegation token's bot
+    (`act`), whoever it reads as, else the token's subject as it is in `org`
+    (`subject_in`), so an operator in another org never draws a member's. None with no
+    token. A bucket key alone, not the audit actor (`principals.actor_in`): no `human:`
+    or `process:` prefix."""
+    if auth is None:
+        return None
+    return auth.act or subject_in(auth, org)
 
 
 @dataclass(frozen=True, slots=True)
@@ -895,8 +914,8 @@ class Limiter:
     def _ns_bucket(
         self, org: str, namespace: str, op_class: str, traffic_class: str = ""
     ) -> TokenBucket:
-        # Keyed on (org, namespace): two orgs' same-named namespaces are two
-        # tenants and never share a budget. Overrides stay keyed on the name.
+        # Keyed on (org, namespace); the caller passes the org (`gates._rate_limit_org`).
+        # Overrides stay keyed on the name.
         return self._bucket(
             self._ns_buckets,
             self._key(org, namespace, op_class, traffic_class=traffic_class),
@@ -1057,8 +1076,8 @@ class Limiter:
         consumed (success), they reflect whichever has the smallest remaining
         fraction (the next request will likely hit that one first).
 
-        `actor` is the verified token subject: a third tier,
-        per (namespace, actor), so one credential cannot consume a namespace's
+        `actor` is the caller's actor (`bucket_actor`): a third tier, per (org,
+        namespace, actor), so one credential cannot consume a namespace's
         whole budget. Sized by LOOM_RATELIMIT_ACTOR_FRACTION of the namespace
         limit; at the default 1.0 no actor bucket exists and behaviour is
         identical to the two-tier limiter. Anonymous requests (auth off) carry

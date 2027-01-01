@@ -25,8 +25,10 @@ from server.core.read_envelope import (
 from server.knowledge.api.models_knowledge import KnowledgeListOutput
 from server.knowledge.app.document_reads import list_resume
 from server.memory.api.models_context_offload import ContextFetchOutput
+from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
+from server.memory.domain import prompt_fence
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 from server.settings import settings
@@ -38,6 +40,7 @@ from server.transport.reply_budget import (
     HTTP_MEASURE,
     LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
+    Fitted,
     InvalidConnectionParam,
     Measure,
     connection_reply_chars,
@@ -45,6 +48,7 @@ from server.transport.reply_budget import (
     fit_reply,
     ledger_cut,
     reply_budget,
+    shape_of,
     without,
 )
 
@@ -240,9 +244,9 @@ async def test_a_filled_continuation_longer_than_its_placeholder_steps_back_unti
     assert HTTP_MEASURE.whole(fitted.payload) <= budget
     served = len(fitted.payload["results"])
     assert fitted.payload["cut"]["dropped"] == len(hits) - served == len(fitted.dropped)
-    # Each step parks the tail again from where it now starts.
+    # Each try parks the tail again from the count it keeps, and no count is tried twice.
     assert len(parked) >= 3
-    assert [kept for _, kept in parked] == sorted((kept for _, kept in parked), reverse=True)
+    assert len({kept for _, kept in parked}) == len(parked)
     assert all(n + kept == len(hits) for n, kept in parked)
     assert fitted.payload["cut"]["next"] == {
         "op": "memory.search",
@@ -276,7 +280,7 @@ def _counted(measure: Measure) -> tuple[Measure, list[int]]:
         calls.append(measure.whole(payload))
         return calls[-1]
 
-    return Measure(whole=whole, ascii=measure.ascii), calls
+    return dataclasses.replace(measure, whole=whole), calls
 
 
 @pytest.mark.parametrize(("handle", "steps_back"), [("p" * 8, False), ("p" * 4_000, True)])
@@ -284,8 +288,10 @@ async def test_fitting_many_items_measures_the_whole_reply_a_fixed_number_of_tim
     handle: str, steps_back: bool
 ):
     """Besides the measure that finds the reply over: the skeleton, the result, and one
-    per step back (each parks the tail again), which a continuation no longer than its
-    placeholder never takes."""
+    per try of the step back (each parks the tail again), which a continuation no longer
+    than its placeholder never takes, and one longer takes in a number that grows with
+    the logarithm of the items it takes back. The reply sent is the longest the fit
+    measured within the budget."""
     parked: list[int] = []
 
     async def park(dropped: list[Any], kept: int) -> NextCall:
@@ -299,7 +305,9 @@ async def test_fitting_many_items_measures_the_whole_reply_a_fixed_number_of_tim
     steps = len(parked) - 1
     assert (steps > 0) is steps_back
     assert len(calls) == 1 + 2 + steps
-    assert calls[-1] <= 40_000
+    back = parked[0] - len(fitted.payload["results"])
+    assert steps <= 2 * back.bit_length() + 1
+    assert HTTP_MEASURE.whole(fitted.payload) == max(c for c in calls[1:] if c <= 40_000)
 
 
 async def test_fitting_a_long_range_measures_the_whole_reply_a_fixed_number_of_times():
@@ -318,6 +326,143 @@ async def test_fitting_a_long_range_measures_the_whole_reply_a_fixed_number_of_t
     # The uncut answer, the least reply with its continuation, the cut that keeps the most
     # beside it, whose continuation names a longer offset, and the cut short by that.
     assert len(calls) == 4 and calls[-1] <= 48_000
+
+
+def _fenced_chars(payload: dict[str, Any]) -> int:
+    """The structured content of `payload` as MCP counts it when it sends it fenced."""
+    return reply_chars(prompt_fence.fence_untrusted(payload, "0a1b2c3d")[0])
+
+
+FENCED_MEASURE = Measure(whole=_fenced_chars, ascii=True, fenced=True)
+
+
+def _copied_precedents(n: int) -> list[dict[str, Any]]:
+    """`n` decisions copied from outside Loom, as `decision.precedents` lists them. The
+    fence reads a decision's text by the key that holds the decision
+    (`prompt_fence.UNTRUSTED_FIELDS_UNDER`)."""
+    return [
+        DecisionRow(
+            memory_key=f"decision/export-queue-{i:02d}",
+            namespace="team",
+            source_class="imported",
+            category="deploy",
+            scenario=f"Which queue carries the nightly export of region {i}",
+            reasoning="The shared queue drops a job that runs past its lease.",
+            outcome="The export runs on its own queue with a two hour lease.",
+            alternatives=["Keep the shared queue", "Split the export in two"],
+            decision_maker="Ana",
+            realized_outcome="No export was dropped in the month after.",
+        ).model_dump(mode="json")
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize("path", ["precedents", "found.precedents"])
+def test_an_item_is_measured_with_the_fences_its_lists_key_brings(path: str) -> None:
+    """On a transport that sends its reply fenced, each item of a list measures what it
+    adds to the reply measured whole, for a reply of one, two and three items: the list is
+    fenced under its own key, the last of its path. Fails when an item is fenced with no
+    key above it, which leaves out the text the fence reads by that key (a copied
+    decision's, under `precedents`)."""
+    rows = _copied_precedents(3)
+
+    def sent(n: int) -> int:
+        held: Any = rows[:n]
+        for key in reversed(path.split(".")):
+            held = {key: held}
+        return FENCED_MEASURE.whole(held)
+
+    for count in (1, 2, 3):
+        # A list's first item is sent with no separator before it.
+        shares = [sent(n) - sent(n - 1) + (0 if n > 1 else 2) for n in range(1, count + 1)]
+        assert FENCED_MEASURE.entries(path, rows[:count]) == shares, count
+    assert FENCED_MEASURE.entry(path, rows[1]) == sent(2) - sent(1)
+    # A value with no list above it is fenced by its own fields alone.
+    assert FENCED_MEASURE.item(rows[1]) < sent(2) - sent(1)
+
+
+def test_an_item_under_a_key_that_brings_no_fence_measures_as_it_does_alone() -> None:
+    """A list under a key the fence reads no field by (`results`) measures each copied item
+    that holds no field the fence reads on an answer's own record as the item is fenced
+    alone, and a transport that fences nothing measures it as it is."""
+    hits = [{**hit, "source_class": "imported"} for hit in _hits(3)]
+    alone = [FENCED_MEASURE.item(hit) for hit in hits]
+    assert FENCED_MEASURE.entries("results", hits) == alone
+    assert FENCED_MEASURE.entries("memory.results", hits) == alone
+    assert all(size > reply_chars(hit) + 2 for size, hit in zip(alone, hits, strict=True))
+    assert MCP_MEASURE.entries("results", hits) == [reply_chars(hit) + 2 for hit in hits]
+    assert HTTP_MEASURE.entries("results", hits) == [HTTP_MEASURE.item(hit) for hit in hits]
+
+
+def test_an_item_a_reply_holds_fenced_and_unfenced_measures_the_longer_of_the_two() -> None:
+    """A reply that holds an answer fenced in a block that writes non-ASCII text as itself
+    and unfenced in a block that escapes it (`Measure.also_unfenced`) measures a copied
+    item as the longer of the two: an ASCII item fenced, and an item of CJK text, whose
+    escapes outgrow the markers, unfenced with its escapes. Fails when such an item is
+    measured fenced with its escapes, which neither block holds."""
+    both = dataclasses.replace(FENCED_MEASURE, also_unfenced=True)
+    ascii_hit = {"content": "The export runs on its own queue.", "source_class": "imported"}
+    cjk_hit = {"content": "夜間の請求書出力は専用の待ち行列で実行する", "source_class": "imported"}
+    assert both.item(ascii_hit) == FENCED_MEASURE.item(ascii_hit) > MCP_MEASURE.item(ascii_hit)
+    assert both.item(cjk_hit) == MCP_MEASURE.item(cjk_hit) < FENCED_MEASURE.item(cjk_hit)
+    sizes = [both.item(ascii_hit), both.item(cjk_hit)]
+    assert both.entries("results", [ascii_hit, cjk_hit]) == sizes
+
+
+def test_an_item_under_a_key_that_leaves_a_field_unfenced_measures_it_as_written() -> None:
+    """An outline entry's title is its heading, which the fence leaves as written under
+    `sections` (`prompt_fence.UNFENCED_FIELDS_UNDER`): a copied entry measures what the
+    reply sends, less than the entry fenced alone."""
+    entries = [
+        {"title": f"Rollout {i}", "path": f"rollout-{i}", "source_class": "imported"}
+        for i in range(2)
+    ]
+    sent = MCP_MEASURE.entries("sections", entries)
+    assert FENCED_MEASURE.entries("sections", entries) == sent
+    assert all(FENCED_MEASURE.item(e) > size for e, size in zip(entries, sent, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("shape", "paths"),
+    [
+        (OPERATIONS_BY_NAME["decision.precedents"].reply_shape, ("precedents",)),
+        (
+            dataclasses.replace(ITEMS, paired=(("results", "precedents"),)),
+            ("results", "precedents"),
+        ),
+    ],
+    ids=("the fitted list", "a list paired with it"),
+)
+async def test_a_cut_of_items_fenced_by_their_lists_key_parks_its_tail_once(
+    shape: ReplyShape | None, paths: tuple[str, ...]
+) -> None:
+    """A cut of copied decisions, held in the fitted list or in a list paired with it
+    (`ReplyShape.paired`), keeps the prefix its items' measures name: the whole reply is
+    measured to find it over, for its skeleton and for the result, and the tail is parked
+    once. Fails when an item is measured without the fences its list's key brings: the
+    cut then keeps a prefix that does not fit, and steps back an item at a time, parking
+    the tail again at each step."""
+    parked: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        parked.append(kept)
+        return NextCall(op="decision.precedents", arguments={"page": "p" * 64})
+
+    assert shape is not None
+    measure, calls = _counted(FENCED_MEASURE)
+    lists = {"results": _hits(12, 100), "precedents": _copied_precedents(12)}
+    payload = {path: lists[path] for path in paths}
+    budget = FENCED_MEASURE.whole(payload) // 2
+    fitted = await _fit(
+        payload, budget, shape, measure=measure, park=park, op="decision.precedents"
+    )
+    kept = len(fitted.payload[paths[0]])
+    assert 0 < kept < 12 and calls[-1] <= budget
+    assert all(len(fitted.payload[path]) == kept for path in paths)
+    assert (parked, len(calls)) == ([kept], 3)
+    # The next item is left out for want of room, not by a low estimate.
+    next_item = sum(FENCED_MEASURE.entry(path, payload[path][kept]) for path in paths)
+    assert budget - calls[-1] < next_item
 
 
 _PLAIN = ReplyShape(kind="items", paths=("rows",), narrow=("limit",))
@@ -879,6 +1024,98 @@ async def test_a_refusal_offers_snippet_chars_only_for_an_answer_with_document_h
         with pytest.raises(ReplyBudgetTooSmallError) as refused:
             await _fit(payload, 50, shape, op=op)
         assert refused.value.extra["narrow"] == offered
+
+
+def _history(
+    versions: int, rows: int, row_chars: int, statement_chars: int = 400
+) -> tuple[Any, dict[str, Any]]:
+    """A `memory.history` answer of `versions` decision versions and `rows` rows, the
+    newest at version 100, each cursor naming the version it reads below, and the payload
+    the transport fits."""
+    from datetime import UTC, datetime
+
+    from server.memory.api.models_temporal import (
+        DecisionVersionOut,
+        MemoryHistoryOutput,
+        _MemoryHistoryRow,
+    )
+
+    written = datetime(2031, 3, 2, tzinfo=UTC)
+    out = MemoryHistoryOutput(
+        rows=[
+            _MemoryHistoryRow(
+                memory_id="m",
+                version=100 - i,
+                value="r" * row_chars,
+                confidence=1.0,
+                created_at=written,
+            )
+            for i in range(rows)
+        ],
+        next_cursor="past-the-page",
+        decision_versions=[
+            DecisionVersionOut(version_id=f"v{i}", statement="s" * statement_chars)
+            for i in range(versions)
+        ],
+    )
+    out._cursor_below = lambda version: f"below-{version}"
+    payload = {
+        "rows": [{"version_text": r.version_text, "value": r.value} for r in out.rows],
+        "next_cursor": "past-the-page",
+        "decision_versions": [v.model_dump(mode="json") for v in out.decision_versions],
+    }
+    return out, payload
+
+
+async def _fit_history(out: Any, payload: dict[str, Any], chars: int, args: dict[str, Any]):
+    from server.memory.api.ops_temporal import memory_history
+
+    shape = shape_of(memory_history)
+    assert shape is not None
+    return await _fit(payload, chars, shape, op="memory.history", args=args, result=out)
+
+
+async def test_a_cut_decision_history_reads_on_below_the_last_row_it_kept():
+    """A cut history keeps its decision versions while it drops its oldest rows, and its
+    continuation and `next_cursor` read on below the last row it kept, not past the page."""
+    out, payload = _history(2, 10, 200)
+    args = {"namespace": "team", "memory_key": "decision:k", "limit": 10}
+    fitted = await _fit_history(out, payload, HTTP_MEASURE.whole(payload) - 1, args)
+    kept = len(fitted.payload["rows"])
+    assert fitted.payload["decision_versions"] == payload["decision_versions"]
+    assert 0 < kept < 10
+    below = f"below-{101 - kept}"
+    assert fitted.payload["next_cursor"] == below
+    assert fitted.payload["cut"]["next"]["arguments"] == {**args, "cursor": below}
+
+
+async def test_a_decision_history_cuts_its_rows_before_its_versions():
+    """Past the room its rows take, a cut drops the newest versions, never the oldest, and
+    a reply that kept no row reads the rows from the newest through its continuation and
+    `next_cursor`: a page with a cursor lists no versions."""
+    out, payload = _history(4, 3, 20)
+    one = HTTP_MEASURE.item(payload["decision_versions"][0])
+    args = {"memory_key": "decision:k"}
+    fitted = await _fit_history(out, payload, HTTP_MEASURE.whole(payload) - 2 * one, args)
+    served = fitted.payload["decision_versions"]
+    assert fitted.payload["rows"] == []
+    assert 0 < len(served) < 4 and served == payload["decision_versions"][: len(served)]
+    assert fitted.payload["next_cursor"] == "below-101"
+    assert fitted.payload["cut"]["next"]["arguments"] == {**args, "cursor": "below-101"}
+
+
+async def test_a_decision_version_too_long_alone_is_clipped_in_its_statement():
+    """A first version that does not fit alone is served with its statement clipped, not
+    refused, and the continuation reads the rows from the newest."""
+    out, payload = _history(2, 1, 20, statement_chars=4_000)
+    args = {"memory_key": "decision:k"}
+    fitted = await _fit_history(out, payload, 1_000, args)
+    (served,) = fitted.payload["decision_versions"]
+    assert served["version_id"] == "v0"
+    assert served["statement"].startswith("s") and served["statement"].endswith(CLIP_MARKER)
+    assert fitted.payload["rows"] == []
+    assert fitted.payload["cut"]["clipped"] == 1
+    assert fitted.payload["next_cursor"] == "below-101"
 
 
 async def test_one_row_past_a_connection_budget_is_refused_with_no_larger_reply_chars():
@@ -1489,14 +1726,14 @@ async def test_a_cut_of_live_items_alone_names_no_stored_page():
 
 async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     """A stored page longer than its placeholder steps the cut back, parking the stored
-    items again at each step; the live handle is stored once, for the cut the fit settles
-    on, since every step measured the live placeholder, which is at least as long."""
+    items again at each try, one of them for the cut the fit settles on, whose page the
+    reply names; the live handle is stored once, for that cut, since every try measured
+    the live placeholder, which is at least as long."""
     parkers = _Parkers(_NEXT_LIVE)
-    long_page = NextCall(op="search.query", arguments={"page": "p" * 600})
 
     async def park(dropped: list[Any], kept: int) -> NextCall:
         parkers.stored.append(([item["key"] for item in dropped], kept))
-        return long_page
+        return NextCall(op="search.query", arguments={"page": f"{kept:02d}" + "p" * 600})
 
     payload = {"results": _hits(10, 100), "live": {"results": _live(3)}}
     budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
@@ -1505,7 +1742,11 @@ async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     )
     assert len({kept for _, kept in parkers.stored}) > 1, "the cut stepped back"
     kept = len(fitted.payload["results"])
-    assert parkers.stored[-1][1] == kept < 8
+    assert kept < 8 and kept in {count for _, count in parkers.stored}
+    cut = fitted.payload["cut"]
+    assert cut["next"]["arguments"]["page"] == f"{kept:02d}" + "p" * 600
+    assert len(fitted.dropped) == 10 - kept + 3 == cut["dropped"]
+    assert fitted.kept["results"] == (0, kept, 10)
     assert parkers.live == [(["l0", "l1", "l2"], 0)]
     assert fitted.payload["cut"]["next_live"] == {
         "op": "live.query",
@@ -1724,6 +1965,138 @@ async def test_a_stored_park_that_fails_stores_no_live_handle():
     assert (fitted.live_dropped, fitted.live_handle) == (3, False)
 
 
+@pytest.mark.parametrize("room", [4, 3], ids=["failed_try_over", "failed_try_fits"])
+async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_whole(room: int):
+    """The fit sends the largest reply it measured within the budget, which a try before
+    its last may have parked. A parker that fails on a later try leaves the reply sent as
+    it was parked, whether the reply of the failed try, which names no continuation, would
+    fit or not: it names its stored page, its live handle is stored, and what it left out
+    and kept are that try's. Fails when the later failure leaves the reply sent the live
+    placeholder and no handle, and when the reply of the failed try is sent in its place."""
+    parkers = _Parkers(_NEXT_LIVE)
+    tries: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        tries.append(kept)
+        if len(tries) == 5:
+            raise RuntimeError("insert refused")
+        return NextCall(op="search.query", arguments={"page": f"page/p@{kept}"})
+
+    def whole(payload: dict[str, Any]) -> int:
+        # A reply that holds more than `room` under the first count tried is over any budget.
+        over = bool(tries) and len(payload["results"]) > tries[0] - room
+        return HTTP_MEASURE.whole(payload) + (100_000 if over else 0)
+
+    payload = {"results": _hits(12, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=park,
+        park_live=parkers.park_live,
+    )
+    first = tries[0]
+    # One, two and four items back, then the count between the last two: its park failed.
+    assert tries == [first, first - 1, first - 2, first - 4, first - 3]
+    kept = len(fitted.payload["results"])
+    assert kept == first - 4
+    cut = fitted.payload["cut"]
+    assert cut["next"] == {"op": "search.query", "arguments": {"page": f"page/p@{kept}"}}
+    assert cut["next_live"] == {"op": "live.query", "arguments": _NEXT_LIVE.arguments}
+    assert "degraded" not in fitted.payload
+    assert parkers.live == [(["l0", "l1", "l2"], 0)]
+    assert (fitted.live_dropped, fitted.live_handle) == (3, True)
+    assert len(fitted.dropped) == 12 - kept + 3 == cut["dropped"]
+    assert fitted.kept["results"] == (0, kept, 12)
+
+
+async def test_a_park_that_fails_before_any_cut_fits_leaves_the_step_back_to_go_on():
+    """A parker that fails before any try of a step back fits stores no page for the tries
+    after it, so none of them can lose one: the search goes on to the most items that
+    fit among the counts no earlier try ruled out, and the reply names neither
+    continuation, which its `degraded` names. Fails when the search ends on the first
+    count that fits after the failure, an item under that."""
+    parkers = _Parkers(_NEXT_LIVE)
+    tries: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        tries.append(kept)
+        if len(tries) == 2:
+            raise RuntimeError("insert refused")
+        return NextCall(op="search.query", arguments={"page": f"page/p@{kept}"})
+
+    def whole(payload: dict[str, Any]) -> int:
+        # A reply that holds more than three under the first count tried is over any budget.
+        over = bool(tries) and len(payload["results"]) > tries[0] - 3
+        return HTTP_MEASURE.whole(payload) + (100_000 if over else 0)
+
+    payload = {"results": _hits(12, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=park,
+        park_live=parkers.park_live,
+    )
+    first = tries[0]
+    # The parker failed on the second try and was not asked again.
+    assert tries == [first, first - 1]
+    kept = len(fitted.payload["results"])
+    # One, two and four items back, then the count between the last two, which fits.
+    assert kept == first - 3
+    cut = fitted.payload["cut"]
+    assert "next" not in cut and "next_live" not in cut
+    assert cut["dropped"] == 12 - kept + 3
+    assert fitted.payload["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert parkers.live == []
+    assert (fitted.live_dropped, fitted.live_handle) == (3, False)
+
+
+async def test_a_step_back_from_live_items_tries_the_cut_that_keeps_every_stored_item():
+    """The cut that keeps every stored item and no live one names no `next`, so its reply
+    can fit where the reply of one stored item fewer, which names one, does not. A step
+    back from a count that kept three live items tries that cut on its way past it and
+    serves both stored items whole. Fails when the doubling steps from three live items
+    to one stored item: that reply is over, and the first item is clipped."""
+    parkers = _Parkers(_NEXT_LIVE)
+    seen: list[tuple[int, int]] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        stored, live = len(payload["results"]), len(payload["live"]["results"])
+        seen.append((stored, live))
+        # Within the budget: the reply of no item and the reply of both stored items alone.
+        return HTTP_MEASURE.whole(payload) + (100_000 if live or stored == 1 else 0)
+
+    payload = {"results": _hits(2, 300), "live": {"results": _live(5, 400)}}
+    kept_three = {"results": _hits(2, 300), "live": {"results": _live(3, 400)}}
+    budget = HTTP_MEASURE.whole(kept_three) + 430
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=parkers.park,
+        park_live=parkers.park_live,
+    )
+    assert (2, 3) in seen, "the counts kept both stored items and three live ones"
+    assert [hit["key"] for hit in fitted.payload["results"]] == ["k00", "k01"]
+    assert fitted.payload["results"] == payload["results"]
+    assert fitted.payload["live"]["results"] == []
+    cut = fitted.payload["cut"]
+    assert "next" not in cut and "clipped" not in cut and cut["dropped"] == 5
+    assert cut["next_live"] == {"op": "live.query", "arguments": _NEXT_LIVE.arguments}
+    assert parkers.stored == []
+    assert parkers.live == [([f"l{i}" for i in range(5)], 0)]
+    assert (fitted.live_dropped, fitted.live_handle) == (5, True)
+
+
 async def test_a_live_item_is_never_clipped():
     """A live item has no address in Loom to read the rest at: it is served whole or left
     out, and a reply that cannot hold the first one whole is refused, where a stored one
@@ -1756,6 +2129,177 @@ def test_live_paths_come_last_in_every_op_shape():
         assert shapes[name].paths[-len(paths) :] == paths, name
 
 
+@pytest.mark.parametrize("floor", [0, 1])
+def test_a_step_back_finds_the_most_that_fit_in_a_logarithm_of_tries(floor: int) -> None:
+    """Once the count its estimate gave does not fit, the fit finds the most items that do
+    in a number of tries that grows with the logarithm of what the estimate was over by.
+    Fails when a step back takes one item at a time, and when it stops short of the most
+    that fit."""
+    for top in (1, 2, 3, 9, 100, 5000):
+        for most in sorted({floor, 1, 2, top // 3, top - 3, top - 2, top - 1, top}):
+            if not floor <= most <= top:
+                continue
+            search, tries, found = reply_budgets._StepBack(floor), 0, None
+            count: int | None = top
+            while count is not None:
+                tries += 1
+                fits = count <= most
+                found = count if fits else found
+                count = search.tried(count, fits)
+            assert found == most, (top, most)
+            assert tries <= 2 * (top - most).bit_length() + 2, (top, most, tries)
+
+
+def test_a_step_back_tries_the_count_it_is_given_on_its_way_past_it() -> None:
+    """A count named as `via` is tried when the doubling would step past it, and the
+    doubling then goes on from where it was: a fit there is the least of the gap the
+    search halves, and a miss costs one try."""
+    for fits_at, expected in ((14, [20, 19, 18, 16, 14, 15]), (0, [20, 19, 18, 16, 14, 12, 4, 1])):
+        search, tried = reply_budgets._StepBack(1, via=14), []
+        count: int | None = 20
+        while count is not None:
+            tried.append(count)
+            count = search.tried(count, count <= fits_at)
+        assert tried == expected, fits_at
+
+
+def test_a_step_back_that_finds_no_count_ends_on_its_floor() -> None:
+    search, tried = reply_budgets._StepBack(1), []
+    count: int | None = 40
+    while count is not None:
+        tried.append(count)
+        count = search.tried(count, False)
+    assert tried[-1] == 1
+    assert len(tried) <= 2 * (40 - 1).bit_length() + 2
+
+
+async def test_a_list_counted_short_of_what_the_reply_sends_is_cut_in_a_few_whole_measures() -> (
+    None
+):
+    """The strings of a list that take their class from the record that holds the list are
+    counted unfenced and sent fenced, so the count of each runs short of what the reply
+    sends of it by the fence's markers. The fit measures the whole reply a number of times
+    that grows with the logarithm of the list and keeps the most items that fit. Fails
+    when the fit steps back one item for each whole measure of the reply."""
+    tags = [f"t{i:04d}" for i in range(2000)]
+    row = {"memory_key": "deploy_rule", "source_class": "imported", "tags": tags}
+    fenced, _ = prompt_fence.fence_untrusted(row, "0a1b2c3d")
+    assert fenced["tags"][0] != tags[0]
+    calls: list[int] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        calls.append(_fenced_chars(payload))
+        return calls[-1]
+
+    measure = dataclasses.replace(FENCED_MEASURE, whole=whole)
+    assert measure.entries("tags", tags[:1]) == MCP_MEASURE.entries("tags", tags[:1])
+    budget = 12_000
+    fitted = await _fit(row, budget, DEFAULT_SHAPE, measure=measure, op="audit.list")
+    kept = len(fitted.payload["tags"])
+    assert 0 < kept < 2000 and fitted.payload["cut"]["dropped"] == 2000 - kept
+    assert _fenced_chars(fitted.payload) <= budget
+    more = {**fitted.payload, "tags": tags[: kept + 1]}
+    assert _fenced_chars(more) > budget
+    # The uncut reply, the reply of no item, and the tries of the step back.
+    assert len(calls) <= 2 + 2 * (2000).bit_length() + 2
+
+
+async def test_a_first_item_counted_in_two_forms_is_refused_for_its_clip_not_for_its_whole():
+    """A reply to a client that is sent the structured content unfenced counts an item as
+    the longer of its two forms (`Measure.also_unfenced`), so the reply that holds its
+    first item alone is measured before the item is clipped or refused. A first item that
+    does not fit whole is clipped as for any client, and a budget with no room for its
+    clip is refused for the least reply that keeps it, clipped to its marker; a retry
+    there serves it so. Fails when the refusal names the reply that holds the item whole."""
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        return NextCall(op="memory.search", arguments={"page": "page/p@0"})
+
+    measure = dataclasses.replace(FENCED_MEASURE, also_unfenced=True)
+    # The key stays whole in a clip, so the least reply is well over the reply of no item.
+    key = "k" * 2_000
+    payload = {"results": [{"key": key, "content": "x" * 20_000}, *_hits(3)]}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 50, ITEMS, measure=measure, park=park)
+    least = refused.value.extra["min_reply_chars"]
+    assert least < 4_000
+    # Room for the reply of no item, none for the first item clipped to its marker.
+    with pytest.raises(ReplyBudgetTooSmallError) as short:
+        await _fit(payload, least - 1_000, ITEMS, measure=measure, park=park)
+    assert short.value.extra["min_reply_chars"] == least
+    fitted = await _fit(payload, least, ITEMS, measure=measure, park=park)
+    assert [hit["key"] for hit in fitted.payload["results"]] == [key]
+    assert fitted.payload["cut"]["clipped"] == 1 and fitted.payload["cut"]["dropped"] == 3
+    assert _fenced_chars(fitted.payload) <= least
+
+
+async def test_a_first_item_that_misses_whole_is_clipped_in_a_few_whole_measures() -> None:
+    """A reply whose text block is the longer one, by the fences of tags outside its
+    list, around a first item of text that the structured content escapes to twelve
+    characters each. Counted in two forms (`Measure.also_unfenced`), the reply that holds
+    the item whole is measured once and misses, and the clip then starts from the room the
+    budget leaves beside the reply of no item, as for any client. Fails when the clip
+    starts from the item's count less the excess measured, which mixes the item's longer
+    form with the block that binds: each pass then takes back a twelfth of the excess."""
+    tags = [f"t{i:04d}" for i in range(600)]
+    first = {"key": "k00", "content": "\U0001f600" * 1_000}
+    payload = {"results": [first, *_hits(3, 40)], "tags": tags}
+    calls: list[int] = []
+
+    def whole(sent: dict[str, Any]) -> int:
+        # The text block writes text as itself and fences each tag; the structured
+        # content escapes text and fences none.
+        text = len(json.dumps(sent, ensure_ascii=False)) + 45 * len(sent.get("tags", []))
+        calls.append(max(text, reply_chars(sent)))
+        return calls[-1]
+
+    measure = Measure(whole=whole, ascii=True, fenced=True, also_unfenced=True)
+    budget = whole(payload) - 500
+    assert len(json.dumps(payload, ensure_ascii=False)) + 45 * 600 > reply_chars(payload)
+    calls.clear()
+    fitted = await _fit(payload, budget, ITEMS, measure=measure)
+    assert fitted.payload["cut"]["clipped"] == 1 and len(fitted.payload["results"]) == 1
+    assert whole(fitted.payload) <= budget
+    # The uncut reply, the reply of no item, the reply of the first item whole, and the
+    # clip with a pass or two; the measure above is this case's own.
+    assert len(calls) - 1 <= 6
+
+
+def test_spare_items_counted_short_are_put_back_in_a_few_whole_measures() -> None:
+    """The items an answer holds beside its own (`ReplyShape.spare`) are put back while
+    they fit. Where the reply sends each of them longer than its count, the most that fit
+    are found in a number of whole measures that grows with the logarithm of the list.
+    Fails when one item is taken back for each whole measure of the reply."""
+    lessons = [
+        {"path": "a.py", "memory_key": f"m{i:04d}", "namespace": "team", "excerpt": "z" * 20}
+        for i in range(1500)
+    ]
+    own = {"matches": _hits(2)}
+    calls: list[int] = []
+
+    def whole(payload: dict[str, Any]) -> int:
+        # Each lesson is sent 60 characters longer than it is counted.
+        calls.append(reply_chars(payload) + 60 * len(payload.get("lessons", [])))
+        return calls[-1]
+
+    measure = Measure(whole=whole, ascii=True)
+    shape = shape_of(OPERATIONS_BY_NAME["code.grep"])
+    assert shape is not None and shape.spare_left_out == "lessons_left_out"
+    chars = whole(own) + 20_000
+    calls.clear()
+    spare = {"lessons": lessons, "lessons_left_out": 0}
+    fitted = reply_budgets._with_spare(Fitted(own), spare, shape, "code.grep", chars, measure)
+    held = len(fitted.payload["lessons"])
+    assert 0 < held < 1500 and fitted.payload["lessons_left_out"] == 1500 - held
+    assert fitted.kept == {"lessons": (0, held, 1500)}
+    assert whole(fitted.payload) <= chars
+    more = {**fitted.payload, "lessons": lessons[: held + 1], "lessons_left_out": 1499 - held}
+    assert whole(more) > chars
+    # The reply of every lesson, the reply of none, and the tries of the step back; the
+    # two measures above are this case's own.
+    assert len(calls) - 2 <= 2 + 2 * (1500).bit_length() + 2
+
+
 def test_the_text_block_measure_counts_the_lines_mcp_writes_before_the_json() -> None:
     """`units.text_block_chars` is the length of the text block MCP writes
     (`lean_results.tool_text`) for an ASCII answer: the line on the markers when the fence
@@ -1765,7 +2309,6 @@ def test_the_text_block_measure_counts_the_lines_mcp_writes_before_the_json() ->
     from server.code.domain.units import text_block_chars
     from server.core.read_envelope import Coverage
     from server.live.api.models import LiveQueryOutput
-    from server.memory.domain import prompt_fence
     from server.transport.lean_results import tool_text
 
     mcp = ReplyBudget(

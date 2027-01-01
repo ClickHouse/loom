@@ -27,7 +27,12 @@ from server.core.errors import ValidationError
 from server.core.paths import DOCS_DIR, MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.knowledge.store.documents import build_document_row
 from server.memory.store import pg_memory
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
+from server.memory.store.rows import (
+    MEMORY_PERSISTED_COLS,
+    build_first_version_row,
+    json_column,
+    parse_memory_value,
+)
 from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
 from tests.unit._pg_tables import migrated_sql
@@ -49,6 +54,10 @@ def test_every_postgres_table_has_a_class() -> None:
 _PAGE_GROUPS = {
     "cell and tenancy tables": {
         "cell_first",
+        "cell_move_claimed",
+        "cell_move_dirty",
+        "cell_move_objects",
+        "cell_move_units",
         "cell_probe",
         "cell_readers",
         "cell_self",
@@ -157,11 +166,13 @@ def test_a_clickhouse_row_converts_to_the_row_a_commit_stores() -> None:
         {},
         {"conflict_with": [str(UUID(int=7))]},
         {"value": "plain text"},
+        # Gives one path two values: the writer keeps it out of the JSON column.
+        {"value": '{"a.b": 1, "a": {"b": 2}}'},
         # Shorter than the FixedString(64) column, which pads it with NULs.
         {"content_sha256": "ab" * 8},
     ):
         writer = _writer_row(**over)
-        writer["value_json"] = writer["value"] if writer["value"].startswith("{") else "{}"
+        writer["value_json"] = json_column(parse_memory_value(writer["value"]), writer["value"])
         assert mover.stored_row(_ch_row(**over)) == pg_memory.sparse_row(
             pg_memory.encode_row(writer)
         )

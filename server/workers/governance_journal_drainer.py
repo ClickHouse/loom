@@ -15,8 +15,10 @@ once, as signed notes (`server/core/governance_journal_store.py`):
 4. An outbox day leaves once it ended the longest backup interval plus 7 days ago, so a
    restore of a recent backup still finds every row it may have to journal again, behind
    the watermark, and the journal holds each of its rows: a whole ClickHouse partition, or
-   one fenced Postgres delete. A store outage freezes the watermark, so no undrained row
-   ever leaves.
+   one Postgres delete under the workers term. In Postgres the read of the oldest day, the
+   check and the delete leave out the orgs a move fences at the cell, whose rows stay until
+   the move has ended there. A store outage freezes the watermark, so no undrained row ever
+   leaves.
 
 A pass stops reading new pages once PASS_BUDGET_S has gone, and then leaves the straggler
 and day checks to a later pass. Changes are served while the store is down: their rows wait
@@ -98,6 +100,9 @@ class _State:
     replicated: bool = True  # whether the outbox may have a replica behind
     drop_after: str = outbox.FIRST_ID  # the oldest droppable day's id cursor
     drop_day: date | None = None
+    # The orgs a move fenced when the Postgres check of `drop_day` began, which its reads
+    # and its delete leave out: the delete removes only rows the check read.
+    drop_fenced: list[str] | None = None
     # For the gauges and the pass's counts, which hold a reading only once `measured`.
     configured: bool = False
     measured: bool = False
@@ -583,7 +588,7 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
     a pass, appending any it lacks; once every id is held, drop the day."""
     if _STATE.drop_day is None:
         _STATE.drop_day = await outbox.oldest_day(in_pg=_in_pg(), ch=ch)
-        _STATE.drop_after = outbox.FIRST_ID
+        _STATE.drop_after, _STATE.drop_fenced = outbox.FIRST_ID, None
     day = _STATE.drop_day
     if day is None:
         return
@@ -592,7 +597,16 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
     if not (day_end < datetime.now(UTC) - keep and day_end < _STATE.watermark - hold):
         _STATE.drop_day = None  # read again next pass: a new oldest day may be older
         return
-    ids = await outbox.day_ids(day, _STATE.drop_after, DROP_CHECKS_PER_PASS, in_pg=_in_pg(), ch=ch)
+    if _STATE.drop_fenced is None:
+        _STATE.drop_fenced = await outbox.fenced_orgs() if _in_pg() else []
+    ids = await outbox.day_ids(
+        day,
+        _STATE.drop_after,
+        DROP_CHECKS_PER_PASS,
+        in_pg=_in_pg(),
+        ch=ch,
+        fenced=_STATE.drop_fenced,
+    )
     if ids:
         held = await st.holds([i for i, _ in ids])
         absent = [i for i, _ in ids if i not in held]
@@ -611,12 +625,12 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
         if len(ids) == DROP_CHECKS_PER_PASS:
             return  # more of the day to check on the next pass
     if _in_pg():
-        await outbox.delete_journalled(day)
+        await outbox.delete_journalled(day, _STATE.drop_fenced)
     else:
         await outbox.drop_day(day, ch=ch)
     log.info("governance journal: dropped the outbox day %s", day.isoformat())
     out.dropped_days += 1
-    _STATE.drop_day, _STATE.drop_after = None, outbox.FIRST_ID
+    _STATE.drop_day, _STATE.drop_after, _STATE.drop_fenced = None, outbox.FIRST_ID, None
 
 
 async def _gauges_from_outbox(ch: Any, *, straggler_s: int = 0) -> None:

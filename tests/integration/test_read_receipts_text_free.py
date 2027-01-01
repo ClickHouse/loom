@@ -50,7 +50,7 @@ async def test_no_receipt_or_ledger_row_holds_a_query_or_an_answer(
     ns = f"rt-{uuid.uuid4().hex[:6]}"
     tag = uuid.uuid4().hex[:10]
     in_memory, in_document, in_statement = f"zqmem{tag}", f"zqdoc{tag}", f"zqsql{tag}"
-    statement = f"SELECT 1 /* {in_statement} */"
+    statement = f"SELECT count() FROM memory WHERE memory_key = '{in_statement}'"
     uri = f"doc://runbooks/vault-{tag}"
     token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
     scope = {"org": ORG, "namespace": ns, "agent": "w"}

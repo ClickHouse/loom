@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from server.core import cut_deadline
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.read_envelope import LegCoverage
 from server.knowledge.api.models_facets import FacetFieldCounts
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
@@ -62,6 +62,8 @@ async def test_a_refusal_of_the_request_is_raised() -> None:
     ("error", "reason"),
     [
         (BackendUnavailableError("down"), "BACKEND_UNAVAILABLE"),
+        # what a read that finds no free stream slot raises
+        (OverloadedError("busy"), "OVERLOADED"),
         (RuntimeError("x"), "INTERNAL_ERROR"),
     ],
 )

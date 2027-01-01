@@ -6,9 +6,10 @@ from time import monotonic, time_ns
 from typing import Any
 from uuid import UUID
 
-from server.auth import machines
-from server.core import embedding_space
+from server.core import embedding_space, instances
+from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import seal, unseal
+from server.embedding.embedder import Embedder
 from server.insights.app.provider_barrier import (
     SHUTDOWN_RETIRE_S,
     acknowledge_drain,
@@ -19,14 +20,14 @@ from server.insights.app.provider_barrier import (
 from server.insights.app.provider_credentials import open_configuration
 from server.insights.app.provider_rebuild_backend import ClickHouseRebuildBackend
 from server.insights.app.provider_rebuild_runner import Write, run_rebuild_step
-from server.insights.app.provider_rebuild_target import rebuild_target
+from server.insights.app.provider_rebuild_target import rebuild_target, target_space
 from server.insights.app.provider_runtime import environment_embedding
 from server.insights.domain.provider_setup import pending_configuration
 from server.insights.domain.provider_views import RebuildView
 from server.insights.store.provider_configuration import configurations, write_configuration
 from server.insights.store.provider_lock import ConfigurationLockUnavailable, configuration_lock
 from server.insights.store.provider_views import capture_rebuild_views
-from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
+from server.knowledge.domain.live_chunks import RETIREMENTS_CARRIED_MIGRATION
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,56 @@ def _target(row: dict[str, Any]) -> tuple[Any, tuple[str, str, int, str, bool]]:
         embedding.base_url,
         embedding.send_dimensions,
     )
+
+
+async def queued_target() -> tuple[str, str, Embedder] | None:
+    """The embedding space a queued or running model change moves to, the model label its
+    rows are stored under and its target embedder; None when no change is pending, for a
+    target no embedding route can stand in for (bedrock, gemini), and for one whose
+    target cannot be built (its run fails on it). An org's embedding route is verified for
+    it too, so a verified route serves the change's rebuild."""
+    candidate = pending_configuration(await configurations())
+    if candidate is None or candidate["state"] == "failed":
+        return None
+    try:
+        setup, identity = _target(candidate)
+        provider, model, dim, _, _ = identity
+        if provider in ("bedrock", "gemini"):
+            return None
+        target = rebuild_target(identity, setup).target
+    except (ValueError, RuntimeError, KeyError):
+        return None
+    return target_space(identity), embedding_space.served_label(provider, model, dim), target
+
+
+# The pending configuration (id, state) whose target `_note_target` last told the routes.
+_noted: tuple[str, str] | None = None
+
+
+def _note_target(candidate: dict[str, Any] | None) -> None:
+    """Tell the embedding routes the space a pending model change moves to ('' for none):
+    Health names the orgs whose route its rebuild waits on. Worked out once per change and
+    state, so its sealed configuration is not opened at every step; a configuration that
+    could not be opened for now (a sealing root not unwrapped yet) is tried again at the
+    next step."""
+    from server.llm import embedding_route
+
+    global _noted
+    noted = None if candidate is None else (str(candidate["config_id"]), str(candidate["state"]))
+    if noted == _noted:
+        return
+    space = ""
+    if candidate is not None and candidate["state"] != "failed":
+        try:
+            space = target_space(_target(candidate)[1])
+        except BackendUnavailableError as e:
+            log.info("provider coordinator: no target space for now (%s)", type(e).__name__)
+            embedding_route.note_target("")
+            return
+        except Exception as e:  # noqa: BLE001 — Health's note must never stop the step
+            log.info("provider coordinator: no target space (%s)", type(e).__name__)
+    _noted = noted
+    embedding_route.note_target(space)
 
 
 async def _freeze_recipe(
@@ -128,13 +179,19 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
         except Exception as e:  # noqa: BLE001 — a failed sweep never blocks this process's acknowledgement
             log.warning("provider participant sweep failed: %s", repr(e)[:200])
     candidate = pending_configuration(rows)
+    _note_target(candidate)
     if candidate is None:
         return
-    # A build before `VECTORS_IN_COPY_MIGRATION` publishes the coded copy of the document
-    # vectors empty, and this build reads every namespace's vectors from it. While one
-    # serves, this process neither acknowledges a change nor runs its steps, so an older
-    # coordinator, whose barrier waits for every participant, cannot run them either.
-    if not await machines.fleet_at_cached(VECTORS_IN_COPY_MIGRATION):
+    # A build before `RETIREMENTS_CARRIED_MIGRATION` carries no retirement to the label its
+    # rebuild publishes the chunk rows under (`chunks.carry_retirements`). One before
+    # `vector_copy.VECTORS_IN_COPY_MIGRATION`, an earlier migration, also publishes the
+    # coded copy of the document vectors empty, and this build reads the vectors of every
+    # namespace but a derived shadow from it, an access mirror's per-item read aside. While
+    # one serves, this process neither acknowledges a change nor runs its steps, so an
+    # older coordinator, whose barrier waits for every participant, cannot begin them. An
+    # acknowledgement recorded before an older process started stands: that process can
+    # run the steps this one leaves.
+    if not await instances.fleet_at_cached(RETIREMENTS_CARRIED_MIGRATION):
         return
     transition = UUID(str(candidate["config_id"]))
     if not await acknowledge_drain(transition) or candidate["state"] == "failed":

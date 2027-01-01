@@ -38,6 +38,53 @@ INHERITS_WRITTEN_PAGE = 100_000
 # not a setting: the symbol ids one `edges_for_symbols` or `call_edges_among` statement binds
 EDGE_READ_IDS_MAX = 500
 
+# `code_edges.tier`'s Enum8 values: `edges_for_symbols` sorts `tier DESC`, compiler first
+_TIER_RANK = {"treesitter": 1, "scip": 2}
+
+
+def _edge_values(incoming: bool, revision: bool, sites: bool) -> str:
+    """Read mutable fields from one live version of the edge."""
+    if incoming:
+        fields = (
+            "from_qualified_name, to_qualified_name, confidence, (tombstoned_at IS NULL) AS is_live"
+        )
+        if revision:
+            fields += ", toString(indexed_commit) AS indexed_commit"
+        if sites:
+            fields += ", arraySlice(site_ranges, 1, 33) AS site_ranges"
+        return fields
+    fields = """argMax(from_qualified_name, version) AS from_qualified_name,
+                  argMax(to_qualified_name, version) AS to_qualified_name,
+                  argMax(confidence, version) AS confidence,
+                  argMax(tombstoned_at IS NULL, version) AS is_live"""
+    if revision:
+        fields += ", toString(argMax(indexed_commit, version)) AS indexed_commit"
+    if sites:
+        fields += " , argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges"
+    return fields
+
+
+def ordered_edges(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """`rows` of one edge kind in the order `edges_for_symbols` sorts them with neither
+    `first_paths` nor `own_first`, cut to `limit`. For one kind the two symbol ids close
+    that order, so a read of some ids answers with the first `limit` of a complete read of
+    more ids, kept to its own. Python orders strings by code point, which is the byte order
+    of their UTF-8 that ClickHouse sorts by."""
+    return sorted(
+        rows,
+        key=lambda r: (
+            -_TIER_RANK[r["tier"]],
+            -r["confidence"],
+            r["path"],
+            r["line"],
+            r["to_qualified_name"],
+            r["from_qualified_name"],
+            r["to_symbol_id"],
+            r["from_symbol_id"],
+        ),
+    )[:limit]
+
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
@@ -133,6 +180,35 @@ class EdgesMixin(CodeRepoBase):
                 r["namespace"] = ns
                 out.setdefault(str(r["path"]), []).append(r)
         return out
+
+    async def compiler_calls_at_sites(
+        self, org: str, ns: str, sites: list[tuple[str, int]]
+    ) -> list[dict[str, Any]]:
+        """Read other compiler destinations at a bounded set of incoming call sites."""
+        if not sites or len(sites) > 64 or sum(len(p.encode()) for p, _ in sites) > 32_768:
+            return []
+        rows = await self._ch.query_all(
+            """
+            SELECT path, line, tier, edge_kind, from_symbol_id, to_symbol_id,
+                   argMax(from_qualified_name, version) AS from_qualified_name,
+                   argMax(to_qualified_name, version) AS to_qualified_name,
+                   toString(argMax(indexed_commit, version)) AS indexed_commit,
+                   argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges,
+                   argMax(confidence, version) AS confidence,
+                   argMax(tombstoned_at IS NULL, version) AS is_live
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'scip' AND edge_kind = 'calls'
+              AND path IN {paths:Array(String)}
+              AND (path, line) IN {sites:Array(Tuple(String, UInt32))}
+            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+            HAVING is_live = 1
+            LIMIT 257
+            """,
+            {"org": org, "ns": ns, "paths": sorted({p for p, _ in sites}), "sites": sites},
+        )
+        # A cut could hide another receiver for the same invocation.
+        return rows if len(rows) <= 256 else []
 
     async def member_edges_at_locations(
         self, org: str, ns: str, sites: list[tuple[str, int]], member: str
@@ -578,18 +654,23 @@ class EdgesMixin(CodeRepoBase):
         first_paths: Sequence[str] = (),
         own_first: bool = False,
         outside: tuple[str, str] | None = None,
+        ordered: bool = True,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
 
-        Both directions are key reads. Callers match `to_symbol_id`, the
-        fourth column of the table's sort key; callees match `from_symbol_id`,
-        the fourth column of the `by_from` projection, which
-        the planner picks by itself because this statement has no
-        FINAL (liveness is `argMax(version)` + HAVING). Keep it that way: a
-        FINAL here, or a predicate on a column ahead of the symbol id, drops
-        the callee read back to the bloom-filter scan (ten anchors: 307 MB
-        against 80 MB on the projection).
+        Incoming edges match the table key. FINAL keeps the newest row for
+        each site without holding an aggregate per caller of a popular symbol.
+        The filters on key columns run as PREWHERE, before FINAL: every version
+        of a site shares the sort key, so they keep or drop its versions
+        together. The granules an IN list selects hold mostly other symbols'
+        rows, and the PREWHERE drops them before the other columns are read.
+        Keep the revision, confidence and tombstone checks in WHERE, after
+        replacement.
+
+        Outgoing edges match the by_from projection. That read needs argMax
+        and HAVING to keep using the projection. FINAL there would scan
+        the wider tenant range.
 
         `per_match` caps the rows returned PER MATCHED SYMBOL (`LIMIT n BY
         <match_col>`), so a hub with thousands of callees cannot spend the
@@ -597,14 +678,16 @@ class EdgesMixin(CodeRepoBase):
         typically 10). Ordering is applied before the cap, so the compiler
         tier and the higher confidences survive it. None keeps the flat LIMIT.
 
+        `ordered=False` skips sorting when the caller discards a result that
+        reaches `limit`. A ranked subset always needs the order.
+
         The two qualified names close the ORDER BY: (tier, confidence, path,
         line) ties whenever one call site has several callees (`a(b())`),
         and a tied sort under LIMIT is decided by merge order, so two
         identical reads could serve different callee slices. The two symbol
-        ids close it fully: template instantiations of one name at one call
-        line tie on every column above, and which of them a `LIMIT n BY`
-        keeps would otherwise depend on the statement's IN list, so a
-        per-file and a per-round read could differ.
+        ids distinguish template instantiations of one name at one call
+        line. A caller can both read and write a table at the same site.
+        The incoming order breaks that last tie by edge kind before the cap.
 
         Ordered compiler tier first, then by confidence, so when `limit`
         truncates, the parser tier's repo-wide name guesses (0.6) are what
@@ -648,6 +731,8 @@ class EdgesMixin(CodeRepoBase):
             raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
+        if not ordered and (per_match or caller_revision or first_paths or own_first):
+            raise ValueError("ranked edges require ordering")
         if outside and not outside[1]:
             raise ValueError("outside takes a prefix: nothing is outside the root")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
@@ -659,12 +744,15 @@ class EdgesMixin(CodeRepoBase):
         per_match_sql = f"LIMIT {{per_match:UInt32}} BY {match_col}" if per_match else ""
         if caller_revision:
             per_match_sql = "LIMIT {caller_sites:UInt32} BY from_symbol_id"
-        revision_sql = (
-            ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
-        )
-        sites_sql = (
-            ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges" if with_sites else ""
-        )
+        incoming = direction == "callers"
+        values = _edge_values(incoming, with_revision, with_sites)
+        # Only key columns go ahead of FINAL: a filter on another column there could pass
+        # an older version of a site whose newest version fails it.
+        if incoming:
+            final, key_filter, live = "FINAL", "PREWHERE", "WHERE"
+        else:
+            final, key_filter = "", "WHERE"
+            live = "GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line HAVING"
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
@@ -678,24 +766,25 @@ class EdgesMixin(CodeRepoBase):
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
         own_order_sql = "own DESC," if own_first else ""
+        kind_order = ", edge_kind" if incoming else ""
+        order = (
+            f"""ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
+                 to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id{kind_order}"""
+            if ordered
+            else ""
+        )
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
-                   argMax(from_qualified_name, version) AS from_qualified_name,
-                   argMax(to_qualified_name, version) AS to_qualified_name,
-                   argMax(confidence, version) AS confidence,
-                   argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
-                   {sites_sql}
-            FROM loom.code_edges
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                   {values}{own_sql}
+            FROM loom.code_edges {final}
+            {key_filter} org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
               AND edge_kind IN {{kinds:Array(String)}}
               {tests_sql}
-            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
-            HAVING is_live = 1 AND confidence >= {{minc:Float32}}
+            {live} is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
-                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
+            {order}
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,
@@ -734,8 +823,8 @@ class EdgesMixin(CodeRepoBase):
         """The `(from_symbol_id, to_symbol_id)` pairs of live call edges, either tier,
         whose caller and callee are both among the first EDGE_READ_IDS_MAX `symbol_ids`:
         the calls among a review brief's touched definitions, one row a pair, at most
-        `limit` pairs. A key read on `to_symbol_id` with liveness as `edges_for_symbols`
-        reads it: no FINAL and no predicate on a column ahead of the symbol id."""
+        `limit` pairs. The inner query checks the newest version of each site
+        before the outer query groups by caller and callee."""
         if not symbol_ids:
             return []
         return await self._ch.query_all(

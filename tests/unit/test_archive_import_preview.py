@@ -22,8 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import leases
+from server.core import instances, leases
 from server.core.errors import OverloadedError
 from server.knowledge.app import archive_leg, screening
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader, MemberTooLarge
@@ -1237,6 +1236,6 @@ async def test_the_leg_opens_once_every_process_runs_the_job_table(
         asked.append(migration)
         return ready
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     assert await archive_leg.leg_open() is ready
     assert asked == [ARCHIVE_IMPORT_MIGRATION]

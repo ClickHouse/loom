@@ -1,0 +1,9 @@
+{
+  "op": "assistant.feedback.submit",
+  "answer": {
+    "run_id": "run-1",
+    "label": "unsure",
+    "labeler_kind": "person",
+    "recorded_at": "2026-12-01T10:00:00"
+  }
+}

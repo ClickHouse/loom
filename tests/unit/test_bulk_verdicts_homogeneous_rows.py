@@ -27,7 +27,7 @@ def test_verdicts_never_change_the_key_set() -> None:
     verdicts = {
         1: SimpleNamespace(verdict="duplicate", duplicate_of_id="dup-1"),
         2: SimpleNamespace(verdict="conflict", peers=[SimpleNamespace(memory_id="p1")]),
-        3: SimpleNamespace(verdict="merge", existing_memory_id="e1"),
+        3: SimpleNamespace(verdict="merge", existing_memory_id="e1", existing_namespace="n"),
     }
     # The merged row (3) does not land.
     landed = {id(r) for r in rows[:3]}

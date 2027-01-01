@@ -13,10 +13,10 @@ import { CardSection } from "../assistant/cards/section";
 const ROWS = 20;
 
 /**
- * The Review queue's Other tab: what waits for a decision in the worklist kinds that have
- * no tab of their own, a section each, as the Ask AI worklist card shows them: why the
- * kind's rows wait, and each row opening where it is settled (the memory drawer, the
- * Stewardship tab, the document's section, the suite).
+ * The Review queue's Other tab: what waits for a decision in the kinds the queue counts
+ * that have no tab of their own, a section each, as the Ask AI worklist card shows them:
+ * why the kind's rows wait, and each row opening where it is settled (the memory drawer,
+ * the Stewardship tab, the document's section, the suite).
  */
 export function OtherDecisionsPanel({ kinds }: { kinds: string[] }) {
   const identity = useIdentity();

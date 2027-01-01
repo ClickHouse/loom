@@ -21,6 +21,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
 from server.core.hashing import hash_text
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
@@ -162,8 +163,8 @@ def disputes_nothing(row: Any) -> bool:
 
 def reads_no_peer(row: Any) -> bool:
     """Whether the conflict check of a row about to be written is clear without reading a
-    peer: the row is judged alone (a definition, requirement, hypothesis or experiment), or
-    past its end (`row_ended`)."""
+    peer: the row is judged alone (a definition, requirement, hypothesis, experiment or
+    proven query), or past its end (`row_ended`)."""
     return judged_alone(row) or row_ended(row)
 
 
@@ -281,7 +282,7 @@ def undecided_sql(alias: str = "") -> str:
         f" AND ({a}memory_type IN ({rule_types})"
         f" OR has({a}tags, '{CONSTRAINT_TAG}'))"
         f" AND arrayExists(t -> {coding}, {a}tags)"
-        f" AND NOT (startsWith({a}verified_by, '{trust.HUMAN_PREFIX}')"
+        f" AND NOT (startsWith({a}verified_by, '{HUMAN_PREFIX}')"
         f" AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256))))"
     )

@@ -10,8 +10,9 @@ row per token (`is_admin`).
 The claim itself, S, is an HMAC under a key derived from the first cell's root secret, over
 the org, its create request's hash and its claim version, so the first cell recomputes it
 for a replayed create and stores nothing it could leak. The stored hash also covers the
-email a sign-up's own claim was made for: S is 32 bytes of key material, so the hash cannot
-be tested against candidate emails.
+email a claim is bound to (a sign-up's verified email, or the `owner_email` a create or a
+reissue names), so the binding is read from the hash, never from the row: S is 32 bytes of
+key material, so the hash cannot be tested against candidate emails.
 """
 
 from __future__ import annotations
@@ -24,9 +25,10 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, leases, pg
+from server.core import absorbs_here, governance_journal, leases, pg, pg_grants, pg_registry
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
 from server.settings import settings
 
@@ -80,6 +82,16 @@ def local() -> bool:
     return not settings.cell and not pg.enabled()
 
 
+async def absorb_brings(org: str, ch: Any = None) -> bool:
+    """Whether an absorb begun here brings `org` and has not landed it, read only where
+    each of its passes deletes the org's rows here as its own copies: with no router under
+    the ClickHouse authority (`local`). A person's first account there and a security
+    canary round wait until it lands (`absorbs_here`)."""
+    if not local():
+        return False
+    return bool(await absorbs_here.unlanded(get_client() if ch is None else ch, [org]))
+
+
 def kept() -> bool:
     """Whether this deployment keeps org admin rows at all: on a cell, or with no router
     under the ClickHouse authority (`local`)."""
@@ -95,7 +107,8 @@ def last_admin(org: str, subject: str) -> PreconditionFailedError:
 
 
 def lease_name(org: str) -> str:
-    """The lease every write of `org`'s directory row and admin rows takes with no router."""
+    """The lease every write of `org`'s directory row and admin rows takes with no router,
+    as an absorb's pass does to delete a start's row (`instance_absorb._drop_started`)."""
     return f"org-directory:{org}"
 
 
@@ -116,8 +129,8 @@ def secret(org: str, request_hash: bytes, claim_version: int) -> str:
 
 
 def stored_hash(claim: str, org: str, email: str = "") -> bytes:
-    """What the directory stores of `claim`: a SHA-256 over it, the org and the email a
-    sign-up's own claim was made for ('' for a claim a platform admin issued)."""
+    """What the directory stores of `claim`: a SHA-256 over it, the org and the email the
+    claim is bound to ('' for an unbound claim)."""
     parts = _fields(claim.encode(), org.encode(), email.strip().lower().encode())
     return hashlib.sha256(parts).digest()
 
@@ -134,20 +147,27 @@ class Claimable:
     claim_version: int
     claimed_at: datetime | None
     now: datetime
+    # Set on the host's claim: it opens the org whatever the org holds. None for any other
+    # claim, which redeems only in an org open to the redeeming account.
+    opens_at: datetime | None = None
 
-    @property
-    def binds_email(self) -> bool:
-        """Whether the claim's hash covers an email: a sign-up's own claim does, a claim a
-        platform admin reissued does not."""
-        return self.origin == "self_service" and self.claim_version == 1
+    def bound_email(self, claim: str, email: str = "") -> str | None:
+        """The email `claim` is bound to when it is this org's live claim: `email` when the
+        stored hash covers it, '' when the claim is bound to none. None for a claim that is
+        not live, and for a bound claim posted without its email or with another."""
+        if self.claim_hash is None or self.claimed_at is not None or self.expires_at is None:
+            return None
+        if self.expires_at <= self.now:
+            return None
+        posted = email.strip()
+        for tried in (posted, "") if posted else ("",):
+            if hmac.compare_digest(self.claim_hash, stored_hash(claim, self.org, tried)):
+                return tried
+        return None
 
     def admits(self, claim: str, email: str = "") -> bool:
         """Whether `claim` posted with `email` is this org's live claim."""
-        if self.claim_hash is None or self.claimed_at is not None or self.expires_at is None:
-            return False
-        if self.expires_at <= self.now:
-            return False
-        return hmac.compare_digest(self.claim_hash, stored_hash(claim, self.org, email))
+        return self.bound_email(claim, email) is not None
 
 
 async def claimable(org: str) -> Claimable | None:
@@ -171,7 +191,9 @@ async def claimable(org: str) -> Claimable | None:
 async def grant(org: str, subject: str) -> bool:
     """Make `subject` an org admin of `org`, again if it was revoked. Whether this call
     made it one: False for a subject that held a live row, which is left as it is. With no
-    router, LeaseRefused when the org's lease was not taken: nothing was written."""
+    router, LeaseRefused when the org's lease was not taken, and OrgExistsError for an org
+    an absorb begun here and not landed brings, read under the lease
+    (`instance_absorb._drop_started`). Nothing was written then."""
     granted = {"org": org, "subject": subject, "revoked_at": None}
     return await governance_journal.governed_write(
         TABLE, [granted], lambda: _grant(org, subject), wrote=bool
@@ -185,6 +207,7 @@ async def _grant(org: str, subject: str) -> bool:
         row = await _admin_row(org, subject)
         if row is not None and row["revoked_at"] is None:
             return False
+        await absorbs_here.refuse_unlanded(get_client(), org)
         now = datetime.now(UTC).replace(tzinfo=None)
         await _insert_admin(org, subject, now, None, _next_version(row))
         return True
@@ -299,3 +322,35 @@ async def is_admin(org: str, subject: str) -> bool:
     with decision_reads():
         row = await get_client().query_one(_CH_ADMIN, params={"org": org, "subject": subject})
     return row is not None and row["revoked_at"] is None
+
+
+async def holds_others(org: str, subject: str, *, ch: Any = None) -> bool:
+    """Whether `org` holds a namespace row, in any state and of any owner ('' included),
+    that `subject` does not own, or a live grant on a subject other than `subject`: what
+    keeps the org from being open to it (docs/architecture/security.md, "An org's
+    identity"). An owner does not tell who holds content: a platform admin's, a bot's or a
+    minted service account's first write registers its name with owner ''. Two bounded
+    reads; a name Postgres cannot store answers True, as an org it cannot read."""
+    if pg.enabled():
+        if pg.unstorable((org, subject)):
+            return True
+        owned = f"org = $1 AND NOT {pg_registry.exactly('owner_email', '$2')}"
+        if await pg_registry.matches(owned, org, subject):
+            return True
+        return await pg_grants.exists(f"org = $1 AND subject <> $2 AND {LIVE_GRANT}", org, subject)
+    ch = ch or get_client()
+    params = {"org": org, "sub": subject}
+    with sequential_reads():
+        row = await ch.query_one(
+            "SELECT 1 AS held FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND owner_email != {sub:String} LIMIT 1",
+            params=params,
+        )
+        if row:
+            return True
+        row = await ch.query_one(
+            "SELECT 1 AS held FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+            "AND subject != {sub:String} AND {live} LIMIT 1".replace("{live}", LIVE_GRANT),
+            params=params,
+        )
+    return bool(row)

@@ -65,6 +65,7 @@ from tests.fixtures.governance import (
 from tests.integration import _in_process, _lineage, _speakers
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -189,7 +190,9 @@ def _restore_memory_row(ch_client: Any, org: str, written: datetime) -> None:
 
 
 @pytest.mark.skipif(
-    pg.enabled(), reason="ClickHouse-only: the Postgres authority's case is the one below"
+    pg.enabled(),
+    reason="ClickHouse-only: test_a_postgres_restore_erases_again_under_the_receipts_requester "
+    "covers the Postgres authority",
 )
 async def test_a_clickhouse_restore_erases_again_from_the_journals_receipt(
     journalled: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
@@ -455,6 +458,7 @@ async def _restore_head(org: str) -> None:
                 "source_class": "imported",
             },
         )
+        await seal_as_boot(conn)
 
 
 async def _heads(org: str) -> int:

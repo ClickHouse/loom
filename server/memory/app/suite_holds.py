@@ -5,18 +5,20 @@ reads a batch writer makes before its commit: the rows the commit would refuse
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
 import server.memory.store as memory_repo
 from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError
+from server.core.naming import is_shadow
 from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import suite_checks
 from server.knowledge.app.suite_checks import Cover as Cover
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import suite_gate
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
 from server.memory.store import suite_gate as suite_reads
 from server.memory.store.rows import IdentityKey
@@ -55,17 +57,24 @@ async def read_required(
 
 
 async def held_now(
-    rows: Sequence[Any], heads: Mapping[Any, Any] | None = None, *, ch: _CHClient | None
+    rows: Sequence[Any],
+    heads: Mapping[Any, Any] | None = None,
+    *,
+    ch: _CHClient | None,
+    reads: Callable[[Any], bool] | None = None,
 ) -> list[Held]:
     """The rows of `rows` the commit would refuse, in the order given, for a writer that
     leaves them out before it builds anything. Every row that would be served is judged
     against its key's head, not only the newest row of a key: a batch that names a key
     twice gets an answer for each entry. `heads` are the heads the caller already read
     for the rows' identity keys; with None, only the heads of the rows the suites would
-    hold are read, so a row that restates what its key serves is not held. One
-    selections statement a namespace, and counts only for a key a required suite
-    covers. A candidate the suites did not answer for raises 503. It never raises the
-    commit's refusal: the caller decides what a held row means."""
+    hold are read, so a row that restates what its key serves is not held. The target's head
+    of a held row of a derived shadow is read either way, since the commit compares the row
+    with it too. With `reads`, a target head `reads` refuses, one the caller may not read, is
+    compared as a head that serves other text, so what holds the row does not follow what
+    that head serves. One selections statement a namespace, and counts only for a key a
+    required suite covers. A candidate the suites did not answer for raises 503. It never
+    raises the commit's refusal: the caller decides what a held row means."""
     by_scope: dict[tuple[str, str], dict[tuple[str, str], None]] = {}
     for org, namespace, key, sha in suite_gate.pairs(rows):
         by_scope.setdefault((org, namespace), {})[(key, sha)] = None
@@ -75,18 +84,19 @@ async def held_now(
             for (org, namespace), asked in by_scope.items()
         ]
     )
-    if heads is None:
-        over_none, _ = suite_gate.held(rows, {}, answer)
-        # `Held.identity` is the six-part identity key of its row.
-        keys = cast("list[IdentityKey]", sorted({h.identity for h in over_none}))
-        heads = (
-            await memory_repo.memory_rows_by_identity_keys(
-                keys, ch=ch, sequential=True, include_tombstoned=True
-            )
-            if keys
-            else {}
+    known = dict(heads or {})
+    over, _ = suite_gate.held(rows, known, answer)
+    # `Held.identity` is the six-part identity key of its row.
+    targets = {other_name(h.identity) for h in over if is_shadow(h.identity[1])}
+    unread = ({h.identity for h in over} if heads is None else set()) | targets
+    if unread:
+        keys = cast("list[IdentityKey]", sorted(unread))
+        known |= await memory_repo.memory_rows_by_identity_keys(
+            keys, ch=ch, sequential=True, include_tombstoned=True
         )
-    held, unanswered = suite_gate.held(rows, heads, answer)
+    if reads is not None:
+        known = {k: h for k, h in known.items() if k not in targets or h is None or reads(h)}
+    held, unanswered = suite_gate.held(rows, known, answer)
     if unanswered:
         raise BackendUnavailableError(suite_gate.SUITES_UNREAD)
     return held

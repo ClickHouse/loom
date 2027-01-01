@@ -84,7 +84,9 @@ class States:
                 raise OverloadedError("unreadable", retry_after_s=30, reason="state_unreadable")
             return self.rows.get((org, ns, key))
 
-        async def write_state(org: str, ns: str, key: str, state: CatalogState, **_: Any) -> None:
+        async def write_catalog_state(
+            org: str, ns: str, key: str, state: CatalogState, **_: Any
+        ) -> None:
             self.rows[(org, ns, key)] = state
 
         @asynccontextmanager
@@ -93,7 +95,7 @@ class States:
             yield self.free
 
         monkeypatch.setattr(app.store, "read_state", read_state)
-        monkeypatch.setattr(app.store, "write_state", write_state)
+        monkeypatch.setattr(app.store, "write_catalog_state", write_catalog_state)
         monkeypatch.setattr(app.leases, "holding", holding)
 
 

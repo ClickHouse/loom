@@ -76,6 +76,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
     from server.auth import authz
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
@@ -87,7 +88,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
                 f"principal has {[r.name for r in auth.wielded_roles]} "
                 "(namespace-scoped patterns need only the op's own role)",
-                authz.wielding_admits(auth),
+                needed is Role.PLATFORM_ADMIN and authz.holds_unwielded(auth),
                 auth,
             )
         )
@@ -182,7 +183,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             scope=input.scope,
         )
     except Exception as e:  # noqa: BLE001 — the pattern is stored: the add answers its id
-        # Raised before the sweep wrote anything; the caller reruns it with blacklist.sweep.
+        # Raised with nothing the caller reads tombstoned; blacklist.sweep runs it again.
         log.warning(
             "blacklist.add %s: sweep not finished: %s", log_value(pattern_id), error_summary(e)
         )

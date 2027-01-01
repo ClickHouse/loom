@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps a person's kept version beside the version every other reader of its key reads
+-- (KEPT_SIDES_MIGRATION in server/core/label_scope.py): no write, delete or copy of
+-- another reader removes a kept version in passing, and a kept write replaces only its
+-- person's own earlier one. A write whose per-item reads attribute it is stored only
+-- once every live process runs this version (machines.fleet_at): an older build reads a
+-- kept version stored beside a shared one as its key's other version, and its next write
+-- or delete served the shared version removes it.

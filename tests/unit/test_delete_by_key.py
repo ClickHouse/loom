@@ -609,3 +609,9 @@ def test_a_deletes_audit_row_names_the_tombstone_it_wrote_or_none() -> None:
     assert (missed["tombstoned"], missed["version"], missed["memory_key"]) == (False, "7", "k")
     assert (missed["removed_agent"], missed["removed_session_id"]) == ("", "")
     assert hm.delete_audit_subject(input, None) == audit.input_subject(input)
+    # The caller's own kept row beside it, only when the call removed one.
+    beside = {"kept_version": version, "kept_agent": "a", "kept_session_id": "-"}
+    both = hm.delete_audit_subject(
+        input, {"tombstoned": True, "version": version, **removed, **beside}
+    )
+    assert both == shown | beside | {"kept_version": str(version)}

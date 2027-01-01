@@ -487,6 +487,10 @@ def mint_token_via_container(
 
 
 def _sdk_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) -> str:
+    """The Python snippet `loom up` prints. Its write sends `labels=[]`, which says the value
+    comes from outside Loom: with auth on, the token `loom up` mints is a bot's, and a bot's
+    write that read nothing first and declares nothing is refused 422
+    `derivation_required`."""
     key_arg = ', api_key=os.environ["LOOM_API_KEY"]' if with_token else ""
     imports = "import asyncio, os" if with_token else "import asyncio"
     return "\n".join(
@@ -498,7 +502,8 @@ def _sdk_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) -
             f'        async with Agent(org="{org}", namespace="{namespace}", agent="quickstart",',
             f'                         base_url="{base_url}"{key_arg}) as a:',
             '            await a.memory.set("deploy_window", "Tue and Thu only; never Friday.",',
-            "                               wait_for_verdict=True)  # a search finds it at once",
+            "                               wait_for_verdict=True,  # a search finds it at once",
+            "                               labels=[])",
             '            for hit in await a.memory.search("when can we deploy?"):',
             "                print(hit.content_excerpt)",
             "",
@@ -516,6 +521,7 @@ def _curl_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) 
             "agent": "quickstart",
             "memory_key": "deploy_window",
             "value": "Tue and Thu only; never Friday.",
+            "labels": [],  # from outside Loom, as in `_sdk_snippet`
         }
     )
     return (
@@ -542,8 +548,7 @@ def _install_line(base_url: str, token: str) -> str:
     """The `loom install` that wires another client to this stack: it names the address
     the stack answers on when a run given no `--server-url` resolves another, and ends
     in the token placeholder unless a run given no `--token` resolves the stack's
-    `token`. A stack in single-user mode has none, and `loom install` stores one: the
-    reader supplies it."""
+    `token`. A stack in single-user mode has none, and `loom install` needs none for it."""
     from server.cli.install import printed_server, printed_token
 
     return printed_command(["loom", "install"], [*printed_server(base_url), *printed_token(token)])

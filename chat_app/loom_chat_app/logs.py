@@ -19,6 +19,8 @@ FIELDS = frozenset(
         "outcome",
         "run_id",
         "request_id",
+        # A caller's read shared with another caller: the request it went out with.
+        "read_request_id",
         "error",
         "turns",
         "feedback",
@@ -48,6 +50,10 @@ FIELDS = frozenset(
         "truncated",
         "read",
         "left_out",
+        # Feedback and delete: the label recorded and where the answer was, never who
+        # voted or clicked, or a note.
+        "value",
+        "conversation_type",
     }
 )
 

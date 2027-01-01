@@ -69,8 +69,15 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:sweep_enqueued": "pg.retention_sweep",
     "server.core.jobs:sweep_expired": "pg.retention_sweep",
     "server.core.jobs:withdraw": "store.settled",
+    "server.erasure.store.content_passes:delete_heads": "content.compaction",
+    "server.erasure.store.content_passes:forget_cell_rows": "content.namespace_drop",
+    "server.erasure.store.content_passes:forget_org_lists": "content.namespace_drop",
+    "server.erasure.store.content_passes:rewrite_patched": "content.compaction",
     "server.erasure.store.hold_waits:delete_done": "store.settled",
+    "server.erasure.app.org_delete:_delete_tables": "org.delete",
     "server.erasure.store.org_scope:_batch_sql": "org.delete",
+    "server.erasure.store.org_scope:_drop_partitions": "org.delete",
+    "server.erasure.store.org_scope:delete_batch_logs": "org.delete",
     "server.erasure.store.outside_rows:delete_namespace": "erasure.request",
     "server.erasure.store.outside_rows:delete_user": "erasure.request",
     "server.erasure.store.speaker_code_rows:strip_text_rows": "erasure.request",
@@ -97,11 +104,16 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.chunk_terms:delete_version_ids": "knowledge.chunk_terms",
     "server.knowledge.store.chunks:delete_versions": "erasure.fence",
     "server.knowledge.store.connected_accounts:erase": "connected_account.remove",
+    "server.knowledge.store.content_moves:drop_blobs_sql": "content.move",
+    "server.knowledge.store.content_term_stats:drop_hour": "store.settled",
+    "server.knowledge.store.content_term_stats:take_back": "knowledge.content_term_stats",
+    "server.knowledge.store.content_vectors:delete_space": "knowledge.model_switch",
     "server.knowledge.store.conversations:unsave_message": "conversation.unsave",
     "server.knowledge.store.datasets:forget": "knowledge.reingest",
     "server.knowledge.store.datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
+    "server.knowledge.store.decision_mining:forget": "knowledge.decision_mining",
     "server.knowledge.store.document_drafts:delete": "knowledge.retired_purge",
     "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
@@ -111,6 +123,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",
     "server.knowledge.store.gaps:delete_miss": "erasure.fence",
     "server.knowledge.store.gaps:delete_misses": "knowledge.gaps_off",
+    "server.knowledge.store.document_label_heads:clear": "knowledge.label_heads",
     "server.knowledge.store.held_items:drop_superseded": "knowledge.source.held",
     "server.knowledge.store.held_items:restore": "knowledge.reingest",
     "server.knowledge.store.held_items:retire_absent": "knowledge.reingest",
@@ -130,8 +143,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.pg_documents:_purge_by_uris": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:complete_own": "store.settled",
-    "server.knowledge.store.pg_documents:delete_revision_copies": "knowledge.document_purge",
-    "server.knowledge.store.pg_documents:delete_revision_deliveries": "knowledge.document_purge",
+    "server.knowledge.store.pg_documents:delete_revisions": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:drop_purged": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:drop_unbacked": "knowledge.reconcile",
     "server.knowledge.store.pg_documents:drop_version": "knowledge.reingest",
@@ -145,6 +157,8 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_schema_checks:drop": "schema_check.detach",
     "server.knowledge.store.pg_threads:expire": "pg.retention_sweep",
     "server.knowledge.store.pg_uploads:expire": "pg.retention_sweep",
+    "server.knowledge.store.presenters:delete_of_source": "knowledge.source.remove",
+    "server.knowledge.store.presenters:delete_superseded": "knowledge.observed_listing",
     "server.knowledge.store.restore:delete_row": "knowledge.restore_undo",
     "server.knowledge.store.retired_purge:delete_chunks": "knowledge.retired_purge",
     "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",
@@ -154,12 +168,33 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.sources:erase_connected_owner": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_accounts": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_owner": "source_worker.owner_delete",
-    "server.knowledge.store.vector_centroids:delete_generation": "knowledge.vector_upkeep",
-    "server.knowledge.store.vector_centroids:delete_generations_below": "vector_index.ivf_build",
-    "server.knowledge.store.vector_centroids:delete_other_generations": "knowledge.vector_upkeep",
+    "server.core.vectors.index.vector_centroids:delete_generation": "knowledge.vector_upkeep",
+    "server.core.vectors.index.vector_centroids:delete_generations_below": "vector_index.ivf_build",
+    "server.core.vectors.index.vector_centroids:delete_other_generations": "knowledge.vector_upkeep",
+    "server.knowledge.store.access_groups:delete": "knowledge.group_deletion",
+    "server.knowledge.store.access_sets:_delete_orphans": "knowledge.mirror_access_sets",
+    "server.knowledge.store.access_sets:restamp": "knowledge.mirror_access_sets",
+    "server.knowledge.store.org_lists:drop_every": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_generation": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_levels": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_moved": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_namespace_model": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_orgs": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_other": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_relisted": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_restored": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_restored_namespaces": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_versions": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:forget_namespaces": "knowledge.org_lists",
+    "server.knowledge.store.vector_codes:delete_centres_but": "knowledge.vector_training",
+    "server.knowledge.store.vector_codes:delete_codes_but": "knowledge.vector_training",
+    "server.knowledge.store.vector_codes:rebuild_bitmaps": "knowledge.bitmap_rebuild",
+    "server.knowledge.store.vector_codes:replace_centres": "knowledge.centre_recompute",
+    "server.knowledge.store.vector_copy:_delete_gone": "knowledge.shadow_copy",
     "server.knowledge.store.vector_copy:delete_copies": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_moved": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",
+    "server.knowledge.store.vector_copy:restamp_shadow": "knowledge.shadow_copy",
     "server.memory.app.code_links:sweep_unlinkable": "store.derived",
     "server.memory.app.entity_communities:retire_passes": "store.derived",
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
@@ -168,6 +203,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.app.reembed:reembed_all": "reembed.delete_old",
     "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.domain.pg_followers:delete_followers_sql": "decision.purge",
+    "server.memory.store.capture_inbox:delete": "store.settled",
     "server.memory.store.change_requests:purge_keys": "memory.redact",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
     "server.memory.store.code_links:insert": "erasure.fence",
@@ -212,6 +248,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_memory:redact": "memory.redact",
     "server.memory.store.pg_memory:sweep_staged": "pg.retention_sweep",
     "server.memory.store.pg_records:_delete_orphan_heads_sql": "record.retire",
+    "server.memory.store.pg_records:copy_heads": "record.write",
     "server.memory.store.pg_records:purge_writer_heads": "decision.purge",
     "server.memory.store.pg_records:purge_records": "memory.redact",
     "server.memory.store.pg_records:restamp_heads": "store.superseded",
@@ -224,10 +261,12 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_shared:delete_off_heads": "shared.reconcile",
     "server.memory.store.pg_working_memory:_drop_other": "working_memory.write",
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
+    "server.memory.store.apart_turns:scrubs": "erasure.request",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_quoting": "code.answer_cache",
     "server.memory.store.redaction:delete_llm_response_cache_by_key": "memory.redact",
+    "server.memory.store.redaction:derived_fact_scrub": "memory.redact",
     "server.memory.store.redaction:key_derivative_scrubs": "memory.redact",
     "server.memory.store.redaction:kind_record_scrubs": "memory.redact",
     "server.memory.store.redaction:run_scrubs": "memory.redact",
@@ -360,7 +399,8 @@ class Module(NamedTuple):
     """A parsed module. `strings`: each module-level name bound to a string (`_text`);
     `listed`: each bound to a tuple, list, set or dict, or a call on one (`frozenset({...})`),
     with the strings it holds; `deleting`: the names of either whose strings hold a delete
-    statement; `imports`: each imported name and what it names, dotted."""
+    statement; `imports`: each imported name and what it names, dotted; `shard`: whether it
+    names a content shard's client, whose statements' bare tables are the shard's."""
 
     name: str
     functions: list[Function]
@@ -369,6 +409,7 @@ class Module(NamedTuple):
     deleting: frozenset[str]
     imports: Mapping[str, str]
     postgres: bool
+    shard: bool
 
 
 def _parse(name: str, path: Path, source: str) -> Module:
@@ -417,6 +458,7 @@ def _parse(name: str, path: Path, source: str) -> Module:
         deleting,
         imports,
         is_postgres_module(path),
+        "ContentShardClient" in source,
     )
 
 
@@ -438,12 +480,13 @@ class Helper(NamedTuple):
     """One table parameter of a function that deletes from the table it names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
     table its argument there names, after the `prefix` the statement writes before it
-    (`loom.{table}`)."""
+    (`loom.{table}`), on a content shard when `shard` (`Module.shard`)."""
 
     position: int | None
     keyword: str
     store: bool | None
     prefix: str
+    shard: bool
 
 
 class Site(NamedTuple):
@@ -469,13 +512,17 @@ def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[str], set[
 
 
 def _helper(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str, store: bool | None, prefix: str
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    param: str,
+    store: bool | None,
+    prefix: str,
+    shard: bool,
 ) -> Helper | None:
     """`fn` as a helper on `param`, when `param` is one of its parameters."""
     positional, keyword_only = _params(fn)
     if param in positional:
-        return Helper(positional.index(param), param, store, prefix)
-    return Helper(None, param, store, prefix) if param in keyword_only else None
+        return Helper(positional.index(param), param, store, prefix, shard)
+    return Helper(None, param, store, prefix, shard) if param in keyword_only else None
 
 
 def _defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
@@ -542,12 +589,14 @@ class _Scan:
             return (store,)
         return (module.postgres, not module.postgres)
 
-    def census_name(self, table: str, stores: tuple[bool, ...]) -> str:
+    def census_name(self, table: str, stores: tuple[bool, ...], shard: bool) -> str:
         """`table` by its census name in the first of `stores` that holds it as a content
-        table; '' for none."""
+        table; '' for none. A bare table on ClickHouse in a statement on a content shard is
+        the shard's, `content.<table>`, as the guard names it."""
         for store in stores:
-            if table in self.by_store[store]:
-                return f"pg:{table}" if store else table
+            name = f"content.{table}" if shard and not store and "." not in table else table
+            if name in self.by_store[store]:
+                return f"pg:{name}" if store else name
         return ""
 
     def functions(
@@ -570,10 +619,10 @@ class _Scan:
         alone, so two functions of one name, and one with two table parameters, each add
         one."""
         found: dict[str, set[Helper]] = {}
-        for _module, fn in self.functions(modules):
+        for module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
                 for prefix, ref in _statement_tables(statement):
-                    if helper := _helper(fn, ref, _store(statement), prefix):
+                    if helper := _helper(fn, ref, _store(statement), prefix, module.shard):
                         found.setdefault(fn.name, set()).add(helper)
         return found
 
@@ -587,7 +636,8 @@ class _Scan:
                 for called in helpers.get(_called(call), ()):
                     arg = _argument(call, called)
                     if isinstance(arg, ast.Name):
-                        if forwarder := _helper(fn, arg.id, called.store, called.prefix):
+                        forwarder = _helper(fn, arg.id, called.store, called.prefix, called.shard)
+                        if forwarder:
                             found.setdefault(fn.name, set()).add(forwarder)
         return found
 
@@ -639,7 +689,7 @@ class _Scan:
                 if ref and not value and ref in params:  # a helper: its callers name it
                     continue
                 names = {prefix + value} if value or not ref else {prefix + t for t in bare}
-                held = {self.census_name(t, stores) for t in names} - {""}
+                held = {self.census_name(t, stores, module.shard) for t in names} - {""}
                 unresolved = unresolved or bool(ref and not value and not held)
                 targets |= held
         for call in code.calls:
@@ -653,13 +703,14 @@ class _Scan:
                 value = _text(arg) or self.constant(module, _ref(arg))
                 names = {value} if value else bare if _ref(arg) else set()
                 stores = self.stores(helper.store, module)
-                targets |= {self.census_name(helper.prefix + t, stores) for t in names} - {""}
+                names = {helper.prefix + t for t in names}
+                targets |= {self.census_name(t, stores, helper.shard) for t in names} - {""}
         tables = set(targets)
         if unresolved:
             for statement in pool:
                 for store in self.stores(_store(self.expanded(module, statement)), module):
                     tables |= {
-                        self.census_name(t, (store,))
+                        self.census_name(t, (store,), module.shard)
                         for t in self.mentions[store].findall(statement)
                     }
         tables.discard("")
@@ -798,6 +849,37 @@ def test_the_checks_catch_a_seeded_miss():
     }
     assert unused_paths(seeded, _literals()) == ["seeded.unused"]
     assert path_literals("governance_journal.not_journalled('seeded.path')") == {"seeded.path"}
+
+
+def test_a_content_shards_bare_table_is_the_shards():
+    """A module that names a content shard's client sends its bare tables to the shard, so the
+    scan names them `content.<table>`, as the guard does, through a helper too; a bare table
+    elsewhere names no shard's."""
+    shard = (
+        "async def drop(c: ch.ContentShardClient):\n"
+        "    await c.execute('DELETE FROM vectors WHERE ns_id = {ns_id:UInt64}')\n"
+        "\n"
+        "async def by_table(c: ch.ContentShardClient, table):\n"
+        "    await c.execute(f'DELETE FROM {table} WHERE ns_id = {{ns_id:UInt64}}')\n"
+        "\n"
+        "async def segments(c):\n"
+        "    await by_table(c, 'segments')\n"
+    )
+    cell = (
+        "async def drop(ch):\n"
+        "    await ch.execute('DELETE FROM vectors WHERE org = {org:String}')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.core.seeded_shard", Path("seeded_shard.py"), shard),
+            ("server.core.seeded_cell", Path("seeded_cell.py"), cell),
+        ],
+        census.content_tables(),
+    )
+    assert found == {
+        f"server.core.seeded_shard:{fn}": Site([table], frozenset({table}))
+        for fn, table in (("drop", "content.vectors"), ("segments", "content.segments"))
+    }
 
 
 def test_the_scan_follows_constants_loops_and_helpers():

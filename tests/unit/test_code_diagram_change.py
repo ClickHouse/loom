@@ -414,6 +414,8 @@ class _Index:
     def __init__(self, rows: list[dict[str, Any]], head: str = "") -> None:
         self.rows, self.head = rows, head
         self.asked: list[list[str]] = []
+        # path -> its live file row: each file the definitions are in, written at the head
+        self.files = {r["path"]: {"indexed_commit": head, "blob_sha": ""} for r in rows}
 
     async def functions_for_paths(self, org, ns, paths, **kw):
         self.asked.append(list(paths))
@@ -424,6 +426,9 @@ class _Index:
 
     async def get_state(self, org, ns, key):
         return self.head if key == "git_head" else None
+
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: self.files[p] for p in paths if p in self.files}
 
 
 @pytest.fixture
@@ -615,7 +620,9 @@ def test_every_touched_function_is_drawn_first_and_highlighted(env):
     assert out.epistemic == "exact" and out.causes == []
 
 
-@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+@pytest.mark.parametrize(
+    "key", ["dependents_owed", "dependents_pending", "dependents_scans", "dependents_rederive"]
+)
 def test_a_change_diagram_tracks_repairs_at_a_fixed_commit(env, key):
     diff, env["rows"] = _many(1, 1)
     assert _call(diff=diff).epistemic == "exact"
@@ -1016,6 +1023,26 @@ _TESTS_PARENT = (
 _TESTS_MERGE = _TESTS_PARENT.replace("test_two():\n", "test_two():\n    assert g() != 3\n")
 
 
+def _tests_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
+    """The mirror of `_TESTS` at the PR's parent, its merge and the head, which shifts its
+    lines by two: the git dir and those three commits."""
+    commits = []
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / _TESTS).parent.mkdir(parents=True)
+    for text in (_TESTS_PARENT, _TESTS_MERGE, "import os\n\n" + _TESTS_MERGE):
+        (tmp_path / _TESTS).write_text(text)
+        _git(tmp_path, "add", _TESTS)
+        _git(tmp_path, "commit", "-q", "-m", str(len(commits)))
+        commits.append(_git(tmp_path, "rev-parse", "HEAD"))
+    git_dir = str(tmp_path / ".git")
+
+    async def history_dir(cfg, **kw):
+        return git_dir, ""
+
+    monkeypatch.setattr(ch, "history_dir", history_dir)
+    return git_dir, commits
+
+
 def test_a_merged_prs_test_file_changed_since_the_merge_is_drawn_at_its_head_line(
     tmp_path, monkeypatch, real_touch
 ):
@@ -1025,21 +1052,7 @@ def test_a_merged_prs_test_file_changed_since_the_merge_is_drawn_at_its_head_lin
     file as a subject, reads no test file's drift."""
     from server.code.app.index.review_brief_build import merged_diff, reversed_on_index
 
-    commits = []
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / _TESTS).parent.mkdir(parents=True)
-    for text in (_TESTS_PARENT, _TESTS_MERGE, "import os\n\n" + _TESTS_MERGE):
-        (tmp_path / _TESTS).write_text(text)
-        _git(tmp_path, "add", _TESTS)
-        _git(tmp_path, "commit", "-q", "-m", str(len(commits)))
-        commits.append(_git(tmp_path, "rev-parse", "HEAD"))
-    parent, merge, head = commits
-    git_dir = str(tmp_path / ".git")
-
-    async def history_dir(cfg, **kw):
-        return git_dir, ""
-
-    monkeypatch.setattr(ch, "history_dir", history_dir)
+    git_dir, (parent, merge, head) = _tests_history(tmp_path, monkeypatch)
     index = _Index([_row("test_one", _TESTS, 3, 5), _row("test_two", _TESTS, 6, 8)], head)
     source = ch.ChangeSource(7, CFG, merge_sha=merge, files=(_TESTS,))
     diff, new_side, first, drift = asyncio.run(ch._merged(index, "acme", "touch", source, head))
@@ -1065,6 +1078,29 @@ def test_a_merged_prs_test_file_changed_since_the_merge_is_drawn_at_its_head_lin
     unmoved, _ = reversed_on_index(brief.diff, brief.since)
     touched = real_touch(index, unmoved, files=[], new_side_sha=parent).touched_rows
     assert [r["symbol_id"] for r in touched] == ["test_one"], "the merge's numbering"
+
+
+def test_a_merged_prs_file_whose_rows_hold_another_blob_is_unplaced_and_not_kept(
+    tmp_path, monkeypatch
+):
+    """The heal wrote the file at a later commit over another blob than the head's: the
+    merge's lines are not placed on those rows, the file is listed among the unplaced, and
+    the note keeps the diagram out of the cache, which `at_stable_head` fills only from a
+    keepable build."""
+    _, (parent, merge, head) = _tests_history(tmp_path, monkeypatch)
+    index = _Index([_row("test_one", _TESTS, 3, 5), _row("test_two", _TESTS, 6, 8)], head)
+    blob = _git(tmp_path, "rev-parse", f"{merge}:{_TESTS}")  # not the head's
+    index.files[_TESTS] = {"indexed_commit": "e" * 40, "blob_sha": blob, "lang": "python"}
+    source = ch.ChangeSource(7, CFG, merge_sha=merge, files=(_TESTS,))
+
+    async def merged() -> tuple[Any, list[str], bool]:
+        with degradations.scoped():
+            got = await ch._merged(index, "acme", "touch", source, head)
+            return got, degradations.current(), degradations.keepable()
+
+    (_, new_side, first, drift), notes, keepable = asyncio.run(merged())
+    assert (new_side, list(first), drift) == (parent, [_TESTS], True)
+    assert notes == [f"code_index: file_rows_drifted (1 not at {head[:12]})"] and not keepable
 
 
 def test_a_change_that_touches_no_symbol_walks_nothing_and_lists_its_lines(env):

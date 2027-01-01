@@ -35,10 +35,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
+from server import __version__
 from server.core.http_redirects import REDIRECTS
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 
 DEFAULT_BASE_URL = "http://localhost:7777"
+# Names the command's build, which carries the server's version, so the server serves its
+# reads the per-item defaults of the release it was built for (`server.core.client_build`).
+BUILD_HEADER: Final[Mapping[str, str]] = {"X-Loom-SDK": f"loom-cli/{__version__}"}
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
 # The source label for values read from the config file of the home (`config_source`).
@@ -134,7 +138,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -573,6 +577,26 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def refusal_detail(raw: bytes) -> dict[str, Any]:
+    """The `detail` object of Loom's error envelope; {} for any other body."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    return str(refusal_detail(raw).get("code") or "")
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
 def shed_wait_s(status: int, raw: bytes) -> float | None:
     """The seconds to wait before sending once more a call the server's request pool
     refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
@@ -581,13 +605,8 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
     [1, 30], else 2; None for any other answer."""
     if status != 429:
         return None
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
-        return None
-    if not isinstance(detail.get("criticality"), str):
+    detail = refusal_detail(raw)
+    if detail.get("code") != "SERVER_BUSY" or not isinstance(detail.get("criticality"), str):
         return None
     s = detail.get("retry_after_s")
     if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
@@ -1115,11 +1134,15 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
-    h = {"Content-Type": "application/json"}
+def json_headers(token: str, *, may_declare: bool = True) -> dict[str, str]:
+    """The headers of a client command's JSON request: the build's (`BUILD_HEADER`), the
+    token's, and the session protection when the call declares it. A command with an HTTP
+    client of its own starts from these; one that sends no declaration, as
+    docs/architecture/document-sources.md lists, passes `may_declare=False`."""
+    h = {"Content-Type": "application/json", **BUILD_HEADER}
     if token:
         h["Authorization"] = f"Bearer {token}"
-    if declares():
+    if may_declare and declares():
         h["X-Loom-Session-Protection"] = "v1"
     return h
 
@@ -1196,12 +1219,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+class _DirectRequest(urllib.request.Request):
+    """A request that goes to its address itself, whatever proxy the environment names."""
+
+
 @functools.cache
-def _opener() -> urllib.request.OpenerDirector:
-    """The standard library's handlers, the proxy handler included, with `_NoRedirect`
-    in place of the one that follows a redirect. Built at the first request, after
-    `loom` loaded the `.env` file that can hold a proxy variable."""
-    return urllib.request.build_opener(_NoRedirect)
+def _opener(direct: bool = False) -> urllib.request.OpenerDirector:
+    """The standard library's handlers, the proxy handler included unless `direct`, with
+    `_NoRedirect` in place of the one that follows a redirect. Built at the first request,
+    after `loom` loaded the `.env` file that can hold a proxy variable."""
+    no_proxy = [urllib.request.ProxyHandler({})] if direct else []
+    return urllib.request.build_opener(_NoRedirect, *no_proxy)
 
 
 def open_request(req: urllib.request.Request, timeout: float) -> Any:
@@ -1213,7 +1241,7 @@ def open_request(req: urllib.request.Request, timeout: float) -> Any:
     `@`, or `%40` in its host part."""
     if refusal := address_refusal(req.full_url):
         raise urllib.error.URLError(refusal)
-    return _opener().open(req, timeout=timeout)
+    return _opener(isinstance(req, _DirectRequest)).open(req, timeout=timeout)
 
 
 def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, Any]]:
@@ -1239,7 +1267,11 @@ def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[s
 
 
 def _ask(
-    url: str, headers: dict[str, str], data: bytes | None, timeout: float
+    url: str,
+    headers: dict[str, str],
+    data: bytes | None,
+    timeout: float,
+    request: type[urllib.request.Request] = urllib.request.Request,
 ) -> tuple[int, dict[str, Any]]:
     """Send one request to `url`, a POST when `data` is given. For an address
     `address_refusal` refuses no request is built: status 0 with its line."""
@@ -1247,31 +1279,42 @@ def _ask(
     if refusal:
         return 0, {"detail": refusal}
     method = "GET" if data is None else "POST"
-    return _send(urllib.request.Request(url, data=data, method=method, headers=headers), timeout)
+    return _send(request(url, data=data, method=method, headers=headers), timeout)
 
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 
 def post_op(
-    base_url: str, op: str, body: dict[str, Any], token: str, timeout: float = 90.0
+    base_url: str,
+    op: str,
+    body: dict[str, Any],
+    token: str,
+    timeout: float = 90.0,
+    *,
+    direct: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    """POST `body` to the op endpoint `<base_url>/v1/<op>`."""
-    return post_json(f"{base_url.rstrip('/')}/v1/{op}", body, token, timeout)
+    """POST `body` to the op endpoint `<base_url>/v1/<op>`. `direct` is for a server on
+    this machine: no proxy can reach it, so the environment's proxy is not used."""
+    url = f"{base_url.rstrip('/')}/v1/{op}"
+    if direct:
+        data = json.dumps(body).encode("utf-8")
+        return _ask(url, json_headers(token), data, timeout, _DirectRequest)
+    return post_json(url, body, token, timeout)

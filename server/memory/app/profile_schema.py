@@ -14,6 +14,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -30,9 +31,10 @@ from server.memory.api.models_profile import (
 )
 from server.memory.app.profile import write_section
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search import pg_validation
 from server.memory.domain import profile_schema
+from server.memory.store import pg_memory, profile_sources
 from server.memory.store import profile_schemas as repo
-from server.memory.store import profile_sources
 from server.memory.store.rows import next_version
 from server.settings import settings
 
@@ -141,7 +143,13 @@ async def write_structured_profile(
 
 async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStructuredOutput:
     """The user's structured profile and whether it is current. No model call:
-    a profile that is behind is served as built, marked `stale`."""
+    a profile that is behind is served as built, marked `stale`. The status counts only
+    the facts a profile is built from, which every reader of the namespace reads
+    (`profile_sources.CURRENT_FACTS`), so it is the same whatever the caller is served.
+    Under Postgres the memories are read once ClickHouse holds what the namespace still
+    owed it of the revisions the caller reads (503 PROJECTION_BEHIND past the wait), as
+    memory.list reads them: before that, a profile behind a fact just saved would read
+    `ready`. A parked delivery is not waited for."""
     # Lazy: server.auth.context pulls in authz -> operations -> the handlers, this one too.
     from server.auth.context import current_auth
 
@@ -164,15 +172,22 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
 
     with own_write_reads():
         schema = await repo.get(input.org, input.namespace)
-        if schema is None:
-            return ProfileStructuredOutput(status="no_schema")
-        try:
-            props = profile_schema.parse_stored(schema["schema_json"])
-        except (ValueError, ValidationError):
-            # A stored schema that no longer parses is the namespace's to fix, never
-            # the reader's: the worker builds nothing under it either.
-            return ProfileStructuredOutput(status="no_schema")
-        sha = str(schema["schema_sha256"])
+    if schema is None:
+        return ProfileStructuredOutput(status="no_schema")
+    try:
+        props = profile_schema.parse_stored(schema["schema_json"])
+    except (ValueError, ValidationError):
+        # A stored schema that no longer parses is the namespace's to fix, never
+        # the reader's: the worker builds nothing under it either.
+        return ProfileStructuredOutput(status="no_schema")
+    sha = str(schema["schema_sha256"])
+    # The digest scans the namespace's facts by its name, and the profile row's read takes
+    # the rows at its key: in an org that may hold a row its caller is not served, the bytes
+    # read would tell such a row from none. A scope that reads labels is one of such an org.
+    await request_work.withhold_store_parts_in(input.org)
+    scope = await pg_validation.caller_scope(input.org, [input.namespace])
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope)
+    with own_write_reads():
         row = await profile_sources.profile_row(
             org=input.org,
             namespace=input.namespace,

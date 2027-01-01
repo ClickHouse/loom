@@ -108,7 +108,21 @@ built from it is right.
   session, topic segment) finds the evidence.
 - **`judge_calibration.py`** — the LoCoMo judge's TPR / FPR on answers of
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
-  `--judge-calibration`.
+  `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
+  against people's labels and writes the trust snapshot `--trust-snapshot`
+  reads. `--mode thresholds` chooses the claim verifier's abstention
+  thresholds on labelled answers at a recorded risk level.
+- **`claim_verifier.py`** — judges answers claim by claim: a grounding checker,
+  when the spec names one, verifies the claims it supports first, and a blind
+  verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
+  alone, each decision standing only on an excerpt of a result it read. Below
+  its threshold the verifier passes a claim to a second model family when the
+  spec names one; a claim no tier decides is undecided. `run` (paid) writes
+  the judgments, `gate` compares two arms (`--by cohort` adds each cohort's
+  gate, reporting a cohort under 30 items), `answers` writes a
+  `read_surface.py` run's answers as its input, and `toolset` prints the
+  digest a judge spec pins
+  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,
@@ -154,7 +168,12 @@ built from it is right.
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
-  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+  may call a model, and that `--judge` asks for the judged phase
+  (`baseline_judged.py`, paid): a judge grades the pooled results of both
+  systems, people grade a seeded sample of its grades, and graded nDCG@k and
+  recall@k per class go through the bench gate, with an order-swapped pairwise
+  comparison under `--pairwise`
+  ([running](../docs/benchmarks/running.md#parity-replay)).
 - **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
   asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
   delegation token for that person, with the mean overlap of the documents each pair's
@@ -165,6 +184,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
+  `--prefix-dims DIMS`, on this harness and on `knowledge_retrieval.py`, asks no server:
+  `prefix_dims.py` ranks the corpus's windows by an exact scan at the embedder's full
+  width and at its renormalised DIMS-prefix, writes both reports and judges the prefix as
+  `retrieval_gate.py --arm-field dims` does. It embeds the corpus once and keeps the
+  vectors under `bench/datasets/vectors/`.
+  `--sign-codes DIMS` reads the same vectors and runs `sign_codes.py`: whether the int8
+  vectors of record and their sign codes keep the exact scan's top 10.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (`--arm-field`, a request knob both reports
@@ -204,13 +230,16 @@ built from it is right.
   (`bench/rubrics/entailment.md`); consistency by turn index.
 - **`retrieval_recall.py`** — ranking regression gate over a corpus that
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
-  `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
-  overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  `best_cos_rank`, overall and per query kind; `--min-recall` / `--min-mrr` /
+  `--min-recall-kind` gate; `--param KEY=VALUE` overrides any `memory.search`
+  field, and `--op search.query` scores `search.query`. Request failures are
+  excluded from the ratios, never counted as misses. `served_status_fixture.py` seeds the committed
   corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
-  and every ranking arm swept against it on the paired bootstrap bound.
+  and every ranking arm swept against it on the paired bootstrap bound, overall
+  and per query kind; `--compare-runs` gates two saved sweeps, before and after
+  a setting change.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
 - **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
@@ -435,6 +464,12 @@ External harnesses with loom plugged in live in their own folders:
   outside the decision rule. `--check` regenerates the report byte for byte and fails on
   any difference. Synthetic records in `fixtures/goal_report/`
   ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
+- **`link_quality.py`** — the link extraction path, run with a labelled fixture's own
+  reference rules against its labelled links, with no model and no server: precision and
+  recall per extractor with Wilson 95% intervals, written to
+  `docs/benchmarks/link-quality.md` (`--write-doc`), which a unit test keeps current
+  (`--check-doc`). Synthetic set in `fixtures/link_quality/`
+  ([method](../docs/benchmarks/methodology.md#link-extraction-quality)).
 
 ## Workload
 
@@ -668,6 +703,13 @@ Latency, throughput and storage at scale.
   sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
   holds to its output. Free: it reads committed files and calls nothing
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`embedder_cost.py`** — what a self-hosted content embedder costs a million tokens on its
+  GPU, from a phase of batch calls alone, and its query embed's p50 and p99, from a phase of
+  single queries with no batch call in flight, sent through the content embedder's client
+  (`content_embedder`). It prices a million tokens at the GPU hour the command names and
+  judges them against its line; `--gpus 0` is a CPU run, which checks correctness only. No
+  Loom server; it spends only the endpoint's time
+  ([running](../docs/benchmarks/running.md#self-hosted-embedder-cost)).
 - **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
   checkout's web tier at one process and times each call's main-thread CPU for
   `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
@@ -695,14 +737,46 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
-- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+- **`documents_scale_class.py`** — the class run: per vector class, the values each
+  vector search method's settings take at a capacity class (`10m` or `100m`), measured
+  on a listed corpus against the exact scan, beside the load mix: the codes shortlist
+  multiplier, the scan thresholds from a fitted ladder, the graph's search settings,
+  loaded bytes and quantization, the probe-list settings, the part budget, the graph's
+  minimum scope, the filter settings and the scans' concurrent-read threshold; and at
+  class size the keyword and literal searches, the searches after a restart of one and
+  of every ClickHouse replica (through an operator's `--restart-command`), and an hour's
+  back-fill into a new graph namespace. Prints the plan; `--apply-settings` stores it
+  through the settings ops, with the value in force as `expected`, and writes the
+  restart settings to a file of its own (`--settings-file`) to merge into the server's.
+  A random or unlisted corpus is no evidence, and with `--admission` it stops the run.
+  Spends: probe queries are embedded with the corpus's model, so `--spend-cap-usd` is
+  required
+  ([results](../docs/benchmarks/results.md#class-run)).
+- **`content_scale.py`** — content at scale: the content shards' search path at 10^6
+  documents on a stack of its own (rung `L`) and at 10^8, 10^9 and 10^10 on hosted
+  services, each figure's growth fit with one slope shared by its vector sources, and
+  every gate of a rung judged against its line. The `rig` leg needs no server; a hosted
+  rung refuses to start without its endpoints and an approved spend. Rungs `H1` and `H2`
+  run on ClickHouse Cloud services they stop and delete on the way out. Rung `H3` is
+  judged on its lines and on the generator's checks; its legs, which drive namespace
+  moves and org deletion, are not in the harness yet. `content_scale_answers.py` writes
+  rung `L`'s answers section: BEIR sets written onto content shards from the windows the
+  server stored, searched both ways and paired with `knowledge.search` query by query.
+  `content_scale_clickhouse_only.py` writes its clickhouse_only section: the analyzer
+  corpus's shapes on a fresh ClickHouse-only stack and a fixed workload's read statements a
+  call beside the baseline its `--record` writes, which is committed
+  ([running](../docs/benchmarks/running.md#content-scale-ladder)).
+- **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
   the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
-  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
-  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
-  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
-  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  the row that states it; 2,000,000 type rows over 500,000 entities of 40 accepted
+  types in three levels), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server, and on
+  the typed fixture `memory.search` with no type, by a type whose names the legs bind
+  and by one checked on the ranked hits, and reports `read_rows` and `read_bytes` a call
+  (`system.query_log`) and the request's p50 and p95, with a line for each statement
+  the type adds. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
   `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
   and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
   providers, and `--build` refuses a ClickHouse that holds another organization's
@@ -800,8 +874,9 @@ already-loaded namespace; they do not seed.
 
 ## Datasets
 
-`datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed: synthetic data, or questions and labels drawn from public repositories.
+`datasets/synthetic_memory_qa.json`, the decision stratum in `datasets/decision_strata/`
+and the fixtures in `bench/fixtures/` are committed: synthetic data, or questions and
+labels drawn from public repositories.
 Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
 licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
 non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
@@ -818,6 +893,20 @@ MIN_RECALL=0.85 make bench-quality-gate      # stricter
 
 It is deliberately not in CI: CI runs fake providers, and recall measured there says
 nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmarks/running.md).
+
+## Decision strata
+
+`decision_strata.py` scores decision mining per origin (meeting, chat, email, issue,
+document) against gold decisions matched by quote position, with no judge: decision
+precision and recall, decision-maker, owner and due attribution, and lineage across the
+items that state one decision, each with its Wilson interval. `check` runs free on the
+public stratum in `datasets/decision_strata/` (`make bench-decision-strata-check`), whose
+README holds its invented organisation and how a person verifies its gold;
+`fixtures/decision_strata/` is the small example set the unit tests run. `run` uploads the
+meeting and document items, and is dry unless `--paid --max-spend-usd`; `gate --write`
+commits the result and writes the origins that passed into `server/core/decision_origins.py`
+([method](../docs/benchmarks/methodology.md#decision-strata),
+[commands](../docs/benchmarks/running.md#decision-strata)).
 
 ## Capture precision
 
@@ -836,6 +925,16 @@ PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --dry scripted.json
 one), and `LOOM_ENV_FILE` is the env file the server runs with. `--dry` scores scripted
 memories (`{case_id: [[memory, ...], ...]}`, one list per repeat) with no server and no
 Node; `tests/unit/test_capture_precision.py` runs it in CI.
+
+**Conflict policy.** Each case uses `auto_reinforce` by default. A read immediately
+after capture can still see the old rule from another session. To measure replacement
+when the write can retire an older value, pass `--policy newest_wins` to the live
+harness. It applies to every case. A failed case registration withholds the run.
+
+The report and the `policy` column of `--out` record the choice. For `--dry`, set
+`"_policy"` in the script to the policy that produced the memories. The scorer only
+reads the stored rows. The paired gate requires the same policy for both runs and
+any `--aa` run. Files without a policy can be paired only with each other.
 
 **Fixture.** `bench/fixtures/capture_precision.json` holds hand-written sessions in seven
 classes: `task_scoped`, `exploratory`, `assistant_suggestion`, `decided`, `standing_rule`,
@@ -925,8 +1024,8 @@ the provider and model the server runs, that the conflict resolver is on, that t
 checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
 the name the server bills it by, that on a free local server every other model the run's
 writes may call runs there too (below), and that the table prices each of those other
-models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
-while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
+models: the extractor, its verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's
+and, while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
 that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
 tokens, that the table prices the model the extraction ran on, that the server's cost ledger
 books the capture within 10 seconds, and that the ledger books none of its calls of those
@@ -965,12 +1064,13 @@ spend is missed.
 **A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
 makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
 the server bills it: `local`, $0. The run then refuses a model in
-`LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_MEMORY_EXTRACT_MODEL`, `LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
 `LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
 `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a case whose
 ledger has not caught up counts a verifier's or fallback model's tokens under the local
 model, and the cap misses what a worker books after a case's read. An empty verifier or
-fallback model is off; an empty resolver or link-suggestion model runs on `LOOM_LLM_MODEL`.
+fallback model is off. The extractor, resolver and link suggestions each use
+`LOOM_LLM_MODEL` when their own setting is empty.
 The run needs the resolver on, which Loom Lite's local-LLM preset turns off, so a local
 run's rates measure that setup, not the preset's; the `server` line names the resolver's
 model. The run reads these settings from `LOOM_ENV_FILE`, and what the server takes at
@@ -1067,7 +1167,10 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
+| Does document search at a vector's prefix match its full width?                | `beir_knowledge.py --prefix-dims 1024` (no Loom server; embeds once)          |
+| Do int8 vectors of record and their sign codes keep the exact top 10?          | `beir_knowledge.py --sign-codes 1024` (no Loom server; embeds nothing)        |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
+| Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |

@@ -6,17 +6,21 @@ text on, `source` `<namespace>/<live source>` with one `sql` statement or one `p
 query. A statement passes the guard (its text, read once here off the event loop, then
 the target's plan of it in the leg) before it runs; a query is read once here off the
 event loop and given the live source's matchers. An address in a namespace the caller
-cannot read, or the request's audience does not read, answers exactly as one that names
-nothing (`not_found`), and the close matches a `not_found` call lists come only from
-namespaces the caller and that audience read (`LiveReach.admits`). A refused call says
-why in `reason` and how to fix it in `rewrite`, in fixed words that never hold upstream
-text; a refused statement's lists the operations to use instead and an excerpt of the
-tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
-reads goes to the router registered for it, beside the legs.
+cannot read answers exactly as one that names nothing (`not_found`). One in a namespace
+the caller reads and the request's audience does not answers `skipped: audience`
+(`LiveReach.cut_for_audience`), naming no source and reading no registration: the caller
+reads that namespace, so the skip tells it nothing new, and its coverage leg tells the
+asker that the audience withheld live evidence. The close matches a `not_found` call lists
+come only from namespaces the caller and that audience read (`LiveReach.admits`). A
+refused call says why in `reason` and how to fix it in `rewrite`, in fixed words that
+never hold upstream text; a refused statement's lists the operations to use instead and
+an excerpt of the tables' schema. The address `<namespace>/composite/<name>` in a
+namespace the caller reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
 whole, and a larger one answers the whole rows that fit, with the rest stored as a
-handle its `cut.next` pages (`handles`). A `handle` request reads such a page from Loom's
+handle its `cut.next` pages (`handles`), but for a call a router runs `without_handles`,
+whose cut names no `next`. A `handle` request reads such a page from Loom's
 store, never upstream, under the same rules. Each call carries a receipt over every row
 it read, whatever its format and however many rows the reply carries.
 
@@ -31,23 +35,26 @@ from __future__ import annotations
 import asyncio
 import bisect
 import difflib
+import functools
 import heapq
 import itertools
+import json
 import logging
 import math
 import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, Protocol, cast
 
-from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.code.domain import units
-from server.core import read_envelope
+from server.core import instances, read_envelope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
@@ -56,10 +63,12 @@ from server.core.naming import validate_namespace_name
 from server.core.read_envelope import (
     LEG_CHARS,
     PAGE_MARGIN_CHARS,
+    WIDEST_MS,
     Applied,
     Cut,
     CutReason,
     LegCoverage,
+    LegState,
     NextCall,
     ReplyBudget,
 )
@@ -79,7 +88,7 @@ from server.live.api.models import (
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
-from server.live.app import broker, engines, handles, registration_tiers, registrations
+from server.live.app import broker, engines, handles, proven, registration_tiers, registrations
 from server.live.app import sources as source_handlers
 from server.live.app.handles import (
     HandleExpired,
@@ -124,6 +133,7 @@ from server.live.domain.model import (
     Spec,
     op_mode,
 )
+from server.live.domain.proven import proven_tables
 from server.live.domain.spec import (
     Bound,
     ParamRefusal,
@@ -171,11 +181,18 @@ _TRIMS: Final = 3
 # reply before its handles are stored (`_plan`).
 _PLACEHOLDER_ID: Final = "lh_" + "z" * 10 + "_" + "0" * 32
 _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)
+# not a setting: the widest time a reply names with a fraction, in ms: a search part's
+# answer names its stages to a tenth and its loop lag to a hundredth (`WIDEST_MS` is the
+# widest whole one).
+_WIDEST_FRACTION_MS: Final = WIDEST_MS + 0.99
+# The keys a reply holds a source's rows at. A cell there is the source's data, a column
+# named as a time too.
+_ROW_KEYS: Final = frozenset({"rows", "constants"})
 # The wait a reduce call whose rows were not stored asks for: the fleet cache's refresh,
 # after which a replica that finished its migration is seen. A store refused for the
 # org's handle bytes, or one that failed, answers the same wait: no shorter one is known
 # to free those bytes or bring the store back.
-_UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
+_UNSTORED_RETRY_S: Final = int(instances.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
 # Each reason a live source serves nothing for, and the sentence that names it with the
@@ -200,7 +217,9 @@ class CompositeRouter(Protocol):
     """Answers a call addressed to a reserved registration name in a namespace the caller
     reads (`resolve` admits it first, and refuses a call that sends `reduce`); judges an
     operation's audience itself and answers `not_found(...)` for a name it cannot serve or
-    a caller it does not admit."""
+    a caller it does not admit. It runs under its call's share of the reply budget, and
+    `alone_chars()` answers what the reply around its entry holds when the call is sent
+    alone."""
 
     async def __call__(
         self,
@@ -224,6 +243,36 @@ def register_router(name: str, router: CompositeRouter) -> None:
     if name in _ROUTERS:
         raise ValueError(f"the live source name {name} is routed already")
     _ROUTERS[name] = router
+
+
+# False inside `without_handles`.
+_STORES_HANDLES: ContextVar[bool] = ContextVar("live_query_stores_handles", default=True)
+
+
+@contextmanager
+def without_handles() -> Iterator[None]:
+    """`live.query` in the block stores no handle: a call cut to the reply budget answers
+    the rows that fit with no `next`, as when the store fails. A router runs a call so
+    when its answer may be left out of the reply after it ran, which would leave the
+    handle stored and never shown."""
+    token = _STORES_HANDLES.set(False)
+    try:
+        yield
+    finally:
+        _STORES_HANDLES.reset(token)
+
+
+# Measures what `alone_chars` answers for the router `_route` runs.
+_ALONE: ContextVar[Callable[[], int]] = ContextVar("live_query_alone_chars")
+
+
+def alone_chars() -> int:
+    """What the reply to the routed call being answered holds besides the call's own entry
+    when the call is sent alone, as `live.query` measures what routed calls share
+    (`_envelope_chars`): under the id its answer carries, with the request's `applied`. A
+    router whose entry needs `n` characters names `alone_chars() + n` as the `reply_chars`
+    that serves it. Only inside a router's call."""
+    return _ALONE.get()()
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +313,18 @@ def not_found(call_id: str, op: str) -> LiveCallResult:
         reason="unknown_operation",
         rewrite={"operations": []},
     )
+
+
+async def _unadmitted(
+    call_id: str, op: str, namespace: str, reach: LiveReach, **adhoc: Any
+) -> LiveCallResult:
+    """The answer of a call in a namespace `reach` does not admit: `skipped: audience` where
+    the request's audience alone cut it (`LiveReach.cut_for_audience`), naming no source
+    and listing no close match, with an ad hoc call's `adhoc` fields, else as an address
+    that names nothing (`not_found`)."""
+    if await reach.cut_for_audience(namespace):
+        return LiveCallResult(id=call_id, op=op, status="skipped", reason="audience", **adhoc)
+    return not_found(call_id, op)
 
 
 def parse_address(op: str) -> tuple[str, str, str] | None:
@@ -370,7 +431,7 @@ async def resolve(
     if admitted is None:
         return _reach_unverified(call_id, call.op)
     if not admitted:
-        return not_found(call_id, call.op)
+        return await _unadmitted(call_id, call.op, namespace, reach)
     if name in RESERVED_NAMES:
         router = _ROUTERS.get(name)
         if router is None:
@@ -500,9 +561,10 @@ async def _adhoc_source(
     adhoc: Mapping[str, Any],
 ) -> _AdhocSource | LiveCallResult:
     """The live source of an ad hoc call that sends `text_field`, or its answer with
-    nothing sent: a source the caller cannot read answered as a missing operation, one
-    whose engine takes other text (`param_invalid`), one held for its environment tier
-    (`tier_mismatch`) and one that is not ready, the last three carrying `adhoc`."""
+    nothing sent: a source the caller cannot read answered as a missing operation, one in a
+    namespace the request's audience cut `skipped: audience` (`_unadmitted`), one whose
+    engine takes other text (`param_invalid`), one held for its environment tier
+    (`tier_mismatch`) and one that is not ready, the last four carrying `adhoc`."""
     address = call.address
     parsed = parse_source(address)
     if parsed is None or (reach.org != org and not reach.unreadable):
@@ -511,7 +573,9 @@ async def _adhoc_source(
     admitted = await reach.admits(namespace, Role.VIEWER)
     if admitted is None:
         return _reach_unverified(call_id, address)
-    row = await registrations.row(org, namespace, name) if admitted else None
+    if not admitted:
+        return await _unadmitted(call_id, address, namespace, reach, **adhoc)
+    row = await registrations.row(org, namespace, name)
     if row is None or row.deleted:
         return not_found(call_id, address)
     reg = row.registration()
@@ -711,18 +775,22 @@ async def suggestion_rewrite(
     `sql_refused`, or with its own sentence and rule (`text`, `rule`: an ad hoc PromQL
     call's): the rule's sentence and name, the source's operations the caller's
     audience admits that best match what the statement names (`suggest.rank_operations`),
-    and an excerpt of the schema of the tables it most likely meant, each naming its
-    schema card, within
-    `suggest.REWRITE_MAX_CHARS`. Operations are best effort: a store that fails while
-    they are read leaves the sentence, which then never says none is open to the caller,
-    and the excerpt."""
+    for `sql_refused` the proven queries of a ClickHouse source over the source's tables
+    the statement names (`proven.examples`), and an excerpt of the schema of the tables it
+    most likely meant, each naming its schema card, within `suggest.REWRITE_MAX_CHARS`.
+    Operations and proven queries are best effort: a store that fails while operations are
+    read leaves the sentence, which then never says none is open to the caller, and the
+    excerpt. The proven queries and the spec are read together, and the records of those
+    the bound leaves listed are served (`proven.note_served`)."""
     reg = row.registration()
-    read = True
-    try:
-        spec = await registrations.active_spec(reg)
-    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
-        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
-        spec, read = None, False
+    refused = refusal is not None or rule is not None
+
+    async def proven_queries() -> list[proven.Offer]:
+        if refusal is None or row.engine != "clickhouse":
+            return []
+        return await proven.examples(row, proven_tables(named.tables, row.objects))
+
+    offered, (spec, read) = await asyncio.gather(proven_queries(), _suggested_spec(reg))
     ops = [
         op
         for op in (spec.operations.values() if spec is not None else ())
@@ -748,19 +816,42 @@ async def suggestion_rewrite(
     tables = suggest.excerpt_tables(named, first, row.objects)
     described = {o.object: o for o in schema_text.objects_from_json(row.objects_json)}
     prefix = f"{row.namespace}/{row.source_name}"
-    return suggest.bounded_rewrite(
+    rewrite = suggest.bounded_rewrite(
         {"text": sentence, "rule": rule or (refusal.rule if refusal is not None else None)},
         [_suggestion(f"{prefix}/{op.id}", op) for op in ranked],
         [described[t] for t in tables if t in described],
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
+        [q.model_dump(mode="json") for _, q in offered] if refused else None,
     )
+    proven.note_served(row, offered, rewrite)
+    return rewrite
+
+
+async def _suggested_spec(reg: Registration) -> tuple[Spec | None, bool]:
+    """The source's active spec for a refusal's suggestions, and whether it was read: a
+    store that fails is logged and answers (None, False), and the refusal stands."""
+    try:
+        return await registrations.active_spec(reg), True
+    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
+        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
+        return None, False
 
 
 async def _route(
-    org: str, p: _Routed, call: LiveCallIn, reach: LiveReach, deadline: float, share: int | None
+    org: str,
+    p: _Routed,
+    call: LiveCallIn,
+    reach: LiveReach,
+    deadline: float,
+    share: int | None,
+    alone: Callable[[], int],
 ) -> LiveCallResult:
-    with read_envelope.budget_share(share):
-        return await p.router(org, p.namespace, p.name, call, reach, deadline)
+    token = _ALONE.set(alone)
+    try:
+        with read_envelope.budget_share(share):
+            return await p.router(org, p.namespace, p.name, call, reach, deadline)
+    finally:
+        _ALONE.reset(token)
 
 
 def _deadline_s(deadline_ms: int | None, applied: list[Applied]) -> float:
@@ -867,7 +958,20 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         # stopped, inside the lease.
         got = await gather_or_cancel(
             broker.run(legs, deadline, reach),
-            *(_route(input.org, p, requested[i], reach, deadline, share) for i, p in routed),
+            *(
+                _route(
+                    input.org,
+                    p,
+                    requested[i],
+                    reach,
+                    deadline,
+                    share,
+                    functools.partial(
+                        _envelope_chars, request_id, [ids[i]], [requested[i]], applied, budget
+                    ),
+                )
+                for i, p in routed
+            ),
         )
         leg_results = cast(list[LegResult], got[0])
         routed_results = dict(
@@ -880,8 +984,12 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         )
         calls = await _render_not_found(input.org, calls, reach)
         out = LiveQueryOutput(request_id=request_id, calls=calls, applied=applied)
+        stores = _STORES_HANDLES.get()
         fitted = await _plan(
-            out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
+            out,
+            done,
+            budget,
+            store=(lambda cut: _store_handles(input.org, cut, owner, ttl_s)) if stores else None,
         )
         # Each leg at its call's place in the request: a call's id is the caller's label,
         # which another call's, or an automatic `c<i>`, can equal.
@@ -1081,14 +1189,17 @@ async def _answer(plan: _Planned, r: LegResult, reach: LiveReach) -> LiveCallRes
 
 def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveCallResult) -> _Done:
     """A call that read rows: its receipt over every row read, and what a cut stores. An
-    ad hoc call's handle stores neither its statement nor its digest, so it names no call
-    that makes it again. An engine's own cut (a series cap) counts rows it never
-    returned: the call answers that total, and its handle stores the rows it holds as its
-    total, so a page counts no row past them."""
+    ad hoc call binds no parameters, so its receipt names the digest of the statement it
+    sent in their place: two statements that answer the same rows have two receipts. Its
+    handle stores neither its statement nor its digest, so it names no call that makes it
+    again. An engine's own cut (a series cap) counts rows it never returned: the call
+    answers that total, and its handle stores the rows it holds as its total, so a page
+    counts no row past them."""
     leg, bound, call = plan.leg, plan.bound, plan.call
     reg = leg.registration
     adhoc = leg.kind in _ADHOC_KINDS
-    digest = receipts.result_digest_of(plan.op, bound.digest, table.columns, table.rows_sha256)
+    receipted = r.digest if adhoc else bound.digest
+    digest = receipts.result_digest_of(plan.op, receipted, table.columns, table.rows_sha256)
     totals = None
     if table.total_exact and table.total > len(table.rows):
         totals = (table.total, True)
@@ -1102,7 +1213,7 @@ def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveC
             digest=digest,
             op=plan.op,
             params=bound.resolved,
-            params_digest=bound.digest,
+            params_digest=receipted,
             rows=len(table.rows),
         ),
         namespace=reg.namespace,
@@ -1202,20 +1313,26 @@ async def _plan(
     """`out` with each call that read rows filled in, fitted to the reply budget.
 
     A call's need is what its rows add to the reply, from the sizes measured as they were
-    read and, for a reply sent fenced, what the fence adds to each (`_add_fences`). The
-    reply with no rows at all (the skeleton) is measured once, with each call that can
-    store its rows answered as a cut whose handle and `next` are as long as any it is
-    given, so the cuts never take the reply past the budget, and with the line that says
-    what the fences mean when a row a reply can hold is fenced or holds a marker
-    (`_needs_note`). A refusal's least budget counts that line too when a row a reply of
-    that least can hold needs it, so the least serves the call's first row; a call that
-    answers whole leaves that room unused. What the skeleton leaves is shared by
-    `fairshare.allocate`. A call within its share answers whole; another answers the
-    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
-    its `next`. A call whose first row needs more than all that is left answers
-    `reply_budget_too_small`, and its share goes to the others. The filled reply is
-    measured again, and what it is over taken from the largest previews; a routed call
-    arrives fitted to its own share and is never cut."""
+    read and, for a reply sent fenced, what the fence adds to each and to the constants of
+    a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
+    (the skeleton) is measured first. Each call that can store its rows is answered there
+    as a cut whose handle and `next` are as long as any it is given, so the cuts never
+    take the reply past the budget. Every time it names is at its widest, as in each
+    measure here (`_measure`), so the measure is the same for the call sent again. It is
+    measured with each of two coverage blocks, the one it writes and the one a reply that
+    holds a row writes (`_with_a_row`), and the larger measure is kept. The line that says
+    what the fences mean is counted when a row a reply can hold is fenced, has a constant
+    fenced or holds a marker (`_needs_note`). A refusal's least budget is the skeleton and
+    the call's first row as it is sent, the markers around the constants fenced beside
+    that row alone among them, and counts that line too when a row a reply of that least
+    can hold needs it, so the least serves the call's first row; a call that answers whole
+    leaves that room unused. What the skeleton leaves is shared by `fairshare.allocate`. A
+    call within its share answers whole; another answers the whole rows that fit its
+    share, found by bisection, and `store` keeps all its rows for its `next`. A call whose
+    first row needs more than all that is left answers `reply_budget_too_small`, and its
+    share goes to the others. The filled reply is measured again, and what it is over
+    taken from the largest previews; a routed call arrives fitted to its own share and is
+    never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1241,16 +1358,20 @@ async def _plan(
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
-    skeleton = _measure(
-        _fill(out, done, reason, placeholder=store is not None), budget, noted=noted
-    ) + _margin(budget)
+    bare = _fill(out, done, reason, placeholder=store is not None)
+    # Which block the reply writes is known once the rows are shared: the larger measure
+    # covers both.
+    forms = [bare] if (held := _with_a_row(bare)) is None else [bare, held]
+    skeleton = max(_measure(f, budget, noted=noted) for f in forms)
+    skeleton += _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
         if first > available:
             least = skeleton + first
             # Sent back at `least`, the reply reaches rows this one did not, and a fenced
-            # cell or a marker among them adds the line on the markers to the skeleton.
+            # cell, a constant fenced beside one of them or a marker among them adds the
+            # line on the markers to the skeleton.
             if budget.fences_copied_text and not noted:
                 if await asyncio.to_thread(_needs_note, done, least, fence=True):
                     least += units.NOTE_LINE_CHARS
@@ -1284,6 +1405,56 @@ async def _plan(
     return fitted
 
 
+def widest_times(dumped: Any) -> Any:
+    """`dumped`, the JSON of a reply or of one entry, with every time it names at its
+    widest, at any depth: the same call sent again takes another time, and a number one
+    digit longer would put a reply that fitted its budget over it. A time is a number at
+    the key `ms` or at one that ends in `_ms` (a call's and a part's `elapsed_ms`, a
+    leg's `ms`, a search's `fallback_elapsed_ms` and `loop_lag_ms`) or in a mapping there
+    (a search's `stage_ms`). Rows are left as written (`_ROW_KEYS`)."""
+    if isinstance(dumped, list):
+        return [widest_times(v) for v in dumped]
+    if not isinstance(dumped, dict):
+        return dumped
+    widest: dict[str, Any] = {}
+    for key, value in dumped.items():
+        if key in _ROW_KEYS:
+            widest[key] = value
+        elif key == "ms" or key.endswith("_ms"):
+            widest[key] = _widest(value)
+        else:
+            widest[key] = widest_times(value)
+    return widest
+
+
+def _widest(ms: Any) -> Any:
+    """`ms`, a number of milliseconds, as the widest a reply writes (`WIDEST_MS`,
+    `_WIDEST_FRACTION_MS`), or as it is when its JSON is longer than the widest's (an
+    offset below zero, a mean that was never rounded), so a measure taken with it is never
+    under the reply that writes `ms`. Each time of a mapping of them alike; a value that
+    is no number as it is."""
+    if isinstance(ms, dict):
+        return {name: _widest(value) for name, value in ms.items()}
+    if isinstance(ms, bool) or not isinstance(ms, int | float):
+        return ms
+    widest = WIDEST_MS if isinstance(ms, int) else _WIDEST_FRACTION_MS
+    return ms if len(json.dumps(ms)) > len(json.dumps(widest)) else widest
+
+
+def _with_a_row(bare: LiveQueryOutput) -> LiveQueryOutput | None:
+    """`bare`, the reply with no rows, with its coverage block as a reply that holds a
+    row writes it; None when that block has the legs of its own. A block ends with the
+    sentence on an empty answer only while no call holds a row, and the sentence counts
+    toward the block's bound (`read_envelope.finish_coverage`): with it the legs can be
+    cut to their names where, without it, they keep their hits and times, which are
+    longer than the sentence from a few calls on. Only then do the legs differ."""
+    held = _coverage(bare.calls, holds_row=True)
+    assert bare.coverage is not None  # `_fill` always writes one
+    if held.legs == bare.coverage.legs:
+        return None
+    return bare.model_copy(update={"coverage": held})
+
+
 def _trim(done: Sequence[_Done], over: int) -> bool:
     """Take `over` characters of rows from the previews, the largest first, a whole row
     at a time; False when no call holds a row."""
@@ -1298,7 +1469,9 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
 
 
 def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
-    """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's: as
+    """The reply by `units.reply_chars` with every time it names at its widest
+    (`widest_times`), which bounds MCP's measure and HTTP's and is the same whatever time
+    the calls took, so the same reply is fitted and trimmed alike in every run: as
     dumped, which MCP's sent form only shortens, with what the transport adds after the
     handler. Over MCP that is what `ReplyBudget.sent_adds` writes from the request, each
     cut call's `next` as the listing names it (through `loom_op` 34 characters longer
@@ -1319,7 +1492,7 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
         payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
-    return units.text_block_chars(payload, budget, out.coverage, noted=noted)
+    return units.text_block_chars(widest_times(payload), budget, out.coverage, noted=noted)
 
 
 def _margin(budget: ReplyBudget) -> int:
@@ -1373,7 +1546,8 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
     (`lean_results.tool_text`): when they hold a data fence marker
     (`prompt_fence.has_fence`), as a cell that keeps text fenced earlier does, a csv text's
     cells included; with `fence`, also when the fence fences a cell of a call that is not
-    csv, as `_add_fences` finds for the same rows (`_fenced_cells`)."""
+    csv, or a constant of its table beside those rows, as `_add_fences` finds for the same
+    rows (`_fenced_cells`)."""
     for d in done:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
@@ -1387,11 +1561,19 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
 def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     """Add to each call's row sizes (`_Done.prefix`) what the transport's fence
     (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
-    it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
-    `chars` is never inlined and keeps its unfenced size: only the rows before it are
-    written and fenced to be measured, and always the first, whose size a refusal names
-    (`_reach`). A call whose rows can hold no fenced cell
-    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`)."""
+    it fences a cell or a constant of any call. A fence only adds, so a row whose unfenced
+    prefix passes `chars` is never inlined and keeps its unfenced size: only the rows
+    before it are written and fenced to be measured, and always the first, whose size a
+    refusal names (`_reach`). A call whose rows can hold no fenced cell
+    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`).
+
+    The fence wraps a table's constant where a row has that field wrapped, so the reply
+    with no rows, which the skeleton measures, can hold as written a constant that a reply
+    with rows holds wrapped. What the fence adds to the constants beside rows, beyond what
+    it adds to them with no row, is added to the row sizes too: to the first row what it
+    adds beside that row alone, so the size a refusal names is the same under every
+    budget, and from the second row on what it adds beside every row written, an upper
+    bound for a reply that holds fewer of them."""
     fenced = False
     for d in done:
         reach = _reach(d, chars)
@@ -1404,7 +1586,23 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
             for new, row in zip(found.cells["rows"], found.rows, strict=True)
         )
         added = list(itertools.accumulate(adds, initial=0))
-        d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
+        # What the fence adds to the constants beside the first row alone and beside every
+        # row written, beyond what it adds to them with no row.
+        beside_first = beside_all = 0
+        if d.constants:
+            nonce = prompt_fence.new_nonce()
+            empty, _ = prompt_fence.fence_untrusted(_written_cells(d, 0), nonce)
+            with_first = found.cells
+            if reach > 1:
+                with_first, _ = prompt_fence.fence_untrusted(_written_cells(d, 1), nonce)
+            tables = (empty, with_first, found.cells)
+            no_rows, one_row, every_row = (units.reply_chars(t["constants"]) for t in tables)
+            beside_first = max(0, one_row - no_rows)
+            beside_all = max(beside_first, every_row - no_rows)
+        d.prefix = [
+            size + added[min(k, reach)] + (beside_all if k > 1 else beside_first if k else 0)
+            for k, size in enumerate(d.prefix)
+        ]
     return fenced
 
 
@@ -1599,33 +1797,63 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
     return None
 
 
-def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
+def _coverage(
+    calls: Sequence[LiveCallResult], *, holds_row: bool = False
+) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
-    Under an audience that narrows the read, a call skipped for it keeps its leg, which
-    keeps the answer incomplete, and the summary names no such leg."""
+    A leg's hits are its call's rows, or the items a composite call's parts answered
+    (`_hits`), and its state and reason come from `_leg_state`. The answer is empty when
+    no leg has a hit, unless `holds_row` says a call is to hold one (`_with_a_row`). Each
+    part of a composite call skipped for the request's audience counts one under
+    `withheld["audience"]`, so `asker_note` tells the asker whatever the call's leg reads.
+    Under an audience that narrows the read, the summary names neither a leg whose reason
+    is `audience` nor the `audience` count; each keeps the answer incomplete."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
         base = f"live:{c.source.namespace}/{c.source.name}" if c.source else f"live:{c.op}"
         n = seen[base] = seen.get(base, 0) + 1
         tag = f"#{n}" if n > 1 else ""
+        state, reason = _leg_state(c)
         legs.append(
             LegCoverage(
                 leg=base[: LEG_CHARS - len(tag)] + tag,
-                state="searched" if c.status == "ok" else c.status,
-                reason=c.reason,
-                hits=c.row_count,
+                state=state,
+                reason=reason,
+                hits=_hits(c),
                 ms=c.stats.elapsed_ms if c.stats is not None else None,
                 retry_after_s=c.retry_after_s,
             )
         )
+    cut = sum(
+        p.status == "skipped" and p.reason == "audience" for c in calls for p in c.parts or ()
+    )
     return read_envelope.present_coverage(
         legs,
-        empty=not any(c.row_count for c in calls),
+        withheld={"audience": cut},
+        empty=not holds_row and not any(leg.hits for leg in legs),
         view="summary",
         narrowed=auth_reach.narrowed(),
     )
+
+
+def _leg_state(c: LiveCallResult) -> tuple[LegState, str | None]:
+    """The state and reason of call `c`'s leg: the call's own, except for a composite call
+    whose router found that the request's audience alone kept it from `ok`. That leg reads
+    `partial: audience`, or `skipped: audience` when no part answered. The call keeps its
+    own status and reason."""
+    if c._audience_alone:
+        return ("partial" if c.status == "partial" else "skipped"), "audience"
+    return ("searched" if c.status == "ok" else c.status), c.reason
+
+
+def _hits(c: LiveCallResult) -> int | None:
+    """The rows call `c` answered; for a composite call that ran its parts, the items they
+    answered, which its own coverage legs count whether or not the reply keeps them."""
+    if c.parts is None or c.coverage is None:
+        return c.row_count
+    return sum(leg.hits or 0 for leg in c.coverage.legs)
 
 
 # ---- reductions

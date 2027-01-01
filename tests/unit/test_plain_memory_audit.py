@@ -17,6 +17,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import set_commit
 from server.memory.app.high_fence import CommitAnswer
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW
+from server.memory.store.rows import MemoryRow
 from server.observability import audit
 
 _SECRET = "private value that must never enter the audit receipt"
@@ -83,6 +84,7 @@ def _write(*, kind: str = "episodic", high: bool = False, dry_run: bool = False)
         "memory_key": input.memory_key,
         "memory_id": w.memory_id,
         "version": 7,
+        "memory_type": input.memory_type,
         "sensitivity": "high" if high else "low",
     }
     return w
@@ -332,7 +334,7 @@ async def test_failed_receipt_still_retires_a_high_revisions_graph(plain, monkey
     monkeypatch.setattr(set_commit, "project_stated_relations", reconcile)
     w = _write(kind="semantic", high=True)
     w.had_existing_row = True
-    w.existing = SimpleNamespace(sensitivity="low", entities=[])
+    w.existing = MemoryRow.from_snapshot({**w.memory_row, "sensitivity": "low", "value": "public"})
     task = asyncio.create_task(set_commit.finished(w, set_commit._set_plain_insert(w, object())))
     await entered.wait()
     if cancel:

@@ -1,7 +1,7 @@
 """The client credentials a mapped profile's upstream is read with: what the worker sends
-to the token endpoint, when it mints again, what a refusal there ends the turn with, the
-one retry after a 401, and that no secret leaves in a request, an error or a log line.
-No test sends a request over the network."""
+to the token endpoint or a GitHub App installation's token URL, when it mints again, what
+a refusal there ends the turn with, the one retry after a 401, and that no secret leaves
+in a request, an error or a log line. No test sends a request over the network."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ import asyncio
 import base64
 import contextlib
 import copy
+import functools
 import ipaddress
 import json
 import logging
 import os
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote_plus
@@ -22,10 +24,11 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.client_credentials import ClientCredentials, TokenSource
 from loom_source_worker.readers.http_mapped import HttpSite
-from loom_source_worker.service_backend import ProfileRefused, Upstream, parse_profile
+from loom_source_worker.service_backend import Upstream, parse_profile
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import ReaderError
 from loom_source_worker.upstream_http import PinnedOrigin
@@ -35,6 +38,11 @@ from turn_fakes import Loom
 TOKEN_URL = "https://login.example.com/oauth2/token"
 CLIENT = "acme-reader"
 SECRET = "s3cret-acme-client-value"
+# A GitHub App installation's token URL, behind an API prefix, and the app's client id.
+APP_TOKEN_URL = "https://code.example.com/api/v3/app/installations/4242/access_tokens"
+APP = "Iv1.acme-reader-app"
+# The wall clock a mint stamps an assertion with and reads an expiry against.
+WALL = 1_800_000_000.0
 
 
 def _soon() -> float:
@@ -77,7 +85,7 @@ class _Login:
     Each mint answers the next of `tokens` for `expires_in` seconds; `refusal`, when
     set, answers every mint instead. `api` answers the upstream's requests."""
 
-    def __init__(self, *tokens: str, expires_in: int | None = 3600) -> None:
+    def __init__(self, *tokens: str, expires_in: int | str | None = 3600) -> None:
         self.tokens = list(tokens)
         self.expires_in = expires_in
         self.refusal: httpx.Response | None = None
@@ -103,7 +111,7 @@ class _Login:
             transport=self.site,
             resolve=self.site.resolve,
             now=clock or _Clock(),
-            wall=lambda: 1_800_000_000.0,
+            wall=lambda: WALL,
         )
 
 
@@ -151,13 +159,14 @@ async def test_a_client_secret_is_read_again_at_each_mint(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     ("expires_in", "kept_s"),
-    [(3600, 3300), (600, 480), (None, 240)],
+    [(3600, 3300), (600, 480), ("600", 480), (None, 240)],
 )
 async def test_a_token_is_minted_again_before_it_expires(
-    tmp_path: Path, expires_in: int | None, kept_s: int
+    tmp_path: Path, expires_in: int | str | None, kept_s: int
 ) -> None:
     """Fails when a token is kept past its expiry less the refresh margin, or past a
-    fifth of a shorter life before its end, or is minted again while it is fresh."""
+    fifth of a shorter life before its end, or is minted again while it is fresh, or when
+    a life written as a decimal string, as some token endpoints write it, is refused."""
     login = _Login("tok-1", "tok-2", expires_in=expires_in)
     clock = _Clock()
     tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
@@ -168,6 +177,87 @@ async def test_a_token_is_minted_again_before_it_expires(
     clock.t += 1
     assert await tokens(_soon()) == "tok-2"
     assert len(login.mints) == 2
+
+
+async def test_a_mint_that_fails_for_now_keeps_the_token_until_it_expires(tmp_path: Path) -> None:
+    """Fails when a mint at the refresh point that the token endpoint fails for now ends
+    the call while the token held has not expired, when the endpoint is asked again at
+    each call meanwhile rather than halfway to the expiry, or when an expired token, or
+    one whose client the endpoint refused, is answered."""
+    login = _Login("tok-1", "tok-2", "tok-3")
+    clock = _Clock()
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
+    assert await tokens(_soon()) == "tok-1"
+
+    login.refusal = httpx.Response(503)
+    clock.t += 3300
+    assert await tokens(_soon()) == "tok-1"
+    clock.t += 149
+    assert await tokens(_soon()) == "tok-1"
+    assert len(login.mints) == 2
+    clock.t += 151
+    with pytest.raises(ReaderError, match="^upstream_unavailable$"):
+        await tokens(_soon())
+    login.refusal = None
+    assert await tokens(_soon()) == "tok-2"
+
+    login.refusal = httpx.Response(401, json={"error": "invalid_client"})
+    clock.t += 3300
+    with pytest.raises(ReaderError, match="^reconnect_required$"):
+        await tokens(_soon())
+
+
+async def test_a_refresh_the_token_endpoint_never_answers_keeps_the_token(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint at the refresh point that the token endpoint never answers spends
+    the call's whole time and ends it `timeout` while the token held has not expired, or
+    is tried again at the next call rather than halfway to the expiry."""
+    login = _Login("tok-1", "tok-2")
+    clock = _Clock()
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
+    assert await tokens(_soon()) == "tok-1"
+
+    login.site.hangs = True
+    clock.t += 3300
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    assert await tokens(deadline) == "tok-1"
+    assert loop.time() < deadline and len(login.site.requests) == 2
+
+    login.site.hangs = False
+    clock.t += 149
+    assert await tokens(_soon()) == "tok-1"
+    assert len(login.site.requests) == 2
+
+
+async def test_a_token_that_expires_within_half_a_call_leaves_the_mint_the_whole_call(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint is cut at half the call while the token held expires before that
+    half ends: a token endpoint slower than half a call then never answers in time, and
+    the call ends `timeout` past the expiry."""
+    login = _Login("tok-1", "tok-2")
+    loop = asyncio.get_running_loop()
+    offset = [0.0]
+    tokens = TokenSource(
+        ClientCredentials(**_secret_block(tmp_path)),
+        transport=login.site,
+        resolve=login.site.resolve,
+        now=lambda: loop.time() + offset[0],
+        wall=lambda: 1_800_000_000.0,
+    )
+    assert await tokens(_soon()) == "tok-1"
+
+    answer = login.site.handle_async_request
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)  # past half of the call's second
+        return await answer(request)
+
+    login.site.handle_async_request = slow  # type: ignore[method-assign]
+    offset[0] += 3600 - 0.2  # the token held expires within half the call
+    assert await tokens(loop.time() + 1) == "tok-2"
 
 
 async def test_concurrent_callers_share_one_mint(tmp_path: Path) -> None:
@@ -252,7 +342,7 @@ async def test_a_signed_assertion_names_the_client_and_the_token_url(tmp_path: P
         (httpx.Response(200, json={"access_token": "tok-1", "token_type": "mac"}), "protocol"),
         (
             httpx.Response(
-                200, json={"access_token": "tok-1", "token_type": "bearer", "expires_in": "60"}
+                200, json={"access_token": "tok-1", "token_type": "bearer", "expires_in": "1e3"}
             ),
             "protocol",
         ),
@@ -522,3 +612,223 @@ async def test_no_secret_or_token_leaves_the_worker_but_to_its_origin(
             else:
                 assert "tok-minted" not in request.headers.get("authorization", "")
         await held.upstream.aclose()
+
+
+@functools.cache
+def _app_key() -> rsa.RSAPrivateKey:
+    """The app's private key, generated once for the module's cases."""
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _app_key_file(directory: Path) -> tuple[Path, rsa.RSAPublicKey]:
+    key = _app_key()
+    path = directory / "app-key.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(path, 0o400)
+    return path, key.public_key()
+
+
+def _app_block(key_file: Path, **changed: Any) -> dict[str, Any]:
+    return {
+        "kind": "github_app",
+        "token_url": APP_TOKEN_URL,
+        "client_id": APP,
+        "key_file": str(key_file),
+        **changed,
+    }
+
+
+def _expiry(life_s: float) -> str:
+    """An installation token's `expires_at`, `life_s` seconds after `WALL`, as GitHub
+    writes it."""
+    return datetime.fromtimestamp(WALL + life_s, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _App:
+    """A GitHub App installation's token URL at `APP_TOKEN_URL`. Each mint answers 201
+    with the next of `tokens`, which expires `life_s` seconds after `WALL`, and
+    `permissions`; `refusal`, when set, answers every mint instead."""
+
+    def __init__(self, *tokens: str, permissions: dict[str, Any] | None = None) -> None:
+        self.tokens = list(tokens)
+        self.life_s = 3600
+        self.permissions = permissions or {"contents": "read", "metadata": "read"}
+        self.refusal: httpx.Response | None = None
+        self.site = Origin(self._answer)
+        self.mints: list[httpx.Request] = []
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["host"] == "code.example.com" and request.method == "POST"
+        assert request.url.path == "/api/v3/app/installations/4242/access_tokens"
+        self.mints.append(request)
+        if self.refusal is not None:
+            return self.refusal
+        grant = {
+            "token": self.tokens.pop(0),
+            "expires_at": _expiry(self.life_s),
+            "permissions": self.permissions,
+            "repository_selection": "selected",
+        }
+        return httpx.Response(201, json=grant)
+
+    def source(self, key_file: Path, clock: _Clock | None = None) -> TokenSource:
+        return TokenSource(
+            ClientCredentials(**_app_block(key_file)),
+            transport=self.site,
+            resolve=self.site.resolve,
+            now=clock or _Clock(),
+            wall=lambda: WALL,
+        )
+
+
+async def test_a_github_app_token_is_minted_with_the_apps_signed_assertion(
+    tmp_path: Path,
+) -> None:
+    """Fails when the mint is not a POST with no body to the installation's token URL,
+    its bearer token is not an RS256 assertion signed by the key file that names the app
+    and lives nine minutes from a minute back, a 201's token and expiry are not read, or
+    the token is kept past its expiry less the refresh margin or minted again before."""
+    key_file, public = _app_key_file(tmp_path)
+    app = _App("ghs-one", "ghs-two")
+    clock = _Clock()
+    tokens = app.source(key_file, clock)
+
+    assert await tokens(_soon()) == "ghs-one"
+    clock.t += 3299
+    assert await tokens(_soon()) == "ghs-one"
+    clock.t += 1
+    assert await tokens(_soon()) == "ghs-two"
+
+    assert len(app.mints) == 2
+    for request in app.mints:
+        assert request.content == b"" and "content-type" not in request.headers
+        assert request.headers["accept"] == "application/vnd.github+json"
+        scheme, assertion = request.headers["authorization"].split(" ")
+        assert scheme == "Bearer"
+        assert jwt.get_unverified_header(assertion) == {"alg": "RS256", "typ": "JWT"}
+        claims = jwt.decode(
+            assertion,
+            public,
+            algorithms=["RS256"],
+            issuer=APP,
+            options={"verify_exp": False, "verify_iat": False},
+        )
+        assert claims == {"iss": APP, "iat": WALL - 60, "exp": WALL + 540}
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        {"contents": "write"},
+        {"metadata": "read", "administration": "admin"},
+        {"issues": "read", "pull_requests": True},
+    ],
+    ids=["write", "admin", "no-level"],
+)
+async def test_a_github_app_grant_that_could_write_is_refused(
+    tmp_path: Path, permissions: dict[str, Any]
+) -> None:
+    """Fails when a grant whose permissions hold any level but `read` is used or held,
+    or its refusal is anything but a reconnect that names nothing of the answer."""
+    key_file, _ = _app_key_file(tmp_path)
+    app = _App("ghs-writes", "ghs-writes-again", permissions=permissions)
+    tokens = app.source(key_file)
+    for _ in range(2):
+        with pytest.raises(ReaderError) as refused:
+            await tokens(_soon())
+        assert str(refused.value) == "reconnect_required" and refused.value.detail == ""
+    assert len(app.mints) == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (httpx.Response(401, json={"message": "A JSON web token could not be decoded"}), None),
+        (httpx.Response(403, json={"message": "This installation has been suspended"}), None),
+        (httpx.Response(404, json={"message": "Not Found"}), None),
+        (httpx.Response(403, headers={"x-ratelimit-remaining": "0"}), "rate_limited"),
+        (httpx.Response(403, headers={"retry-after": "60"}), "rate_limited"),
+        (httpx.Response(429), "rate_limited"),
+        (httpx.Response(503), "upstream_unavailable"),
+        (httpx.Response(200, json={"token": "ghs-1", "expires_at": _expiry(3600)}), "protocol"),
+        (httpx.Response(201, json={"token": "ghs-1", "expires_at": _expiry(3600)}), "protocol"),
+        (
+            httpx.Response(
+                201, json={"token": "ghs-1", "expires_at": _expiry(-1), "permissions": {}}
+            ),
+            "protocol",
+        ),
+        (
+            httpx.Response(
+                201,
+                json={
+                    "token": "ghs-1",
+                    "expires_at": _expiry(3600).removesuffix("Z"),
+                    "permissions": {},
+                },
+            ),
+            "protocol",
+        ),
+        (httpx.Response(201, json={"expires_at": _expiry(3600), "permissions": {}}), "protocol"),
+    ],
+    ids=[
+        "bad-assertion",
+        "suspended",
+        "no-installation",
+        "no-request-left",
+        "secondary-limit",
+        "too-many",
+        "outage",
+        "not-created",
+        "no-permissions",
+        "expired",
+        "no-zone",
+        "no-token",
+    ],
+)
+async def test_a_github_app_answer_that_grants_none_keeps_its_class(
+    tmp_path: Path, answer: httpx.Response, code: str | None
+) -> None:
+    """Fails when a refusal of the app or its installation is anything but a reconnect,
+    a rate limit GitHub answers with a 403 is not one, or an answer that is no 201 with
+    a token, a zoned future expiry and its permissions is taken."""
+    key_file, _ = _app_key_file(tmp_path)
+    app = _App("ghs-1")
+    app.refusal = answer
+    with pytest.raises(ReaderError) as refused:
+        await app.source(key_file)(_soon())
+    assert str(refused.value) == (code or "reconnect_required")
+    assert len(app.mints) == 1
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"key_file": None, "secret_file": "/run/secrets/app-secret"},
+        {"scope": "contents.read"},
+        {"alg": "RS256"},
+        {"key_id": "key-1"},
+        {"audience": APP_TOKEN_URL},
+        {"token_url": "https://code.example.com/api/v3"},
+        {"token_url": "https://code.example.com/app/installations/app/access_tokens"},
+        {"token_url": APP_TOKEN_URL + "?per_page=1"},
+    ],
+    ids=lambda changed: ",".join(changed),
+)
+def test_a_github_app_block_names_its_key_and_its_installations_token_url(
+    tmp_path: Path, changed: dict[str, Any]
+) -> None:
+    """Fails when an app block takes a secret file, a scope or an assertion's own keys,
+    or a token URL that is not an installation's."""
+    key_file, _ = _app_key_file(tmp_path)
+    assert parse_profile(_profile(_app_block(key_file))).upstream is not None
+    block = {key: value for key, value in (_app_block(key_file) | changed).items() if value}
+    with pytest.raises(ProfileRefused) as refused:
+        parse_profile(_profile(block))
+    assert refused.value.where.startswith("$.credential")

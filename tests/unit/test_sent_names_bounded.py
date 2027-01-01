@@ -3,10 +3,10 @@ bytes. A longer one is refused by the field's name and two sizes on `POST /v1/{o
 `/mcp`, with auth on and off, before a gate after the early charge reads the name: no
 handler runs, and no limiter bucket, traffic class entry, statement, log line or ledger
 column holds it. The claims check refuses the same two bounds for every route and handler
-that authorizes a pair itself, and the admin routes, the saved default, the assistant
-chat route, the task watch, the source push hook and the owner claim refuse them where
-they admit a name. The status of an erasure of such a namespace is read with auth off, by
-a platform admin, and by an org-wide admin from whom an org-wide read does not hide the
+that authorizes a pair itself, and the admin routes, the saved default, the assistant chat
+route, the task watch, the source push hook, the owner claim and the sign-in and sign-up
+routes refuse them where they admit a name. The status of an erasure of such a namespace is
+read with auth off and by an org-wide admin from whom an org-wide read does not hide the
 namespace, and that of a namespace-list erasure that names one by no caller that reads a
 list only where the gate admits it to every name. The bound counts length only, for a new
 name and for one in use, and answers before anything is read of the name. A name within it
@@ -28,12 +28,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
-from server.auth import attempts, org_claims, scim_people, tenancy
+from server.auth import attempts, login, org_claims, scim_people, self_signup, tenancy
 from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
@@ -405,13 +405,15 @@ def test_an_org_past_the_bound_is_refused_on_both_transports(
     _charged_before_refused(env, caller)
 
 
-@_ORG_CALLERS
+@pytest.mark.parametrize("caller", ["own", "off"])
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_an_org_at_the_bound_is_admitted(env: _Env, caller: str, transport: str) -> None:
     """Fails when an org of exactly 2,048 bytes is refused for its length on either
-    transport, for a token of every org, a platform admin or with auth off."""
-    env.carry(caller)
+    transport, for a writer of that org or with auth off. A writer of every org acts in no
+    org (`authz.may_act_in_org`), and a platform admin reaches no namespace there."""
     org = "g" * ORG_MAX_BYTES
+    env.monkeypatch.setitem(_CALLERS, "own", _token(org, Role.WRITER))
+    env.carry(caller)
     body = {"org": org, "namespace": "n"}
     if transport == "http":
         assert env.post("read", body).status_code == 200
@@ -451,14 +453,14 @@ def test_a_second_org_past_the_bound_is_refused_by_its_field(
     ids=["mixed-characters", "four-byte-characters", "repository-at-branch"],
 )
 @pytest.mark.parametrize("transport", ["http", "mcp"])
-@pytest.mark.parametrize("caller", ["platform", "off"])
+@pytest.mark.parametrize("caller", ["star", "off"])
 def test_the_bound_refuses_no_name_within_it_whatever_its_characters(
     env: _Env, caller: str, transport: str, name: str
 ) -> None:
-    """Fails when the bound judges anything but the length: a read that names 128
-    characters with upper case, `_`, `.`, a slash, a colon, a space and a NUL, 128
-    four-byte characters, or a repository at a branch is served to a platform admin and
-    with auth off. A read starts no namespace, so the rule for new names
+    """Fails when the bound judges anything but the length: a read that names 128 characters
+    with upper case, `_`, `.`, a slash, a colon, a space and a NUL, 128 four-byte
+    characters, or a repository at a branch is served to a `*` claim and with auth off. A
+    read starts no namespace, so the rule for new names
     (`namespace_autoregister.refuse_new_name`) is not asked of it."""
     assert len(name) <= NAMESPACE_MAX_LEN and not sent_name_refusal("namespace", name)
     env.carry(caller)
@@ -714,6 +716,7 @@ def admin(env: _Env) -> TestClient:
         admin_routes.admin_router,
         admin_routes.org_admin_router,
         admin_account_routes.router,
+        admin_account_routes.org_router,
     ):
         env.wired.app.include_router(router)
     return env.wired.http
@@ -940,6 +943,49 @@ def test_an_owner_claim_naming_an_org_past_the_bound_looks_no_org_up(
     assert looked_up == ["acme"]
 
 
+_FOUR_BYTES = "\U0001f600"
+
+
+@pytest.mark.parametrize(
+    ("model", "path", "base"),
+    [
+        (login.LoginInput, "/v1/auth/login", {"identifier": "eve", "password": "pw-eve-12"}),
+        (
+            self_signup.SelfSignupInput,
+            "/v1/auth/self-signup",
+            {"namespace": "eve", "email": "eve@evil.test", "password": "pw-eve-12"},
+        ),
+        (self_signup.AgentSignupInput, "/v1/auth/agent-signup", {"name": "bot"}),
+    ],
+)
+def test_a_sign_in_or_sign_up_org_is_measured_in_utf8_bytes(
+    model: type[login.LoginInput | self_signup.SelfSignupInput | self_signup.AgentSignupInput],
+    path: str,
+    base: dict[str, Any],
+) -> None:
+    """Fails when a sign-in or a sign-up, whose routes no op transport serves, takes an org
+    of more than 2,048 UTF-8 bytes, such as 513 characters of four bytes each, refuses one
+    within the bound, refuses it other than with the body's 422 naming `org` before the
+    handler runs, or publishes no `maxLength` for it in the OpenAPI document."""
+    for org in ("g" * ORG_MAX_BYTES, _FOUR_BYTES * 512):
+        assert model(**base, org=org).org == org
+    for org, size in ((_ORG_PAST, 2049), (_FOUR_BYTES * 513, 2052)):
+        with pytest.raises(ValidationError, match=f"org name is {size} bytes"):
+            model(**base, org=org)
+    app = FastAPI()
+    register_exception_handler(app)
+    login.attach(app)
+    self_signup.attach(app)
+    r = TestClient(app).post(path, json={**base, "org": _FOUR_BYTES * 513})
+    assert r.status_code == 422
+    [error] = r.json()["detail"]
+    assert error["loc"] == ["body", "org"]
+    assert "org name is 2052 bytes" in error["msg"]
+    org_schema = app.openapi()["components"]["schemas"][model.__name__]["properties"]["org"]
+    [string] = [s for s in org_schema.get("anyOf", [org_schema]) if s["type"] == "string"]
+    assert string["maxLength"] == ORG_MAX_BYTES
+
+
 # ------------------------------------------------------------------ the bound beside the rule for new names
 
 
@@ -1078,7 +1124,7 @@ def _saga_row(scope_type: str, scope_value: str) -> dict[str, Any]:
 _STATUS_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
     "auth-off": (None, True),
     "org-admin": (_token(ORG, Role.ORG_ADMIN), True),
-    "platform-admin": (_token("*", Role.PLATFORM_ADMIN), True),
+    "platform-admin": (_token("*", Role.PLATFORM_ADMIN), False),
     "star-writer": (_token(ORG, Role.WRITER), False),
     "admin-of-another-org": (_token("other", Role.ORG_ADMIN), False),
 }
@@ -1089,9 +1135,9 @@ _STATUS_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
 def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_may_request_it(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, reader: str
 ) -> None:
-    """Fails when the status of an erasure whose namespace no call may name is hidden from
-    a caller who may request that erasure (anyone with auth off, an org admin, a platform
-    admin), or shown to a writer of the org or an admin of another org."""
+    """Fails when the status of an erasure whose namespace no call may name is hidden from a
+    caller who may request that erasure (anyone with auth off, an org admin), or shown to a
+    writer of the org, an admin of another org or a platform admin."""
     auth, reads = _STATUS_READERS[reader]
     monkeypatch.setattr(authz, "_lookup_grant", AsyncMock(return_value=None))
     monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
@@ -1100,7 +1146,7 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
 
     async def _read() -> bool:
         set_current_auth(auth)
-        return await erasure_handlers._authorize_status_read(row)
+        return await erasure_handlers._authorize_status_read(row, {})
 
     assert asyncio.run(_read()) is reads
 
@@ -1109,7 +1155,7 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
 # holds a grant: whether `erasure.status` answers it.
 _RESTRICTED_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
     "auth-off": (None, True),
-    "platform-admin": (_token("*", Role.PLATFORM_ADMIN), True),
+    "platform-admin": (_token("*", Role.PLATFORM_ADMIN), False),
     "org-admin": (_token(ORG, Role.ORG_ADMIN), False),
     "org-admin-of-every-org": (_token("*", Role.ORG_ADMIN), False),
 }
@@ -1120,9 +1166,9 @@ _RESTRICTED_READERS: dict[str, tuple[AuthInfo | None, bool]] = {
 def test_a_hidden_namespace_past_the_bound_keeps_its_erasure_status_from_an_org_admin(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, reader: str
 ) -> None:
-    """Fails when `erasure.status` answers the erasure of a restricted namespace no call
-    may name to an org admin who holds no grant on it, the caller `erasure.list` keeps
-    that saga from, or answers it as an unknown id to a platform admin or with auth off."""
+    """Fails when `erasure.status` answers the erasure of a restricted namespace no call may
+    name to an org admin who holds no grant on it, the caller `erasure.list` keeps that saga
+    from, or to a platform admin, or answers it as an unknown id with auth off."""
     from server.core import grant_cache
     from server.erasure.api.erasure import ErasureStatusInput
     from server.erasure.store import ledger as erasure_ledger
@@ -1171,7 +1217,7 @@ def test_a_failed_org_wide_read_answers_the_status_of_a_namespace_past_the_bound
     async def _read() -> tuple[bool, bool]:
         set_current_auth(_token(ORG, Role.ORG_ADMIN))
         request_work.begin()
-        served = await erasure_handlers._authorize_status_read(row)
+        served = await erasure_handlers._authorize_status_read(row, {})
         return served, fail_closed.answered_unverified()
 
     assert asyncio.run(_read()) == (False, True)
@@ -1195,7 +1241,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     admin whose claim names it cannot be read. That admin may hold the grant, so the
     answer is marked the server's, as that of a namespace-list erasure is."""
     from server.auth import fail_closed
-    from server.core import request_work
+    from server.core import grant_cache, request_work
+    from server.core.errors import BackendUnavailableError
     from server.erasure.api.erasure import ErasureStatusInput
     from server.erasure.store import ledger as erasure_ledger
     from server.identity.app import namespace_classification
@@ -1203,8 +1250,8 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
     RecordingCH(strict=False).install(monkeypatch)
     restricted = AsyncMock(return_value=frozenset({_PAST}))
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    unread = AsyncMock(side_effect=ConnectionError("the grants could not be read"))
-    monkeypatch.setattr(authz, "read_grant_role", unread)
+    unread = AsyncMock(side_effect=BackendUnavailableError("the grants could not be read"))
+    monkeypatch.setattr(grant_cache, "grant_map", unread)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock(return_value=None))
     row = _saga_row(scope_type, _past_scope(scope_type))
     monkeypatch.setattr(erasure_ledger, "fetch_request_status", AsyncMock(return_value=row))
@@ -1225,13 +1272,14 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
 # The readers of a namespace-list erasure that names a namespace past the bound and
 # `team`: the caller, the listed name that is restricted with no grant on it, whether
 # `erasure.status` answers that erasure, and whether it answers one of `team` alone. The
-# claims of the member and of the org admin of every org name both namespaces and the
-# delegated token's creator holds a grant on both, so the gate admits each to every listed
-# name within the bound.
+# member's claims name both namespaces and the delegated token's creator holds a grant on
+# both, so the gate admits each to every listed name within the bound. A token of `*`
+# claims no org's namespaces, so it reads no list.
 _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
     "auth-off": (None, "", True, True),
     "org-admin": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), "", True, True),
-    "platform-admin": (_claiming(_token("*", Role.PLATFORM_ADMIN), "personal"), "", True, True),
+    # A list needs a token of the saga's org (`claims_org`): an operator's of `*` is not.
+    "platform-admin": (_claiming(_token("*", Role.PLATFORM_ADMIN), "personal"), "", False, False),
     "star-writer": (_token(ORG, Role.WRITER), "", True, True),
     "member": (_claiming(_token(ORG, Role.WRITER), _PAST, "team"), "", False, True),
     "delegated-star-writer": (
@@ -1241,12 +1289,12 @@ _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
         True,
     ),
     "platform-admin-of-another-org": (_token("other", Role.PLATFORM_ADMIN), "", False, False),
-    # An org admin of every org holds no org-wide view: it reads a list as a member does.
+    # An org admin of every org claims no org's namespaces, so it reads no list.
     "org-admin-of-every-org": (
         _claiming(_token("*", Role.ORG_ADMIN), _PAST, "team"),
         "",
         False,
-        True,
+        False,
     ),
     "org-admin-hidden": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), _PAST, False, True),
     "platform-admin-hidden": (_token("*", Role.PLATFORM_ADMIN), "team", False, False),
@@ -1259,11 +1307,11 @@ def test_a_list_erasure_naming_a_namespace_past_the_bound_is_read_by_no_caller_a
 ) -> None:
     """Fails when `erasure.status` answers a namespace-list erasure that names a namespace
     no call may name to a caller that reads a list by being admitted to each name (a
-    member, an org admin of every org, a delegated token whatever its claim), to a token
-    of another org, or to a caller from whom an org-wide read hides a listed name; or
-    answers it as an unknown id with auth off, to an org admin of the erasure's org, to a
-    platform admin or to a `*` claim that is not delegated. The list of `team` alone is
-    the control: the member, the org admin of every org and the delegated token read it."""
+    member, a delegated token whatever its claim), to a token of another org or of `*`,
+    or to a caller from whom an org-wide read hides a listed name; or answers it as an
+    unknown id with auth off, to an org admin of the erasure's org or to a `*` claim that
+    is not delegated. The list of `team` alone is the control: the member and the
+    delegated token read it, and a token of `*` does not."""
     from server.auth import delegation
     from server.core import grant_cache
     from server.erasure.api.erasure import ErasureStatusInput

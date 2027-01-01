@@ -42,10 +42,17 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import label_scope, naming, request_work, scan_slots
+from server.core.ch import shared_context
 from server.core.diagnostics import public_diagnostics
+from server.core.errors import RateLimitedError
+from server.core.label_scope import LabelScope
+from server.core.pg import PostgresUnavailableError
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.observability.consumer import (
     CLASS_ANONYMOUS,
@@ -164,6 +171,30 @@ def decide_static(
     return None
 
 
+async def reader_label(org: str, names: Iterable[str]) -> LabelScope | None:
+    """The request's label condition over the targets of `names`, the namespaces a read's
+    answer returned rows of. The pick of the row a usage credit or a served row lands on
+    takes it (`usage.newest_key_ids`), so the credit lands on a copy the reader's labels
+    admit, never on one only other readers' labels admit. Neither lands on a version an
+    open publication request lets the reader see (`label_scope.without_requested`): the
+    request asks that it be shown, not counted, so both land on the copies memory.health
+    counts. None for a request with no caller (auth off), which has no reader to hide a row
+    from and picks among every live row. The scope is loaded with nothing noted as served
+    (`request_work.uncollected`): the pick runs beside the reply, while it may still be
+    built, and beside the run's record of what the read served, and serves no row. A grant
+    that cannot be read raises, and no credit or served row is written. Removals or label
+    sets that cannot be read narrow the condition instead (`LabelScope.summary_unread`,
+    `shadows_unread`): the pick runs under it, so a credit still lands on a copy it admits,
+    and none lands for a key whose copies it leaves out."""
+    from server.auth.context import current_auth
+
+    if current_auth() is None:
+        return None
+    targets = sorted({naming.target_of(ns) for ns in names})
+    with request_work.uncollected():
+        return label_scope.without_requested(await label_scope.scope(org, targets))
+
+
 async def decide_recall_credit(
     *,
     org: str,
@@ -203,6 +234,8 @@ def _ttl_seconds() -> float:
 _CLOSER_CACHE: TtlCache[tuple[str, str], bool] = TtlCache(
     _ttl_seconds, name="memory.consumer_closers", maxsize=10_000
 )
+# The closer read in flight per (org, consumer), which concurrent misses share.
+_CLOSER_READS: SingleFlight[tuple[str, str], bool] = SingleFlight()
 
 _CLOSER_SQL = (
     """
@@ -220,16 +253,27 @@ LIMIT 1
 
 async def consumer_closed_loop(org: str, consumer: str, *, ch: Any | None = None) -> bool:
     """Has `consumer` posted a closer in the org within the window? Cached per
-    (org, consumer); a read error answers False and caches nothing."""
+    (org, consumer), and misses of one key at the same time share one read
+    (`_CLOSER_READS`). A read error answers False to each of them, logs once and caches
+    nothing. A claim the org's scan slots refuse or Postgres does not answer does the same
+    but logs nothing."""
     if not consumer:
         return False
     key = (org, consumer)
-    now = time.monotonic()
     hit = _CLOSER_CACHE.get(key)
     if hit is not None:
         return hit
+    context = shared_context()
+    # Shared, yet counted on the claim of the search that starts it (`scan_slots.counting`).
+    context.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
+    return await _CLOSER_READS.run(key, lambda: _read_closer(key, ch), context=context)
+
+
+async def _read_closer(key: tuple[str, str], ch: Any | None) -> bool:
     from server.settings import settings
 
+    org, consumer = key
+    started = time.monotonic()
     try:
         if ch is None:
             from server.core.ch import get_client
@@ -244,11 +288,16 @@ async def consumer_closed_loop(org: str, consumer: str, *, ch: Any | None = None
                 "days": int(settings.memory_reinforcement_closer_window_days),
             },
         )
+    except (RateLimitedError, PostgresUnavailableError):
+        return False  # the search's own claim meets the same refusal or outage
     except Exception as e:  # noqa: BLE001 — a credit is telemetry; never fail the read
         log.warning("recall-credit closer lookup failed (not credited): %s", e)
         return False
     closed = bool(rows)
-    _CLOSER_CACHE.put(key, closed, started=now)
+    noted = _CLOSER_CACHE.get(key)
+    if noted is not None:  # a closer noted while the read ran is newer than what it read
+        return noted
+    _CLOSER_CACHE.put(key, closed, started=started)
     return closed
 
 

@@ -33,6 +33,7 @@ from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store.rows import Identity
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import gates
+from tests.unit.session_reach_fakes import everyone
 
 U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 S1 = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -259,6 +260,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.bulk_set",
         "memory.delete",
         "memory.delete_version",
+        "memory.import_evidence",
         "memory.pin",
         "memory.lock",
         "memory.touch",
@@ -291,6 +293,17 @@ def test_a_write_naming_no_user_writes_as_the_pinned_one() -> None:
     assert (out.user_id, out.session_id) == ("u1", "s1")
     # A namespace-scoped token writes what the body says.
     assert gates.read_scope(OPERATIONS_BY_NAME["memory.set"], _auth(), body) is body
+
+
+def test_import_evidence_under_a_pinned_token_pins_the_user() -> None:
+    from server.memory.api.models_evidence_transfer import MemoryImportEvidenceInput
+
+    body = MemoryImportEvidenceInput(org="o", namespace="n", agent="a")
+    assert body.user_id == "-"
+    out = gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], PINNED, body)
+    assert out.user_id == "u1"
+    # A namespace-scoped token's body is left unchanged.
+    assert gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], _auth(), body) is body
 
 
 def test_a_versioned_delete_under_a_pinned_token_deletes_as_the_pinned_user() -> None:
@@ -333,6 +346,7 @@ _ACTS_AS_A_USER = [
     "memory.delete",
     "memory.delete_version",
     "memory.import",
+    "memory.import_evidence",
     "memory.lock",
     "memory.outcome",
     "memory.pin",
@@ -360,6 +374,7 @@ _ACTS_AS_A_USER = [
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.replace",
     "working_memory.set",
@@ -438,6 +453,8 @@ def _readers() -> list[Any]:
         reads.find_related_by_entities,
         reads.list_by_namespace,
         reads.count_by_namespace,
+        reads.namespace_version,
+        reads.readable_shadow_version,
         history.list_history,
         conflicts.list_conflicted,
         conflicts.count_review,
@@ -733,6 +750,7 @@ async def test_two_asks_filtered_to_different_users_never_share_a_precedent() ->
         return await ask_shape_sha256(
             MemoryAskInput(org="o", namespace="n", agent="a", query="who holds the key?", **kw),
             settings,
+            held_out=True,
         )
 
     assert await shape(user_id="u1") != await shape(user_id="u2")
@@ -775,11 +793,31 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
 
     _bind(PINNED, U1)
     ch = _CH()
-    await fetch_turns_with_literal(org="o", namespace="n", literal="Alice", limit=5, ch=ch)
+    await fetch_turns_with_literal(
+        org="o",
+        namespace="n",
+        literal="Alice",
+        limit=5,
+        held_out=True,
+        reach=everyone("n"),
+        ch=ch,
+        session_id=None,
+        session_ids=[],
+    )
     _bound_to_u1(ch)
     _bind(None, WHOLE_NAMESPACE)
     ch = _CH()
-    await fetch_turns_with_literal(org="o", namespace="n", literal="Alice", limit=5, ch=ch)
+    await fetch_turns_with_literal(
+        org="o",
+        namespace="n",
+        literal="Alice",
+        limit=5,
+        held_out=True,
+        reach=everyone("n"),
+        ch=ch,
+        session_id=None,
+        session_ids=[],
+    )
     assert "scope_uid" not in ch.calls[0][0]
 
 
@@ -794,11 +832,13 @@ async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() ->
         hits=[SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
         max_chars_per_memory=99,
         max_chars_total=99,
+        held_out=True,
         ch=ch,
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
+    assert "has(own_memories, (memory_key, link_memory)) AS own_key" in ch.calls[0][0]
+    assert "AND (own_key OR has(cited_memories, (memory_key, link_memory)))" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
@@ -814,10 +854,10 @@ async def test_source_bodies_read_only_the_links_of_the_scopes_rows(monkeypatch)
         MemorySearchInput(org="o", namespace="n", query="q", user_id="u1", bodies="source"),
     )
     _bound_to_u1(ch)
-    # Both reads of the rows: the one that selects the links and the one that names them.
+    # The one read of the rows, which both selects the links and names them.
     [(links_sql, _)] = ch.calls
-    assert links_sql.count("FROM loom.memory\n") == 2
-    assert links_sql.count("user_id = {scope_uid:String}") == 2
+    assert links_sql.count("FROM loom.memory\n") == 1
+    assert links_sql.count("user_id = {scope_uid:String}") == 1
 
 
 def _peer(mid: str, uid: str, *, pinned: bool = False) -> Any:
@@ -945,6 +985,7 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
 
     located = [
         {
+            "namespace": "n",
             "memory_id": "m1",
             "memory_key": "k",
             "memory_type": "semantic",

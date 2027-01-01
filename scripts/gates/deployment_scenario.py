@@ -7,15 +7,23 @@ through the HTTP API of whatever build serves and records what it wrote in an
 expectations file; `verify` reads every item back through the build that serves now,
 then writes once more, so a deployment that reads but cannot write fails.
 
-    deployment_scenario.py seed   --url URL --token-file F --org ORG --tag a --out exp.json
-    deployment_scenario.py label  --url URL --token-file F --expect exp.json \
+    deployment_scenario.py seed   --url URL --token-file F --org ORG --tag a \
+                                  --namespace NS --out exp-NS.json
+    deployment_scenario.py label  --url URL --token-file F --expect exp-notes.json \
                                   --namespace notes --label-from team
-    deployment_scenario.py verify --url URL --token-file F --expect exp.json [--expect ...]
+    deployment_scenario.py verify --url URL --token-file F --expect exp-team.json \
+                                  [--expect ...]
 
 `label` writes, through the build that serves now, a memory into `--namespace` derived
 from `--label-from`, and adds it to the expectations file in place. It fails unless the
 build stored the memory in the namespace's derived shadow, labelled with `--label-from`,
 and reads it back: a deployment a release seeded takes its shadow from it.
+
+`seed` writes each `--namespace`, `team` and `notes` when none is named. A build that
+labels writes takes one namespace per bot's token: the first facts declare content from
+outside Loom (`labels: []`), which that build refuses a bot once its token has read
+another namespace, so the gate seeds each namespace on a token of its own
+(`deployment_moves.seed`).
 
 `--tag` makes each installation's values its own, so the expectations of several seeded
 installations can all be verified on the deployment they were merged into. `verify`
@@ -198,7 +206,7 @@ class Volume:
 NO_VOLUME = Volume()
 
 
-def _vol_user(tag: str, u: int) -> str:
+def vol_user(tag: str, u: int) -> str:
     return f"user-{tag}-{u}"
 
 
@@ -234,7 +242,7 @@ def _seed_volume(
                 {
                     **base,
                     "agent": agent,
-                    "user_id": _vol_user(tag, u),
+                    "user_id": vol_user(tag, u),
                     "entries": entries[start : start + 500],
                 },
             )
@@ -290,10 +298,14 @@ def seed(
             },
         )
         memories: dict[str, str] = {}
+        # A bot's write on a token that has read nothing declares where its content comes
+        # from: `labels: []`, from outside Loom. A build without labels stores the write
+        # and names the field in `ignored_args`.
+        fact = {**base, "agent": agent, "labels": []}
         for i in range(5):
             key = f"fact-{tag}-{i}"
             value = f"{_words(tag, ns, i)}: the tide token is zq{tag}{i}x."
-            api.retry("memory.set", {**base, "agent": agent, "memory_key": key, "value": value})
+            api.retry("memory.set", {**fact, "memory_key": key, "value": value})
             memories[key] = value
         # A revised memory: three versions in its history.
         revised = f"fact-{tag}-0"
@@ -559,10 +571,10 @@ def _verify_volume(
     agent, per_user = n["agent"], int(vol["per_user"])
     short = []
     for u in range(int(vol["users"])):
-        ident = {**base, "agent": agent, "user_id": _vol_user(tag, u)}
+        ident = {**base, "agent": agent, "user_id": vol_user(tag, u)}
         got = _try(api, "memory.list", {**ident, "prefix": f"vol-{tag}-{u}-", "count_only": True})
         if _find(got, "total") != per_user:
-            short.append(f"{_vol_user(tag, u)}: {_find(got, 'total')}")
+            short.append(f"{vol_user(tag, u)}: {_find(got, 'total')}")
         for j in {0, per_user - 1}:
             one = _try(api, "memory.get", {**ident, "memory_key": _vol_key(tag, u, j)})
             if _vol_value(tag, ns, u, j) not in _text(one):
@@ -660,7 +672,14 @@ def main(argv: list[str] | None = None) -> int:
         elif name == "seed":
             s.add_argument("--org", required=True)
             s.add_argument("--tag", required=True)
-            s.add_argument("--namespace", dest="namespaces", action="append", default=None)
+            s.add_argument(
+                "--namespace",
+                dest="namespaces",
+                action="append",
+                default=None,
+                help="a namespace to seed, repeatable (team and notes by default); one per "
+                "bot's token on a build that labels writes",
+            )
             s.add_argument(
                 "--owner-email",
                 default="",

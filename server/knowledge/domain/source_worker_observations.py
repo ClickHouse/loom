@@ -8,10 +8,15 @@ listing, so it counts only when the listing was the whole source: a `full` turn 
 counts at least one listed document. A timeout, a partial listing and an empty listing
 retire nothing.
 
-A whole listing that lacks a large share of the source's copies is more often a broken
+A whole listing that lacks a large share of the source's documents is more often a broken
 upstream, a moved root or a narrowed permission than that many deletions, so a turn
-whose absent total is over a share of the copies retires none of them
-(`absent_over_share`) until a person accepts the loss.
+whose absent total is over a share of the documents retires none of them
+(`absent_over_share`) until a person accepts the loss. The share is judged per declared
+partition of the source (a container or region its reader names): each partition of
+ABSENT_GUARD_MIN_COPIES documents or more is a group of its own, every other document
+pools into POOLED (`partition_groups`), and a group over its share holds its own absences
+while the other groups' retire (`held_groups`). A source that declares none is one pooled
+group, judged whole.
 """
 
 from __future__ import annotations
@@ -21,12 +26,20 @@ import binascii
 import math
 import unicodedata
 import zlib
+from collections.abc import Mapping
+
+from server.knowledge.domain import email_thread, issue_thread
 
 # The kind of observation that is an inference from a listing, not the upstream's own
 # answer about one document.
 ABSENT = "absent"
-# A source of fewer copies is not held: one removal is already a large share of it.
+# A source of fewer documents is not held: one removal is already a large share of it.
 ABSENT_GUARD_MIN_COPIES = 20  # not a setting: the floor of the share rule
+# The partitions of a source judged apart, the largest first; the rest pool. Bounds the
+# groups a sync state keeps and the read that counts them.
+PARTITIONS_MAX = 256  # not a setting: the commit op's wire contract
+# The group of the copies that declare no partition and of the partitions under the floor.
+POOLED = ""
 
 MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
 # The longest payload a put parses: twice the text a copy may have, so a text over that
@@ -34,7 +47,14 @@ MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
 MAX_PAYLOAD_CHARS = 8_000_000  # not a setting: the put op's wire contract
 # A page of `stored` stops at this many bytes of items.
 MAX_STORED_PAGE_BYTES = 1_000_000  # not a setting: the stored op's wire contract
-MIME_TYPES = {"text/plain": "text", "text/markdown": "markdown"}
+# The media types a put's text is sent as, each with the copy's `ingested_format`: an issue
+# or email thread's record is composed by the server (`issue_thread`, `email_thread`).
+MIME_TYPES = {
+    "text/plain": "text",
+    "text/markdown": "markdown",
+    issue_thread.MEDIA_TYPE: issue_thread.FORMAT,
+    email_thread.MEDIA_TYPE: email_thread.FORMAT,
+}
 MAX_TAGS = 32  # not a setting: the put op's wire contract
 MAX_TAG_CHARS = 64  # not a setting: the put op's wire contract
 # What starts the three tags that mark a copy as its source's.
@@ -75,14 +95,74 @@ def absent_refusal(
 
 def absent_over_share(total: int, *, copies: int, share_max: float) -> bool:
     """Whether a turn that finds `total` documents absent loses more of a source of
-    `copies` copies than the share `share_max` allows. A total at exactly the share is
-    inside it, a source under ABSENT_GUARD_MIN_COPIES copies is never over, and a share
-    of 1 allows any total."""
+    `copies` documents, an email thread once, than the share `share_max` allows. A total
+    at exactly the share is inside it, a source under ABSENT_GUARD_MIN_COPIES documents
+    is never over, and a share of 1 allows any total."""
     if share_max >= 1 or copies < ABSENT_GUARD_MIN_COPIES:
         return False
     # The product of a share and a count can fall just under the whole number it means
     # (0.29 * 100): the margin keeps a total at the share inside it.
     return total > math.floor(share_max * copies + 1e-9)
+
+
+def partition_groups(copies_by_partition: Mapping[str, int], total: int) -> dict[str, int]:
+    """The copies of each group of a source of `total` copies, from its copies by
+    partition: each declared partition of at least ABSENT_GUARD_MIN_COPIES copies, the
+    largest PARTITIONS_MAX of them, is a group of its own, and every other copy pools
+    into POOLED, so the counts add up to `total`. A source that declares no partition is
+    the one group POOLED."""
+    large = sorted(
+        (
+            (n, partition)
+            for partition, n in copies_by_partition.items()
+            if partition != POOLED and n >= ABSENT_GUARD_MIN_COPIES
+        ),
+        key=lambda counted: (-counted[0], counted[1]),
+    )[:PARTITIONS_MAX]
+    groups = {partition: n for n, partition in large}
+    groups[POOLED] = max(0, total - sum(groups.values()))
+    return groups
+
+
+def group_of(partition: str, groups: Mapping[str, int]) -> str:
+    """The group a copy of `partition` is judged in: its own when it is one of `groups`,
+    else POOLED."""
+    return partition if partition in groups else POOLED
+
+
+def declared_groups(
+    absent: int, absent_by_partition: Mapping[str, int], groups: Mapping[str, int]
+) -> dict[str, int]:
+    """The absent total an engine declares for each group: the counts it declares by
+    partition, summed by group, and the rest of its total `absent`, which names no
+    partition, in POOLED."""
+    declared = dict.fromkeys(groups, 0)
+    for partition, n in absent_by_partition.items():
+        declared[group_of(partition, groups)] += n
+    declared[POOLED] += max(0, absent - sum(absent_by_partition.values()))
+    return declared
+
+
+def held_groups(
+    groups: Mapping[str, int],
+    *,
+    declared: Mapping[str, int],
+    seen: Mapping[str, int],
+    share_max: float,
+    accepted: bool,
+) -> dict[str, tuple[int, int]]:
+    """Each group whose absences are held, as (absent total, copies): its total is the
+    larger of what the engine `declared` for it and the observations of its copies the
+    turn's commits carried (`seen`), judged against its own copies (`absent_over_share`).
+    Nothing is held when the loss was `accepted`."""
+    if accepted:
+        return {}
+    held: dict[str, tuple[int, int]] = {}
+    for group, copies in groups.items():
+        total = max(declared.get(group, 0), seen.get(group, 0))
+        if absent_over_share(total, copies=copies, share_max=share_max):
+            held[group] = (total, copies)
+    return held
 
 
 def inflate(payload: str, encoding: str, *, limit: int) -> tuple[str, int]:
@@ -151,6 +231,8 @@ __all__ = [
     "MAX_TAG_CHARS",
     "MAX_TITLE_CHARS",
     "MIME_TYPES",
+    "PARTITIONS_MAX",
+    "POOLED",
     "RESERVED_TAG_PREFIXES",
     "PayloadRefused",
     "PayloadTooLarge",
@@ -158,6 +240,10 @@ __all__ = [
     "absent_refusal",
     "clean_text",
     "clean_title",
+    "declared_groups",
+    "group_of",
+    "held_groups",
     "inflate",
+    "partition_groups",
     "reserved_tag",
 ]

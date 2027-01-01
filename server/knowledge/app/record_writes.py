@@ -20,12 +20,7 @@ from typing import Any
 import asyncpg
 
 from server.core import lease_writes, leases, pg
-from server.core.errors import (
-    AuthInsufficientError,
-    BackendUnavailableError,
-    ErasureRunningError,
-    OverloadedError,
-)
+from server.core.errors import ErasureRunningError, OverloadedError
 from server.knowledge.app.people import PersonUnresolved, folded_person, token_person
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
@@ -61,17 +56,13 @@ async def person(org: str) -> str:
     """The person the token stands for, folded onto one spelling; the token's own principal
     when no person stands behind it (an agent's own account); '' with auth off. An unfolded
     person is refused, never stored under a spelling that stops matching once it folds."""
-    found, _ = token_person()
+    found, _ = token_person(org)
     if not found:
         return ""
     try:
         return await folded_person(org, found) or found
     except PersonUnresolved as e:
-        if e.tied:
-            raise AuthInsufficientError(
-                "the directory ties the token to two accounts; the record needs one person"
-            ) from e
-        raise BackendUnavailableError("the directory could not be read; retry") from e
+        raise e.refusal("the record") from e
 
 
 async def maintainer(org: str, namespace: str) -> bool:

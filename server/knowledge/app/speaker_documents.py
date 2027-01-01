@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
-from server.core import ch_params, label_scope, pg
+from server.core import ch_params, label_scope, pg, request_work
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.listed_names import quoted_name
@@ -45,16 +45,15 @@ from server.knowledge.app import (
     source_draw,
     writes,
 )
-from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
-from server.knowledge.domain import access_list, convert, kinds, speaker_text
+from server.knowledge.domain import access_list, convert, email_thread, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
 from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
     CHAT_KIND,
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
     is_assigned,
@@ -71,7 +70,7 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.knowledge.store.pg_documents import HeadMoved
+from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from server.knowledge.store.speaker_matches import (
     IdentifiedId,
     LabelCount,
@@ -203,11 +202,15 @@ async def unchecked_counts_org(
 
 async def top_labels(
     org: str, ns: str, *, source_names: Sequence[str], per_source: int
-) -> set[str]:
-    """S4t: the most common `name:` labels of each named source. A source name '' is the
-    uploads, which carry no `source:` tag: S4t reads their tag as ''."""
+) -> dict[str, set[str]]:
+    """S4t: the most common `name:` labels of each named source, each label with the names
+    of the sources whose most common labels hold it. A source name '' is the uploads, which
+    carry no `source:` tag: S4t reads their tag as ''."""
     tags = [f"source:{n}" if n else "" for n in source_names]
-    return await store.top_labels(org, ns, source_tags=tags, per_source=per_source)
+    out: dict[str, set[str]] = {}
+    for tag, label in await store.top_labels(org, ns, source_tags=tags, per_source=per_source):
+        out.setdefault(label, set()).add(tag.removeprefix("source:"))
+    return out
 
 
 async def label_counts(org: str, ns: str, labels: Sequence[str]) -> list[LabelCount]:
@@ -430,23 +433,23 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     """The active sources of every namespace in one read, then, when one may keep copies in
     a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
     rule the sync reads), and when a recording source is, their sync states in one more.
-    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`), so
-    it is on that mirror's line. A source assigned to a worker at namespace access is on
-    the line while copies a switch off `mirrored` left there wait to be retired, as the
-    retirement counts them (`source_retirements.holding_at`): one read of each mirror for
-    all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for the first
-    MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is `uncounted`,
-    so one previewed alone is counted whatever number of sources it holds.
+    A mirrored or observed source keeps its copies in its namespace's live mirror
+    (`mirrors.homed`), so it is on that mirror's line. A source assigned to a worker at
+    namespace access is on the line while copies a switch off `mirrored` left there wait
+    to be retired, as the retirement counts them (`source_retirements.holding_at`): one
+    read of each mirror for all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for
+    the first MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is
+    `uncounted`, so one previewed alone is counted whatever number of sources it holds.
     One in a namespace with no live mirror holds no copy in one, so it is on no line."""
     from server.knowledge.app import source_retirements  # its sync reaches this module
 
     found = await sources_store.active_sources_in(org, list(namespaces))
-    may_hold = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
+    may_hold = [s for s in found if s.access in MIRROR_ACCESS or is_assigned(s)]
     homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in may_hold}))
     # ns -> the ids of its worker sources at namespace access, by namespace as `found` is
     at_namespace: dict[str, list[str]] = {}
     for s in may_hold:
-        if s.access != MIRRORED_ACCESS and s.namespace in homes:
+        if s.access not in MIRROR_ACCESS and s.namespace in homes:
             at_namespace.setdefault(s.namespace, []).append(s.source_id)
     counted = list(at_namespace)[:MAX_MIRRORS_COUNTED]
     uncounted = frozenset(at_namespace).difference(counted)
@@ -458,9 +461,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     left = {source_id for ids in held for source_id in ids}
     by_ns: dict[str, dict[str, list[str]]] = {}
     for s in found:
-        if (code := homes.get(s.namespace)) and (
-            s.access == MIRRORED_ACCESS or s.source_id in left
-        ):
+        if (code := homes.get(s.namespace)) and (s.access in MIRROR_ACCESS or s.source_id in left):
             by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
@@ -744,18 +745,37 @@ class SpeakerHeadsUnpublished(Exception):
         )
 
 
+class SpeakerDocumentsWrittenSince(Exception):
+    """A document of a namespace that a step records as gone or removes was written or
+    deleted after its removal read it. The removal's delete tombstones an address only
+    at the version the removal read, and under the Postgres authority the removal is
+    refused before any record over a head a write committed since its read, so nothing
+    is deleted there: the removal is asked again, reads the address again and decides
+    on what it reads there then."""
+
+    def __init__(self, namespace: str) -> None:
+        super().__init__(
+            f"a document of {quoted_name(namespace)} was written after its removal read "
+            "it; the removal is asked again and reads the address again"
+        )
+
+
 async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
     """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
-    head ClickHouse does not hold at its version (`HeadMoved`, worded for the caller of
-    a delete) is raised as `SpeakerHeadsUnpublished`, with the documents of `uris` that
-    have such a head counted (`unpublished_heads`), at least the refused one."""
+    head ClickHouse does not hold at its version (`HeadUnpublished`) is raised as
+    `SpeakerHeadsUnpublished`, with the documents of `uris` that have such a head
+    counted (`unpublished_heads`), at least the refused one. Its refusal of an address
+    written after the removal read it (any other `HeadMoved`) is raised as
+    `SpeakerDocumentsWrittenSince`, with no read. Neither text names an address."""
     try:
         return await call
-    except HeadMoved as e:
+    except HeadUnpublished as e:
         waiting = 0
         for part in ch_params.chunks(sorted(uris)):
             waiting += len(await unpublished_heads(org, ns, part))
         raise SpeakerHeadsUnpublished(ns, max(waiting, 1)) from e
+    except HeadMoved as e:
+        raise SpeakerDocumentsWrittenSince(ns) from e
 
 
 @dataclass(frozen=True, slots=True)
@@ -907,7 +927,9 @@ async def rewrite_document(
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
     neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
-    `source_author` and their `author:` tag with them (`kinds.author_kept`). Nothing is
+    `source_author` and their `author:` tag with them (`kinds.author_kept`), and a removed
+    participant a mail thread's mailbox when it is their address
+    (`email_thread.mailbox_kept`). Nothing is
     stored when the item's new text, title or topic still holds a removed turn's 8-word
     run; the pages the text still quotes are their hosts' words, not a turn's."""
     r = speaker_text.remove_turns(
@@ -928,6 +950,8 @@ async def rewrite_document(
         )
         return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
     metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
+    people = d.turn_map.participants
+    gone = {people[i].email for i in m.participants if 0 <= i < len(people)}
     return await store_rewrite(
         org,
         ns,
@@ -937,7 +961,7 @@ async def rewrite_document(
         run_id=erasure_id,
         actor=actor,
         review_route="internal:erasure",
-        metadata=metadata,
+        metadata=email_thread.mailbox_kept(metadata, gone),
         tags=tags,
     )
 
@@ -1078,9 +1102,9 @@ async def audit_rewritten(
     run_id: str,
     actor: str,
 ) -> None:
-    """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
-    (`erasure_id`) or its retention or opt-out pass (`pass_id`); never a title or a word
-    of the text."""
+    """One `knowledge.document.rewritten` row for a stored rewrite, naming the document by
+    `removal_audit.address_hmac` and its erasure (`erasure_id`) or its retention or
+    opt-out pass (`pass_id`); never a title, its address or a word of the text."""
     id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
@@ -1089,7 +1113,7 @@ async def audit_rewritten(
         actor=actor,
         subjects=[
             {
-                "address_sha256": address_sha256(d.source_uri),
+                "address_hmac": removal_audit.address_hmac(org, ns, d.source_uri),
                 "cause": cause,
                 id_key: run_id,
                 "turns": r.turns_removed,
@@ -1186,7 +1210,8 @@ async def remove_deleted(
     alone and answered in `moved`: the removal record names the head it finds, and the
     erasure's one record of the address would name what was written there since.
     `SpeakerHeadsUnpublished` when the funnel refuses the call over a head ClickHouse
-    does not hold at its version."""
+    does not hold at its version, `SpeakerDocumentsWrittenSince` when it refuses the call
+    for an address written after the removal read it."""
     if not docs:
         return document_removals.RemoveResult()
     return await _funnel(
@@ -1227,7 +1252,8 @@ async def purge_deleted(
     since kept. Records go `purged` and each address done gets a purged audit row; an
     address restored before its record joins `left` after a tombstone again, and
     `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
-    head ClickHouse does not hold at its version."""
+    head ClickHouse does not hold at its version, `SpeakerDocumentsWrittenSince` when it
+    refuses it for an address written after `tombstone_again` read it."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
@@ -1355,12 +1381,17 @@ class ServedHead:
 async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, ServedHead]:
     """`derived_heads` as a read of `ns` serves them to its caller: a copy every read
     withholds (`copy_freshness`) and a row the caller's label scope leaves out
-    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`."""
+    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`. The head read takes
+    each head whatever its label columns and judges it after, so a head withheld for its
+    label counts in the read's rows and bytes as a served one does: the request holds its
+    store figures back by the caller's scope and the org before the first read
+    (`request_work.withhold_store_parts_under`), whatever the read finds."""
+    label = await label_scope.scope(org, [ns])
+    await request_work.withhold_store_parts_under(org, label)
     heads = await derived_heads(org, ns, uris)
     if not heads:
         return {}
     fresh = set(await copy_freshness.served(org, ns, sorted(heads)))
-    label = await label_scope.scope(org, [ns])
     return {
         u: ServedHead(h, withheld=u not in fresh or not label_scope.admits(h, label))
         for u, h in heads.items()
@@ -1380,24 +1411,31 @@ async def erase_derived(
     written back as new. A document a hold covers gets a `deferred` record and stays, in
     `left`; the caller records a wait for it rather than naming it here. Also answers the
     addresses whose head a write has moved past the judged revision, left untouched: the
-    erasure never judged that text. `SpeakerHeadsUnpublished` when the funnel refuses a
-    removal over a head ClickHouse does not hold at its version."""
+    erasure never judged that text. A judged address is removed only while its head is
+    still the document this call read (`expected`; a revision gets a fresh doc_id), so one
+    revised before the removal's own read is answered with them. `SpeakerHeadsUnpublished`
+    when the funnel refuses a removal over a head ClickHouse does not hold at its
+    version, `SpeakerDocumentsWrittenSince` when it refuses one for an address written
+    after the removal read it."""
     if not revisions:
         return PurgeResult(done=[], left=[], statements=0), []
     facts = await document_state.head_facts(org, ns, sorted(revisions))
     revised = sorted(
         u for u, f in facts.items() if revisions[u] is not None and f.revision != revisions[u]
     )
-    by_source: dict[str, list[str]] = {}
+    # By source, and apart for the judged addresses, whose removal names the head read.
+    by_source: dict[tuple[str, bool], list[str]] = {}
     for uri in sorted(set(revisions) - set(revised)):
         head = facts.get(uri)
         name = source_name_of(head.tags) if head is not None else None
-        by_source.setdefault(name or "", []).append(uri)
+        by_source.setdefault((name or "", revisions[uri] is not None), []).append(uri)
     done: list[str] = []
     left: list[str] = []
     statements = 0
-    for name, group in sorted(by_source.items()):
+    for (name, judged), group in sorted(by_source.items()):
         src = await sources_store.get_source(org, ns, name) if name else None
+        # '' for a gone head: a document written there since is another one.
+        read = {u: facts[u].doc_id if u in facts else "" for u in group} if judged else None
         removed = await _funnel(
             org,
             ns,
@@ -1412,14 +1450,17 @@ async def erase_derived(
                 actor=SPEAKER_ERASURE_ACTOR,
                 held=held,
                 decided=document_removals.decided_for(src, "erasure"),
+                expected=read,
             ),
         )
+        revised += removed.moved
         docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
         res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
         done += res.done
         left += [*res.left, *removed.deferred]
         statements += res.statements
-    return PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements), revised
+    result = PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements)
+    return result, sorted(revised)
 
 
 async def derived_residue(
@@ -1427,10 +1468,9 @@ async def derived_residue(
 ) -> dict[str, int]:
     """What the erasure `erasure_id` left of each erased derived document of `uris`, as
     `deleted_residue` counts it, for the doc_id the newest privacy record that erasure
-    wrote names (the head its removal took, which a writer may have revised since the
-    erasure judged it), else the newest of any pass's (another removal took the document
-    first, so this one found nothing to record). An address with no privacy record
-    counts in `loom.documents` while a head is stored there."""
+    wrote names (the head its removal took), else the newest of any pass's (another
+    removal took the document first, so this one found nothing to record). An address
+    with no privacy record counts in `loom.documents` while a head is stored there."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}
@@ -1477,8 +1517,9 @@ async def purge_revisions(
 ) -> document_purge.RevisionPlan:
     """The named revisions below each document's head (address -> revisions), every row
     that holds them, and a `knowledge.document.purged` row (`older_versions`) for each
-    address that lost one: the head and the revisions not named stay."""
-    plan = await document_purge.purge_revisions(org, ns, revisions)
+    address that lost one: the head and the revisions not named stay. `pass_id` is the
+    erasure's, whose receipt counts the content keys the purge rotates."""
+    plan = await document_purge.purge_revisions(org, ns, revisions, sagas=[pass_id])
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
         event_type=removal_audit.PURGED,

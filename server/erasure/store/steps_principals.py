@@ -25,14 +25,15 @@ from typing import Any
 
 from server.core import pg, pg_registry
 from server.core.ch import decision_settings, query_step_tag, query_tag, sequential_reads
-from server.core.ch_params import chunks, chunks_multi, pair_widths
+from server.core.ch_params import chunks, chunks_multi, pair_widths, spelled
 from server.core.repo_base import _CHClient, _default_client
 
 # Newer than the row it replaces whatever the server's clock says: the writers
 # version from the app's clock, which may run ahead.
 NEW_VERSION = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
-# The tag of the alias step's statements: under the Postgres authority the only statements
-# on the ClickHouse `loom.person_aliases` besides its copy's and org deletion's.
+# The tag of the alias step's statements: under the Postgres authority the moved-table
+# check (tests/integration/_moved_tables.py) lets them touch the ClickHouse
+# `loom.person_aliases`.
 ALIASES_TAG = "erasure.person_aliases.delete"
 
 
@@ -231,7 +232,7 @@ async def delete_person_aliases_by_user(
     names = "{spellings:Array(String)}"
     changes = (
         ("DELETE", f"has({names}, person) OR has({{addresses:Array(String)}}, address)"),
-        ("UPDATE entered_by = ''", f"has({names}, lowerUTF8(entered_by))"),
+        ("UPDATE entered_by = ''", spelled("entered_by")),
     )
     params = {"org": org, "spellings": list(spellings), "addresses": list(addresses)}
     changed = 0

@@ -21,9 +21,8 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-import pydantic
 from fastapi import HTTPException
 
 from server.core.background import gather_or_cancel
@@ -53,9 +52,13 @@ from server.memory.domain.procedure_graph import (
     reset_evidence,
 )
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
+
+if TYPE_CHECKING:
+    from server.memory.app.handlers import ReadableRow
 
 # The shape of a `close` that submits a plan and of every answer that serves one
 # (`OP_SHAPE_BUDGETS_P99_MS`): each adds one quote check of at most 50 citations.
@@ -162,6 +165,20 @@ async def _refuse_sensitive(item: Mapping[str, Any], row: Any) -> None:
         )
 
 
+def _key(row: Mapping[str, Any], target: Mapping[str, Any], **more: Any) -> MemoryGetInput:
+    """The target's key in the correction's namespace under the target's identity, for a
+    read that also asks `more`."""
+    return MemoryGetInput(
+        org=row["org"],
+        namespace=row["namespace"],
+        agent=target["agent"],
+        user_id=target["user_id"],
+        session_id=target["session_id"],
+        memory_key=target["memory_key"],
+        **more,
+    )
+
+
 async def exact_row(
     row: Mapping[str, Any], target: Mapping[str, Any], *, strong: bool = True
 ) -> MemoryGetOutput | None:
@@ -171,17 +188,12 @@ async def exact_row(
     that row is not the target's."""
     from server.memory.app.handlers import handle_memory_get
 
-    scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
-    key = MemoryGetInput(
-        org=row["org"],
-        namespace=row["namespace"],
-        memory_key=target["memory_key"],
-        fields=["value", "content_sha256"],  # none of the reads only a reader is served
-        **scope,
-    )
+    # None of the reads only a reader is served.
+    key = _key(row, target, fields=["value", "content_sha256"])
     key._strong_read = strong
     out = await handle_memory_get(key)
-    exact = out.found and all(getattr(out, part) == value for part, value in scope.items())
+    identity = ("agent", "user_id", "session_id")
+    exact = out.found and all(getattr(out, part) == target[part] for part in identity)
     return out if exact else None
 
 
@@ -195,29 +207,91 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     """Whether `head`, a `MemoryGetOutput` or a `ReadableRow`, is the row this plan
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
-    plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph. The plan read and the accept's resume read both ask it, so
-    the row an interrupted accept wrote reads as no change to the reviewer and is
-    recorded as published when the accept goes on."""
+    plan's own text, as the read serves the row or, on a `ReadableRow`, as the row's
+    stored text holds it (`written_sha256`): a ClickHouse read serves an object as its
+    JSON column renders it, so the row published for a value with a null member, an
+    empty object, a whole float or a dotted key serves another hash than the value's. A
+    procedure is the item's when it serves the item's graph, whoever revised it to that
+    graph, and holds its fields and its bookkeeping records in the shape Loom writes
+    (`in_loom_shape`): a graph no read serves is digested as an empty one and is none a
+    plan published. A proposed graph this build refuses, in a plan an older build
+    stored, is none a row serves. The plan read and the accept's resume read (`own_row`)
+    both ask it, so the row an interrupted accept wrote reads as no change to the
+    reviewer and is recorded as published when the accept goes on; the accept's read of
+    a row it wrote and the report phase's read of a published row ask it too
+    (`own_head`)."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
-        return serving_digest(head) == graph_digest(proposed_graph(item))
+        try:
+            proposed = graph_digest(proposed_graph(item))
+        except ValidationError:
+            return False
+        return serving_digest(head) == proposed and in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
-    return bool(
-        head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
-    )
+    held = (head.content_sha256, getattr(head, "written_sha256", ""))
+    return bool(head.source_trace == trace and served_content_sha256(item["value"]) in held)
+
+
+async def own_head(row: Mapping[str, Any], item: Mapping[str, Any]) -> ReadableRow | None:
+    """The row at the key of `item`, a memory item, under exactly the item's identity,
+    where it is this plan's own write (`own_write`); None for a key that holds no row
+    there and for another writer's row. It is the row's own read (`readable_version`),
+    which finds a head stored a moment ago (`ch.own_write_reads`): it carries the row's
+    version, the hash a read serves of it and the hash its write took of its value
+    (`written_sha256`), and serves nothing, so it leaves no read exposure, receipt or
+    audit row."""
+    from server.memory.app.handlers import readable_version
+
+    stored = await readable_version(_key(row, item["target"]), exact=True)
+    if stored is None or not own_write(row["correction_id"], item, stored):
+        return None
+    return stored
+
+
+async def own_row(row: Mapping[str, Any], item: Mapping[str, Any], head: MemoryGetOutput) -> bool:
+    """`own_write` of `head`, the served row the accept's resume read found (`exact_row`).
+    A memory row that carries the item's trace and serves another hash than the value's
+    is asked a second time, of its own read (`own_head`), which carries the hash its
+    write took of its value. A row gone by that read is no write of the plan."""
+    correction = row["correction_id"]
+    if own_write(correction, item, head):
+        return True
+    if item["action"] == rules.PROCEDURE or item["value"] is None:
+        return False
+    if head.source_trace != correction_trace(correction, item["item"]):
+        return False
+    return await own_head(row, item) is not None
+
+
+def in_loom_shape(head: MemoryGetOutput) -> bool:
+    """Whether a write goes over the procedure `head`, a row `serving_digest` digests:
+    its row holds no field and no bookkeeping record in another shape than Loom writes
+    (`procedure.refuse_unreadable`). A row a write refuses is one the reads serve by a
+    default: no plan published it and an accept resolves no report over it."""
+    from server.memory.app.procedure import refuse_unreadable
+
+    try:
+        refuse_unreadable(dict(head.value))  # type: ignore[arg-type]
+    except ValidationError:
+        return False
+    return True
 
 
 def serving_digest(head: MemoryGetOutput | None) -> str | None:
     """The digest of the graph the procedure `head` serves; None when `head` is None
-    or is no procedure."""
+    or is no procedure. A row that holds no graph, or one no read serves
+    (`procedure.served_graph`), is digested as an empty graph, which an item can
+    propose: a caller that takes an equal digest as the item's graph asks
+    `in_loom_shape` too."""
+    from server.memory.app.procedure import served_graph
+
     value = None if head is None else head.value
     if head is None or head.memory_type != rules.PROCEDURE_TYPE:
         return None
     if not isinstance(value, dict) or "steps" not in value:
         return None
-    return graph_digest(ProcedureGraph.model_validate(value.get("graph") or {}))
+    return graph_digest(served_graph(value) or ProcedureGraph())
 
 
 def _bad_graph(item: str, why: object) -> ValidationError:
@@ -226,19 +300,21 @@ def _bad_graph(item: str, why: object) -> ValidationError:
 
 def proposed_graph(item: Mapping[str, Any]) -> ProcedureGraph:
     """The graph a `procedure` item proposes, normalised as `procedure.revise`
-    normalises it; a graph its rules refuse is the item's 422 with the rule's text."""
+    normalises it; a graph its model or its rules refuse is the item's 422 with the
+    refusal's text."""
     try:
         return normalize_graph(item["value"])
     except GraphValidationError as e:
         raise _bad_graph(item["item"], e) from e
-    except pydantic.ValidationError as e:
-        raise _bad_graph(item["item"], "nodes and edges are lists of objects") from e
 
 
-def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
-    """The revision at which the procedure's evaluation rejected the topology `digest`,
-    None when it rejected none such or when `digest` is the accepted graph of the
-    revision under test, which proposing again withdraws."""
+def _rejected_entry(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
+    """The rejected revision of the procedure whose topology is `digest`, as
+    `procedure.revise` reads it (`procedure.rejected_revisions`: the fields Loom writes
+    there, so a `revision` only where the row holds an integer). None when its evaluation
+    rejected none such or when `digest` is the accepted graph of the revision under test,
+    which proposing again withdraws."""
+    from server.memory.app.procedure import rejected_revisions
     from server.memory.app.procedure_evolve import pending_revision
 
     under_test = pending_revision(dict(value))
@@ -246,10 +322,7 @@ def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
         accepted = ProcedureGraph.model_validate(under_test.get("graph") or {})
         if graph_digest(accepted) == digest:
             return None
-    for rejected in value.get("rejected") or []:
-        if isinstance(rejected, dict) and rejected.get("digest") == digest:
-            return rejected.get("revision")
-    return None
+    return next((r for r in rejected_revisions(dict(value)) if r.get("digest") == digest), None)
 
 
 async def _procedure_target(
@@ -257,14 +330,24 @@ async def _procedure_target(
 ) -> tuple[dict[str, Any], Any]:
     """Check 1 of a `procedure` item. (the target as the plan stores it, the procedure's
     row), read with sequential consistency under the caller's token. A key that holds no
-    procedure and one the caller cannot read are one answer. The procedure serves the
+    procedure and one the caller cannot read are one answer. A row that holds a field or
+    a bookkeeping record in another shape than Loom writes is refused as
+    `procedure.revise`, which the accept calls, refuses it
+    (`procedure.refuse_unreadable`), with the item's name. The procedure serves the
     graph of the item's digest; the proposed graph is valid, is another graph, and is no
     topology the procedure's evaluation rejected."""
+    from server.memory.app.procedure import refuse_unreadable
+
     name, target = item["item"], item["target"]
     found = await exact_row(row, target)
     serving = serving_digest(found)
     if found is None or serving is None:
         raise _gone(name, "target_not_found", "no procedure you can read has this key")
+    try:
+        refuse_unreadable(found.value)  # type: ignore[arg-type]
+    except ValidationError as e:
+        e.extra["item"] = name
+        raise
     if serving != target["graph_digest"]:
         # The caller read the procedure: the digest of what it serves tells them nothing new.
         moved = _gone(name, "target_changed", "the procedure serves another graph; read it again")
@@ -277,13 +360,16 @@ async def _procedure_target(
             reason="no_change",
             item=name,
         )
-    revision = _rejected_at(found.value, digest)  # type: ignore[arg-type]
-    if revision is not None:
+    rejected = _rejected_entry(found.value, digest)  # type: ignore[arg-type]
+    if rejected is not None:
+        # The refusal names the revision by the integer Loom wrote there alone.
+        named = {"revision": rejected["revision"]} if "revision" in rejected else {}
+        at = f" at revision {named['revision']}" if named else ""
         raise ValidationError(
-            f"item {name!r}: this topology was rejected at revision {revision}",
+            f"item {name!r}: this topology was rejected{at}",
             reason="rejected_topology",
             item=name,
-            revision=revision,
+            **named,
         )
     await _refuse_sensitive(item, found)
     scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
@@ -314,11 +400,11 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     if item["action"] == rules.PROCEDURE:
         return await _procedure_target(row, item)
     if item["action"] == "add":
-        scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
-        key = MemoryGetInput(org=org, namespace=namespace, memory_key=target["memory_key"], **scope)
+        key = _key(row, target)
         if await readable_version(key, exact=True) is not None:
             raise _gone(name, "key_holds_row", "the key holds a row; revise it instead")
         await _refuse_sensitive(item, None)
+        scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
         fresh = {"memory_id": "", "version": 0, "content_sha256": ""}
         return {
             **fresh,
@@ -495,12 +581,18 @@ def item_write(
     the columns its input names and holds the value to the cap its input names, and a
     write that does not pin never replaces a pinned row. It replaces
     only the content the item names. An `add` writes only where the key holds no row.
-    A definition's row has no expiry: its write clears one."""
+    A definition's row has no expiry: its write clears one. A decision's or another
+    kind's row is refused 422 `label_too_wide`, cause `record`, where the version its
+    writer is served stands under a label stored apart, in the derived shadow, as
+    `memory.set` refuses one (`MemorySetInput._kind_row`): the write would store the
+    row's next version there, apart from its typed record in the namespace."""
+    from server.memory.app.labels import is_kind_row
+
     scope: dict[str, Any] = {"org": correction["org"], "namespace": correction["namespace"]}
     target = item["target"]
     scope["clear_expiry"] = rules.is_definition(target)
     if row is None:
-        return MemorySetInput(
+        write = MemorySetInput(
             **scope,
             agent=target["agent"],
             user_id=target["user_id"],
@@ -511,24 +603,27 @@ def item_write(
             if_match_sha256="absent",
             dry_run=dry_run,
         )
-    return MemorySetInput(
-        **scope,
-        agent=row.agent,
-        user_id=row.user_id,
-        session_id=row.session_id,
-        memory_key=row.memory_key,
-        memory_type=row.memory_type,
-        value=item["value"],
-        tags=list(row.tags or []),
-        entities=list(row.entities or []),
-        confidence=float(row.confidence),
-        char_limit=row.char_limit,
-        pinned=bool(row.pinned),
-        valid_at=row.valid_at,
-        valid_to=row.valid_to,
-        if_match_sha256=target["content_sha256"],
-        dry_run=dry_run,
-    )
+    else:
+        write = MemorySetInput(
+            **scope,
+            agent=row.agent,
+            user_id=row.user_id,
+            session_id=row.session_id,
+            memory_key=row.memory_key,
+            memory_type=row.memory_type,
+            value=item["value"],
+            tags=list(row.tags or []),
+            entities=list(row.entities or []),
+            confidence=float(row.confidence),
+            char_limit=row.char_limit,
+            pinned=bool(row.pinned),
+            valid_at=row.valid_at,
+            valid_to=row.valid_to,
+            if_match_sha256=target["content_sha256"],
+            dry_run=dry_run,
+        )
+    write._kind_row = is_kind_row(write.memory_type, write.tags)
+    return write
 
 
 def _revision_write(
@@ -537,10 +632,13 @@ def _revision_write(
     """The write a revision of the procedure `row` to the item's graph makes, as a dry
     run: the procedure's value with the proposed graph and the steps the revision
     serves, under the row's hash, so the blacklist and the sensitivity gate judge the
-    graph's texts."""
+    graph's texts. The row's steps and tags are read as the revision reads them
+    (`procedure.served_strings`): a null holds none."""
+    from server.memory.app.procedure import served_strings
+
     graph = proposed_graph(item)
     held: dict[str, Any] = dict(row.value)  # type: ignore[arg-type]
-    steps = live_steps(reset_evidence(graph)) or held["steps"]
+    steps = live_steps(reset_evidence(graph)) or served_strings(held.get("steps"))
     value = {**held, "graph": graph.model_dump(), "steps": steps}
     return MemorySetInput(
         org=correction["org"],
@@ -551,7 +649,7 @@ def _revision_write(
         memory_key=item["target"]["memory_key"],
         memory_type=rules.PROCEDURE_TYPE,
         value=value,
-        tags=["procedure", *list(held.get("tags", []))],
+        tags=["procedure", *served_strings(held.get("tags"))],
         if_match_sha256=row.content_sha256,
         dry_run=True,
     )
@@ -684,12 +782,18 @@ async def _existing(
     `revise` has moved when its row is no longer what the item was written against
     (`rules.holds_target`), as the accept's recheck judges it: a later version that
     holds the same content has not. A target that holds this plan's own write has not
-    moved (`own_write`)."""
+    moved (`own_write`). What the row holds names the class the row is read by
+    (`fenced_class`), so the transport fences a copied row's value, graph and steps. A
+    procedure's `revision`, `steps` and `graph` are read as a procedure read serves them
+    (`procedure.served_revision`, `served_strings`, `served_graph`): one the row holds in
+    another shape than Loom writes by its default, which for a graph no read serves is
+    none, and a graph through its model, which serves no key the model does not have."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
         readable_version,
     )
+    from server.memory.app.procedure import served_graph, served_revision, served_strings
 
     org, namespace, target = row["org"], row["namespace"], item["target"]
     mine = partial(own_write, row["correction_id"], item)
@@ -699,19 +803,14 @@ async def _existing(
         if found is None or serving is None:
             return None, None
         held: dict[str, Any] = dict(found.value)  # type: ignore[arg-type]
-        served = {"graph": held.get("graph") or {}, "revision": int(held.get("revision") or 1)}
-        served |= {"digest": serving, "steps": list(held["steps"])}
+        graph = served_graph(held)
+        served: dict[str, Any] = {"graph": {} if graph is None else graph.model_dump()}
+        served |= {"revision": served_revision(held)}
+        served |= {"digest": serving, "steps": served_strings(held.get("steps"))}
+        served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":
-        key = MemoryGetInput(
-            org=org,
-            namespace=namespace,
-            agent=target["agent"],
-            user_id=target["user_id"],
-            session_id=target["session_id"],
-            memory_key=target["memory_key"],
-        )
-        now = await readable_version(key, exact=True)
+        now = await readable_version(_key(row, target), exact=True)
         return None, now is not None and not mine(now)
     # In the plan's namespace: a namespace restored from it holds the same ids.
     out = await handle_memory_get_by_id(
@@ -721,6 +820,9 @@ async def _existing(
         return None, None
     at = (int(out.version or 0), out.content_sha256)
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
+    # `memory.get_by_id` names a class the fence can read already; named again here so
+    # `existing` never names none, whatever that read answers.
+    current["source_class"] = fenced_class(str(out.source_class or ""))
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False
     if item["value"] is None:

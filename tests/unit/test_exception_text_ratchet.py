@@ -15,11 +15,16 @@ attribute kept unformatted (`error=e.stderr`), an alias formatted after the hand
 ends or bound inside a logging call, `traceback` or `sys` imported under another
 name, a serialiser that stringifies it (`json.dumps(..., default=str)`,
 `Template.substitute`), and a reviewed site swapped for a new one in the same file
-are not caught, so review those by hand. CH-free."""
+are not caught, so review those by hand.
+
+The last two cases are a separate scan: no message writes a possessive ending directly
+after a quoted value (`test_no_message_puts_a_possessive_ending_after_a_quoted_value`).
+CH-free."""
 
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -73,7 +78,7 @@ BASELINE = {
     "server/code/app/index/gitrepo.py": 1,
     "server/code/app/index/ingest.py": 1,
     "server/code/app/index/instructions_lint.py": 2,
-    "server/code/app/index/ingest_pass.py": 7,
+    "server/code/app/index/ingest_pass.py": 6,
     "server/code/app/index/pass_commit.py": 2,
     # Six more sites record `gitrepo.failed_read(cfg, e)`: git's words for an operator's
     # entry and a network remote, the exit code alone for an entry added by path.
@@ -110,9 +115,13 @@ BASELINE = {
     # and quotes no value.
     "server/core/governance_replay.py": 1,
     "server/core/runtime_files.py": 1,
-    "server/core/schema/migrate.py": 5,
+    # The upgrade floor's refusal keeps KeeperRequired's text, which can hold the driver's
+    # error: the run prints it for the operator, and no op answers it.
+    "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
+    "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
     "server/erasure/app/handlers.py": 1,
@@ -125,14 +134,30 @@ BASELINE = {
     "server/identity/app/collections.py": 1,
     # consent.WrongAccount: its one Loom-written sentence, naming no account.
     "server/identity/app/delegation.py": 1,
+    # A busy RouteFailure.why in the save's 503, as embedding_route_verify's, and the
+    # ValueError of settings.content_model: it quotes the deployment's content model
+    # setting and the served model's label, never a base URL or a secret. An org admin may
+    # see a model name, which `model` already shows.
+    "server/identity/app/embedding_endpoint.py": 2,
+    # RouteFailure.why: Loom-written (a status, a kind, the org admin's own host), never
+    # the endpoint's text.
+    "server/identity/app/embedding_route_verify.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
     # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
     # quotes none of the URL, which can carry a password.
     "server/identity/app/instance_transfers.py": 1,
+    # check_authorized's refusal of the try op's org line: Loom-written, quoting the
+    # caller's own org.
+    "server/identity/app/namespace_ontology_try.py": 1,
+    # A JSON document's syntax fault: json's fixed message and the line, neither of which
+    # quotes the caller's document.
+    "server/identity/app/ontology_plan_apply.py": 2,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/identity/app/public_grant.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/identity/app/scim_groups.py": 2,
@@ -144,10 +169,24 @@ BASELINE = {
     # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
     # check: the text goes nowhere.
     "server/knowledge/app/connected_accounts.py": 1,
+    # require_boto3's refusal, which names the setting and the boto3 it needs, and the Cloud
+    # client's CloudApiError, which holds of an answer its HTTP status or the error's class:
+    # Loom-written, for the boot and `loom doctor`.
+    "server/knowledge/app/content_backups.py": 2,
+    # Why a replaced shard's database was not read or removed, and why its placement table
+    # was not read: a store's error text in the report `loom content restore` prints and in
+    # the finding `loom doctor` prints, each to the operator who ran it; no op answers it.
+    # One more site, uncounted, formats the cause `ch_errors.shard_cause(e)` returns: why a
+    # set-back did not read a move's source shard, in the refusal `loom content restore`
+    # prints to the operator who ran it.
+    "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
+    # gold_from_json's ValueError: Loom-written, it names the field of the caller's own
+    # decision and what the field needs, and quotes none of an item's text.
+    "server/knowledge/app/decision_labels.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     # the download gate's refusals (effective_auth, personal_namespace, check_acted_for,
     # check_authorized): Loom-written text that quotes only what the caller sent (its
@@ -157,8 +196,12 @@ BASELINE = {
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
     "server/knowledge/app/ingest.py": 1,
     # A transcriber's refusal of a code Loom names no text for, bounded by the client as
-    # the document path's; a transcript check's path and rule, which quote no value.
-    "server/knowledge/app/ingest_run.py": 6,
+    # the document path's; a transcript check's path and rule, which quote no value; a mail
+    # job's cancel, one fixed text (`mail_rules.CANCELLED_TEXT`).
+    "server/knowledge/app/ingest_run.py": 7,
+    # `MailUploadInvalid`: Loom-written, a message's place in the file and what the reader
+    # refused of it, with none of the file's words.
+    "server/knowledge/app/mail_ingest.py": 1,
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
@@ -184,7 +227,7 @@ BASELINE = {
     # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
     # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
     "server/knowledge/app/source_unfurl.py": 1,
-    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # store_refusals' PermissionMissing: Loom-written, it names the read a github
     # installation lacks and how to grant it, and quotes nothing the upstream answered.
     "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,
@@ -226,6 +269,9 @@ BASELINE = {
     "server/memory/app/conflict_resolver.py": 2,
     "server/memory/app/consolidate.py": 1,
     "server/memory/app/curation.py": 1,
+    # _joined's label wait: the reason word, else the code, of a 503 the label computation
+    # raised (`derivation_pending`, `rollout_incomplete`): Loom-written, none of its message.
+    "server/memory/app/decision_lineage_write.py": 1,
     "server/memory/app/extract/handler.py": 2,
     "server/memory/app/extract/parse.py": 1,
     "server/memory/app/extract/typed.py": 2,
@@ -251,9 +297,15 @@ BASELINE = {
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,
+    # load's YAML error quotes the operator's own census file (a line, a column, a snippet),
+    # and only `loom contracts` prints it, to the operator who ran it.
+    "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
-    "server/settings/catalog.py": 1,
+    # validate_namespace_name's ValueError, which quotes the operator's own default
+    # namespace, and content_backups.destination's, Loom-written: it names the form a
+    # backup destination's URL takes and quotes none of the one set.
+    "server/settings/catalog.py": 2,
     "server/storage/retention_overrides.py": 1,
     "server/tasks/store/repo.py": 1,
     "server/tracker/app/contract.py": 1,
@@ -504,3 +556,53 @@ except Exception:
     assert names == frozenset()
     found = [n for st in handler.body for n in _outside_logging(st) if _quotes(n, names)]
     assert len(found) == 2
+
+
+# A possessive ending directly after a quoted value: `{name!r}'s`, `{quoted_name(x)}'s`,
+# `{quoted_scope(org, ns)}'s`, `{entry.quoted()}'s` or `'{name}''s` in a string, the ending
+# written `'s` or `\'s`. A call is read as a quoted value where `quoted` follows no
+# lowercase letter in its name, which holds after an underscore, where no word boundary
+# lies: `_quoted(key)` gives a quoted value, `_unquoted(name)` a bare one.
+_POSSESSIVE_AFTER_VALUE = re.compile(
+    r"(?:!r\}|(?<![a-z])quoted\w*\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b"
+)
+
+
+def test_no_message_puts_a_possessive_ending_after_a_quoted_value() -> None:
+    """The text Loom keeps for a failed call ends at the first quote mark of a line whose
+    marks do not pair (`event_args.bounded_error`), and `org 'acme''s claim` is such a
+    line: the stored text would lose the words that say what was refused. Fails when a
+    module under `server/`, `source_worker/`, `extractor/` or the Python SDK writes one:
+    name the value with `of` instead (`the claim of org 'acme'`)."""
+    found = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for top in ("server", "source_worker", "extractor", "sdk/python/loom")
+        for path in sorted((ROOT / top).rglob("*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if _POSSESSIVE_AFTER_VALUE.search(line)
+    ]
+    assert not found, (
+        "a possessive ending follows a quoted value, so the stored error text ends at its "
+        f"first quote mark; name the value with `of` (`the claim of org 'acme'`): {found}"
+    )
+
+
+def test_the_possessive_scan_reads_a_quoted_value_and_leaves_a_bare_name() -> None:
+    hit = (
+        'f"org {name!r}\'s claim"',
+        'f"{quoted_name(cfg.ns)}\'s grants"',
+        "f\"cell '{cell}''s row\"",
+        'f"{quoted_name(naming.target_of(ns))}\'s rows"',
+        'f"{quoted_scope(org, ns)}\'s grants"',
+        'f"{entry.quoted()}\'s rows"',
+        'f"{_quoted(key)}\'s value"',
+        "f'org {name!r}\\'s \"own\" claim'",
+    )
+    clean = (
+        'f"{name}\'s rows"',
+        'f"{_unquoted(name)}\'s rows"',
+        '"this cell\'s Postgres"',
+        'f"the claim of org {name!r} is spent"',
+    )
+    assert all(_POSSESSIVE_AFTER_VALUE.search(line) for line in hit)
+    assert not any(_POSSESSIVE_AFTER_VALUE.search(line) for line in clean)

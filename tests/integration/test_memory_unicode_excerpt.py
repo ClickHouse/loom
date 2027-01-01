@@ -23,6 +23,7 @@ import pytest
 from server.core import bm25
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.search_types import SHARED_AGENT
@@ -111,7 +112,7 @@ async def _document(ch: Any, me: dict[str, str], key: str, *, agent: str = AGENT
 
 
 async def _vector(text: str) -> list[float]:
-    return await document_vector(get_embedder(), text, path="memory")
+    return await document_vector(get_embedder(), text, path="memory", stored=DEPLOYMENT_TEXT)
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -284,8 +285,9 @@ async def test_a_search_at_a_past_time_finds_a_past_text_by_its_words_in_any_scr
 ) -> None:
     """The words leg of a search at a past time reads the stored JSON, where each
     non-ASCII character is its escape: a past Russian text, whose vector its edit
-    replaced, is found by a word of it. (The lexical arm takes the words of a query in
-    Latin letters alone, and any other query as one phrase.)"""
+    replaced, is found by a word of it. (The lexical arm takes the lemmas of a query's
+    ASCII words and its words that hold a non-ASCII letter or digit, and a query with
+    neither as one phrase.)"""
     key = "release"
     first = await _ok(admin, me, "memory.set", agent=AGENT, memory_key=key, value=VALUES["ru"])
     await _set(admin, me, key, "The team moved the release to Friday.")

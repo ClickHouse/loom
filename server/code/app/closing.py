@@ -10,7 +10,8 @@ excerpt, or from the full description read again when the excerpt was cut. The r
 stored authority, and for a caller also the strong `fixes` links a `github` source states
 in the namespaces the caller reads, under the one authority rule; a link whose owner the
 caller cannot read is dropped and counted nowhere. A closure a source's link adds to is
-that caller's, and no cache keeps what is built on it. `attach` sets each ledger row's
+that caller's, no cache keeps what is built on it, and the run's record of the caller's
+reads holds the row of each item asserting the link. `attach` sets each ledger row's
 `linked_issues` from them, so every reader of that key renders closure from links.
 """
 
@@ -25,13 +26,13 @@ from itertools import batched
 from typing import Any, Final, Literal
 
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.code.domain import pr_links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.core.ch import plain_reads, query_step_tag
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, Authority, ItemRef
@@ -49,9 +50,11 @@ _worker_log = logging.getLogger("loom.workers.code_pr_history")
 CATCH_UP_ROWS: Final = 500
 # not a setting: the full descriptions one pass reads again per entry
 REFETCH_PER_PASS: Final = 50
-# The rules digest, whether descriptions could be read again, and the ledger generation
-# the last complete catch-up read.
+# The rules digest, whether descriptions could be read again, the ledger generation the last
+# complete catch-up read, and the remote's repository for an entry with another name.
 STATE_KEY: Final = "pr_links:generation"
+# The ledger retains rows from a fork even when the remote points back at the original.
+_REMOTE_HISTORY: Final = "pr_links:remote_history"
 # not a setting: the links one read of an issue's or a change's closure gathers per end
 _LINKS_READ: Final = 64
 # What a word is made of where a reference rule's `\b` reads one.
@@ -59,7 +62,8 @@ _WORD: Final = string.ascii_letters + string.digits + "_"
 
 # The full description of the change a ledger row (as `bodies_for` reads it) records, read
 # again from where the sync read it; None when that source answers it holds no such merged
-# change. Raises the source's error (`GitHubError`, `GitError`) when it does not answer.
+# change, or for an entry with another name than its remote none the sync takes. Raises the
+# source's error (`GitHubError`, `GitError`) when it does not answer.
 Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 
 
@@ -69,8 +73,10 @@ Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asserted:
     """What change `row` of the ledger states: its closing links from `body`, none for a
     tombstoned row, owned at its owner address and the row's version."""
-    change = pr_links.change_address(cfg.repo, int(row["pr_number"]))
-    refs = () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.repo)
+    change = pr_links.change_address(cfg.remote_repo, int(row["pr_number"]))
+    refs = (
+        () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.remote_repo)
+    )
     item = ItemRef(
         cfg.org,
         cfg.namespace,
@@ -79,7 +85,7 @@ def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asse
         pr_links.CODE_SOURCE_KEY,
     )
     links = pr_links.assertions(
-        change, refs, repository=cfg.repo, author=str(row.get("author") or "")
+        change, refs, repository=cfg.remote_repo, author=str(row.get("author") or "")
     )
     return item_links_write.Asserted(item, links, content_sha256=sha256_text(body))
 
@@ -88,6 +94,33 @@ def _cut(row: Mapping[str, Any]) -> bool:
     """Whether a live ledger row's excerpt was cut at BODY_EXCERPT_CHARS, so its
     description may run past it."""
     return not row.get("tombstoned_at") and len(str(row["body_excerpt"])) >= BODY_EXCERPT_CHARS
+
+
+async def note_remote(cfg: Any, repo: Any) -> None:
+    """Mark the ledger before the first write from a differently named remote."""
+    if cfg.remote_repo != cfg.repo and not await has_remote_history(cfg, repo):
+        await repo.set_state(cfg.org, cfg.namespace, _REMOTE_HISTORY, "1")
+
+
+async def has_remote_history(cfg: Any, repo: Any) -> bool:
+    """A ledger keyed only by PR number may contain another repository's rows."""
+    return bool(await repo.get_state(cfg.org, cfg.namespace, _REMOTE_HISTORY) == "1")
+
+
+def _reread(verify: bool, row: Mapping[str, Any]) -> bool:
+    """Whether a ledger row's links need its description from the source: a cut one, and
+    every live row when a remote change may have left another repository's excerpt,
+    even an empty one."""
+    return _cut(row) or bool(verify and not row.get("tombstoned_at"))
+
+
+def _read_again(verify: bool, row: Mapping[str, Any], body: str | None) -> str:
+    """The text a row's links are derived from once its description was read again: `body`,
+    or its excerpt where the source holds no such merged change (None), but nothing then
+    where the entry has another name than its remote."""
+    if body is not None:
+        return strip_block(body)
+    return "" if verify else _excerpt(row)
 
 
 def _excerpt(row: Mapping[str, Any]) -> str:
@@ -126,7 +159,11 @@ async def record(cfg: Any, rows: Sequence[Mapping[str, Any]], bodies: Mapping[in
     author an entry keeps out keeps no text (`KeepOut.blank`), and nothing is derived from
     its description. Never raises: the ledger write stands, and `catch_up` derives what
     this did not write."""
-    if not rows or not pr_links.closable(cfg.repo) or not await item_links_write.links_open():
+    if (
+        not rows
+        or not pr_links.closable(cfg.remote_repo)
+        or not await item_links_write.links_open()
+    ):
         return
     kept = (int(r["pr_number"]) for r in rows if r["body_excerpt"])
     try:
@@ -178,16 +215,17 @@ def _take(stale: Iterable[PrVersion], *, cuts: int, rows: int) -> list[int]:
 
 
 async def _stored(
-    repo: Any, org: str, ns: str, stale: Sequence[PrVersion], *, rereadable: bool
+    cfg: Any, repo: Any, stale: Sequence[PrVersion], *, rereadable: bool, verify: bool
 ) -> dict[int, Mapping[str, Any]]:
     """The stored rows, by number, of the stale changes one pass derives, taken in
     `stale`'s order: CATCH_UP_ROWS at most, and where descriptions are read again,
     REFETCH_PER_PASS cut ones at most, so the cut changes left waiting for a read keep no
     room from the others. `PrVersion.cut` tells a cut excerpt by its size in bytes; one of
     many-byte characters shorter than BODY_EXCERPT_CHARS characters is whole (`_cut`) and
-    gives its slot to the next cut change. Each read takes REFETCH_PER_PASS changes read
-    as cut, however few slots are left, so a run of whole ones costs few reads; a cut one
-    read past the last slot waits for the next pass."""
+    gives its slot to the next cut change. Each read takes up to REFETCH_PER_PASS changes
+    read as cut, however few slots are left, so a run of many-byte whole ones costs few
+    reads; a cut one read past the last slot waits for the next pass."""
+    org, ns = cfg.org, cfg.namespace
     if not rereadable:
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         return await repo.bodies_for(org, ns, take) if take else {}
@@ -203,7 +241,7 @@ async def _stored(
     ):
         seen.update(take)
         for n, row in (await repo.bodies_for(org, ns, take)).items():
-            if _cut(row):
+            if _reread(verify, row):
                 if not slots:
                     continue  # read, and left for the next pass
                 slots -= 1
@@ -212,7 +250,12 @@ async def _stored(
 
 
 async def catch_up(
-    cfg: Any, repo: Any, refetch: Refetch | None = None, *, stop: Callable[[], bool] = lambda: False
+    cfg: Any,
+    repo: Any,
+    refetch: Refetch | None = None,
+    *,
+    verify_remote: bool = False,
+    stop: Callable[[], bool] = lambda: False,
 ) -> int:
     """Derive the closing links of the entry's changes whose derivation record is not
     current (`_current`), CATCH_UP_ROWS a pass, newest first: those an older build or a
@@ -221,10 +264,13 @@ async def catch_up(
     cut one whose description cannot be read again. An excerpt cut at BODY_EXCERPT_CHARS
     is read in full again through `refetch`, at most REFETCH_PER_PASS a pass and while
     `stop()` holds off, the rest waiting for the next; with no `refetch` the excerpt is all
-    the text there is. Once nothing is left the ledger's generation is kept: an unchanged
-    ledger costs one aggregate read a pass, and one whose every row `record` derived under
-    this rules digest costs a second over the records. How many changes it derived."""
-    if not pr_links.closable(cfg.repo):
+    the text there is. An entry with another name than its remote derives only from what a
+    second read answers (`_read_again`), so nothing with no `refetch`. Once nothing is left the
+    ledger's generation is kept: an unchanged ledger costs one aggregate read a pass, and
+    one whose every row `record` derived under this rules digest costs a second over the
+    records. How many changes it derived."""
+    verify = verify_remote or cfg.remote_repo != cfg.repo
+    if not pr_links.closable(cfg.remote_repo) or (verify and refetch is None):
         return 0
     with query_step_tag("closing_catch_up"):
         if not await item_links_write.links_open():
@@ -236,9 +282,11 @@ async def catch_up(
         # A mark kept with no second read leaves cut changes a second read derives again:
         # those under an older digest or from their excerpt alone.
         mark = f"{pr_links.rules_digest()}:{int(rereadable)}:{generation[0]}:{generation[1]}"
+        if verify:  # the bare mark is that of the repository the entry's name gives
+            mark = f"{mark}:{cfg.remote_repo}"
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
-        prefix = pr_links.change_prefix(cfg.repo)
+        prefix = pr_links.change_prefix(cfg.remote_repo)
         # Every row holds a current record at its version: the count and the sum of
         # versions match. A cut change kept under an older digest fails it, and the rows
         # are read one by one.
@@ -246,10 +294,12 @@ async def catch_up(
             await repo.set_state(org, ns, STATE_KEY, mark)
             return 0
         versions = await repo.pr_versions(org, ns)
+        if verify:  # each is read again (`_reread`)
+            versions = [v._replace(cut=True) for v in versions]
         done = await item_links_read.derivations(org, ns, prefix)
 
         def owner(n: int) -> str:
-            return pr_links.owner_of(pr_links.change_address(cfg.repo, n))
+            return pr_links.owner_of(pr_links.change_address(cfg.remote_repo, n))
 
         # Newest first: the changes questions name most are derived first.
         stale = [
@@ -257,8 +307,8 @@ async def catch_up(
             for v in reversed(versions)
             if not _current(done.get(owner(v.pr_number)), v, digests, rereadable=rereadable)
         ]
-        stored = await _stored(repo, org, ns, stale, rereadable=rereadable)
-        full, waiting = await _full_bodies(cfg, stored, refetch, stop)
+        stored = await _stored(cfg, repo, stale, rereadable=rereadable, verify=verify)
+        full, waiting = await _full_bodies(cfg, stored, refetch, stop, verify=verify)
         pass_context.check_stop()  # after the reads: a lost lease writes nothing
         derived = await _assert(cfg, (row for n, row in stored.items() if n not in waiting), full)
         if derived == len(stale):
@@ -280,8 +330,10 @@ async def _full_bodies(
     stored: Mapping[int, Mapping[str, Any]],
     refetch: Refetch | None,
     stop: Callable[[], bool],
+    *,
+    verify: bool,
 ) -> tuple[dict[int, str], set[int]]:
-    """The full descriptions of the live changes of `stored` whose excerpt was cut, read
+    """The full descriptions of the changes of `stored` that need one (`_reread`), read
     again through `refetch` newest first, none once `stop()` (`_stored` bounds how many),
     and the cut ones left waiting. A source that does not answer stops the reads: the rest
     wait for the next pass."""
@@ -290,7 +342,7 @@ async def _full_bodies(
 
     if refetch is None:
         return {}, set()
-    cut = sorted((n for n, row in stored.items() if _cut(row)), reverse=True)
+    cut = sorted((n for n, row in stored.items() if _reread(verify, row)), reverse=True)
     full: dict[int, str] = {}
     for n in cut:
         if stop():
@@ -300,7 +352,7 @@ async def _full_bodies(
         except (GitHubError, GitError) as e:
             _worker_log.info("code_pr_history: %s description #%d unread: %s", cfg.label, n, e)
             break
-        full[n] = strip_block(body) if body is not None else _excerpt(stored[n])
+        full[n] = _read_again(verify, stored[n], body)
     return full, set(cut) - set(full)
 
 
@@ -343,16 +395,21 @@ class LinkScopes:
         return self._scopes[org, ns]
 
 
+# A source's link a closure reads: its other end as stored, and the rows of the items
+# asserting it (`item_links_read.asserting_rows`), which an answer it adds a number to notes.
+SourceEnd = tuple[str, tuple[item_links_read.ServedRow, ...]]
+
+
 async def _readable(
     org: str,
     ns: str,
     addresses: Sequence[str],
     direction: Literal["out", "in"],
     scopes: LinkScopes,
-) -> dict[str, list[str]]:
-    """The other end, as stored, of each strong `fixes` link at each of `addresses` in
-    `direction` that the caller reads: in the scope of a links read addressed to `ns`,
-    under the one authority rule, whose owner the caller may read, the seeds
+) -> dict[str, list[SourceEnd]]:
+    """Each strong `fixes` link at each of `addresses` in `direction` that the caller
+    reads (`SourceEnd`): in the scope of a links read addressed to `ns`, under the one
+    authority rule, whose owner the caller may read, the seeds
     `knowledge_links_traverse_max_seeds` a read. {} with no scope (`LinkScopes.scope`)
     and when the read fails, which is noted."""
     if not addresses or (scope := await scopes.scope(org, ns)) is None:
@@ -363,12 +420,9 @@ async def _readable(
             terms = item_links_read.authority_terms(scope, "strong")
             skip = (await load_relations(org, ns)).derived_names
             refs = [item_links_read.SeedRef(ns, a, a, ns, ()) for a in addresses]
+            keyed = await item_links_read.address_keys(scope, refs)
             # No item is stored at an end: the owner of every link is checked.
-            seeds = [
-                dataclasses.replace(s, namespace="", source_uri="")
-                for s in await item_links_read.with_keys(org, refs)
-                if s.keys
-            ]
+            seeds = [dataclasses.replace(s, namespace="", source_uri="") for s in keyed if s.keys]
             got: dict[item_links_read.SeedRef, item_links_read.NodeLinks] = {}
             for part in batched(seeds, settings.knowledge_links_traverse_max_seeds):
                 got |= await item_links_read.node_links(
@@ -384,7 +438,12 @@ async def _readable(
     except Exception as e:  # noqa: BLE001 — a source's links add to the code plane's own
         _unread(e)
         return {}
-    return {seed.address: [link.other_address for link in nl.links] for seed, nl in got.items()}
+    return {
+        seed.address: [
+            (link.other_address, item_links_read.asserting_rows(nl, link)) for link in nl.links
+        ]
+        for seed, nl in got.items()
+    }
 
 
 async def _closure(
@@ -400,14 +459,17 @@ async def _closure(
     a source's it reads, the two read together. Empty lists for a namespace with no
     repository. A source's link that adds a number keeps what the request builds out of
     every cache (`degradations.unkeepable`): the code plane's own links are the same for
-    every reader of the namespace, a source's only for those who read it."""
+    every reader of the namespace, a source's only for those who read it. Its asserting
+    items' rows are noted on the run's record of its reads (`item_links_read.note_served`),
+    so a write drawn from the answer carries a labelled row's label set; a source's link
+    that adds no number is drawn on by nothing served and noted nowhere."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
-    if not wanted or entry is None or not pr_links.closable(entry.repo):
+    if not wanted or entry is None or not pr_links.closable(entry.remote_repo):
         return {n: [] for n in wanted}
     at_issue = direction == "in"
     address = pr_links.issue_address if at_issue else pr_links.change_address
-    ends = {address(entry.repo, n): n for n in wanted}
+    ends = {address(entry.remote_repo, n): n for n in wanted}
     own, theirs = await asyncio.gather(
         item_links_read.owned_ends(
             org,
@@ -422,15 +484,21 @@ async def _closure(
     )
     out: dict[int, list[int]] = {}
     added = False
+    drawn: list[item_links_read.ServedRow] = []
     for end, n in ends.items():
         mine = pr_links.numbers_in(
-            (e.other_address for e in own.get(end, ())), entry.repo, changes=at_issue
+            (e.other_address for e in own.get(end, ())), entry.remote_repo, changes=at_issue
         )
-        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.repo, changes=at_issue)
+        every = set(mine)
+        for other, rows in theirs.get(end, ()):
+            if adds := pr_links.numbers_in([other], entry.remote_repo, changes=at_issue) - mine:
+                every |= adds
+                drawn += rows
         added = added or every != mine
         out[n] = sorted(every)
     if added:
         degradations.unkeepable()
+    item_links_read.note_served(drawn)
     return out
 
 

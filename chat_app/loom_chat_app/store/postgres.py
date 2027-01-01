@@ -26,6 +26,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
     MarkKey,
     NewTurn,
     PersonVerdict,
@@ -130,6 +131,21 @@ UPDATE chat_turns
  WHERE turn_id = $1 AND jsonb_array_length(COALESCE(marks->'posted', '[]'::jsonb)) < $3
    AND NOT COALESCE(marks->'posted', '[]'::jsonb)
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
+"""
+
+_CLEAR_POSTED = """
+UPDATE chat_turns
+   SET marks = jsonb_set(marks, '{posted}', COALESCE((
+         SELECT jsonb_agg(e) FROM jsonb_array_elements(COALESCE(marks->'posted', '[]'::jsonb)) e
+          WHERE NOT (e->>'key' = ANY($2::text[]))), '[]'::jsonb)),
+       updated_at = now()
+ WHERE turn_id = $1
+"""
+
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (run_id, voter) DO UPDATE SET value = EXCLUDED.value, created_at = EXCLUDED.created_at
 """
 
 # Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
@@ -302,22 +318,26 @@ WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
 RETURNING turn_id
 """
 
+# A waiting turn `t` no earlier open turn of its requester in its thread holds back: the
+# turns `_EXPIRE_QUEUED` takes and `_SLOT_WAIT` reads, so the two read one set.
+_NOT_HELD_BACK = """NOT EXISTS (
+          SELECT 1 FROM chat_turns e
+          WHERE e.platform = t.platform AND e.workspace = t.workspace
+            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+            AND e.requester = t.requester
+            AND e.state IN ('stored', 'admitted', 'running')
+            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))"""
+
 # The turn that waited longest past its wait for a slot; one held back by its
 # requester's earlier turn in the thread waits for that turn, not for a slot.
-_EXPIRE_QUEUED = """
+_EXPIRE_QUEUED = f"""
 UPDATE chat_turns SET state = 'running', lease_holder = $1,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id IN (
     SELECT t.turn_id FROM chat_turns t
     WHERE t.state IN ('stored', 'admitted')
       AND t.queued_since < now() - make_interval(secs => $2)
-      AND NOT EXISTS (
-          SELECT 1 FROM chat_turns e
-          WHERE e.platform = t.platform AND e.workspace = t.workspace
-            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
-            AND e.requester = t.requester
-            AND e.state IN ('stored', 'admitted', 'running')
-            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+      AND {_NOT_HELD_BACK}
     ORDER BY t.queued_since
     LIMIT 1
     FOR UPDATE OF t SKIP LOCKED)
@@ -449,11 +469,26 @@ WHERE platform = $1 AND workspace = $2 AND requester = $3 AND kind = $4 AND targ
   AND sent_at > $6::timestamptz - make_interval(secs => $7)
 """
 
+_RELEASE_PROMPT = """
+DELETE FROM chat_prompts
+WHERE platform = $1 AND workspace = $2 AND requester = $3 AND kind = $4 AND target = $5
+  AND sent_at = $6
+"""
+
 _DUE = """
 SELECT count(*) AS turns,
        coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
 FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
+"""
+
+# The longest wait for a slot, of the turns `_EXPIRE_QUEUED` takes; a retry's wait starts
+# at its next attempt.
+_SLOT_WAIT = f"""
+SELECT coalesce(extract(epoch FROM now() - min(t.queued_since)), 0)::float8
+FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= now()
+  AND {_NOT_HELD_BACK}
 """
 
 
@@ -581,6 +616,16 @@ class PostgresStore:
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         async with self._conn() as conn:
             await conn.execute(_ADD_POSTED, turn_id, dict(item), POSTED_MAX)
+
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_CLEAR_POSTED, turn_id, list(keys))
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_FEEDBACK_FALLBACK, run_id, voter, platform, workspace, value)
 
     async def turn(self, turn_id: str) -> Turn | None:
         async with self._conn() as conn:
@@ -891,6 +936,20 @@ class PostgresStore:
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_PROMPT, *line) is not None
 
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(
+                _RELEASE_PROMPT, platform, workspace, requester, kind, target, sent_at
+            )
+
     async def prompt_live(
         self,
         platform: str,
@@ -914,3 +973,7 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow(_DUE)
         return DueTurns(int(row["turns"]), float(row["oldest"]))
+
+    async def slot_wait(self) -> float:
+        async with self._conn() as conn:
+            return float(await conn.fetchval(_SLOT_WAIT))

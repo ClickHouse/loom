@@ -214,9 +214,9 @@ no memory and answers with a coverage statement.
 See [past-time reads](features/memory/past-time-reads.md).
 
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
-is rejected with `409 PINNED_CONFLICT`, whatever agent sends it, or, when it is a new key's
-write answered `pending`, stored and marked `conflicted` with it
-([a verdict reached after the answer](features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+is rejected with `409 PINNED_CONFLICT`, whatever agent sends it, or, when the write was
+answered `pending`, stored and marked `conflicted` with it ([a verdict reached after the
+answer](features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
@@ -268,12 +268,13 @@ read with `known_as_of` asks what a read with no time field would have returned 
 version row replaces the old one at merge or `FINAL` read time, so every write path must
 carry every column forward. See [ClickHouse](architecture/clickhouse.md).
 
-**Repository group** — a named set of 2 to 16 code namespaces of one org
+**Repository group** — a named set of 2 to 64 code namespaces of one org
 (`code.repo_group.*`, `loom repo-group`), edited by a maintainer of every member.
 See [repository groups](features/code-index/repository-groups.md).
 
 **Residue census** — the last step of an erasure saga: a count of the rows in scope,
-tombstoned ones too, over every table the read paths touch. Any residue fails the saga.
+tombstoned ones too and in some tables only those up to the second of the request, over
+every table the read paths touch. Any residue fails the saga.
 
 **Role** — `viewer`, `writer`, `admin`, `org_admin`, `platform_admin`, in increasing
 privilege. Each op declares the minimum it needs.

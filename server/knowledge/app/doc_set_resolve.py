@@ -21,14 +21,13 @@ import asyncio
 import dataclasses
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.auth.fail_closed import private_answer
 from server.core import pg, scan_slots
 from server.core.datetimes import parse_iso_dt
-from server.core.diagnostics import private_work
 from server.core.errors import DocSetRefusedError, ValidationError
 from server.core.evidence import clean_datetime, clean_time
 from server.core.read_envelope import (
@@ -283,7 +282,7 @@ async def _read_all(
     """Every set's reads, one task a set, waited for as `_within` says. Under the Postgres
     authority they all count on one scan slot claim, and under a marked plan they run as
     private work: each task takes both from this block."""
-    with private_work() if plan.marked else nullcontext(), scan_slots.counting(org):
+    with private_answer(plan.marked), scan_slots.counting(org):
         tasks = {
             name: asyncio.create_task(_timed(one, sets[name]), name="insights.doc_set")
             for name, one in reads.items()
@@ -503,7 +502,7 @@ def _query(namespace: str, checked: Checked, *, top_k: int) -> search.HybridSear
         query_vec=[],
         top_k=top_k,
         words=checked.words,
-        docset=dataclasses.replace(docset_of(checked.asked), facets=checked.facets),
+        docset=docset_of(checked.asked, checked.facets),
         tokens=checked.words,
         recent=True,
         source_homes=chosen.homes if chosen is not None else (),

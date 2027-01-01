@@ -31,7 +31,10 @@ class FenceUnavailableError(BackendUnavailableError):
     met a fence an uncertain send or a dead holder left to expire, which frees later than
     the deletion's wait allows). `fence` is the short id (`fence_id`) of the busy key, or
     of the last one an admission met: '<8 hex>/<stripe>' for a stripe, '<8 hex>/gate' for
-    a deletion's gate."""
+    a deletion's gate. A busy refusal over a held key, and a write's deadline refusal after
+    one, keep the take's LeaseBusy on their chain, so the transport's op.refused line names
+    the lease, and its holder when the take read one. A striped insert that raced another
+    holder is refused busy with neither. The reply never carries the holder."""
 
     def __init__(self, message: str = "", *, kind: str = "", fence: str = "", **extra: Any) -> None:
         super().__init__(message, **extra)
@@ -186,7 +189,7 @@ async def _settle_tasks(
 async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]:
     async def take(name: str) -> leases.Lease | BaseException | None:
         try:
-            return await leases.take(name, ttl_s=ttl, ch=ch)
+            return await leases.take(name, ttl_s=ttl, ch=ch, raise_busy=True)
         except BaseException as error:  # noqa: BLE001 — preserve the first backend refusal, including cancellation
             return error
 
@@ -213,10 +216,14 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
                 gathered = asyncio.gather(*tasks, return_exceptions=True)
                 results = await asyncio.shield(gathered)
                 for name, result in zip(wave, results, strict=True):
+                    # With raise_busy, take raises LeaseBusy instead of answering None:
+                    # the None check narrows the type.
+                    if result is None or isinstance(result, leases.LeaseBusy):
+                        raise FenceUnavailableError(
+                            _SETTLING, kind="busy", fence=fence_id(name)
+                        ) from result
                     if isinstance(result, BaseException):
                         raise result
-                    if result is None:
-                        raise FenceUnavailableError(_SETTLING, kind="busy", fence=fence_id(name))
             finally:
                 for task in tasks:
                     if not task.done():
@@ -312,6 +319,9 @@ async def _admit(
     refused at its deadline logs one warning."""
     started = time.monotonic()
     last_busy = ""
+    # The last busy refusal: a deadline refusal is raised from it, so its line names the
+    # lease that refusal named.
+    last_refusal: FenceUnavailableError | None = None
     loop = asyncio.get_running_loop()
     loop_until = loop.time() + wait_s
     until = started + wait_s
@@ -344,27 +354,27 @@ async def _admit(
         async with deadline:
             while True:
                 if left() <= 0:
-                    raise past_deadline()
+                    raise past_deadline() from last_refusal
                 try:
                     held = await _take(names, slots, ttl, ch)
                 except FenceUnavailableError as e:
-                    last_busy = e.fence
+                    last_busy, last_refusal = e.fence, e
                     remaining = left()
                     if remaining <= 0:
-                        raise past_deadline() from None
+                        raise past_deadline() from e
                     # A take holds nothing while it waits: it released what it took.
                     pause = await _pause_before_retry(e, pause, remaining)
                     continue
                 # A completed take need not yield to the timeout after suspension.
                 if left() <= 0:
-                    raise past_deadline()
+                    raise past_deadline() from last_refusal
                 break
         admitted = True
         return held
     except TimeoutError:
         if not deadline.expired():
             raise
-        raise past_deadline() from None
+        raise past_deadline() from last_refusal
     finally:
         waits = _admissions.get()
         if waits is not None:

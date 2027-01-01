@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
@@ -146,15 +145,14 @@ def _validate_check(name: str, params: dict[str, Any]) -> str:
     bound in `params`."""
     from server.identity.app import namespace_validate as nv
 
-    _severity, _hint, sql = nv._CHECKS[name]
-    return label_scope.fill(sql, LabelScope(targets=("n",)), params)
+    return nv._filled(nv._CHECKS[name][2], LabelScope(targets=("n",)), params)
 
 
 def _memory(*rows: str) -> _LocalCH:
     """loom.memory with `rows`, each the VALUES tuple for the columns below."""
     cols = (
         "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, "
-        "value, status, sensitivity, version, conflict_with"
+        "value, status, sensitivity, version, conflict_with, source_class"
     )
     return _LocalCH(ddl("memory"), f"INSERT INTO loom.memory ({cols}) VALUES " + ", ".join(rows))
 
@@ -169,10 +167,13 @@ def _row(
     kind: str = "semantic",
     peers: str = "[]",
     user: str = "-",
+    agent: str = "a",
+    version: int = 1,
+    source_class: str = "",
 ) -> str:
     return (
-        f"('o', 'n', 'a', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
-        f"'{sensitivity}', 1, {peers})"
+        f"('o', 'n', '{agent}', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
+        f"'{sensitivity}', {version}, {peers}, '{source_class}')"
     )
 
 
@@ -190,6 +191,109 @@ async def test_the_conflicts_queue_lists_a_high_row_without_its_value() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new_agent", ["a", "z"])
+async def test_revision_advice_selects_one_visible_version_per_restored_id(new_agent: str) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    # A restore under another agent keeps the id and creation time.
+    ch = _memory(
+        _row(_A, "limit", "3", agent="m"),
+        _row(_B, "other", "4", agent="m"),
+        _row(_A, "limit", "5", status="conflicted", peers=f"['{_B}']", agent=new_agent, version=2),
+        _row(_B, "other", "6", status="conflicted", peers=f"['{_A}']", agent=new_agent, version=2),
+        _row(_A, "limit", "7", agent="x", version=3, sensitivity="high"),
+    )
+    result = await conflicts.revision_rows("o", "n", _A, peer_id=_B, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [(r["mid"], r["value"], r["status"]) for r in result] == [
+        (_A, "5", "conflicted"),
+        (_B, "6", "conflicted"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_revision_advice_can_read_the_last_of_many_peers() -> None:
+    from server.core import ch_params
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    class Bounded(_LocalCH):
+        async def query_all(self, sql, params=None):
+            assert all(
+                ch_params.fits(ids) for name, ids in params.items() if name.startswith("ids")
+            )
+            return await super().query_all(sql, params)
+
+    # The last named peer can be the only one that still flags this memory.
+    peers = (
+        "arrayConcat(arrayMap(i -> toUUID(concat('11111111-1111-1111-1111-', "
+        "leftPad(toString(i), 12, '0'))), range(3499)), [toUUID('" + _B + "')])"
+    )
+    ch = _memory(
+        _row(_A, "limit", "5", status="conflicted", peers=peers),
+        _row(_B, "after", "8", status="conflicted", peers=f"['{_A}']"),
+    )
+    result = await conflicts.revision_rows(
+        "o", "n", _A, peer_id=None, scope=WHOLE_NAMESPACE, ch=Bounded(*ch.setup)
+    )
+    assert [r["mid"] for r in result] == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_conflict_advice_uses_only_an_open_pair(monkeypatch) -> None:
+    from server.memory.api.models_conflicts import ConflictsProposeRevisionInput
+    from server.memory.app import conflicts_ops
+
+    ch = _memory(
+        _row(_A, "limit", "5", status="conflicted", peers=f"['{_B}', '{_C}', '{_D}']"),
+        _row(_B, "before", "6", peers=f"['{_A}']"),
+        _row(_C, "other", "7", status="conflicted", peers=f"['{_D}']"),
+        _row(_D, "after", "8", status="conflicted", peers=f"['{_A}', '{_C}']"),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.conflicts._default_client", lambda: ch)
+
+    async def advice(mid: str, peer: str | None = None):
+        return await conflicts_ops.handle_conflicts_propose_revision(
+            ConflictsProposeRevisionInput(org="o", namespace="n", memory_id=mid, peer_id=peer)
+        )
+
+    result = await advice(_A)
+    ids = {m.local_id: m.memory_id for m in result.memories}
+    assert set(ids.values()) == {_A, _B, _C, _D}
+    (suggestion,) = result.suggestions
+    assert [ids[p] for p in suggestion.peer_local_ids] == [_D]
+    for peer in (_B, _C):
+        linked = await advice(_A, peer)
+        assert {m.memory_id for m in linked.memories} == {_A, peer}
+        assert not linked.suggestions
+        assert "No open pair" in linked.note
+    settled = await advice(_B)
+    assert settled.found and not settled.suggestions
+    assert "no longer" in settled.note
+
+
+@pytest.mark.asyncio
+async def test_the_conflict_listing_returns_the_class_each_row_stores() -> None:
+    """Fails when the queue's listing leaves out the class a row stores, by which its
+    answer names a copied row."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    ch = _memory(
+        _row(_A, "copied", "5", status="conflicted", peers=f"['{_B}']", source_class="imported"),
+        _row(_B, "fetched", "6", status="conflicted", peers=f"['{_A}']", source_class="external"),
+        _row(_C, "unclassed", "7", status="conflicted"),
+    )
+    listed = await conflicts.list_conflicted("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+    assert {r["memory_key"]: r["source_class"] for r in listed} == {
+        "copied": "imported",
+        "fetched": "external",
+        "unclassed": "",
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_revision_proposal_never_shows_a_high_peer(monkeypatch) -> None:
     from server.memory.api.models_conflicts import ConflictsProposeRevisionInput
     from server.memory.app import conflicts_ops
@@ -204,6 +308,8 @@ async def test_a_revision_proposal_never_shows_a_high_peer(monkeypatch) -> None:
         ConflictsProposeRevisionInput(org="o", namespace="n", memory_id=_A)
     )
     assert [m.memory_key for m in out.memories] == ["note"]
+    assert not out.suggestions
+    assert "still flagged" in out.note and "unavailable to you" in out.note
 
 
 @pytest.mark.asyncio
@@ -335,11 +441,13 @@ async def test_namespace_validate_still_resolves_links_to_a_high_row() -> None:
         "SET enable_quantized_codec = 1",  # the embeddings table's codec
         ddl("memory_embeddings"),
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
-        "memory_key, memory_type, value, status, sensitivity, version, superseded_by, created_at) "
+        "memory_key, memory_type, value, status, sensitivity, version, superseded_by, created_at, "
+        "updated_at) "
         f"VALUES ('o', 'n', 'a', '-', '-', '{_A}', 'old', 'semantic', 'v1', 'superseded', '', 1, "
-        f"'{_B}', now() - 3600), ('o', 'n', 'a', '-', '-', '{_B}', 'new', 'semantic', 'v2', "
-        "'active', 'high', 1, '', now() - 3600), ('o', 'n', 'a', '-', '-', "
-        f"'{_C}', 'orphan', 'semantic', 'v3', 'superseded', '', 1, '{_D}', now() - 3600)",
+        f"'{_B}', now() - 3600, now() - 3600), ('o', 'n', 'a', '-', '-', '{_B}', 'new', "
+        "'semantic', 'v2', 'active', 'high', 1, '', now() - 3600, now() - 3600), "
+        f"('o', 'n', 'a', '-', '-', '{_C}', 'orphan', 'semantic', 'v3', 'superseded', '', 1, "
+        f"'{_D}', now() - 3600, now() - 3600)",
     )
     params = {"org": "o", "ns": "n", "keys": [], "lim": 10, "grace": 60}
     dangling = _validate_check("superseded_dangling", params)

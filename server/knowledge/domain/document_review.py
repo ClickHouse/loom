@@ -134,6 +134,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.worker.commit",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.set_rules",
             "knowledge.source.held",
@@ -217,6 +218,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_assign",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_enroll",
             "knowledge.source.worker_link",
@@ -250,6 +252,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
+            "knowledge.vector_search_report",
         ),
         _READS,
     ),
@@ -283,6 +286,14 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     "knowledge.source.worker.put_identities": (
         "writes a worker source's users as entity records and its groups' members, which "
         "an access list's group entry reads, and no document"
+    ),
+    "knowledge.suites.decision_label": (
+        "claims, reads, labels, adjudicates or gives back the items of a measurement sample, "
+        "which it names by reference, and writes no document"
+    ),
+    "knowledge.suites.decision_sample": (
+        "draws, reads or closes a measurement sample of the namespace's mined decisions and "
+        "documents, which names its items by reference and writes no document"
     ),
 }
 
@@ -377,8 +388,8 @@ def refuse_reserved_address(route_name: str, uri: str, *, exists: bool) -> None:
     internal rewrite's) and a removal (`REMOVAL_ROUTES`). The code plane owns each
     change's closing links and derivation record there (`pr_links.OWNER_PREFIX`), and a
     document an exempt route stores there keeps no record of its own
-    (`item_links_write._at_closing_owner`). Then, for a write that stores a caller's text and would
-    store a new document where no live document is (`exists`), at an address
+    (`item_links_write._at_closing_owner`). Then, for a write that stores a caller's text
+    and would store a new document where no live document is (`exists`), at an address
     `knowledge.get` reads as something else: `card_address` at a `catalog://` address, a
     catalogue card's, and `entity_address` at an `entity:<kind>/<key>` address, an entity
     record's. A write over a live document at one of those two, which an earlier release

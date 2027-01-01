@@ -17,7 +17,7 @@ import asyncio
 import functools
 import logging
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -27,14 +27,17 @@ from server.core.ch_writes import async_insert_settings, committed_insert_settin
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.index import class_index
 from server.embedding.documents import fit_inputs
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
 from server.identity.domain.relation_map import IDENTITY
+from server.llm import embedding_route
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
 from server.memory.app.projection_errors import TriplesInsertFailed, TriplesRepairFailed
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import (
     MAX_TRIPLES_PER_ROW,
     as_stated,
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
     from server.identity.domain.relation_map import RelationMap
     from server.memory.domain import triples_follow_rows as tfr
     from server.memory.domain.graph_quality import IntervalRepair
+    from server.memory.store.rows import MemoryRow
 
 
 def entity_list(raw_entities: Sequence[Any]) -> list[str]:
@@ -283,45 +287,90 @@ def _row_key(input: Any, result: Any) -> SortKey:
     )
 
 
+def restated_types(
+    types: Mapping[str, str], sent: Iterable[str], typed: Collection[str]
+) -> dict[str, str]:
+    """What a sent `entity_types` map writes over a key that held a row, which keeps its
+    id: the `types` that resolved (canonical entity -> type), and a clear for each entity
+    of `typed` (those a typing names in the value the row now holds, of the names the
+    write or that row names, `entity_type_rows.typed_names`) the map leaves out. An entity
+    the map names (`sent`, as written) whose type did not resolve keeps its typing: its
+    pair drew a note and is not stored."""
+    left_out = set(typed).difference(map(canonical_entity_text, sent))
+    return {**dict.fromkeys(left_out, ""), **types}
+
+
+class _Revising(NamedTuple):
+    """A bulk entry's typing of the stored row it revises or restates under that row's id."""
+
+    row: dict[str, Any]  # the identity and value of the row typed
+    types: dict[str, str]
+    sent: Mapping[str, str] | None  # the writer's map; None for an extraction's types
+    clearable: frozenset[str]  # what the map may clear: the entities it or the row names
+
+
 async def write_entity_types(
     input: MemoryBulkSetInput,
-    results: list[_BulkSetResult],
-    types: Mapping[str, Mapping[str, str]],
+    typed: Sequence[tuple[_BulkSetEntry, str, str]],
+    stored: Mapping[str, MemoryRow],
     *,
+    typed_at: datetime,
     ch: Any,
 ) -> None:
-    """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
-    accepted type}): one per entity the entry's row names in its entities or as the end of
-    a triple it keeps (`ontology_notes.named_set`, as its notes judge it), with the value
-    the row holds and the row's identity, which the type read checks it by. Spellings with
-    one canonical name give it the type of the first by name, so each row a write stores
-    gives each entity one vote."""
+    """The `entity_type_rows` of each of `typed` (an entry, the id of the row holding its
+    value, that value's digest) at `typed_at`. A stored row's typing needs one read for the
+    batch (`entity_type_rows.typed_names`): its stamp must pass the row's latest typing, and
+    a writer's map clears what it leaves out (`restated_types`), as a point write's. A new
+    id has no type row to read, so a failed read still inserts those rows, then raises."""
     rows: list[dict[str, Any]] = []
-    for entry, result in zip(input.entries, results, strict=True):
-        given = types.get(entry.memory_key)
-        if not given or not result.memory_id:
+    revising: list[_Revising] = []
+    names: set[str] = set()  # what the read asks of the revised rows' typings
+    for entry, memory_id, sha in typed:
+        types = entry._types
+        if types is None:  # it gave no type, or the vocabulary accepts none
             continue
-        named = named_set(entry.entities or [], entry.relations or [])
-        typed: dict[str, str] = {}
-        for entity, entity_type in sorted(given.items()):
-            typed.setdefault(canonical_entity_text(entity), entity_type)
-        key = _row_key(input, result)
-        for name, entity_type in typed.items():
-            if name in named:
-                rows.append(
-                    {
-                        "org": input.org,
-                        "namespace": input.namespace,
-                        "entity": name,
-                        "entity_type": entity_type,
-                        "memory_id": result.memory_id,
-                        "user_id": key.user_id,
-                        "content_sha256": value_sha256(entry),
-                        "agent": key.agent,
-                        "session_id": key.session_id,
-                        "memory_key": key.memory_key,
-                    }
-                )
+        row = {
+            "org": input.org,
+            "namespace": input.namespace,
+            "agent": str(input.agent),
+            "user_id": str(input.user_id),
+            "session_id": str(input.session_id),
+            "memory_key": entry.memory_key,
+            "memory_id": memory_id,
+            "content_sha256": sha,
+        }
+        held = stored.get(entry.memory_key)
+        if held is not None and held.memory_id == memory_id:
+            clearable: frozenset[str] = frozenset()  # an extraction's types clear nothing
+            if entry.entity_types is not None:  # a writer's map: what it or the row names
+                named = [*entry.entities, *public_entities(held.entities)]
+                clearable = named_set(named, entry.relations)
+            revising.append(_Revising(row, types, entry.entity_types, clearable))
+            names.update(types)  # the stamp: the vote orders one entity's typings of a row
+            names.update(clearable)
+        else:  # a new row's id: no type row names it yet
+            rows.extend(entity_type_rows.type_rows(row, types, typed_at=typed_at))
+    if revising:
+        values = {(r.row["memory_id"], r.row["content_sha256"]) for r in revising}
+        try:
+            typings = await entity_type_rows.typed_names(
+                ch, org=input.org, namespace=input.namespace, values=values, names=names
+            )
+        except Exception:
+            # The new ids' rows needed no read: they land, and the caller notes the drop.
+            if rows:
+                await entity_type_rows.insert_rows(ch, rows)
+            raise
+        for r in revising:
+            value = (r.row["memory_id"], r.row["content_sha256"])
+            types = r.types
+            # A writer's map sets the value's types; an extraction's add to them. The read
+            # asked every entry's names, so an entry clears only those it may clear.
+            if r.sent is not None:
+                typed_here = typings.named.get(value, set()) & r.clearable
+                types = restated_types(types, r.sent, typed_here)
+            at = entity_type_rows.typed_after(typings.latest.get(value[0]), typed_at)
+            rows.extend(entity_type_rows.type_rows(r.row, types, typed_at=at))
     if rows:
         await entity_type_rows.insert_rows(ch, rows)
 
@@ -1193,56 +1242,63 @@ EDGE_ROW_LINKS_MIGRATION = "069_entity_edge_rows.sql"
 def held_pairs_ctes(
     pairs: str = "{pairs:Array(Tuple(String, String))}", *, page: bool = False
 ) -> str:
-    """The CTEs whose `held` lists the pairs of `pairs` (the SQL of the pairs asked
-    about: a parameter, or a subquery) that a live row still names. `page` is the relink
-    pass's form, which reads `held_by_key`: it takes the rows with no edge link of their
-    own among the rows `{rows:Array(UUID)}` alone, and reads every head in two steps by
-    sort key (`heads_sql`). A write reads each head in one (`final_sql`)."""
-    skipped = "(memory_id, content_sha256) IN {skip_versions:Array(Tuple(UUID, String))}"
-    high = f"{skipped} AND sensitivity = 'high'"
+    """The CTEs that list the pairs of `pairs` (the SQL of the pairs asked about: a
+    parameter, or a subquery) that a live row still names: `held` in a write's form, and
+    only those a row holds by its key's link, `held_by_key`, in the relink pass's form
+    (`page`), which has no `held`. That form takes the rows with no edge link of their
+    own among the rows `{rows:Array(UUID)}` alone, tests only those rows' own links and
+    reads only the key links of their keys. It reads every head in two steps by sort key
+    (`heads_sql`). A write reads each head in one (`final_sql`)."""
     keyed = "memory_key IN (SELECT memory_key FROM keyed)"
-    # A live row with no edge link of its own.
+    asked = "memory_id IN {rows:Array(UUID)}"
+    # A live row with no edge link of its own. A page keeps its own rows alone, so only
+    # their links are tested.
+    own = asked if page else "memory_id IN (SELECT memory_id FROM keyed_rows)"
     unlinked = f"""{GRAPH_HOLDER_SQL}
           AND (memory_id, content_sha256) NOT IN (
               SELECT memory_id, content_sha256 FROM loom.entity_edge_rows
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND memory_id IN (SELECT memory_id FROM keyed_rows))"""
-    linked = "memory_id IN (SELECT memory_id FROM rowed)"
-    holding = f"{linked} AND {EDGE_HOLDER_SQL}"
+                AND {own})"""
     if page:
-        asked = "memory_id IN {rows:Array(UUID)}"
-        high_heads = heads_sql("memory_id, content_sha256", skipped, high)
+        # The pass drops no value, and reads only the key links of the page's keys: the
+        # key links and rows of another key would only drop out at the joins on the key.
+        not_dropped = ""
+        of_page_keys = f"""
+          AND memory_key IN (
+              SELECT memory_key FROM loom.memory
+              WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {asked})"""
         unlinked_heads = heads_sql(
             "memory_id, memory_key, content_sha256",
             f"{keyed} AND {asked}",
             f"{asked} AND {unlinked}",
         )
-        holding_heads = heads_sql("memory_id, content_sha256", linked, holding)
     else:
-        high_heads = final_sql("memory_id, content_sha256", high)
+        skipped = "(memory_id, content_sha256) IN {skip_versions:Array(Tuple(UUID, String))}"
+        high_heads = final_sql("memory_id, content_sha256", f"{skipped} AND sensitivity = 'high'")
+        not_dropped = f"""
+          -- The values a drop is about to delete hold nothing, while their row is 'high'.
+          AND (memory_id, content_sha256) NOT IN ({high_heads})"""
+        of_page_keys = ""
         unlinked_heads = final_sql(
             "memory_id, memory_key, content_sha256", f"{keyed} AND {unlinked}"
         )
-        holding_heads = final_sql("memory_id, content_sha256", holding)
-    return f"""
+    ctes = f"""
     rowed AS (
         SELECT memory_id, content_sha256, entity_a, entity_b FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND (entity_a, entity_b) IN {pairs}
-          -- The values a drop is about to delete hold nothing, while their row is 'high'.
-          AND (memory_id, content_sha256) NOT IN ({high_heads})
+          AND (entity_a, entity_b) IN {pairs}{not_dropped}
     ),
     keyed AS (
         SELECT memory_key, entity_a, entity_b, max(seen_at) AS seen_at
         FROM loom.entity_edge_memories
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND (entity_a, entity_b) IN {pairs}
+          AND (entity_a, entity_b) IN {pairs}{of_page_keys}
         GROUP BY memory_key, entity_a, entity_b
     ),
     keyed_rows AS (
         SELECT DISTINCT memory_id, memory_key FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN (SELECT memory_key FROM keyed)
+          AND {keyed}
     ),
     unlinked AS ({unlinked_heads}
     ),
@@ -1275,7 +1331,13 @@ def held_pairs_ctes(
            OR (k.seen_at >= f.at
                AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
                    SELECT memory_key, entity_a, entity_b FROM linked))
-    ),
+    )"""
+    if page:
+        # The relink pass selects `held_by_key` alone.
+        return ctes
+    holding = f"memory_id IN (SELECT memory_id FROM rowed) AND {EDGE_HOLDER_SQL}"
+    holding_heads = final_sql("memory_id, content_sha256", holding)
+    return f"""{ctes},
     held AS (
         SELECT entity_a, entity_b FROM rowed
         WHERE (memory_id, content_sha256) IN ({holding_heads})
@@ -1299,7 +1361,8 @@ async def pairs_held_by_key(
 ) -> set[tuple[str, str, str]]:
     """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
     no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b). The relink
-    pass's read: the heads of those rows alone, in two steps by sort key."""
+    pass's read: the heads of those rows alone, in two steps by sort key, their own links
+    and the key links of their keys."""
     found = await query_all_sliced(
         ch,
         f"""
@@ -1313,8 +1376,6 @@ async def pairs_held_by_key(
             "ns": namespace,
             "pairs": sorted(set(pairs)),
             "rows": rows,
-            "skip_versions": [],
-            "dropped_versions": [],
             "edge_links": EDGE_ROW_LINKS_MIGRATION,
         },
         "pairs",
@@ -1772,8 +1833,8 @@ def retirement_victims(
     memory retires when it carried a CLOSED value (subject, relation,
     old_object) and did not also carry the surviving value, was not written by
     this batch (`new_keys`), is not pinned and is not judged alone (`memories` carry
-    `memory_type`): the key of a definition, requirement, hypothesis or experiment is its
-    identity. `superseded_by` is the memory
+    `memory_type`): the key of a definition, requirement, hypothesis, experiment or proven
+    query is its identity. `superseded_by` is the memory
     that carried the new object, when one is known, else empty. A closed value and the
     value closing it may be stored under two forms of one verb (an alias's, written
     before the alias was registered): the values compare by `same_verb` of their
@@ -2034,9 +2095,11 @@ async def write_entity_vectors(
     }
     missing = [ent for ent in unique_entities if ent not in embeddings]
     if missing:
-        embedding_list = await embedder.embed_many(
-            await fit_inputs(embedder, missing, path="memory")
-        )
+        # The entity rows are stored in the batch's namespace.
+        with embedding_route.storing(input.org, input.namespace):
+            embedding_list = await embedder.embed_many(
+                await fit_inputs(embedder, missing, path="memory")
+            )
         embeddings.update(zip(missing, embedding_list, strict=True))
 
     now_utc = naive_utc_now()
@@ -2056,6 +2119,7 @@ async def write_entity_vectors(
         }
         for ent, memory_key in entity_pairs
     ]
+    await class_index.write_rows("entity_vectors", rows, ch=ch)
     # Committed, not batched: a mis-sized vector fails the shared part of a
     # batched flush, and with it every other insert in that flush.
     await ch.insert(

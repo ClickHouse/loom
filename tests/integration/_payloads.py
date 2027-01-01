@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_session_brief import SessionBriefGetInput
 
@@ -143,7 +144,9 @@ class _Seed:
 
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
-    with httpx.Client(base_url=base, timeout=30.0) as c:
+    # An erasure answers once its whole saga ran.
+    timeout = 120.0 if op == "erasure.request" else 30.0
+    with httpx.Client(base_url=base, timeout=timeout) as c:
         return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
 
 
@@ -151,6 +154,15 @@ def unsent(r: httpx.Response, sent: dict[str, Any]) -> dict[str, Any]:
     """The answer without the fields the caller sent, which it may echo: comparing the
     answers for a real id and a random one on the rest shows a field that names the row."""
     return {k: v for k, v in r.json().items() if k not in sent}
+
+
+def answer_but_ids(r: httpx.Response, ids: dict[str, str]) -> dict[str, Any]:
+    """`unsent`, with each id of `ids` that a message names written as its field: a refusal
+    that repeats the id it was asked for reads the same for a real id and a random one."""
+    text = json.dumps(unsent(r, ids))
+    for field, row_id in ids.items():
+        text = text.replace(row_id, f"<{field}>")
+    return dict(json.loads(text))
 
 
 def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any] | None:
@@ -219,6 +231,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "task_id": seed.task_id or str(uuid.uuid4()),
         "blob_key": seed.blob_key or "canary-blob",
         "label": "canary",
+        # Two registrations of a source, which knowledge.source.consolidate compares.
+        "survivor": {"namespace": namespace, "name": "canary"},
+        "retiring": [{"namespace": namespace, "name": "canary-2"}],
         "conversation_id": seed.saved_conversation_id or "canary",
         "message_ids": [seed.saved_message_id or "m1"],
         # Source worker setup names a profile by its opaque worker id and digest.
@@ -255,6 +270,10 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if model is SessionBriefGetInput:
         # Without a key, a session or a project it is refused: read tenant A's canary brief.
         hints["brief_key"] = seed.brief_key
+    if model is KnowledgeCitationsCheckInput:
+        # knowledge.citations.check takes `citations` or a draft in `text`, one of them:
+        # the citation of tenant A's canary.
+        del hints["text"]
     if "identifiers" in model.model_fields:
         # erasure.speaker_preview: one person, by email, in the namespace probed.
         hints["namespaces"] = [namespace]

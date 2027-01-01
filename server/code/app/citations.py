@@ -584,13 +584,15 @@ def _judge_name(c: cit.Citation, idx: _Index) -> None:
             c.verdict, c.reason = "unresolved", "name_unknown"
         return
     mismatch = idx.name_via.get(c.name, "") if c.name in idx.name_as else ""
-    defs: dict[str, dict[str, Any]] = {}
+    # The same name can have platform-specific definitions in different files.
+    defs: dict[tuple[str, str], dict[str, Any]] = {}
     for r in idx.names.get(c.name, []):
         q = str(r.get("qualified_name") or "")
-        if q and q not in defs:
-            defs[q] = {
+        path = str(r.get("path") or "")
+        if q and (q, path) not in defs:
+            defs[q, path] = {
                 "qualified_name": q,
-                "path": str(r.get("path") or ""),
+                "path": path,
                 "kind": str(r.get("kind") or ""),
                 "tier": str(r.get("tier") or ""),
                 "start_line": int(r.get("start_line") or 0),

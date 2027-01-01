@@ -138,7 +138,8 @@ async def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
         body = {**at, "include_turns": True, **({"turns_cursor": cursor} if cursor else {})}
         page = _post(control_plane_url, admin, "knowledge.get", body)["discussion"]
         assert len(page["turns"]) == size
-        assert page["participants"] == [{"name": "Ana Ruiz", "email": "ana@acme.com"}]
+        [ana] = page["participants"]
+        assert ana == {"name": "Ana Ruiz", "email": "ana@acme.com", "person": None}
         seen += page["turns"]
         cursor = page["next_turns_cursor"]
     assert cursor is None
@@ -270,7 +271,9 @@ async def test_erasure_deletes_a_namespaces_maps_and_a_users_whole_keys(ch_clien
         return await turn_steps.delete_by_user(org, [user]), await residue("user", user)
 
     async with stores():
-        assert await by_user() == (2, 0)
+        deleted, left = await by_user()
+    # One row when a merge folded the key's two versions before the erasure counted them.
+    assert deleted in (1, 2) and left == 0
     assert keys() == {(ns, "calls/team.md"), (other, "calls/team.md")}
 
     async def by_namespace() -> tuple[int, int]:

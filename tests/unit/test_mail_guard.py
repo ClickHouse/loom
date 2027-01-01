@@ -5,10 +5,11 @@ how a failed read refuses, and what `knowledge.source.worker_assign`, its previe
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,24 +17,38 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import alias_rows, scim
+from server.auth import alias_rows, machines, reach, scim
 from server.core import governance_journal
 from server.core import governance_journal_store as journal_store
+from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
+    LoomServerError,
     OverloadedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.erasure.app import speaker_entries
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
+from server.knowledge.api import ops_sources
 from server.knowledge.api.models_sources import (
     KnowledgeSourceMailboxAttestation,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import catalog_admin, document_rules, mail_guard, org_identity
+from server.knowledge.app import (
+    catalog_admin,
+    collection_wide_ack,
+    document_rules,
+    mail_guard,
+    org_identity,
+)
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import exposure
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -45,6 +60,7 @@ from server.knowledge.domain.mail_guard import (
 from server.knowledge.domain.org_identity import address_hash
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import person_addresses
+from server.operations.base import Operation
 from server.settings import settings
 from tests.unit.card_world import NS, ORG, CardWorld, update
 from tests.unit.card_world import world as world  # the fixture
@@ -72,6 +88,14 @@ def _facts(*addresses: str) -> Facts:
 
 
 NO_PERSON = Facts()
+# The detail of the mail fleet gate: every caller asks before it writes, so it says so.
+_FLEET_BEHIND = {"retry_after_s": 30, "reason": "rollout_incomplete", "retryable": True}
+
+
+def _answer(e: LoomServerError, op: Operation) -> dict[str, Any]:
+    """The body HTTP answers when `op`'s handler raises `e`."""
+    status = e.status_code
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 def _decide(
@@ -356,10 +380,79 @@ def test_mail_fields_of_another_form_are_unreadable(fields: dict[str, Any]) -> N
 
 def test_a_mail_column_a_later_build_wrote_answers_a_retry() -> None:
     """Fails when a call reads a mail column it cannot parse as no mail source, or answers
-    a refusal a client does not retry while the later build rolls out."""
+    a refusal a client does not retry while the later build rolls out: the update, which
+    is not idempotent, as a call that may have written (`retryable: false`)."""
     with pytest.raises(OverloadedError) as e:
         mail_guard.stored_config(json.dumps({"shape": "later_shape"}))
-    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert e.value.extra == {
+        "retry_after_s": 30,
+        "reason": "rollout_incomplete",
+        "retryable": True,
+    }
+    body = _answer(e.value, ops_sources.knowledge_source_update)
+    assert (body["code"], body["reason"]) == ("OVERLOADED", "rollout_incomplete")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert body["next_step"] == "Retry after 30 seconds."
+
+
+def test_a_refusal_names_the_refused_mailboxes_among_the_addresses_a_call_sent() -> None:
+    """Fails when `require_none_refused`, given the addresses a call sent, names a refused
+    mailbox outside them, answers the `reason` or the message of any but the first refused
+    mailbox among them, or with none of them refused answers anything but `reason`
+    `mailboxes` and the text that names no mailbox; given none it names every refused
+    mailbox, and a config with no refused mailbox passes each way. `sent_addresses` reads
+    them from a call's `mailboxes` and attestations, a withdrawal included, as the guard
+    keys them."""
+    config = _config(A, B)
+    wide = {"evidence": _evidence("shared", "wider").as_json(), "mapped": True}
+    user = {"evidence": _evidence("user").as_json(), "mapped": True}
+    verdicts = mail_guard.decide_all(config, {A: wide, B: user}, NO_PERSON)
+
+    def refused(sent: frozenset[str] | None) -> ValidationError:
+        with pytest.raises(ValidationError) as e:
+            mail_guard.require_none_refused(config, verdicts, sent=sent)
+        return e.value
+
+    both = refused(None)
+    assert [m["address"] for m in both.extra["mailboxes"]] == [A, B]
+    first = refused(frozenset({A}))
+    assert first.extra == {
+        "reason": "credential_too_wide",
+        "mailboxes": both.extra["mailboxes"][:1],
+    }
+    assert first.message == rules.refusal_text(verdicts[A], A)
+    one = refused(frozenset({B}))
+    assert one.extra == {"reason": "personal_mailbox", "mailboxes": both.extra["mailboxes"][1:]}
+    assert one.message == rules.refusal_text(verdicts[B], B) and A not in one.message
+    pair = refused(frozenset({A, B}))
+    assert pair.extra == {"reason": "credential_too_wide", "mailboxes": both.extra["mailboxes"]}
+    assert pair.message == first.message
+    none = refused(frozenset())
+    assert (none.message, none.extra) == (mail_guard.UNSENT_REFUSED, {"reason": "mailboxes"})
+    shared = {"evidence": _evidence("shared").as_json(), "mapped": True}
+    admitted = mail_guard.decide_all(config, {A: shared, B: shared}, NO_PERSON)
+    for sent in (None, frozenset(), frozenset({A})):
+        mail_guard.require_none_refused(config, admitted, sent=sent)
+
+    withdrawal = KnowledgeSourceMailboxAttestation(address=" B@Example.com ", withdraw=True)
+    fields = {"mailboxes": [" A@Example.com"], "mailbox_attestations": [withdrawal]}
+    assert mail_guard.sent_addresses(fields) == frozenset({A, B})
+    assert mail_guard.sent_addresses({"mailbox_attestations": []}) == frozenset()
+    assert mail_guard.sent_addresses({"sender_exclusions": ["@example.org"]}) == frozenset()
+
+
+def test_a_card_context_built_without_the_administrator_verdict_is_a_readers() -> None:
+    """Fails when a mail change of a card context built without the administrator verdict
+    names a mailbox its call did not send."""
+    config = _config(A, B)
+    user = {"evidence": _evidence("user").as_json(), "mapped": True}
+    verdicts = mail_guard.decide_all(config, {A: user, B: user}, NO_PERSON)
+    ctx = catalog_admin.CardContext(
+        None, None, mail=mail_guard.MailContext(None, config, {}, verdicts)
+    )
+    with pytest.raises(ValidationError) as e:
+        catalog_admin._mail_changes(ctx, {"sender_exclusions": ["@example.org"]})
+    assert (e.value.message, e.value.extra) == (mail_guard.UNSENT_REFUSED, {"reason": "mailboxes"})
 
 
 # ---- the person stores ----
@@ -648,20 +741,35 @@ def test_no_journal_record_of_a_mail_act_keeps_an_admins_subject_in_clear() -> N
 async def test_assign_waits_for_every_process_to_read_mail_sources(
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the assignment, which is not idempotent, answers the mail fleet gate as a
+    call that may have written (`retryable: false`), or when the refused call reads a
+    person store, takes the sources lease or writes anything. The body is built as HTTP
+    builds it."""
     asked = _person_facts(monkeypatch)
     registry.fleet_behind = {rules.MAIL_SOURCES_MIGRATION}
-    for call, body in (
-        (assigned.handle_knowledge_source_worker_assign, _mail_body()),
+    for call, sent, op in (
+        (
+            assigned.handle_knowledge_source_worker_assign,
+            _mail_body(),
+            ops_sources.knowledge_source_worker_assign,
+        ),
         (
             assigned.handle_knowledge_source_worker_assign_preview,
             KnowledgeSourceWorkerAssignPreviewInput(**_mail_body().model_dump(exclude_unset=True)),
+            ops_sources.knowledge_source_worker_assign_preview,
         ),
     ):
         with _caller(person=False), pytest.raises(OverloadedError) as e:
-            await call(body)  # type: ignore[operator]
-        assert e.value.extra["reason"] == "rollout_incomplete"
-        assert e.value.extra["retry_after_s"] == 30
+            await call(sent)  # type: ignore[operator]
+        assert e.value.extra == _FLEET_BEHIND
+        assert e.value.message == machines.ROLLOUT_INCOMPLETE
+        body = _answer(e.value, op)
+        assert (body["code"], body["reason"]) == ("OVERLOADED", "rollout_incomplete")
+        assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+        assert body["next_step"] == "Retry after 30 seconds."
+    assert not ops_sources.knowledge_source_worker_assign.idempotent
     assert registry.written == [] and writes.order == [] and asked == []
+    assert registry.leases == []
 
 
 def _unread(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -672,9 +780,20 @@ def _unread(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _store_unread(e: pytest.ExceptionInfo[OverloadedError]) -> None:
-    """A retryable 503 that sends nobody to an attestation, which could not help."""
-    assert e.value.extra == {"retry_after_s": 5, "reason": "person_stores_unread"}
+    """A retryable 503 that sends nobody to an attestation, which could not help. Fails
+    when the assignment or the update, neither idempotent, answers it as a call that may
+    have written (`retryable: false`)."""
+    assert e.value.extra == {
+        "retry_after_s": 5,
+        "reason": "person_stores_unread",
+        "retryable": True,
+    }
     assert "attest" not in str(e.value)
+    for op in (ops_sources.knowledge_source_worker_assign, ops_sources.knowledge_source_update):
+        body = _answer(e.value, op)
+        assert not op.idempotent
+        assert (body["code"], body["reason"]) == ("OVERLOADED", "person_stores_unread")
+        assert (body["retryable"], body["retry_after_s"]) == (True, 5)
 
 
 async def test_assign_and_its_preview_answer_a_retry_when_a_person_store_is_unread(
@@ -704,7 +823,11 @@ async def test_the_preview_answers_every_verdict_and_writes_nothing(
     def journaled(*_: Any) -> Any:
         raise AssertionError("a preview builds no journal record")
 
+    async def readers(org: str, namespace: str) -> Readers:
+        return Readers(frozenset({"ada@example.com"}), False)
+
     monkeypatch.setattr(mail_guard, "journal_changes", journaled)
+    monkeypatch.setattr(collection_readers, "readers", readers)
     body = _mail_body(mailbox_attestations=[_attest(SHARED)])
     with _caller(person=False):
         out = await assigned.handle_knowledge_source_worker_assign_preview(
@@ -714,6 +837,8 @@ async def test_the_preview_answers_every_verdict_and_writes_nothing(
     assert shown[SHARED] == ("pending", "mailbox_pending", "")
     assert shown[PERSON][:2] == ("refused", "person_address")
     assert shown[PERSON][2] == rules.REFUSAL_TEXT["person_address"].format(address=PERSON)
+    # Mail read by every reader of the namespace takes the acknowledgement.
+    assert out.ack_hash and out.reader_count == 1
     assert registry.written == [] and writes.order == []
 
 
@@ -752,8 +877,6 @@ def mail_world(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> CardWorld:
     async def insert(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         w.order.append("card")
         await real_insert(table, rows, **kw)
-
-    from server.auth import machines
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(source_ops, "sync_detail", sync_detail)
@@ -885,6 +1008,72 @@ async def test_an_attestation_sent_again_writes_and_records_nothing(
     assert [m.verdict for m in out.mailboxes or []] == ["ok"]
 
 
+ACK = {"at": AT, "reader_count": 3}
+# An acknowledged source and each row its acknowledgement's stamp writes.
+Acknowledged = tuple[KnowledgeSource, list[KnowledgeSource]]
+
+
+@pytest.fixture
+def acknowledged(mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> Acknowledged:
+    """The mail world's source acknowledged collection-wide (`ACK`) under a deployment
+    that keeps acknowledgements, its card naming one shared mailbox: the source, and each
+    row the acknowledgement's stamp writes, in order."""
+    stamped: list[KnowledgeSource] = []
+
+    async def kept() -> bool:
+        return True
+
+    async def stamp(row: KnowledgeSource) -> None:
+        stamped.append(row)
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
+    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
+    held = dataclasses.replace(mail_world.sources["team-chat"], collection_wide_ack=dict(ACK))
+    mail_world.sources["team-chat"] = held
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    return held, stamped
+
+
+@pytest.mark.source_controls
+async def test_a_mailbox_added_withholds_the_source_before_the_card_names_it(
+    mail_world: CardWorld, acknowledged: Acknowledged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source withholds
+    it only after its card row: a card write that lands and then fails would leave the
+    mailbox named under the acknowledgement, and a retry, which finds it named already,
+    stamps nothing."""
+    held, stamped = acknowledged
+
+    async def card_fails(table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OverloadedError("the card write did not answer")
+
+    monkeypatch.setattr(mail_world.ch, "insert", card_fails)
+    with pytest.raises(OverloadedError):
+        await catalog_admin.update_card(held, update(mailboxes=[A, B]))
+    [row] = stamped
+    # Its deadline is now: from the stamp the read gate withholds it.
+    assert row.ack_due_at and exposure.past_due(row.ack_due_at, utc_now())
+    assert row.collection_wide_ack == ACK
+
+
+@pytest.mark.source_controls
+async def test_an_update_that_withholds_the_source_names_it_in_applied(
+    acknowledged: Acknowledged,
+) -> None:
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source, which
+    withholds the source until a person renews the acknowledgement, answers nothing of it,
+    or when an edit that stores the source as it was names an acknowledgement left due."""
+    held, stamped = acknowledged
+    out = await catalog_admin.update_card(held, update(mailboxes=[A], description="Help"))
+    assert out.applied == [] and stamped == []
+    out = await catalog_admin.update_card(held, update(mailboxes=[A, B]))
+    [row] = stamped
+    assert row.ack_due_at and exposure.past_due(row.ack_due_at, utc_now())
+    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
+        {"field": "collection_wide_ack", "reason": "acknowledgement_due"}
+    ]
+
+
 @pytest.mark.source_controls
 async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWorld) -> None:
     _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
@@ -900,16 +1089,109 @@ async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWo
 
 
 @pytest.mark.source_controls
-@pytest.mark.parametrize("sent", [{"mailboxes": [A]}, {"mailbox_attestations": [_attest(A)]}])
-async def test_update_waits_for_every_process_to_read_mail_sources(
-    mail_world: CardWorld, sent: dict[str, Any]
+async def test_a_mail_change_narrowed_to_an_audience_answers_no_mailbox(
+    mail_world: CardWorld,
 ) -> None:
+    """A mail change answers a namespace admin each mailbox it sent, as a list shows a
+    mail source's mailboxes to one. On a request narrowed to an audience it writes its
+    row and answers no mailbox."""
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    source = mail_world.sources["team-chat"]
+    out = await catalog_admin.update_card(source, update(mailboxes=[A, B]))
+    assert [m.address for m in out.mailboxes or []] == [A, B]
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        out = await catalog_admin.update_card(source, update(mailboxes=[A]))
+    assert rules.mail_config(mail_world.written()[-1]["mail"]).mailboxes == (A,)  # type: ignore[union-attr]
+    assert out.mailboxes is None
+
+
+@pytest.mark.source_controls
+async def test_a_refused_mail_change_narrowed_to_an_audience_names_the_mailboxes_its_call_sent(
+    mail_world: CardWorld,
+) -> None:
+    """Fails when a refused mail change narrowed to an audience names a mailbox its call
+    did not send: it names the refused mailboxes among those the call sent, in `mailboxes`
+    or in an attestation, and with none of them refused answers `reason` `mailboxes` and
+    the text that names no mailbox. The caller alone is answered every refused mailbox,
+    and no refusal writes a card row or a journal record."""
+    source = mail_world.sources["team-chat"]
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def refused(*, alone: bool = False, **sent: Any) -> ValidationError:
+        """The refusal of one mail change, narrowed to the audience unless `alone`."""
+        with pytest.raises(ValidationError) as e:
+            with nullcontext() if alone else reach.bound(audience):
+                await catalog_admin.update_card(source, update(**sent))
+        assert (mail_world.written(), mail_world.order) == ([], [])  # type: ignore[attr-defined]
+        return e.value
+
+    def unsent(e: ValidationError) -> bool:
+        named = any(address in e.message for address in (A, B))
+        return (e.message, e.extra, named) == (
+            mail_guard.UNSENT_REFUSED,
+            {"reason": "mailboxes"},
+            False,
+        )
+
+    # A user mailbox the worker reported beside a shared one, and a sender field alone.
+    _store_mail(mail_world, _config(A, B), **{A: _evidence("shared"), B: _evidence("user")})
+    exclusions = ["@example.org"]
+    e = await refused(alone=True, sender_exclusions=exclusions)
+    assert e.extra["reason"] == "personal_mailbox"
+    assert [(m["address"], m["rule"]) for m in e.extra["mailboxes"]] == [(B, "user_mailbox")]
+    assert unsent(await refused(sender_exclusions=exclusions))
+    e = await refused(mailboxes=[A, B])
+    assert e.extra["reason"] == "personal_mailbox"
+    assert [m["address"] for m in e.extra["mailboxes"]] == [B]
+
+    # Two user mailboxes: an attestation names its own, and a withdrawal of all names none.
+    _store_mail(mail_world, _config(A, B), **{A: _evidence("user"), B: _evidence("user")})
+    with _person_admin():
+        e = await refused(mailbox_attestations=[_attest(B)])
+        assert [m["address"] for m in e.extra["mailboxes"]] == [B] and A not in e.message
+        assert unsent(await refused(mailbox_attestations=[]))
+
+    # A source admitted on the acknowledgement, which the call takes back.
+    on_ack = dataclasses.replace(_config(A, B), credential_ack=True)
+    wide = _evidence("shared", "unscoped")
+    _store_mail(mail_world, on_ack, **{A: wide, B: wide})
+    with _person_admin():
+        e = await refused(alone=True, mailbox_credential_ack=False)
+        assert e.extra["reason"] == "credential_too_wide"
+        assert [m["address"] for m in e.extra["mailboxes"]] == [A, B]
+        assert unsent(await refused(mailbox_credential_ack=False))
+
+
+@pytest.mark.source_controls
+@pytest.mark.parametrize("sent", [{"mailboxes": [A]}, {"mailbox_attestations": [_attest(A)]}])
+@pytest.mark.parametrize(
+    "cards_behind", [False, True], ids=["behind the mail migration", "behind every migration"]
+)
+async def test_update_waits_for_every_process_to_read_mail_sources(
+    mail_world: CardWorld, sent: dict[str, Any], cards_behind: bool
+) -> None:
+    """Fails when the update, which is not idempotent, answers the mail fleet gate as a call
+    that may have written (`retryable: false`), when a fleet behind the card table's
+    migration too, or unread, gets the card gate's refusal, which names no `retryable`, or
+    when the refused call takes the sources lease, or writes a card row or a journal record.
+    The body is built as HTTP builds it."""
+    w: Any = mail_world
     _store_mail(mail_world, _config(A))
-    mail_world.behind.add(rules.MAIL_SOURCES_MIGRATION)  # type: ignore[attr-defined]
+    if cards_behind:
+        mail_world.fleet_ready = False
+    else:
+        w.behind.add(rules.MAIL_SOURCES_MIGRATION)
     with _person_admin(), pytest.raises(OverloadedError) as e:
         await catalog_admin.update_card(mail_world.sources["team-chat"], update(**sent))
-    assert e.value.extra["reason"] == "rollout_incomplete"
-    assert mail_world.written() == []
+    assert e.value.extra == _FLEET_BEHIND
+    assert e.value.message == machines.ROLLOUT_INCOMPLETE
+    op = ops_sources.knowledge_source_update
+    body = _answer(e.value, op)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["next_step"]) == ("rollout_incomplete", "Retry after 30 seconds.")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert mail_world.written() == [] and w.order == [] and mail_world.leases == []
 
 
 @pytest.mark.source_controls
@@ -921,6 +1203,22 @@ async def test_update_takes_an_attestation_only_from_a_person(mail_world: CardWo
         )
     assert e.value.extra["refused_action"] == "mailbox_attestation"
     assert mail_world.written() == [] and mail_world.order == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.source_controls
+async def test_update_of_a_card_a_later_build_wrote_answers_a_retry_and_writes_nothing(
+    mail_world: CardWorld,
+) -> None:
+    """Fails when the update writes a card row or a journal record before it reads the
+    stored mail column: its refusal says the call stored nothing (`retryable`)."""
+    w: Any = mail_world
+    mail_world.store(NS, "team-chat", "s_1", mail=json.dumps({"shape": "later_shape"}))
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(mail_world.sources["team-chat"], update(mailboxes=[A]))
+    body = _answer(e.value, ops_sources.knowledge_source_update)
+    assert (body["reason"], body["retryable"]) == ("rollout_incomplete", True)
+    assert (body["retry_after_s"], body["next_step"]) == (30, "Retry after 30 seconds.")
+    assert mail_world.written() == [] and w.order == []
 
 
 @pytest.mark.source_controls

@@ -34,7 +34,7 @@ from loom import Agent, Datapack, SyncAgent, ops
 from loom.memory import MemoryClient
 from loom.sync import _CLIENT_ATTRS
 
-from scripts.codegen.op_reach_census import _sdk_index
+from scripts.codegen.op_reach_census import sdk_index
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -365,7 +365,7 @@ def test_memory_methods_return_their_ops_typed_answer() -> None:
     """Fails when an `agent.memory` method that posts an op is typed to return a plain
     dict, or a TypedDict that lacks a key of the op's output: it returns the op's
     `loom.ops` output TypedDict, or one adding the SDK's own keys to it (`set`)."""
-    posted = _sdk_index(ROOT)[0]["MemoryClient"]
+    posted = sdk_index(ROOT)[0]["MemoryClient"]
     assert posted["set"] == {"memory.set"}
     for name, op_names in sorted(posted.items()):
         returned = get_type_hints(getattr(MemoryClient, name))["return"]

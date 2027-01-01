@@ -219,13 +219,13 @@ def attribution() -> Attribution:
     org = genai.admitted_org()
     if not org:
         return Attribution()
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth, ident = current_auth(), genai.admitted_identity()
+    ident = genai.admitted_identity()
     return Attribution(
         org=org,
         namespace=ident.get("namespace", ""),
-        subject=(auth.subject or "") if auth is not None else "",
+        subject=caller_in(org),
         user_id=ident.get("user_id", ""),
     )
 
@@ -258,8 +258,8 @@ async def require() -> Customer:
     when what names its identity cannot be read."""
     who = attribution()
     org = who.org
-    if org and await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+    if org:
+        await refuse_switched_off(org)
     if not org and not _system.get() and splits():
         # An identity header names whom a call is for: one that names no org would go
         # out as the gateway's default identity, billed to no one it names.
@@ -363,21 +363,25 @@ async def groups(
     one org's call while the others go on. With `apart` each namespace is its own
     group too, judged by its own namespace; None reads it now
     (`endpoint_posture.keeps_namespaces_apart`: while a model endpoint may hold a
-    restricted scope's call)."""
-    if apart is None:
-        from server.llm import endpoint_posture  # it imports this module
+    restricted scope's call). An org with an embedding route keeps its namespaces apart
+    whatever `apart` says, so each call is wholly inside its route's scope or outside it
+    (`embedding_route`), and so does every org while the routes are unread."""
+    from server.llm import embedding_route, endpoint_posture  # they import this module
 
+    if apart is None:
         apart = endpoint_posture.keeps_namespaces_apart()
     rows = list(rows)
+    routed = None if apart else await embedding_route.routed_orgs()
     # One group per rendered identity: rows of two namespaces one agent owns share a
     # call, unless namespaces are kept apart. An identity that cannot be read is its own
     # group, held where it is called.
     keys: dict[Attribution, tuple[str, str, object]] = {}
     out: dict[tuple[str, str, object], tuple[Attribution, list[int]]] = {}
     for i, r in enumerate(rows):
-        a = split_by(r, apart=apart)
+        own = apart or routed is None or r.org in routed
+        a = split_by(r, apart=own)
         if a not in keys:
-            ns = a.namespace if apart else ""
+            ns = a.namespace if own else ""
             try:
                 keys[a] = (a.org, ns, await render_identity(a))
             except IdentityUnread:
@@ -390,6 +394,13 @@ async def switched_off(org: str) -> bool:
     """Whether `org`'s model calls are switched off. Raises SwitchUnread
     when this process's copy of the switch is too old to trust."""
     return org in await switched_off_orgs()
+
+
+async def refuse_switched_off(org: str) -> None:
+    """Raises ModelCallsDisabled when `org`'s model calls are switched off, and
+    SwitchUnread when this process's copy of the switch is too old to trust."""
+    if await switched_off(org):
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
 
 
 async def switched_off_orgs() -> frozenset[str]:

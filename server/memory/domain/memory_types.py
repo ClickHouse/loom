@@ -58,16 +58,33 @@ DEFINITION = "definition"
 # kind and state, and is identified by its key.
 KIND_TYPES: frozenset[str] = frozenset({"requirement", "hypothesis", "experiment", "decision"})
 
+# A statement an answer cited, kept by the live plane under a key naming its source, its
+# shape and the answer (`server.live.domain.proven`): two runs of one shape are two records.
+PROVEN_QUERY = "proven_query"
+
 # Types whose rows are identified by their key, not their text: a decision's key is
 # its category + scenario, so two rows under different keys are two rows however
 # alike they read.
-KEY_IDENTIFIED_TYPES: frozenset[str] = KIND_TYPES | {DEFINITION}
+KEY_IDENTIFIED_TYPES: frozenset[str] = KIND_TYPES | {DEFINITION, PROVEN_QUERY}
 
-# Types judged against no row under another key: a definition names a term, and a
-# requirement, hypothesis or experiment contradicts another row only through a
-# `contradicts` link. Templated experiment runs and competing hypotheses read alike, and
-# an automatic verdict on them would flag or retire rows nobody asked to change.
+# Types judged against no row under another key: a definition names a term, a proven
+# query is one answer's statement, and a requirement, hypothesis or experiment contradicts
+# another row only through a `contradicts` link. Templated experiment runs and competing
+# hypotheses read alike, and an automatic verdict on them would flag or retire rows nobody
+# asked to change.
 JUDGED_ALONE_TYPES: frozenset[str] = KEY_IDENTIFIED_TYPES - {"decision"}
+
+# Every memory type Loom ships: the three searchable types a write names without any rule of
+# its own (`semantic`, the default of a write, `preference` and `procedural`) and each type
+# the sets above name. `memory_type` is a free string, so any other value is a name its
+# writer chose; a reader that must tell the two apart reads this set
+# (`prompt_fence.AS_WRITTEN_UNDER`).
+BUILT_IN_TYPES: frozenset[str] = (
+    frozenset({"semantic", "preference", "procedural"})
+    | NON_SEARCHABLE_TYPES
+    | HIDDEN_FROM_UNFILTERED_SEARCH
+    | KEY_IDENTIFIED_TYPES
+)
 
 
 def _row_field(row: Any, name: str) -> Any:

@@ -1925,17 +1925,59 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+def _local_blob_env() -> dict[str, str]:
+    return auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+async def _start_cat_file(git_dir: str, env: dict[str, str]) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+    )
+
+
 class LocalBlobBatch:
     """Read local commit paths in order. Reuse Git only after a complete reply."""
 
     def __init__(self, git_dir: str) -> None:
         self.git_dir = git_dir
         self.proc: asyncio.subprocess.Process | None = None
+        self._directory: os.stat_result | None = None
+
+    async def start(self) -> None:
+        """Open a local reader without sending any revision or path."""
+        self._directory = await asyncio.to_thread(os.stat, self.git_dir)
+        self.proc = await _start_cat_file(self.git_dir, _local_blob_env())
+
+    async def ready_for(self, git_dir: str) -> bool:
+        """A replaced mirror can have the same path as the one Git opened."""
+        return (
+            git_dir == self.git_dir
+            and self._directory is not None
+            and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
+
+    async def discard(self) -> None:
+        """An unused reader has no reply to wait for."""
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            await _kill(proc)
 
     async def read(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
         if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
             return None
-        env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        env = _local_blob_env()
         return await _capped_blob(
             self.git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env, batch=self
         )
@@ -2036,18 +2078,7 @@ async def _capped_blob(
     if batch is not None and batch.proc is not None:
         proc, batch.proc = batch.proc, None
     else:
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            *UNQUOTED_PATHS,
-            "--git-dir",
-            git_dir,
-            "cat-file",
-            "--batch",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=env,
-        )
+        proc = await _start_cat_file(git_dir, env)
     assert proc.stdin is not None and proc.stdout is not None
     whole = False  # each complete frame ends at a line feed
     try:
@@ -2240,7 +2271,7 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
-def _batch_paths(paths: Collection[str]) -> list[str]:
+def batch_paths(paths: Collection[str]) -> list[str]:
     """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
     one git reads as relative to its working directory (`./`, `../`), which a bare
     mirror refuses and which no tree holds."""
@@ -2257,8 +2288,8 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name (`_batch_paths`)."""
-    wanted = _batch_paths(paths)
+    as is one the batch input cannot name (`batch_paths`)."""
+    wanted = batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
@@ -2285,8 +2316,8 @@ async def blob_meta_at(
 ) -> dict[str, tuple[str, int]]:
     """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
     `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
-    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
-    wanted = _batch_paths(paths)
+    a submodule) or that a batch line cannot name (`batch_paths`) is left out."""
+    wanted = batch_paths(paths)
     if not wanted:
         return {}
     revision = _rev(rev)

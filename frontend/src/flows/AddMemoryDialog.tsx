@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -6,15 +6,20 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { memoryKeyError } from "./memoryKeyError";
 import { useSharedWriteRule } from "./useSharedWriteRule";
-import { getMemory, setMemory, storedToken, type Identity } from "../api";
+import { getMemory, memorySetBody, setMemory, storedToken, type Identity, type SetMemoryOpts } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { DASHBOARD_AGENT } from "../lib/format";
 import { humanizeError, isRolloutIncomplete, toastCommitted } from "../lib/errorWords";
 import { ApiError, isPublicationPending } from "../lib/errors";
-import { isOwnPlace } from "../lib/namespace";
+import { isOwnPlace, isPersonalCollection } from "../lib/namespace";
+import { savedOutcomeLine } from "../lib/labelWords";
 import { privateSwitch } from "../lib/privateNotes";
+import { publicationTargets } from "../lib/publicationTargets";
 import { useStore } from "../lib/state";
+import { useOutcomeDryRun } from "../lib/useOutcomeDryRun";
+import { KeptSaveNotice } from "../components/KeptNotice";
+import type { DisclosurePreview } from "../api/labels";
 import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
@@ -26,6 +31,16 @@ import {
   proposalRefusal,
   proposalSent,
 } from "./confirmMemoryWrite";
+
+// The dialogs a kept save offers, loaded on first use.
+const PublishDialog = lazy(() => import("../components/PublishDialog").then((m) => ({ default: m.PublishDialog })));
+const RequestPublicationDialog = lazy(() =>
+  import("../components/RequestPublicationDialog").then((m) => ({ default: m.RequestPublicationDialog })),
+);
+
+/** How a save stores a write drawn from restricted items: as the server decides, for the
+ *  readers its items admit, or as the server decides and then asks for its publication. */
+type SaveAs = "auto" | "labelled" | "request";
 
 interface Props {
   open: boolean;
@@ -75,6 +90,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   const [expiryIdx, setExpiryIdx] = useState(0);
   const [isPrivate, setIsPrivate] = useState(false);
   const whoami = useStore((s) => s.whoami);
+  const myNamespaces = useStore((s) => s.myNamespaces);
   const canBePrivate = privateSwitch(whoami, identity.namespace);
   const own = isOwnPlace(identity.namespace, whoami?.subject);
   const { readScope } = memoryReadLimits(storedToken(), whoami);
@@ -86,6 +102,15 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   const inspect = useStore((s) => s.inspect);
   // Where a note saved as private is when the server did not keep it private.
   const [exposedIn, setExposedIn] = useState<string | null>(null);
+  // What a save drawn from restricted items said of where it went, and the row it asked to
+  // have published.
+  const [stored, setStored] = useState<{ line: string; requestFor: string | null } | null>(null);
+  // The new write whose publication the person previews before it is saved, and the preview
+  // its dry run read.
+  const [publishing, setPublishing] = useState<{
+    write: Record<string, unknown>;
+    read: DisclosurePreview | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Namespace tags, surfaced as datalist suggestions on the tag input.
@@ -115,6 +140,8 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     setIsPrivate(false);
     setAskForReview(false);
     setExposedIn(null);
+    setStored(null);
+    setPublishing(null);
     setError(null);
     setBusy(false);
   };
@@ -125,25 +152,36 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   };
 
   const keyError = memoryKeyError(memoryKey);
+  const key = memoryKey.trim();
+  const text = value.trim();
+  const valid = key !== "" && text !== "" && !keyError;
+  // Attribute to `loom-ui`, not the picker (which is "view as", not the
+  // writer) — Conflicts/Audit/Spending key off `agent`.
+  const writer = { ...identity, agent: DASHBOARD_AGENT };
+  const tags = tagsInput
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  const writeOpts = (as: SaveAs): SetMemoryOpts => ({
+    memoryType: "semantic",
+    tags,
+    ttlSeconds: EXPIRY_OPTIONS[expiryIdx].ttlSeconds,
+    private: isPrivate,
+    ...(proposed && { proposed: true }),
+    ...(as === "labelled" && { labelled: true }),
+  });
+  // Where the write would go, asked by its dry run. A note kept private is for its person
+  // alone already, so none is asked for it.
+  const dryRunKey = open && !isPrivate ? `${identity.namespace}\n${key}` : null;
+  const kept = useOutcomeDryRun(valid ? () => memorySetBody(writer, key, text, writeOpts("auto")) : null, dryRunKey);
 
   // A switch that turned unavailable while it was on sends nothing: the note would be the team's.
-  const canSubmit =
-    memoryKey.trim() !== "" &&
-    value.trim() !== "" &&
-    !keyError &&
-    !busy &&
-    (!isPrivate || canBePrivate.available) &&
-    (!shared || rule !== "checking");
+  const canSubmit = valid && !busy && (!isPrivate || canBePrivate.available) && (!shared || rule !== "checking");
 
-  const onSubmit = async () => {
+  const onSubmit = async (as: SaveAs = "auto") => {
     if (!canSubmit || reason) return;
     setBusy(true);
     setError(null);
-    const key = memoryKey.trim();
-    const text = value.trim();
-    // Attribute to `loom-ui`, not the picker (which is "view as", not the
-    // writer) — Conflicts/Audit/Spending key off `agent`.
-    const writer = { ...identity, agent: DASHBOARD_AGENT };
     const sentAt = closings.current;
     const closed = () => closings.current !== sentAt;
     const openIn = (namespace: string) => ({
@@ -160,18 +198,8 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       setExposedIn(where);
       setBusy(false);
     };
-    const tags = tagsInput
-      .split(",")
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
     try {
-      const saved = await setMemory(writer, key, text, {
-        memoryType: "semantic",
-        tags,
-        ttlSeconds: EXPIRY_OPTIONS[expiryIdx].ttlSeconds,
-        private: isPrivate,
-        ...(proposed && { proposed: true }),
-      });
+      const saved = await setMemory(writer, key, text, writeOpts(as));
       if (isPrivate && saved.private !== true) return showExposed(saved.namespace);
       // The answer says who reads the note: two sentences or three, with the time to read them.
       if (isPrivate) toastWithId([saved.next, saved.recorded_conversation_note].filter(Boolean).join(" "), "ok", null);
@@ -183,6 +211,16 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
           saved,
           proposed ? "propose" : "add",
         );
+      // The write's own answer says where it went, which a read since its dry run may have
+      // changed: the dialog says so, and asks for the publication of a kept row when asked.
+      const line = savedOutcomeLine(saved, identity.namespace);
+      if (line && !closed()) {
+        onAdded();
+        const keptId = saved.withheld?.kept_in ? (saved.memory_id ?? "") : "";
+        setStored({ line, requestFor: as === "request" && keptId ? keptId : null });
+        setBusy(false);
+        return;
+      }
     } catch (e) {
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
@@ -217,6 +255,32 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     onAdded();
     if (!closed()) close(false);
   };
+
+  if (stored !== null) {
+    return (
+      <Modal open={open} onOpenChange={close} title="Add memory" className="w-full max-w-[560px]">
+        <Alert role="status" state="info" text={stored.line} />
+        <ModalFooter>
+          <Button type="primary" htmlType="button" onClick={() => close(false)}>
+            Done
+          </Button>
+        </ModalFooter>
+        {stored.requestFor && (
+          <Suspense fallback={null}>
+            <RequestPublicationDialog
+              org={identity.org}
+              memoryId={stored.requestFor}
+              memoryKey={key}
+              targets={publicationTargets(identity.namespace, myNamespaces)}
+              ownFirst={!isPersonalCollection(identity.namespace)}
+              onClose={() => setStored((s) => s && { ...s, requestFor: null })}
+              onDone={() => {}}
+            />
+          </Suspense>
+        )}
+      </Modal>
+    );
+  }
 
   if (exposedIn !== null) {
     return (
@@ -338,6 +402,18 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
               </Select.Item>
             ))}
           </Select>
+          {!isPrivate && (
+            <KeptSaveNotice
+              save={kept}
+              namespace={identity.namespace}
+              busy={!canSubmit}
+              onLabelled={() => void onSubmit("labelled")}
+              onPublish={() =>
+                setPublishing({ write: memorySetBody(writer, key, text, writeOpts("auto")), read: kept.preview })
+              }
+              onRequest={() => void onSubmit("request")}
+            />
+          )}
           {error && <Alert role="alert" state="danger" text={withCode(error)} />}
         </div>
         <ModalFooter>
@@ -349,6 +425,22 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
           </Button>
         </ModalFooter>
       </form>
+      {publishing && (
+        <Suspense fallback={null}>
+          <PublishDialog
+            org={identity.org}
+            subject={{ write: publishing.write }}
+            memoryKey={key}
+            target={identity.namespace}
+            read={publishing.read}
+            onClose={() => setPublishing(null)}
+            onDone={() => {
+              onAdded();
+              close(false);
+            }}
+          />
+        </Suspense>
+      )}
     </Modal>
   );
 }

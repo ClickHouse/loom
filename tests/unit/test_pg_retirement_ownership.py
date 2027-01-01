@@ -93,6 +93,8 @@ def ownership(settlement_world, monkeypatch):
     async def query_all(sql, params=None, **kwargs):
         assert "FROM loom._provider_participants" in sql
         rows = world.participant_rows
+        if params and "boot" in params:
+            return [r for r in rows if r["host_proof"].split("|")[1] == params["boot"]]
         return [r for r in rows if r["host_proof"] == params["proof"]] if params else rows
 
     def missing_process(pid, signal):

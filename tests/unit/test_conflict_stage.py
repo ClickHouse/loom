@@ -318,14 +318,21 @@ async def test_a_row_that_disputes_nothing_retires_no_batch_sibling(monkeypatch)
         return state
 
     write = NS(org="o", namespace="ns", agent="a")
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, batch(RULE_TAGS)) == [("old", "new")]
-    for state in (
-        batch(IDEA_TAGS),
-        batch(RULE_TAGS, "observe.extract:event:a>b"),
-        batch(RULE_TAGS, ends=datetime(2020, 1, 1)),
-    ):
-        assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
-        assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(bulk_set.conflicts_store, "allowlist_pairs", AsyncMock(return_value={}))
+    async with AsyncExitStack() as locks:
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, batch(RULE_TAGS), locks) == [
+            ("old", "new")
+        ]
+        for state in (
+            batch(IDEA_TAGS),
+            batch(RULE_TAGS, "observe.extract:event:a>b"),
+            batch(RULE_TAGS, ends=datetime(2020, 1, 1)),
+        ):
+            assert await bulk_set._bulk_intra_batch_pairs(None, write, state, locks) == []
+            assert [r["status"] for r in state.memory_rows] == ["active", "active"]
 
 
 async def test_a_batchs_check_skips_the_entries_past_their_end(monkeypatch) -> None:
@@ -504,7 +511,12 @@ def test_a_row_past_its_end_is_no_peer_under_either_authority() -> None:
         insert,
         vectors,
     ]
-    for sql in (conflict_candidates._PEER_ROWS_SQL, conflict_candidates.pinned_peers_sql()):
-        filled = label_scope.fill(sql, LabelScope(("n",)), params)
+    scope = LabelScope(("n",))
+    for filled in (
+        label_scope.fill(conflict_candidates._PEER_ROWS_SQL, scope, params),
+        conflict_candidates.fill_pinned_peers(
+            conflict_candidates.pinned_peers_sql(), scope, params
+        ),
+    ):
         out = clickhouse_local.run(setup, filled, params)
         assert {r["memory_key"] for r in out} == current

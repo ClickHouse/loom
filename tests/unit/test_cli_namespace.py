@@ -94,7 +94,13 @@ MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
 PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
 GRANTS = "grants.list"
-MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
+MANUAL = {
+    "mode": "manual",
+    "min_passes": 2,
+    "max_fails": 0,
+    "reject_after_fails": 0,
+    "promotion": None,
+}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
     "found": True,
@@ -684,23 +690,41 @@ def _token(**claims: Any) -> str:
             {"org": "acme", "namespaces": ["*"], "roles": ["org_admin"]},
             "`loom namespace list --all --org acme` lists every namespace of the org.",
         ),
+        # platform_admin counts at no tenant check, so `namespace.list` refuses it.
         (
             {"org": "*", "namespaces": ["*"], "roles": ["platform_admin"]},
-            "`loom namespace list --all --org acme` lists every namespace of the org.",
-        ),
-        (
-            # A third-party client's session: the server counts the role as writer.
-            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"], "sid": "s1"},
             "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
             "of acme lists them all.",
+        ),
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {
+                "org": "acme",
+                "namespaces": ["*"],
+                "roles": ["platform_admin", "writer"],
+                "sid": "s1",
+            },
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            # The sign-in of a platform admin who is an org admin too lists by the second.
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin", "org_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
         ),
     ],
     ids=[
         "star-admin",
         "star-org-org-admin",
         "tenant-org-admin",
-        "platform-admin",
-        "platform-admin-held-in-a-session",
+        "platform-admin-of-star",
+        "platform-admin-of-the-org",
+        "platform-admin-signed-in",
+        "platform-admin-and-org-admin",
     ],
 )
 def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run(
@@ -712,8 +736,9 @@ def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run
 ) -> None:
     """Fails when the list of a token that names `*`, which holds grants on only some of
     the namespaces it reaches, reads as all of them, when the line names `--all` to a
-    token `namespace.list` refuses (a namespace admin, or an org admin of `*`), when it
-    lands on standard output, or when a token that names no `*` is told so."""
+    token `namespace.list` refuses (a namespace admin, an org admin of `*`, or a platform
+    admin), when it lands on standard output, or when a token that names no `*` is told
+    so."""
     head = "Your token names `*`, so it reaches namespaces this list leaves out; "
     _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
     monkeypatch.setenv("LOOM_API_KEY", _token(**claims))
@@ -1053,6 +1078,20 @@ def test_set_sends_no_label_person_writes_the_row_holds(
     assert server.ops() == [GET]
 
 
+def test_threshold_change_keeps_team_publication(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    promotion = {"topic": "lesson", "key_prefix": "tips/", "min_passes": 3, "min_contributors": 2}
+    server.row["proposal_policy"] = {**MANUAL, "promotion": promotion}
+    code, out, _ = _run(capsys, "set", "support", "proposal_policy.mode=auto", "--apply")
+    assert code == 0 and "proposal_policy.promotion" in out
+    assert server.calls[-1][1]["proposal_policy"] == {
+        **MANUAL,
+        "promotion": promotion,
+        "mode": "auto",
+    }
+
+
 def test_set_lays_an_object_over_the_stored_one(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1196,8 +1235,8 @@ def test_set_names_assist_and_points_at_the_curator_help(
 AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: a person who administers the namespace does, with "
-    "`loom proposals accept`."
+    "An admin can accept a proposal with `loom proposals accept`. A separate "
+    "proposal_policy.promotion rule can publish eligible team copies."
 )
 
 
@@ -1331,8 +1370,8 @@ def _grant(subject: str, status: str = "active") -> dict[str, Any]:
 RESTRICT = ("classification=restricted",)
 RESTRICT_LINES = [
     "restricting support is permanent: no command or op returns it to standard",
-    "after it, a read or write needs a token that names support and a direct grant of the "
-    "caller's own: 2 people hold a direct grant here",
+    "after it, a read or write needs a direct grant of the caller's own, and a token that "
+    "names support or the caller's own sign-in: 2 people hold a direct grant here",
     "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
     "and org-readable rules stop reaching it",
     "visibility becomes private, and the join policy approval unless it is closed or approval",
@@ -1364,7 +1403,7 @@ def test_restricting_prints_what_it_does_and_sends_nothing_without_apply(
     assert server.ops() == [GET, GRANTS]
     server.more_grants = True
     _, out, _ = _run(capsys, "set", "support", *RESTRICT)
-    assert "caller's own: 500 or more people hold a direct grant here" in out
+    assert "own sign-in: 500 or more people hold a direct grant here" in out
     assert REGISTER not in server.ops()
 
 

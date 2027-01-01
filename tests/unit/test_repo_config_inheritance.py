@@ -155,14 +155,23 @@ def test_the_index_gives_each_branch_its_repositorys_trunk(
     assert index.branches == {(ORG, "code-api"): (added,)}
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("[2001:db8::0.0.0.1]/acme/api", "[2001:db8::0.0.0.2]/acme/api"),
+        ("[2001:db8::1]/../acme/api", "[2001:db8::2]/../acme/api"),
+        ("[2001:db8::0.0.0.1]/../acme/api", "[2001:db8::0.0.0.2]/../acme/api"),
+        ("ci@[2001:db8::0.0.0.1]/acme/api", "ci@[2001:db8::0.0.0.2]/acme/api"),
+    ],
+)
 def test_the_index_reads_names_of_two_addresses_in_brackets_as_two_repositories(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str
 ) -> None:
-    """Fails when operator's entries over paths, named by two IPv6 addresses in brackets
-    each written with a dotted quad, are not two repositories in the index: a branch
-    takes the trunk of the repository its own name names, and none where that
-    repository has no trunk."""
-    first, second = "[2001:db8::0.0.0.1]/acme/api", "[2001:db8::0.0.0.2]/acme/api"
+    """Fails when operator's entries over paths, whose names hold two IPv6 addresses in
+    brackets in their first parts, written with a dotted quad or without, with a `..`
+    segment after that part or text before the brackets, are not two repositories in
+    the index: a branch takes the trunk of the repository its own name names, and none
+    where that repository has no trunk."""
     api, team = "/srv/git/acme/api.git", "/srv/git/team/api.git"
     trunk = repo_config(
         org=ORG, namespace="code-api", repo=first, git_remote=api, git_branch="main"

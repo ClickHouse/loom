@@ -9,7 +9,7 @@ the vector-search SQL lives in the search service.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, pairwise
@@ -19,13 +19,21 @@ from uuid import UUID
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
-from server.core import ch_params, label_scope, rmt_carry
-from server.core.ch import late_send, start_guard, write_limit_s
+from server.core import ch_params, label_scope, request_work, rmt_carry
+from server.core.ch import (
+    class_timeout_s,
+    decision_settings,
+    late_send,
+    mutate_org,
+    start_guard,
+    statement_timeout,
+    write_limit_s,
+)
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
-from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
+from server.core.vectors.placeholders import no_vector_sql
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
@@ -343,17 +351,22 @@ async def list_for_doc(
     embedding_model: str,
     ch: _CHClient | None = None,
 ) -> list[ChunkRow]:
-    """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
+    """All active (non-superseded) chunks at one address, ordered by chunk_idx, hidden
     ones included: each reader filters by `hidden`. With their label columns, which name a
-    labelled document a reader serves to the audit rows that name it."""
+    labelled document a reader serves to the audit rows that name it. The retirements are
+    read in every namespace the label condition reads, the readable shadow included
+    (`label_scope.read_names`). A person's kept document in the derived shadow beside
+    the shared one in the target is another document at the address: a caller keeps the
+    chunks of the one it serves, by their `namespace`."""
     ch = ch or _default_client()
+    scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
+        "nss": label_scope.read_names(scope),
         "em": embedding_model,
         "uri": source_uri,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, source_uri, chunk_idx, content, tags,
@@ -366,7 +379,7 @@ async def list_for_doc(
           AND {names}
           AND embedding_model = {{em:String}}
           AND source_uri = {{uri:String}}
-          AND {_LIVE_OF_MODEL_SQL}
+          AND {live_chunk_sql(namespaces="nss", model="em")}
         ORDER BY chunk_idx ASC
         """,
         params=params,
@@ -659,12 +672,14 @@ def revision_params(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None,
 ) -> dict[str, Any]:
     """The parameters `copy_revision` and the copy of its vectors
     (`vector_copy.copy_revision_rows`) both bind: those of `REVISION_PICK` and its
     `source_uri`, the target `to_namespace` and `to_version`, the target's retention
-    `stamp` and, for a re-flag, the flags `FLAGGED_HIDDEN` reads."""
+    `stamp`, the copies' `created_at` and, for a re-flag, the flags `FLAGGED_HIDDEN`
+    reads."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -673,6 +688,7 @@ def revision_params(
         "v": upto_version,
         "to_ns": to_namespace,
         "to_v": to_version,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -690,10 +706,10 @@ def _no_vector_sql() -> str | None:
     clear pass empties it."""
     coded = codes_state.is_coded("loom.chunks", "embedding")
     if coded is False:
-        return EMPTY_VECTOR_SQL
+        return no_vector_sql(None)
     width = codes_state.stored_width("loom.chunks", "embedding")
     if coded and width:
-        return f"CAST(arrayWithConstant({int(width)}, toBFloat16(0)) AS Array(BFloat16))"
+        return no_vector_sql(width)
     return None
 
 
@@ -716,7 +732,9 @@ async def copy_revision(
     to_version: int,
     to_revision: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
@@ -724,9 +742,11 @@ async def copy_revision(
     `upto_version` (a metadata edit writes a new row version and leaves the chunks at
     theirs), into `to_namespace` at `to_version` and `to_revision`, every column and
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
-    chunks re-flagged in place with `flags`. With `drop_vector` the copies store no
-    vector (`_no_vector_sql`): their copy rows, written first, hold it. Whether every
-    one landed."""
+    chunks re-flagged in place with `flags`. `labels` (a label set id and removal
+    entries) replaces the chunks' label columns: a declassified document's.
+    `created_at` is the copies' time, which their copy rows and index rows take too.
+    With `drop_vector` the copies store no vector (`_no_vector_sql`): their copy rows,
+    written first, hold it. Whether every one landed."""
     ch = ch or _default_client()
     params = revision_params(
         org,
@@ -737,22 +757,29 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
     ) | {"to_rev": to_revision}
     if flags is not None:
         params |= {"f_reason": list(flags.reason), "f_passage": list(flags.passage)}
+    relabelled = ""
+    if labels is not None:
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+        relabelled = ", {l_set:UInt64} AS label_set_id, {l_removed:Array(String)} AS reach_removed"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them. `stamp` is the target's retention stamps
-    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
+    # against for a later move of them, and what their TTL and the TTL of their copy
+    # and index rows read.
+    # `stamp` is the target's retention stamps (`retention_days`, `org_retention_days`,
+    # `warm_days`), never the source's.
     # The copies' postings are written by the view (`mirrored_insert_settings`).
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {created_at:DateTime} AS created_at, {rd:UInt16} AS retention_days,"
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
-        f"{_FLAGGED_SQL if flags is not None else ''}{_dropped(drop_vector)})"
+        f"{_FLAGGED_SQL if flags is not None else ''}{relabelled}{_dropped(drop_vector)})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {REVISION_PICK})",
         params=params,
@@ -809,14 +836,19 @@ def moves_params(moves: Sequence[RevisionMove]) -> dict[str, Any]:
 
 
 def moves_revision_params(
-    org: str, namespace: str, moves: Sequence[RevisionMove], stamp: tuple[int, int, int]
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    stamp: tuple[int, int, int],
+    created_at: datetime,
 ) -> dict[str, Any]:
     """The parameters `copy_revisions` and the copy of its vectors
     (`vector_copy.copy_revisions_rows`) both bind for one list of `moves`: those of
-    `MOVED_SQL`, the namespace and its retention `stamp`."""
+    `MOVED_SQL`, the namespace, its retention `stamp` and the copies' `created_at`."""
     return moves_params(moves) | {
         "org": org,
         "ns": namespace,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -843,19 +875,20 @@ async def copy_revisions(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of each move's revision to its `to_version` with its `tags`,
     in the namespace, every other column and vector with them, inside ClickHouse: one
     statement for every list of moves one set of parameters carries. A tag rewrite of
-    many documents, with nothing embedded. `stamp` is the namespace's retention stamps,
-    and `drop_vector` stores no vector, as `copy_revision` takes them. Whether every
-    chunk landed."""
+    many documents, with nothing embedded. `stamp`, `created_at` and `drop_vector` are the
+    namespace's retention stamps, the copies' time and whether they store no vector, as
+    `copy_revision` takes them. Whether every chunk landed."""
     ch = ch or _default_client()
     landed = True
     for part in moves_parts(moves):
-        params = moves_revision_params(org, namespace, part, stamp) | {
+        params = moves_revision_params(org, namespace, part, stamp, created_at) | {
             "tags": [m.tags for m in part]
         }
         # Picked in an inner query, as `copy_revision` picks one document's: an outer
@@ -864,7 +897,8 @@ async def copy_revisions(
         await ch.execute(
             f"INSERT INTO loom.chunks SELECT * REPLACE ({to_v} AS doc_version,"
             f" {_moved('tags', 'Array(String)')} AS tags,"
-            f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata, now() AS created_at,"
+            f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata,"
+            " {created_at:DateTime} AS created_at,"
             " {rd:UInt16} AS retention_days, {ord:UInt16} AS org_retention_days,"
             f" {{wd:UInt16}} AS warm_days{_dropped(drop_vector)})"
             " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
@@ -1027,7 +1061,7 @@ async def live_inputs(
     rows = await ch.query_all(
         _LIVE_INPUTS_SQL,
         params={**params, "n": len(source_uris)},
-        external_data=ExternalData(**column_file("listed", "source_uri", source_uris)),
+        external_data=ExternalData(**ch_params.column_file("listed", "source_uri", source_uris)),
     )
     return {str(r["source_uri"]): [str(d) for d in r["inputs"]] for r in rows}
 
@@ -1056,16 +1090,20 @@ async def delete_versions(
     client = ch or _default_client()
     rows = {"rows": [(u, int(v)) for u, v in versions]}
     params = {"org": org, "ns": namespace, **rows}
-    await client.execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
         params=params,
+        client=client,
     )
     await vector_recentre.delete_recorded(
         org,
         namespace,
-        lambda: client.execute(
+        lambda: mutate_org(
+            [org],
             f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
             params=params,
+            client=client,
         ),
         where=_DOC_VERSIONS,
         params=rows,
@@ -1107,6 +1145,37 @@ async def retire_versions(
         ],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
+
+
+async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None) -> None:
+    """Write every retirement another label holds again under `embedding_model`, one row
+    a retired version, at the earliest time any label retired it: an embedding rebuild
+    publishes the chunk rows of every label under its target's label, and a reader
+    matches a retirement by the label of the chunk rows it reads. It names no org: the
+    rebuild is the deployment's, and publishes every org's chunk rows at once. It reads
+    the retirement table alone, which replaces on its key, so a second send leaves one
+    row a version and label; it is sent with no deduplication token, since a retry
+    groups the rows again and may cut its blocks elsewhere. A decision statement: a
+    retirement it missed would be a version served."""
+    ch = ch or _default_client()
+    # The statement groups every row of the table: it takes the DDL class's deadline, where
+    # the write deadline would stop the publication at the same statement on every retry
+    # once the table is large. With `ch_timeout_ddl_s` 0 the scope sets nothing and the
+    # write deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        await ch.execute(
+            f"""
+            INSERT INTO {SUPERSESSIONS_TABLE}
+                (org, namespace, embedding_model, source_uri, doc_version, superseded_at)
+            SELECT org, namespace, {{label:String}}, source_uri, doc_version, min(superseded_at)
+            FROM {SUPERSESSIONS_TABLE}
+            GROUP BY org, namespace, source_uri, doc_version
+            HAVING countIf(embedding_model != {{label:String}}) > 0
+            """,
+            params={"label": embedding_model},
+            settings=decision_settings(),
+            dedup=False,
+        )
 
 
 async def mark_docs_superseded(
@@ -1155,11 +1224,14 @@ async def find_doc_duplicate_clusters(
     has more than one distinct `source_uri`. Excludes empty hashes.
     Ordered by cluster size desc. `exclude` sets its values in the statement's
     parameters and returns a term over `namespace` and `source_uri` for the rows the
-    scan leaves out; '' leaves out none.
+    scan leaves out; '' leaves out none. The scan reads the namespace by its names, so it
+    holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1192,11 +1264,19 @@ async def find_chunk_duplicate_clusters(
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
     cardinality than doc clustering, so callers opt in. `exclude` is
-    `find_doc_duplicate_clusters`'s.
+    `find_doc_duplicate_clusters`'s. The retirements are read in every namespace the label
+    condition reads (`label_scope.read_names`). The scan reads the namespace by its names,
+    so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "lim": int(limit),
+    }
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1207,7 +1287,7 @@ async def find_chunk_duplicate_clusters(
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND {names}
-          AND {_LIVE_SQL}
+          AND {live_chunk_sql(namespaces="nss")}
           AND content_sha256 != ''"""
         + _excluded(exclude, params)
         + """
@@ -1234,13 +1314,16 @@ async def find_doc_by_content_sha256(
 
     Excludes the current upsert's own source_uri (no self-match) and
     empty `content_sha256` (a row without a hash must not match a non-empty
-    hash). Returns first match by ingested_at DESC, or None.
+    hash). Returns first match by ingested_at DESC, or None. The read scans the namespace
+    by its names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     if not content_sha256:
         return None
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sha": content_sha256, "ex": excluding_source_uri}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         f"""
         SELECT source_uri, doc_id, title, ingested_at
@@ -1270,30 +1353,35 @@ async def count_matching_chunk_hashes(
     """Count live chunks whose `content_sha256` is in `chunk_hashes` and
     that live under a *different* source_uri than the current upsert —
     the boilerplate-overlap signal. Pure metadata; storage stays
-    per-document.
+    per-document. Only the chunks the request's label condition admits count, as
+    `find_doc_by_content_sha256` finds a document, with the retirements of every name the
+    condition reads (`label_scope.read_names`). The count scans the namespace by its
+    names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     non_empty = [h for h in chunk_hashes if h]
     if not non_empty:
         return 0
     ch = ch or _default_client()
+    scope = await request_work.decided_scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "hashes": non_empty,
+        "ex": excluding_source_uri,
+    }
+    names = label_scope.namespaces_sql(scope, params)
     row = await ch.query_one(
-        """
+        f"""
         SELECT count() AS n
         FROM loom.chunks
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND content_sha256 IN {hashes:Array(String)}
-          AND source_uri != {ex:String}
-          AND """
-        + _LIVE_SQL
-        + """
+        WHERE org = {{org:String}}
+          AND {names}
+          AND content_sha256 IN {{hashes:Array(String)}}
+          AND source_uri != {{ex:String}}
+          AND {live_chunk_sql(namespaces="nss")}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "hashes": non_empty,
-            "ex": excluding_source_uri,
-        },
+        params=params,
     )
     return int(row["n"]) if row else 0
 
@@ -1317,14 +1405,3 @@ async def insert_chunks(
         settings=mirrored_insert_settings(),
     )
     return len(rows)
-
-
-def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
-    """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
-    lines, so a value of any bytes travels whole."""
-    return {
-        "file_name": name,
-        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
-        "fmt": "JSONEachRow",
-        "structure": [f"{column} String"],
-    }

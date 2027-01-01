@@ -53,7 +53,7 @@ def _ask_search_kwargs(
     }
 
 
-async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, dict[str, Any], str]:
+async def head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, dict[str, Any], str]:
     """(the answer's block across its reads, the block when it is read here, the index
     head that keys the negative cache). For an entry this deployment indexes itself the
     block is the 30 s per-namespace one the output carries, read here, and the head is
@@ -108,7 +108,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     from server.code.app.answers import ask
     from server.code.app.answers_cache import cited_namespace
 
-    across, as_of, head = await _head_before(repo, org, ns)
+    across, as_of, head = await head_before(repo, org, ns)
     res = await ask(
         repo,
         org,
@@ -216,9 +216,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         abstain_reason=res.abstain_reason,
         retrieval_confidence=(res.retrieval.retrieval_confidence if res.retrieval else 0.0),
         tokens_returned=res.tokens_returned,
-        context_tokens=(
-            res.retrieval.tokens_returned if res.retrieval and res.source == "synthesized" else 0
-        ),
+        context_tokens=res.context_tokens,
         trace_run_id=trace_run_id,
     )
     # The namespace the citations' read receipts are filed in.

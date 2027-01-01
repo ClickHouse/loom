@@ -142,12 +142,14 @@ def _worker_event(
     from server.observability.ledger import turn_identity
     from server.observability.run_context import clean_run_id
 
-    # Work inside a source's turn books to the source, under the turn's id: its statements'
-    # query-log CPU joins the row by that id.
+    # Work inside a source's turn books to the source, under the turn's id and call tag:
+    # its statements' query-log CPU joins the row by the tag.
     source_turn = source_context.current()
     args = dict(args or {})
     if source_turn is not None:
         args.setdefault("source_id", source_turn.source_id)
+        if source_turn.removal_id:
+            args.setdefault("removal_id", source_turn.removal_id)
     if getattr(snap, "cost_estimated", False):
         args["out_cost_estimated"] = "true"
     cost = float(getattr(snap, "cost_usd", 0.0) or 0.0)
@@ -171,6 +173,7 @@ def _worker_event(
         audience=turn.audience,
         operation=operation,
         request_id=source_turn.turn_id if source_turn is not None else "",
+        call_tag=source_turn.call_tag if source_turn is not None else "",
         latency_ms=int((time.monotonic() - started) * 1000) if latency_ms is None else latency_ms,
         success=success,
         error_code=error_code,

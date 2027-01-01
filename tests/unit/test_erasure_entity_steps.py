@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -494,14 +495,29 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
 
 class Directory:
+    """One account's directory: `verified` are its verified emails, and `CLAIMED` an email
+    it stores unverified. No other account holds a spelling of it."""
+
+    CLAIMED = "ana@old.example.com"
+
     def __init__(self, monkeypatch: pytest.MonkeyPatch, verified: list[str]) -> None:
         from server.auth import alias_rows, aliases
 
         self.ensured = 0
         self.unloaded = False
         self.verified = verified
-        # An address the account only claims: a revocation reaches it, no entity row does.
-        self.claimed = ["ana@claimed.example.com"]
+        # An address the account only claims: a revocation reaches it, no user step does.
+        self.claimed = [self.CLAIMED]
+        # The addresses of the user's own verified aliases.
+        self.aliased: list[str] = []
+        # The ledger rows of the user's erasures left waiting for a reconcile, and each
+        # read of them a pin made.
+        self.waiting: list[dict[str, Any]] = []
+        self.ledger_reads: list[tuple[Any, ...]] = []
+
+        async def waiting(org: str, scope_type: str, scope_value: str, *, until: Any) -> Any:
+            self.ledger_reads.append((org, scope_type, scope_value, until))
+            return [dict(row) for row in self.waiting]
 
         async def verified_spellings(org: str, subject: str, **kw: Any) -> list[str]:
             return [subject, *self.verified]
@@ -509,8 +525,21 @@ class Directory:
         async def spellings(org: str, subject: str, **kw: Any) -> list[str]:
             return [subject, *self.verified, *self.claimed]
 
+        async def verified_tie(org: str, subject: str, **kw: Any) -> tuple[list[str], bool]:
+            return [subject, *self.verified], True
+
         async def addresses_of(org: str, names: Any, ch: Any) -> list[str]:
-            return sorted(set(names) & {a.lower() for a in self.verified})
+            return sorted(set(names) & {"ana", *(a.lower() for a in self.verified)})
+
+        async def verified_pairs(org: str, persons: Any, ch: Any) -> list[tuple[str, str]]:
+            return [(person, a) for person in sorted(persons) for a in self.aliased]
+
+        async def admitted(org: str, pairs: Any, ch: Any, **kw: Any) -> dict[Any, str]:
+            return {pair: pair[0] for pair in pairs}
+
+        async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+            # One account holds the id and each verified email; none holds the claimed one.
+            return {name: {"ana"} for name in names if name != self.CLAIMED}
 
         async def ensure() -> None:
             self.ensured += 1
@@ -519,7 +548,13 @@ class Directory:
 
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(aliases, "spellings", spellings)
+        monkeypatch.setattr(aliases, "verified_tie", verified_tie)
         monkeypatch.setattr(alias_rows, "addresses_of", addresses_of)
+        monkeypatch.setattr(alias_rows, "verified_pairs", verified_pairs)
+        monkeypatch.setattr(alias_rows, "admitted", admitted)
+        monkeypatch.setattr(saga_steps, "_default_client", lambda: None)
+        monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
+        monkeypatch.setattr(saga_steps.erasure_ledger, "waiting", waiting)
         monkeypatch.setattr(entity_key, "ensure", ensure)
 
 
@@ -529,6 +564,8 @@ async def test_the_keys_are_the_verified_emails_and_match_a_record_and_a_speaker
     Directory(monkeypatch, ["Ana@Acme.com"])
     keys = await saga_steps.verified_contact_keys(sw.ORG, "ana")
     assert keys == keyed_hash.contact_keys([person_hash(sw.ORG, "email", "ana@acme.com")])
+    # The user's spellings hold no email the account only claims, and no key is drawn from it.
+    assert Directory.CLAIMED not in await saga_steps.folded_spellings(sw.ORG, "ana")
     assert await saga_steps.census_contact_keys(sw.ORG, "user_id", "ana") == keys
     assert await saga_steps.census_contact_keys(sw.ORG, "namespace", "eng") == []
     spec = ek.EntitySpec(
@@ -570,6 +607,8 @@ async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
 
     monkeypatch.setattr(sealed_keys, "stored", stored)
     monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
+    # The user's spellings keep the verified email: no other account holds it.
+    monkeypatch.setattr(saga_steps, "folded_spellings", verified_spellings)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     spec = ek.EntitySpec(
         key_pattern="[a-z]+",
@@ -682,7 +721,7 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
         return {"loom.entity_records": int(bool(kw["contact_keys"]))}
 
     async def folded(org: str, user_id: str) -> list[str]:
-        return [user_id]
+        return [user_id, *directory.verified]  # the verified email, until the retire
 
     async def checkpoint(**kw: Any) -> None:
         rows.append(dict(kw["row"]))
@@ -720,12 +759,15 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
         )
         return out.status
 
-    assert await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, set()) == "failed"
+    requested = {"requested_at": saga.datetime(2026, 3, 4, 5, 6, 7)}
+    row = {"id": "e1", "org": ORG, "actor": "human:t", "detail": "", **requested}
+    assert await run(row, set()) == "failed"
     assert erased == [keys] and counted == [keys]
     assert receipts.pinned_person_hashes(rows[-1]) == pinned
     assert await run(dict(rows[-1]), {"entity.erase_person", "personal.retire"}) == "failed"
     assert counted[-1] == keys
-    assert receipts.pinned_spelling_hashes(rows[-1]) == [person_hash(ORG, "form", "ana")]
+    spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@acme.com"))
+    assert receipts.pinned_spelling_hashes(rows[-1]) == spelled
     ledger = {**rows[-1], "scope_type": "user_id"}
     assert await hygiene._census_values_or_none(ledger, "user_id", "ana") == (["ana"], keys)
     assert receipts.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
@@ -743,14 +785,16 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     """The saga pins before its first step: a later run keeps the row's pin without
     reading the directory, and each run records the person hashes in the Postgres ledger
     row, which keeps the first. Beside them it pins the `form` hashes of the user's
-    spellings, the address the account only claims among them, folded as
-    `folded_spellings` reads them, and of the addresses the alias steps take as the user's,
-    that one not among them, and no spelling in clear: its steps still read the spellings
-    from the directory. A read of the keys inside `pinning_in` writes nothing to the row."""
+    spellings, folded as `folded_spellings` reads them, the address the account only claims
+    not among them, of the addresses the alias steps take as the user's, and of the
+    spellings that name the user in another caller's entry, their verified alias among
+    them, and no spelling in clear: its steps still read the spellings from the directory. A
+    read of the keys inside `pinning_in` writes nothing to the row."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
     directory = Directory(monkeypatch, ["Ana@Acme.com"])
+    directory.aliased = ["a@alias.example.com"]
     recorded: list[tuple[str, list[str]]] = []
 
     async def pin(org: str, erasure_id: str, hashes: Any) -> None:
@@ -759,24 +803,24 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_ledger, "pin_person_hashes", pin)
     pinned = [person_hash(ORG, "email", "ana@acme.com")]
-    spelled = sorted(
-        person_hash(ORG, "form", s) for s in ("ana", "ana@acme.com", "ana@claimed.example.com")
-    )
-    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@acme.com"))
+    naming = sorted([*spelled, person_hash(ORG, "form", "a@alias.example.com")])
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": datetime(2026, 3, 4)}
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
-    # `personal.retire` untied the email, and the claimed address left the account.
-    directory.verified, directory.claimed = [], []
+    # `personal.retire` untied the email, the claimed address left the account, and the
+    # alias steps deleted the alias.
+    directory.verified, directory.claimed, directory.aliased = [], [], []
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
     assert receipts.pinned_person_hashes(row) == pinned
     assert receipts.pinned_spelling_hashes(row) == spelled
-    addressed = [person_hash(ORG, "form", "ana@acme.com")]
-    assert receipts.pinned_address_hashes(row) == addressed
-    assert "ana@" not in row["detail"]
+    assert receipts.pinned_address_hashes(row) == spelled
+    assert receipts.pinned_naming_hashes(row) == naming
+    assert "@" not in row["detail"]
     assert recorded == [("e1", pinned)] * 2
     with saga_steps.pinning_in(row):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == keyed_hash.contact_keys(pinned)
         assert await saga_steps.folded_spellings(ORG, "ana") == ["ana"]  # the directory's
-    assert await saga_steps.spelling_pins(ORG, "ana") == ([person_hash(ORG, "form", "ana")], [])
+    assert await saga_steps.spelling_pins(ORG, "ana") == ([person_hash(ORG, "form", "ana")],) * 3
     unpinned = {"id": "e2", "detail": ""}
     with saga_steps.pinning_in(unpinned):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == []
@@ -789,27 +833,68 @@ async def test_a_run_after_a_step_that_untied_the_spellings_pins_none(
 ) -> None:
     """A row an older build began pins nothing: this build's run pins the spellings only
     while the saga has completed no step that unties them in the directory, which then
-    ties the user to their user id alone, so a pin would lack exactly the spellings the
-    saga's first steps keyed. Such a row reads as an older build's saga's. Its person
-    hashes are pinned as before, and a run past earlier steps alone pins the spellings."""
-    directory = Directory(monkeypatch, [])
-    directory.claimed = []  # untied
-    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    ties the user to their user id alone, or that deletes the user's aliases, so a pin
+    would lack exactly the spellings the saga's first steps keyed. Such a row reads as an
+    older build's saga's. Its person hashes are pinned as before, and a run past earlier
+    steps alone pins the spellings."""
+    directory = Directory(monkeypatch, [])  # untied
+    requested = datetime(2026, 3, 4)
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": requested}
     await saga_steps.pin_person_hashes(ORG, "ana", row, {"memory.tombstone", untied})  # type: ignore[arg-type]
     assert receipts.pinned_person_hashes(row) == []
     assert receipts.pinned_spelling_hashes(row) is receipts.pinned_address_hashes(row) is None
-    directory.claimed = ["ana@claimed.example.com"]  # before the retire, still tied
-    early: dict[str, Any] = {"id": "e2", "detail": ""}
+    assert receipts.pinned_naming_hashes(row) is None
+    directory.verified = ["ana@acme.com"]  # before the retire, still tied
+    early: dict[str, Any] = {"id": "e2", "detail": "", "requested_at": requested}
     await saga_steps.pin_person_hashes(ORG, "ana", early, {"memory.tombstone"})  # type: ignore[arg-type]
-    spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@claimed.example.com"))
+    spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@acme.com"))
     assert receipts.pinned_spelling_hashes(early) == spelled
+    assert receipts.pinned_naming_hashes(early) == spelled
+
+
+async def test_a_user_erasure_pins_the_hashes_a_waiting_erasure_of_the_user_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure of the user left waiting for a reconcile pinned the hashes of emails
+    the directory ties to the user no longer. A later erasure of the user pins the
+    directory's hashes, then each of the waiting rows' it does not hold yet, in the rows'
+    order, in its row and in its Postgres ledger row; it reads the waiting rows of that
+    user requested no later than it. A row that already pins reads no ledger."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    directory = Directory(monkeypatch, [])
+    recorded: list[list[str]] = []
+
+    async def verified(org: str, user_id: str) -> list[str]:
+        return ["h1"]
+
+    async def pin(org: str, erasure_id: str, hashes: Any) -> None:
+        recorded.append(list(hashes))
+
+    monkeypatch.setattr(saga_steps, "verified_person_hashes", verified)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "pin_person_hashes", pin)
+    directory.waiting = [
+        {"id": "w1", "detail": receipts.pin_detail(["h2", "h1"])},
+        {"id": "w2", "detail": ""},  # pins none
+        {"id": "w3", "detail": receipts.pin_detail(["h3", "h2"])},
+    ]
+    requested = datetime(2026, 3, 4, 5, 6, 7)
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": requested}
+    await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == ["h1", "h2", "h3"]
+    assert recorded == [["h1", "h2", "h3"]]
+    assert directory.ledger_reads == [(ORG, "user_id", "ana", requested)]
+    directory.waiting = [{"id": "w4", "detail": receipts.pin_detail(["h4"])}]
+    await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == ["h1", "h2", "h3"]
+    assert recorded == [["h1", "h2", "h3"]] * 2 and len(directory.ledger_reads) == 1
 
 
 def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     """A run's record of the copies it reached shares the ledger row's `detail` with the
     pin: a saga that an earlier build's run left with such a record keeps it when pinned."""
-    from datetime import datetime
-
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
     pinned = receipts.pin_detail(["h1"], detail)
     assert json.loads(pinned) == {**json.loads(detail), receipts.PINNED_PERSON_HASHES: ["h1"]}
@@ -818,11 +903,14 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
     assert receipts.pin_detail(None, detail) == detail
     assert receipts.pin_detail(None) == ""
-    # The spellings' and addresses' hashes beside the person hashes, each keeping the others.
-    both = receipts.pin_detail(None, pinned, spelling_hashes=["s1", "s2"], address_hashes=["s2"])
+    # The spellings', addresses' and naming hashes beside the person hashes, each keeping
+    # the others.
+    beside = {"spelling_hashes": ["s1", "s2"], "address_hashes": ["s2"], "naming_hashes": ["s3"]}
+    both = receipts.pin_detail(None, pinned, **beside)
     assert receipts.pinned_person_hashes({"detail": both}) == ["h1"]
     assert receipts.pinned_spelling_hashes({"detail": both}) == ["s1", "s2"]
     assert receipts.pinned_address_hashes({"detail": both}) == ["s2"]
+    assert receipts.pinned_naming_hashes({"detail": both}) == ["s3"]
     assert receipts.pinned_spelling_hashes({"detail": pinned}) is None
     # a `detail` that is no JSON object is kept as it is, by the pin as by the record
     for kept in ("[1]", "not json"):
@@ -841,8 +929,6 @@ async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinn
     hash its saga pinned in the Postgres ledger row, so the entity step finds the record
     again, and a requeued erasure's checkpoint carries the pin to the resumed saga. With
     no pin the directory alone is read, and it no longer ties the email."""
-    from datetime import datetime
-
     from server.core import namespace_write_marks
     from server.erasure.app import replay
     from server.erasure.store import ledger
@@ -911,7 +997,6 @@ async def test_re_verify_reports_a_speaker_saga_whose_census_fails_and_goes_on(
     plan passes a bound, `loom erasure-re-verify` reports that saga, counts nothing for it,
     exits 1, and still counts the sagas after it."""
     import argparse
-    from datetime import datetime
     from types import SimpleNamespace
 
     from server.cli import hygiene

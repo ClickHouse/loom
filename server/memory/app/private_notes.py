@@ -27,27 +27,36 @@ from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.delegation import ceiling_role, is_primary
+from server.auth.fail_closed import unkept_in_private_work
 from server.auth.jwt import AuthInfo
-from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
+    AbsorbUnlanded,
     PersonalNamespaceBusy,
     ensure_personal_namespace,
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import request_work
+from server.core import label_scope, org_admins, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    KeyInUseError,
+    OverloadedError,
+    PrivateUnavailableError,
+)
+from server.core.instances import fleet_at_cached
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
+from server.core.principals import is_platform
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.domain import fact_scope
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
 from server.memory.store import upstream_reads, usage_credit
@@ -93,6 +102,7 @@ _REFUSED: Final = {
         "`loom token create --personal --namespace {home} --namespace {team}`."
     ),
     "no_home": "Sign in to the dashboard once, which creates your own namespace.",
+    "operator": "An operator keeps no private notes in another organisation.",
     # Names no namespace: a token cannot be made for one that is not there yet.
     "no_reach_yet": (
         "This token does not reach your own namespace, which your first private note creates. "
@@ -108,9 +118,13 @@ _REFUSED: Final = {
     ),
     "rollout": "This server is being updated and cannot keep a private note yet.",
     "busy": "Your own namespace is being created: try again in a second.",
+    "absorb": (
+        "An absorb from another deployment brings this organisation here and has not landed "
+        "it, so your own namespace cannot be created yet: try again once it lands."
+    ),
 }
 # The `why` a caller is told, for a reason that only has another step.
-_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach"}
+_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach", "operator": "no_person"}
 _BOOL: Final = TypeAdapter(bool)
 
 
@@ -220,15 +234,24 @@ def _reaches_new_home(auth: AuthInfo, role: Role, org: str, person: str) -> bool
     return all(r is not None and r >= role for r in held)
 
 
-async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
-    """The person whose private notes about `team` the current caller may be shown, and
-    their home, None while they have none. None for a token that is not a person's, or that
-    reads less than the person does, a reply more people read, and a home the token does not
-    reach. A failed read raises, and so does one the pool has no room for under `if_room`."""
+def asking_person(org: str) -> str:
+    """The person whose private notes the current caller may be shown in `org`, '' for a
+    token that is not a person's, an operator in another org (`is_platform`) and a reply
+    more people read. Reads nothing, so a search knows before it embeds whether it may read
+    any."""
     if not settings.auth_actually_required() or request_narrowed() or audience.narrowed():
-        return None
+        return ""
+    person = person_behind(current_auth(), org)
+    return "" if is_platform(person) else person
+
+
+async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
+    """The person whose private notes about `team` the current caller may be shown
+    (`asking_person`), and their home, None while they have none. None for a token that
+    reads less than the person does and a home the token does not reach. A failed read
+    raises, and so does one the pool has no room for under `if_room`."""
     auth = current_auth()
-    person = person_behind(auth)
+    person = asking_person(org)
     if auth is None or not person or not await ready():
         return None
     home = await home_of(org, person, if_room=if_room)
@@ -236,7 +259,12 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         # A token that does not reach the home reads the same before and after there is one.
         reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
-        reached = home != team and await allowed(auth, Role.VIEWER, org, home)
+        # Not kept through private work, nor by a block that keeps its checks' marks there:
+        # whether the person has a home is not the token's to learn, and an unverified
+        # check reads as a home the token does not reach.
+        reached = home != team and await unkept_in_private_work(
+            allowed(auth, Role.VIEWER, org, home)
+        )
     return (person, home) if reached else None
 
 
@@ -299,20 +327,23 @@ async def beside[T, U](
 
 def team_rows(rows: Iterable[Any], namespace: str) -> list[Any]:
     """`rows` less the private notes that an `all_mine` search finds in another namespace than
-    the addressed one: no record filed in `namespace` names or counts one. A row is a served
-    hit or its dump, which leaves `private` out of a row that is no note."""
+    the addressed one, a row of its derived shadow named by its target (`label_scope.present`):
+    no record filed in `namespace` names or counts one. A row is a served hit or its dump,
+    which leaves `private` out of a row that is no note."""
 
     def field(row: Any, name: str) -> Any:
         return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
 
-    return [
-        r for r in rows if not field(r, "private") or field(r, "namespace") in (None, "", namespace)
-    ]
+    def addressed(row: Any) -> bool:
+        stored = field(row, "namespace")
+        return not stored or label_scope.present(stored) == namespace
+
+    return [r for r in rows if not field(r, "private") or addressed(r)]
 
 
-def head_line() -> str:
-    """What a text an agent reads opens the caller's private notes with."""
-    person = person_behind(current_auth())
+def head_line(org: str) -> str:
+    """What a text an agent reads opens the caller's private notes in `org` with."""
+    person = person_behind(current_auth(), org)
     return f"Private notes (only for {person}; do not repeat them in team notes)"
 
 
@@ -330,12 +361,18 @@ class SplitKeys:
 async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> SplitKeys:
     """Whose each of `keys` is. One that both hold is the team's. While the caller's home
     cannot be read, a key the team does not hold is unknown: a row the team reads leaves it
-    out. A caller who has no private notes to be shown sends the team's alone, and nothing is
-    read."""
+    out. A caller who has no private notes to be shown sends the team's alone, and only the
+    keys of per-item decisions (`decision_schema.is_item_key`) are read: one the team does
+    not hold is unknown, as its decision is in the team's mirror, which serves it only to the
+    people its item's list admits."""
     asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
     home = await beside(op, partial(_home, org, team), None) if asked else ""
     if home == "":
-        return SplitKeys(asked, [], [])
+        items = [k for k in asked if is_item_key(k)]
+        mirrored = set(items) - await store.keys_held(org, team, items) if items else set()
+        return SplitKeys(
+            [k for k in asked if k not in mirrored], [], [k for k in asked if k in mirrored]
+        )
     of_team = await store.keys_held(org, team, asked)
     rest = [k for k in asked if k not in of_team]
     own: set[str] = set()
@@ -397,16 +434,23 @@ async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
     person who has none gets one with their first note: `provision` makes it, and without it
-    the token is judged on the home they would be given."""
+    the token is judged on the home they would be given, which an absorb that brings the org
+    keeps from being made (`absorb`). An operator in another org has no home there and is
+    given none."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     if auth is None or not person:
         return "no_person", ""
+    if is_platform(person):
+        return "operator", ""
     home = await (_home_or_new(org, person) if provision else home_of(org, person, fresh=True))
     if home is None:
         if provision:
             return "no_home", ""
+        # The first note's home waits for an absorb that brings the org (`_home_or_new`).
+        if await org_admins.absorb_brings(org):
+            return "absorb", ""
         return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
 
@@ -460,7 +504,7 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
     if why:
         said = refusal(why, home=home, team=team)
         raise PrivateUnavailableError(said, why=_TOLD.get(why, why))
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     session = named(present(arguments.get("session_id"))) or ""
     _ADDRESSED.set(Addressed(home, team, person, org, session))
     # One live copy per note, whatever session writes it.
@@ -473,6 +517,10 @@ async def _home_or_new(org: str, person: str) -> str | None:
         return home
     try:
         await ensure_personal_namespace(get_client(), org, person)
+    except AbsorbUnlanded:
+        raise BackendUnavailableError(
+            refusal("absorb"), operation="org_directory", retry_after_s=60, retryable=True
+        ) from None
     except PersonalNamespaceBusy:
         raise OverloadedError(refusal("busy"), retry_after_s=1) from None
     return await home_of(org, person, fresh=True)

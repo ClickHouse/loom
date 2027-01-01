@@ -145,6 +145,11 @@ module ClickHouse
       CODE = "BAD_FIELD_VALUE"
     end
 
+    # `BAD_FORGE`: Server code
+    class BadForge < Error
+      CODE = "BAD_FORGE"
+    end
+
     # `BAD_INPUT`: Server code
     class BadInput < Error
       CODE = "BAD_INPUT"
@@ -310,6 +315,16 @@ module ClickHouse
       CODE = "CLIENT_DISCONNECTED"
     end
 
+    # `CLIENT_ID_URL_TAKEN`: HTTP 409. 409 — another active bot of the org registers the public client's client ID URL: the message names that bot, and nothing was saved.
+    class ClientIdUrlTaken < Error
+      CODE = "CLIENT_ID_URL_TAKEN"
+    end
+
+    # `CLIENT_METADATA_REFUSED`: HTTP 422. 422 — a public client's metadata document was refused, and a registration saves nothing: `reason` names why and the message how to fix it.
+    class ClientMetadataRefused < Error
+      CODE = "CLIENT_METADATA_REFUSED"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -425,6 +440,16 @@ module ClickHouse
       CODE = "DATE_RANGE_EMPTY"
     end
 
+    # `DEDUP_AMBIGUOUS_ID`: Server code
+    class DedupAmbiguousId < Error
+      CODE = "DEDUP_AMBIGUOUS_ID"
+    end
+
+    # `DEDUP_PAIR_CHANGED`: Server code
+    class DedupPairChanged < Error
+      CODE = "DEDUP_PAIR_CHANGED"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -503,6 +528,11 @@ module ClickHouse
     # `EMBEDDING_KEY_CONFLICT`: Server code
     class EmbeddingKeyConflict < Error
       CODE = "EMBEDDING_KEY_CONFLICT"
+    end
+
+    # `EMBEDDING_ROUTE_HELD`: HTTP 503. 503 — an org's embedding route did not serve a call that carries its stored text, and the route's fallback to the deployment's embedding provider is off, so nothing was sent: the route is held by a…
+    class EmbeddingRouteHeld < Error
+      CODE = "EMBEDDING_ROUTE_HELD"
     end
 
     # `EMBED_TIMEOUT`: HTTP 503. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt.
@@ -600,7 +630,7 @@ module ClickHouse
       CODE = "HOST_REFUSED"
     end
 
-    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body: the write it keyed is already recorded.
+    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body, or with the same body for a person audience that resolves to another person or narrows the read otherwise: the write it keyed is recorded.
     class IdempotentConflict < Error
       CODE = "IDEMPOTENT_CONFLICT"
     end
@@ -680,11 +710,6 @@ module ClickHouse
       CODE = "INVALID_EMAIL"
     end
 
-    # `INVALID_FORMAT`: Server code
-    class InvalidFormat < Error
-      CODE = "INVALID_FORMAT"
-    end
-
     # `INVALID_IDENTIFIER`: Server code
     class InvalidIdentifier < Error
       CODE = "INVALID_IDENTIFIER"
@@ -698,6 +723,11 @@ module ClickHouse
     # `INVALID_SCOPE`: Server code
     class InvalidScope < Error
       CODE = "INVALID_SCOPE"
+    end
+
+    # `INVITE_EMAIL_MISMATCH`: Server code
+    class InviteEmailMismatch < Error
+      CODE = "INVITE_EMAIL_MISMATCH"
     end
 
     # `KEY_HOLDS_FACT`: Server code
@@ -718,6 +748,11 @@ module ClickHouse
     # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
     class KnownAsOfInFuture < Error
       CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
+    # `LABELLED_COMPACTION_UNSUPPORTED`: Server code
+    class LabelledCompactionUnsupported < Error
+      CODE = "LABELLED_COMPACTION_UNSUPPORTED"
     end
 
     # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace as it is stored (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of other namespaces, served only…
@@ -828,6 +863,11 @@ module ClickHouse
     # `MODE_REQUIRED`: Server code
     class ModeRequired < Error
       CODE = "MODE_REQUIRED"
+    end
+
+    # `MOVE_REFUSED`: Server code
+    class MoveRefused < Error
+      CODE = "MOVE_REFUSED"
     end
 
     # `NAMESPACE_CLAIMED`: Server code
@@ -955,6 +995,11 @@ module ClickHouse
       CODE = "NO_SUCH_CELL"
     end
 
+    # `NO_SUCH_MOVE`: Server code
+    class NoSuchMove < Error
+      CODE = "NO_SUCH_MOVE"
+    end
+
     # `ONE_REPO_REQUIRED`: HTTP 422. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to.
     class OneRepoRequired < Error
       CODE = "ONE_REPO_REQUIRED"
@@ -970,12 +1015,7 @@ module ClickHouse
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end
 
-    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
-    class OrgDeleteGrace < Error
-      CODE = "ORG_DELETE_GRACE"
-    end
-
-    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory").
     class OrgExists < Error
       CODE = "ORG_EXISTS"
     end
@@ -983,6 +1023,11 @@ module ClickHouse
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
+    end
+
+    # `ORG_MOVING`: HTTP 503. 503 — the org a call acts in is moving between cells and this cell refuses the call for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while its writes drain, any write…
+    class OrgMoving < Error
+      CODE = "ORG_MOVING"
     end
 
     # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
@@ -1000,12 +1045,7 @@ module ClickHouse
       CODE = "ORG_NOT_PLACED"
     end
 
-    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
-    class OrgNotSuspended < Error
-      CODE = "ORG_NOT_SUSPENDED"
-    end
-
-    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
     class OrgRegistryRequired < Error
       CODE = "ORG_REGISTRY_REQUIRED"
     end
@@ -1130,7 +1170,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat the call: send again only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key first.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end
@@ -1140,7 +1180,7 @@ module ClickHouse
       CODE = "PUSH_UNVERIFIED"
     end
 
-    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
     end
@@ -1183,6 +1223,11 @@ module ClickHouse
     # `REMOTE_REFUSED`: Server code
     class RemoteRefused < Error
       CODE = "REMOTE_REFUSED"
+    end
+
+    # `REMOVE_AND_ADD`: Server code
+    class RemoveAndAdd < Error
+      CODE = "REMOVE_AND_ADD"
     end
 
     # `REPO_EXISTS`: Server code
@@ -1233,6 +1278,11 @@ module ClickHouse
     # `RESTRICTED_NOT_OPEN`: Server code
     class RestrictedNotOpen < Error
       CODE = "RESTRICTED_NOT_OPEN"
+    end
+
+    # `RESTRICTED_NOT_ORG_READABLE`: Server code
+    class RestrictedNotOrgReadable < Error
+      CODE = "RESTRICTED_NOT_ORG_READABLE"
     end
 
     # `RETENTION_APPLIES`: HTTP 422. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)…
@@ -1340,7 +1390,7 @@ module ClickHouse
       CODE = "SELF_SERVICE_OFF"
     end
 
-    # `SELF_SIGNUP_DISABLED`: Server code
+    # `SELF_SIGNUP_DISABLED`: HTTP 404. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up.
     class SelfSignupDisabled < Error
       CODE = "SELF_SIGNUP_DISABLED"
     end
@@ -1600,12 +1650,17 @@ module ClickHouse
       CODE = "TOO_MANY_TOKENS"
     end
 
+    # `TRUNK_EXISTS`: Server code
+    class TrunkExists < Error
+      CODE = "TRUNK_EXISTS"
+    end
+
     # `UNKNOWN_ARGUMENT`: Server code
     class UnknownArgument < Error
       CODE = "UNKNOWN_ARGUMENT"
     end
 
-    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
+    # `UNKNOWN_BRANCH`: HTTP 404. 404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status` named `<repository>@<branch>` and the repository indexes no such branch the caller can read.
     class UnknownBranch < Error
       CODE = "UNKNOWN_BRANCH"
     end
@@ -1655,6 +1710,11 @@ module ClickHouse
       CODE = "WORKING_MEMORY_BLOCK_NOT_FOUND"
     end
 
+    # `WORKING_MEMORY_EMPTY`: Server code
+    class WorkingMemoryEmpty < Error
+      CODE = "WORKING_MEMORY_EMPTY"
+    end
+
     # `WORKING_MEMORY_LIMIT_EXCEEDED`: Server code
     class WorkingMemoryLimitExceeded < Error
       CODE = "WORKING_MEMORY_LIMIT_EXCEEDED"
@@ -1700,6 +1760,7 @@ module ClickHouse
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,
+      "BAD_FORGE" => BadForge,
       "BAD_INPUT" => BadInput,
       "BAD_JOIN_POLICY" => BadJoinPolicy,
       "BAD_KIND" => BadKind,
@@ -1733,6 +1794,8 @@ module ClickHouse
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CLIENT_DISCONNECTED" => ClientDisconnected,
+      "CLIENT_ID_URL_TAKEN" => ClientIdUrlTaken,
+      "CLIENT_METADATA_REFUSED" => ClientMetadataRefused,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,
@@ -1756,6 +1819,8 @@ module ClickHouse
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
+      "DEDUP_AMBIGUOUS_ID" => DedupAmbiguousId,
+      "DEDUP_PAIR_CHANGED" => DedupPairChanged,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,
@@ -1772,6 +1837,7 @@ module ClickHouse
       "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
+      "EMBEDDING_ROUTE_HELD" => EmbeddingRouteHeld,
       "EMBED_TIMEOUT" => EmbedTimeout,
       "EMPTY_PREDICATE" => EmptyPredicate,
       "ENTRY_LEASE_NOT_HELD" => EntryLeaseNotHeld,
@@ -1807,14 +1873,15 @@ module ClickHouse
       "INVALID_AGG" => InvalidAgg,
       "INVALID_COLLECTION" => InvalidCollection,
       "INVALID_EMAIL" => InvalidEmail,
-      "INVALID_FORMAT" => InvalidFormat,
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
+      "INVITE_EMAIL_MISMATCH" => InviteEmailMismatch,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LABELLED_COMPACTION_UNSUPPORTED" => LabelledCompactionUnsupported,
       "LABELLED_COPY_REFUSED" => LabelledCopyRefused,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
@@ -1837,6 +1904,7 @@ module ClickHouse
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "MODES_CONFLICT" => ModesConflict,
       "MODE_REQUIRED" => ModeRequired,
+      "MOVE_REFUSED" => MoveRefused,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
       "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
@@ -1862,16 +1930,16 @@ module ClickHouse
       "NO_ROOT_SECRET" => NoRootSecret,
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
+      "NO_SUCH_MOVE" => NoSuchMove,
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
-      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
-      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
       "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
@@ -1908,6 +1976,7 @@ module ClickHouse
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,
       "REMOTE_REFUSED" => RemoteRefused,
+      "REMOVE_AND_ADD" => RemoveAndAdd,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
@@ -1918,6 +1987,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RESTRICTED_NOT_ORG_READABLE" => RestrictedNotOrgReadable,
       "RETENTION_APPLIES" => RetentionApplies,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
@@ -1991,6 +2061,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "TOO_MANY_TOKENS" => TooManyTokens,
+      "TRUNK_EXISTS" => TrunkExists,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
@@ -2002,6 +2073,7 @@ module ClickHouse
       "VECTOR_INPUT_TOO_LARGE" => VectorInputTooLarge,
       "VIEWS_NOT_READABLE" => ViewsNotReadable,
       "WORKING_MEMORY_BLOCK_NOT_FOUND" => WorkingMemoryBlockNotFound,
+      "WORKING_MEMORY_EMPTY" => WorkingMemoryEmpty,
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,
@@ -2011,11 +2083,14 @@ module ClickHouse
     # answer whose code is the class's code and whose reason is listed raises that
     # class (refusals.rb).
     REASON_CLASSES = {
+      "audience_person_entry" => "LabelRefused",
       "delegation_required" => "DelegationRequired",
       "derivation_required" => "LabelRefused",
       "derivation_unknown" => "LabelRefused",
       "derived_from_mirror" => "LabelRefused",
+      "disclosure_incomplete" => "LabelRefused",
       "label_too_wide" => "LabelRefused",
+      "per_item_label_over_limit" => "LabelRefused",
     }.freeze
   end
 end

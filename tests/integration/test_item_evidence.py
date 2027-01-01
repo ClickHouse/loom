@@ -68,8 +68,7 @@ def _bot(*, isolates: bool = False) -> AuthInfo:
 
 
 async def _open() -> str:
-    """The run record's gate, open as for a current fleet, without the deployment-wide key
-    the real gate stores: this process sends no heartbeat."""
+    """The run record's gate, open as for a current fleet: this process sends no heartbeat."""
     return "open"
 
 
@@ -82,6 +81,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     connected = CHClient()
     await connected.connect()
     monkeypatch.setattr(ch, "get_client", lambda: connected)
+    monkeypatch.setattr(run_reads, "get_client", lambda: connected)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(run_reads, "gate", _open)
     monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
@@ -202,7 +202,8 @@ async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(client: An
     old = WINDOW + timedelta(minutes=5)
     wid = run_reads.writer_key(run_reads.principal(x), x)
     await _store(org, wid, x, NOTHING, kind="item_incomplete", ago=old)
-    assert not (await _evidence(org, x, "r2")).incomplete
+    found = await _evidence(org, x, "r2")
+    assert not (found.incomplete or found.identity_incomplete)
     await _store(org, "run:r1", x, NOTHING, kind="item_incomplete", ago=old)
     assert (await _evidence(org, x, "r1")).incomplete
 

@@ -22,11 +22,13 @@ from server.erasure.store import exports as store_exports
 from server.erasure.store.exports import Shown
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
+from tests.unit.grant_maps import install_grant_map
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
-# The handler's memory read, which the `exports` fixture replaces.
+# The handler's memory and audit reads, which the `exports` fixture replaces.
 _EXPORT_MEMORY = h._export_memory
+_EXPORT_AUDIT_LOG = h._export_audit_log
 
 
 @pytest.fixture
@@ -73,6 +75,7 @@ def exports(monkeypatch):
         return grants.get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+    install_grant_map(monkeypatch, grants)
     yield grants
     nc.reset()
     set_current_auth(None)
@@ -267,11 +270,13 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
 async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, monkeypatch) -> None:
     """An admin of the destination who does not read `vault` exports the ledger and audit
     rows of copies made from it. Fails when either section names `vault`, in a copy's
-    arguments, a run's answer or an audit subject, or blanks a source the caller reads."""
+    arguments, a run's answer or an audit subject, when a copy's row keeps the digest of
+    the arguments that named it, or when a source the caller reads, or the digest beside
+    it, is blank."""
     import json
 
     def ledger(op, **args):
-        return {"operation": op, "namespace": STD, "args": args}
+        return {"operation": op, "namespace": STD, "args": {**args, "_sha256": "0f" * 8}}
 
     copied = ledger("memory.copy_to", from_namespace="vault", memory_key="k")
     ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
@@ -292,14 +297,64 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
     out = await h.handle_erasure_export(
         ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
     )
+    # The digest of a call's arguments covers the source the call named, so it is blank
+    # beside a blank `from_namespace`; a run's call names a rule and no source.
     assert [r["args"] for r in out.agent_events.rows] == [
-        {"from_namespace": "", "memory_key": "k"},
-        {"out_from_namespace": "", "rule_id": "r"},
-        {"from_namespace": STD, "memory_key": "k"},
+        {"from_namespace": "", "memory_key": "k", "_sha256": ""},
+        {"out_from_namespace": "", "rule_id": "r", "_sha256": "0f" * 8},
+        {"from_namespace": STD, "memory_key": "k", "_sha256": "0f" * 8},
     ]
     [audited] = out.audit_log.rows
     assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
     assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_user_export_matches_the_user_id_in_the_subject_the_caller_is_answered(
+    exports, monkeypatch
+) -> None:
+    """A user's export matches the user id as a substring of an audit row's subject, and
+    a copy's row names its source only to a reader of it. The user id here is part of the
+    name of a restricted namespace the org admin holds no grant on. Fails when the row of
+    a copy from that namespace is served to that caller or takes a place on the page, or
+    when it is left out for a caller who reads the namespace."""
+    import json
+
+    def audited(n, event_type, subject):
+        return {"namespace": STD, "event_type": event_type, "ts": datetime(2026, 2, 1),
+                "request_id": f"a{n}", "subject": json.dumps(subject, sort_keys=True)}  # fmt: skip
+
+    copy = {"from_namespace": PRIV, "to_namespace": STD, "memory_key": "k"}
+    own = {"memory_key": "k", "user_id": "ops"}
+    stored = [
+        audited(0, "memory.copy_to", copy),
+        audited(1, "memory.set", own),
+        audited(2, "memory.set", own),
+    ]
+
+    async def _audit(org, needle, *, limit, shown, after, as_of):
+        return [
+            r
+            for r in stored
+            if needle in r["subject"]
+            and (after is None or store_exports.AUDIT_KEY.of(r) > tuple(after))
+        ][:limit]
+
+    monkeypatch.setattr(h, "_export_audit_log", _EXPORT_AUDIT_LOG)
+    monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
+    request = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value="ops", requester="ops@x", section_limit=2
+    )
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a1", "a2"]
+    assert out.audit_log.next is None and PRIV not in out.model_dump_json()
+    exports[(ORG, PRIV, "ops@x")] = Role.VIEWER
+    set_current_auth(_admin(PRIV, role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a0", "a1"]
+    assert json.loads(str(out.audit_log.rows[0]["subject"])) == copy
+    assert out.audit_log.next is not None
 
 
 @pytest.mark.asyncio
@@ -388,8 +443,8 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
     """An export of `-` reads the org's own audit rows, where the erasures that span
     namespaces file theirs: it leaves out what an org-wide read hides from the caller, the
     restricted namespaces the restricted gate does not admit it to and the collections it
-    cannot read; a platform admin reads every collection. Another namespace's export is
-    read as the namespace's own."""
+    cannot read. A platform admin, which holds no role in the org, exports none of it.
+    Another namespace's export is read as the namespace's own."""
     from unittest.mock import AsyncMock
 
     from server.auth import sharing
@@ -409,7 +464,6 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
     for auth, scope_value, shown in (
         (_admin("*", role=Role.ORG_ADMIN), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
         (_admin("*"), "-", Shown(hidden=(PRIV,), collections=("col-team",))),
-        (platform, "-", Shown(hidden=(PRIV,))),
         (_admin("*", role=Role.ORG_ADMIN), STD, Shown()),
     ):
         set_current_auth(auth)
@@ -419,6 +473,12 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
             )
         )
         assert read.pop() == shown, (auth.subject, auth.roles, scope_value)
+    set_current_auth(platform)
+    with pytest.raises(AuthInsufficientError):
+        await h.handle_erasure_export(
+            ErasureExportInput(org=ORG, scope_type="namespace", scope_value="-", requester="ops@x")
+        )
+    assert read == []
 
 
 @pytest.mark.asyncio
@@ -462,6 +522,57 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
     )
     assert [r["memory_key"] for r in out.memory.rows] == ["plain", "vault"]
     assert audited == [(STD, ["vault"])]
+
+
+@pytest.mark.asyncio
+async def test_an_export_audits_a_page_once_every_section_is_read(exports, monkeypatch) -> None:
+    """A page's `memory.sensitive_read` rows are written once each of its sections is
+    read: a page whose audit log, the last read of the page, cannot be read writes none.
+    Fails when such a page writes one for its high memory or its high turn, or when the
+    same page, served, does not write the memory's row and then the turn's."""
+
+    class Unread(Exception):
+        """The audit log could not be read."""
+
+    async def _mem(*_a, shown, **_k):
+        vault = {
+            "namespace": STD,
+            "memory_key": "vault",
+            "memory_id": "id-vault",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+        }
+        return [vault], None
+
+    async def _turns(*_a, **_k):
+        # A turn whose text reads as high.
+        return [_turn(STD, "m-turn", "my key is AKIA" + "ABCDEFGHIJKLMNOP")], False
+
+    async def _unread(*_a, **_k):
+        raise Unread
+
+    audited: list[tuple[str, list[str]]] = []
+
+    async def _emit_many(event, **kw):
+        named = [s.get("memory_key") or s["msg_id"] for s in kw["subjects"]]
+        audited.append((kw["namespace"], named))
+
+    no_audit_log = h._export_audit_log  # the fixture's stand-in
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.erasure_exports, "export_conversations", _turns)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    monkeypatch.setattr(h, "_export_audit_log", _unread)
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    with pytest.raises(Unread):
+        await h.handle_erasure_export(export)
+    assert audited == []
+    monkeypatch.setattr(h, "_export_audit_log", no_audit_log)
+    out = await h.handle_erasure_export(export)
+    assert [r["memory_key"] for r in out.memory.rows] == ["vault"]
+    assert [r["msg_id"] for r in out.conversations.rows] == ["m-turn"]
+    assert audited == [(STD, ["vault"]), (STD, ["m-turn"])]
 
 
 @pytest.mark.asyncio
@@ -1231,8 +1342,8 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     [(sql, args)] = seen
     assert "FROM loom.memory_current" in sql and "user_id = $2" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
-    # No mirror, code store or derived shadow is exported.
-    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'" in sql
+    # No mirror, code store, derived shadow or the org layer is exported.
+    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'" in sql
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
 
 
