@@ -36952,7 +36952,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1386. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
+1390. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
       document for a caller who does not read the moved row** (no migration, no setting,
       no wire field; no stored row changes shape; `documents.moved_away`,
       `documents.moved_and`, `documents.judges_deleted_heads`). On N, where the caller is
