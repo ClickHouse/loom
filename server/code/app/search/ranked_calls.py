@@ -98,14 +98,26 @@ def _paths(ranked: list[CodeUnit], query: str, names: set[str]) -> list[tuple[in
     return paths
 
 
-def _call_site(owner: CodeUnit, name: str, line: int) -> bool:
+def _call_sites(owner: CodeUnit, name: str, sites: set[int]) -> bool:
+    # A parameter or local binding can shadow the module function even
+    # when the parser emits a confident edge to it. Require every use of
+    # the name in this scope to be a bare call at a recorded line.
     lines = retained_source_lines(
         dict(start_line=owner.start_line, end_line=owner.end_line, content=owner.body)
     )
-    offset = line - owner.start_line
-    return bool(
-        lines and 0 <= offset < len(lines) and re.search(rf"\b{re.escape(name)}\b", lines[offset])
-    )
+    word = re.compile(rf"\b{re.escape(name)}\b")
+    seen: set[int] = set()
+    for number, line in enumerate(lines or [], start=owner.start_line):
+        for match in word.finditer(line):
+            if (
+                number in seen
+                or number not in sites
+                or line[: match.start()].rstrip().endswith((".", "::", "->"))
+                or not line[match.end() :].lstrip().startswith("(")
+            ):
+                return False
+            seen.add(number)
+    return seen == sites
 
 
 async def _verify(
@@ -137,10 +149,8 @@ async def _verify(
         ]
         if (
             not sites
-            or any(
-                e["to_symbol_id"] != target or not _call_site(units[i], name, e["line"])
-                for e in sites
-            )
+            or any(e["to_symbol_id"] != target for e in sites)
+            or not _call_sites(units[i], name, {e["line"] for e in sites})
             or (i > 0 and len({e["line"] for e in sites}) < 2)
         ):
             return False

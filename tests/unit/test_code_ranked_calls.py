@@ -183,6 +183,25 @@ async def test_control_flow_does_not_supply_a_second_call(keyword: str) -> None:
     assert not repo.reads
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def openView(data, wrap):\n    return wrap(data)\n",
+        "def openView(data, cb):\n    wrap = cb; return wrap(data)\n",
+        "def openView(data, cb):\n    return cb.wrap(data)\n",
+    ],
+)
+async def test_a_local_binding_or_another_receiver_can_shadow_the_helper(body: str) -> None:
+    repo, st, rows = _case(lang="py")
+    rows[2].body = repo.defs[0]["content"] = body
+    rows.insert(0, rows.pop(2))
+    st.definition_rows = [repo.defs[0]]
+    st.work["named_definitions"] = 1
+    order = await _order(repo, st, rows, _DIRECT.replace("draw=paint", "paint"), 5)
+    assert order == rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("module", ["panel", "other", "invalid"])
 async def test_explicit_package_import_can_supply_a_shorter_owner(module: str) -> None:
     repo, st, rows = _case(lang="py")
