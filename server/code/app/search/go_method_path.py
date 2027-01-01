@@ -231,9 +231,23 @@ def _assigned(prose: str, package: str, owner: str, peer: str, field: str) -> bo
     tail = setup[second[0].end() :]
     if len(re.findall(rf"\b{field}\b", setup)) != 1:
         return False
+    # A later assignment can replace the configured delegate before the call.
+    if re.search(
+        rf"\b{field}\s*(?:[:=](?!=)|is set to\b)|\bas\s+{field}\b|"
+        rf"\b(?:set|change|assign)\s+(?:\w+\.)?{field}\b",
+        prose[len(setup) :],
+        re.I,
+    ):
+        return False
+    # A nested struct can own a different field with the same name.
+    value = r"(?:\s*\{[^{}]*})?"
+    if re.fullmatch(rf"\s*\{{(?:[^{{}}]*,)?\s*{field}\s*:\s*&?\s*", between):
+        return bool(re.match(value + r"\s*[,}]", tail))
+    if not re.fullmatch(r"\s+with\s+[^{}]*", between):
+        return False
     if re.search(rf"(?<![.\w]){field}\s*[:=]\s*&?\s*$", between):
-        return True
-    return bool(re.match(rf"(?:\s*\{{[^{{}}]*}})?\s+as\s+{field}\b", tail))
+        return bool(re.match(value + r"\s*(?:[,.!]|$)", tail))
+    return bool(re.match(value + rf"\s+as\s+{field}\b", tail))
 
 
 def _composed(ranked: list[CodeUnit], query: str, duplicates: Sequence[CodeUnit]) -> GoPath | None:

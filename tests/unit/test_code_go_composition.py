@@ -111,6 +111,26 @@ async def test_an_unrelated_value_or_lookup_keeps_the_original_rank(query: str) 
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "I have QuotaGate{Fallback: &RetryGate{Next: &EntryGate{}}}. ",
+        "I have QuotaGate{Fallback: &RetryGate{Mode: 1, Next: &EntryGate{}}}. ",
+        "I have QuotaGate{Next: &EntryGate{}}. Then I set q.Next = &OtherGate{}. ",
+        "I use a QuotaGate with Next=&EntryGate{}. I change Next to nil. ",
+        "I use a QuotaGate with Fallback.Next=&EntryGate{}. ",
+        "I have a QuotaGate and a RetryGate with an EntryGate as Next. ",
+    ],
+)
+async def test_nested_or_replaced_fields_do_not_select_the_wrong_receiver(setup: str) -> None:
+    rows = _hits()
+    rows[0].body = rows[0].body.replace("item0 int", "Fallback *RetryGate")
+    st = _state()
+    _pin(st, *rows[:2])
+    await _order(st, rows, setup + _QUESTION)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
     "body",
     [
         _BODY.replace("q.Next.Allow(v)", "q.Other.Allow(v)"),
