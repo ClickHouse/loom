@@ -21,6 +21,10 @@ SWEEP_REASON_PREFIX = "blacklist.sweep:"
 # The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize` expiry
 # leaves; a new value clears it, and a redaction of the shell keeps it (`redacted_reason`).
 ANONYMIZED_REASON = "expired:anonymize"
+# The newest version of a key that an expiry anonymized, as an aggregate over the key's
+# stored versions with `ANONYMIZED_REASON` bound as `{anonymized:String}`; 0 for a key
+# with none. A read of the past serves no text of a version of the key at or below it.
+ANONYMIZED_THROUGH_SQL = "maxIf(version, startsWith(redaction_reason, {anonymized:String}))"
 # The `expire_reason` of a private note retired behind the team's memory, its `duplicate_of`.
 MOVED_TO_TEAM = "moved_to_team"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.

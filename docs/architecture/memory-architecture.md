@@ -1456,10 +1456,15 @@ the rows behind each triple, which are the `source_keys` a list returns: the hol
 now, or with `as_of` the rows that stated it. With `as_of` an observation with a
 recorded end needs a row that stated the triple, at any value, that is not deleted,
 rejected, an unaccepted proposal or `high`, and a link of a version
-`loom.memory_versions` holds as redacted counts for nothing: the redacted versions are
-read there by the links' sort keys, at a past time only. Both reads are sequential
-inside the replication window after the namespace's last graph write, as a walk is. A
-labeled `facts.path` reads every open triple.
+`loom.memory_versions` holds as redacted, or at or below its key's newest version an
+expiry anonymized, counts for nothing. Those versions are read there by the links' sort
+keys, in the namespace itself and at a past time only: first the keys that hold a
+version with a redaction time or reason, then, of those keys, the versions with a reason
+and the versions a link names. Each key's newest anonymized version is found among them
+by the aggregate the guards of a read at another time use (`ANONYMIZED_THROUGH_SQL`).
+`facts.list` and `facts.related` are sequential inside the replication window after the
+namespace's last graph write, as a walk is. A labeled `facts.path` reads every open
+triple.
 
 The other readers of the graph place the same fragment, each in a statement of
 `server/memory/store/graph_reads.py` that also holds the form a namespace is read by
