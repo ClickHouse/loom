@@ -477,30 +477,6 @@ def test_the_step_purges_every_record_either_store_holds_with_no_lineage(purge: 
     )
 
 
-# The tables the purge's mutations run on, in the order the step waits for them.
-_MUTATION_TABLES = ("loom.memory_versions", "loom.entity_edge_rows", "loom.entity_triple_rows")
-
-
-def test_the_step_ends_once_every_replica_finished_its_mutations(purge: _Purge) -> None:
-    """The first residue check, which reads one replica, confirms every key. Fails when
-    the step is recorded before the saga's mutations on each mutation table are done on
-    every replica (`wait_for_saga_mutations`), as another replica may still serve the
-    history they delete."""
-    purge.rounds = [{A[1], B[1]}]
-    assert _run() == 2
-    assert len(purge.calls) == 1 and purge.waited == list(_MUTATION_TABLES)
-
-
-def test_mutations_still_running_at_the_end_of_the_wait_fail_the_step(purge: _Purge) -> None:
-    """Fails when the step is recorded while a mutation of its own still runs on a replica
-    once its wait ran out."""
-    purge.rounds = [{A[1], B[1]}]
-    purge.wait_takes_s = 11.0
-    with pytest.raises(MutationStillRunning):
-        _run()
-    assert purge.waited == ["loom.memory_versions"]
-
-
 def test_a_key_a_second_writer_shares_is_left_with_its_versions(purge: _Purge) -> None:
     """Fails when a user's erasure purges a record another writer revised, pinned or
     deleted, which deletes that writer's versions."""
@@ -518,7 +494,7 @@ def test_a_key_left_unconfirmed_is_purged_again_once_the_step_s_mutations_finish
     # The history's mutation pending, the entity tables' not.
     purge.pending = [True, False, False]
     assert _run() == 2
-    assert purge.waited == ["loom.memory_versions", *_MUTATION_TABLES]
+    assert purge.waited == ["loom.memory_versions"]
     assert [c["keys"] for c in purge.calls][1] == [("shop", "-", "-", "-", B[1])]
 
 
@@ -532,8 +508,7 @@ def test_a_key_left_behind_the_step_s_mutation_is_purged_once_it_ends_whatever_e
     purge.pending = [True, False, False]
     purge.running = [True] * 20
     assert _run() == 2
-    assert purge.waited == ["loom.memory_versions", *_MUTATION_TABLES]
-    assert purge.clock.sleeps == []
+    assert purge.waited == ["loom.memory_versions"] and purge.clock.sleeps == []
 
 
 def test_a_key_left_behind_another_writer_s_mutation_is_purged_once_it_ends(
@@ -542,7 +517,7 @@ def test_a_key_left_behind_another_writer_s_mutation_is_purged_once_it_ends(
     purge.rounds = [set(), {A[1], B[1]}]
     purge.running = [True, True, False]
     assert _run() == 2
-    assert purge.waited == list(_MUTATION_TABLES) and len(purge.calls) == 2
+    assert purge.waited == [] and len(purge.calls) == 2
     assert purge.clock.sleeps == [1.0, 1.0]
 
 
@@ -594,7 +569,7 @@ def test_a_purge_whose_two_mutation_rounds_each_ended_at_once_is_confirmed(
     a mutation, and only the third purge finds nothing left."""
     purge.rounds = [set(), set(), {A[1], B[1]}]
     assert _run() == 2
-    assert len(purge.calls) == 3 and purge.waited == list(_MUTATION_TABLES)
+    assert len(purge.calls) == 3 and purge.waited == []
 
 
 def test_a_purge_that_confirmed_a_key_gives_the_rest_their_rounds_again(purge: _Purge) -> None:
@@ -628,9 +603,6 @@ def test_outside_a_saga_no_mutation_is_the_step_s(purge: _Purge) -> None:
 
 
 def test_a_user_who_wrote_no_record_purges_nothing(purge: _Purge) -> None:
-    """Fails when a run that finds no record is recorded before the saga's mutations on
-    each mutation table are done on every replica: a first run's purge may have deleted
-    every record on the replica the run reads while another still serves them."""
     purge.records = ProvenRecords({"loom.memory": {}, "loom.memory_versions": {}}, frozenset())
     assert _run() == 0
-    assert purge.calls == [] and purge.waited == list(_MUTATION_TABLES)
+    assert purge.calls == []

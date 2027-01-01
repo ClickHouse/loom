@@ -1107,7 +1107,7 @@ async def _replica_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         since = datetime(2026, 1, 1)
         await erasure_mutations.latest_mutation("loom.memory", "t", since=since, ch=ch)
         with erasure_mutations.saga_scope("erasure-corpus"):
-            await erasure_mutations.wait_for_saga_done(ch=ch)
+            await erasure_mutations.wait_for_saga_done(wait_s=0, ch=ch)
         await org_scope.delete_running("loom.chunks", ch=ch)
         await org_scope.count_orgs(org_scope.NAMESPACES, [ORG], ch=ch)
         await steps_index_vectors.drop_partitions_by_namespace(ORG, "n", ch=ch)

@@ -211,6 +211,22 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _replicas_caught_up(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every replica has finished a replay's commands when its steps end
+    (`replay.every_replica_done`, whose wait `test_erasure_mutation_wait.py` checks). Keeps
+    the saga each wait ran under."""
+    from server.erasure.store import mutations
+
+    waits: list[str] = []
+
+    async def caught_up() -> None:
+        waits.append(mutations.current_saga()[0])
+
+    monkeypatch.setattr(replay, "every_replica_done", caught_up)
+    return waits
+
+
+@pytest.fixture(autouse=True)
 def _org_lists(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """A ClickHouse restore under the Postgres authority drops every org's IVF lists; no
     ClickHouse here. Its own cases are in test_org_lists.py."""
@@ -5334,6 +5350,24 @@ def _run_steps_of(
     entry = _completed(id="e1", org="org-a", scope_type=scope_type, scope_value=scope_value)
     input, row = replay._request(entry)
     asyncio.run(replay._run_steps(input, "e1", [("probe", step)], row))
+
+
+@pytest.mark.parametrize("scope_type", sorted(set(_PATH_SCOPES) - {"speaker"}))
+def test_a_replay_waits_for_every_replica_once_its_steps_end(
+    monkeypatch: pytest.MonkeyPatch, _replicas_caught_up: list[str], scope_type: str
+) -> None:
+    """Fails when `replay._run_steps` ends before every replica has finished the commands
+    its steps sent, or waits outside the erasure's saga, whose mark the wait finds them
+    by: the census after it reads one replica, and a step that counted no row there sent
+    nothing while another replica still runs the first run's delete."""
+    waited: list[list[str]] = []
+
+    async def step(*a: Any, **k: Any) -> int:
+        waited.append(list(_replicas_caught_up))
+        return 0
+
+    _run_steps_of(monkeypatch, scope_type, step)
+    assert waited == [[]] and _replicas_caught_up == ["e1"]
 
 
 @pytest.mark.parametrize("scope_type", sorted(_PATH_SCOPES))

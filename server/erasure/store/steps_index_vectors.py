@@ -282,14 +282,17 @@ async def _drop_partitions(
     costs one read. `every_replica`: the listing reads every replica (`replica_cluster`),
     so a run again after a drop that did not end drops again a partition another replica
     still holds, and each drop answers once every replica has dropped it
-    (`EVERY_REPLICA`)."""
+    (`EVERY_REPLICA`); a replica that does not answer the listing fails the step
+    (`mutations.ReplicaUnreachable`)."""
     drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
     cluster = await mutations.replica_cluster(ch) if every_replica else ""
     listing = _PARTITIONS_ON_REPLICAS if cluster else _PARTITIONS
-    rows = await ch.query_all(
+    rows = await mutations.replica_rows(
+        ch,
+        cluster,
         listing.format(table=table, where=where),
-        params={**params, "c": cluster} if cluster else params,
+        {**params, "c": cluster} if cluster else params,
         settings=decision_settings(),
     )
     partitions = [

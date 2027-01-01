@@ -11,9 +11,11 @@ import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.erasure.app.saga as saga
 from scripts.ops import table_rebuild as tool
@@ -722,19 +724,33 @@ def _on_replicas(monkeypatch: pytest.MonkeyPatch, ch: _Replicas, *, caught_up: b
 
 
 _CAUGHT_UP = pytest.mark.parametrize("caught_up", [False, True], ids=["running", "caught-up"])
+# Replica 2 still runs the first run's command, does not list it yet (as a replica that
+# lost its Keeper session and never will), or finishes it at the first poll's sleep.
+_REPLICA_2 = pytest.mark.parametrize(
+    ("other", "caught_up"),
+    [("running", False), ("unlisted", False), ("running", True)],
+    ids=["running", "unlisted", "caught-up"],
+)
+
+
+def _counted(e: BaseException) -> bool:
+    """Whether the census's failure `e` counts the saga's attempt."""
+    return not saga._gives_back_attempt(saga_steps.ErasureStepError("verify.residue", e))
 
 
 @_NO_BINARY
 @_REPLICAS
-@_CAUGHT_UP
+@_REPLICA_2
 async def test_a_rerun_that_counts_no_row_holds_the_census_until_every_replica_is_done(
-    monkeypatch: pytest.MonkeyPatch, caught_up: bool
+    monkeypatch: pytest.MonkeyPatch, other: str, caught_up: bool
 ) -> None:
     """A run of the step sent its delete, whose wait stopped: replica 1, where the count
-    of the run again reads, finished it, and replica 2 still runs it. The run again counts
-    no row and sends nothing. Fails when the census counts before replica 2 lists the
-    delete done: the saga would complete while replica 2 serves the rows."""
-    ch = _Replicas("running", count=0)
+    of the run again reads, finished it, and replica 2 still runs it or does not list it
+    yet. The run again counts no row and sends nothing. Fails when the census counts
+    before replica 2 lists the delete done: the saga would complete while replica 2 serves
+    the rows. A wait that runs out counts the attempt, so a replica that never lists the
+    delete ends the saga abandoned."""
+    ch = _Replicas(other, count=0)
     _on_replicas(monkeypatch, ch, caught_up=caught_up)
     _census_counts_nothing(monkeypatch)
     census = saga_steps._step_verify_residue("org-a", "user_id", "ada", {})
@@ -746,22 +762,25 @@ async def test_a_rerun_that_counts_no_row_holds_the_census_until_every_replica_i
         assert scoped == 0 and ch.sent == []
         if caught_up:
             assert await census == 0
-        else:
-            with pytest.raises(erasure_mutations.MutationStillRunning):
-                await census
+            return
+        with pytest.raises(erasure_mutations.MutationStillRunning) as raised:
+            await census
+    assert _counted(raised.value)
 
 
 @_NO_BINARY
 @_REPLICAS
 @_CAUGHT_UP
-async def test_a_proven_query_run_that_finds_no_record_waits_for_every_replica(
+async def test_a_proven_query_run_that_finds_no_record_holds_the_census(
     monkeypatch: pytest.MonkeyPatch, caught_up: bool
 ) -> None:
-    """A run of the step purged the records: replica 1 finished the history's mutation,
-    and replica 2 still runs it. The run again finds no record on replica 1. Fails when
-    the step is recorded before replica 2 lists the mutation done."""
+    """A run of the proven-query step purged the records: replica 1 finished the
+    history's mutation, and replica 2 still runs it. The run again finds no record on
+    replica 1 and purges nothing. Fails when the census counts before replica 2 lists the
+    mutation done."""
     ch = _Replicas("running")
     _on_replicas(monkeypatch, ch, caught_up=caught_up)
+    _census_counts_nothing(monkeypatch)
 
     async def spellings(org: str, user_id: str) -> list[str]:
         return ["ada"]
@@ -771,14 +790,176 @@ async def test_a_proven_query_run_that_finds_no_record_waits_for_every_replica(
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
     monkeypatch.setattr(saga_steps.proven_steps, "proven_records", records)
-    step = saga_steps._step_purge_proven_queries_by_user("org-a", "ada")
-    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
-        ch.list(erasure_mutations.step_tag(), "loom.memory_versions")
+    census = saga_steps._step_verify_residue("org-a", "user_id", "ada", {})
+    with erasure_mutations.saga_scope(_SAGA):
+        with erasure_mutations.step_scope(_STEP):
+            ch.list(erasure_mutations.step_tag(), "loom.memory_versions")
+            assert await saga_steps._step_purge_proven_queries_by_user("org-a", "ada") == 0
         if caught_up:
-            assert await step == 0
+            assert await census == 0
         else:
             with pytest.raises(erasure_mutations.MutationStillRunning):
-                await step
+                await census
+
+
+@_NO_BINARY
+@_REPLICAS
+@_CAUGHT_UP
+async def test_a_speaker_census_waits_until_every_replica_is_done(
+    monkeypatch: pytest.MonkeyPatch, caught_up: bool
+) -> None:
+    """A speaker saga's step sent a command that replica 2 still runs. Fails when the
+    speaker census (`speaker_saga.step_verify`) counts before replica 2 lists it done."""
+    from server.erasure.app import speaker_saga
+
+    ch = _Replicas("running")
+    _on_replicas(monkeypatch, ch, caught_up=caught_up)
+
+    async def landed(*_args: Any) -> None:
+        return None
+
+    async def nothing_left(_run: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(speaker_saga, "_wait_for_turns", landed)
+    monkeypatch.setattr(speaker_saga, "speaker_residue", nothing_left)
+    run: Any = SimpleNamespace(detail={})
+    with erasure_mutations.saga_scope(_SAGA):
+        with erasure_mutations.step_scope("speaker.rewrite"):
+            ch.list(erasure_mutations.step_tag())
+        if caught_up:
+            assert await speaker_saga.step_verify(run, {}) == 0
+        else:
+            with pytest.raises(erasure_mutations.MutationStillRunning):
+                await speaker_saga.step_verify(run, {})
+
+
+@_NO_BINARY
+@_REPLICAS
+@_REPLICA_2
+async def test_a_release_run_again_that_finds_nothing_left_waits_for_every_replica(
+    monkeypatch: pytest.MonkeyPatch, other: str, caught_up: bool
+) -> None:
+    """A released document's first run sent its delete, whose wait failed: replica 1,
+    where the run again reads, finished it, and replica 2 still runs it or does not list
+    it yet. The run again's steps send nothing and its residue reads none left. Fails when
+    the run ends, which marks the document's rows done, before replica 2 lists the delete
+    done: replica 2 would serve the released document."""
+    from server.erasure.app import hold_waits
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import steps_held
+
+    ch = _Replicas(other)
+    _on_replicas(monkeypatch, ch, caught_up=caught_up)
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=(("legal", "doc://a"),))
+
+    async def release_keys(*_args: Any, **_kw: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_args: Any, **_kw: Any) -> bool:
+        return False
+
+    async def nothing(*_args: Any, **_kw: Any) -> int:
+        return 0
+
+    async def none_left(*_args: Any, **_kw: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", ())
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", nothing)
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(erasure_census, "document_residue", none_left)
+    with erasure_mutations.saga_scope(_SAGA), erasure_mutations.step_scope(_STEP):
+        ch.list(f"{_statement_tag()}{uuid.uuid4().hex}")
+    run = hold_waits._run_docs("org-a", "legal", ["doc://a"], erasure_id=_SAGA, user_id="")
+    if caught_up:
+        await run
+    else:
+        with pytest.raises(erasure_mutations.MutationStillRunning):
+            await run
+
+
+class _Unanswered:
+    """Two replicas, whose read of every replica fails with `error`."""
+
+    def __init__(self, error: str) -> None:
+        self.error = error
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert sql == replicas.CLUSTER_SQL
+        return _TWO_REPLICAS
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        assert _EVERY_REPLICA in sql
+        raise DatabaseError(self.error)
+
+
+_NO_ANSWER = (
+    "Code: 279. DB::NetException: All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)"
+)
+_NO_GRANT = "Code: 497. DB::Exception: loom: Not enough privileges. (ACCESS_DENIED)"
+
+
+@_REPLICAS
+@pytest.mark.parametrize(
+    ("error", "outage"), [(_NO_ANSWER, True), (_NO_GRANT, False)], ids=["unreachable", "no-grant"]
+)
+async def test_a_replica_that_does_not_answer_gives_the_census_attempt_back(
+    monkeypatch: pytest.MonkeyPatch, error: str, outage: bool
+) -> None:
+    """Fails when a replica that does not answer counts the attempt: an outage of
+    `max_attempts` recovery passes would abandon every erasure in flight. A replica that
+    refuses the read, as one whose remote user lacks the grant, counts it, so the saga
+    ends abandoned for a person to fix the grant and resume it."""
+    ch = _Unanswered(error)
+    monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
+    _census_counts_nothing(monkeypatch)
+    with (
+        erasure_mutations.saga_scope(_SAGA),
+        pytest.raises((erasure_mutations.ReplicaUnreachable, DatabaseError)) as raised,
+    ):
+        await saga_steps._step_verify_residue("org-a", "user_id", "ada", {})
+    assert isinstance(raised.value, erasure_mutations.ReplicaUnreachable) is outage
+    assert _counted(raised.value) is not outage
+
+
+@pytest.mark.parametrize(
+    ("wait_s", "pass_left_s", "waited_s", "cut"),
+    [
+        (3600, math.inf, saga_steps.CENSUS_WAIT_S, False),
+        (100, math.inf, 100.0, False),
+        (3600, 200.0, 140.0, True),
+        (3600, 30.0, 0.0, True),
+    ],
+    ids=["own-bound", "setting", "pass-deadline", "pass-nearly-over"],
+)
+async def test_each_census_wait_ends_inside_its_recovery_pass(
+    monkeypatch: pytest.MonkeyPatch, wait_s: int, pass_left_s: float, waited_s: float, cut: bool
+) -> None:
+    """The wait before the census lasts `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when
+    shorter, and ends a minute before its worker pass's deadline when that comes first.
+    Fails when one saga's wait can hold its recovery pass past the deadline, or when a
+    wait the pass cut counts the attempt (the pass ran out, not the replica), or one that
+    ran out on its own bound gives it back."""
+    waits: list[float] = []
+
+    async def still_running(*, wait_s: float) -> None:
+        waits.append(wait_s)
+        raise erasure_mutations.MutationStillRunning("a command is still running")
+
+    monkeypatch.setattr(settings, "erasure_mutation_wait_s", wait_s)
+    monkeypatch.setattr(saga_steps.pass_context, "time_left", lambda: pass_left_s)
+    monkeypatch.setattr(saga_steps, "wait_for_saga_done", still_running)
+    with pytest.raises(
+        (erasure_mutations.MutationStillRunning, saga_steps.CensusWaitCut)
+    ) as raised:
+        await saga_steps.every_replica_done()
+    assert waits == [waited_s]
+    assert isinstance(raised.value, saga_steps.CensusWaitCut) is cut
+    assert _counted(raised.value) is not cut
 
 
 class _Driver:

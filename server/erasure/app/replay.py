@@ -226,6 +226,7 @@ from server.erasure.app.saga_steps import (
     census_contact_keys,
     census_spellings,
     erased_scope,
+    every_replica_done,
     folded_spellings,
     held_by_address,
     pinning_in,
@@ -842,8 +843,9 @@ async def _run_steps(
     (`saga_steps.pin_person_hashes`), the label reach reading its plan from the request
     row, its failure an `ErasureStepError` naming it, and all of them, a speaker erasure's
     included, inside the removal path `erasure.request` and the erasure's exemption from
-    the memory protection, as quorum writes, as the saga's own run. `discover` reaches a
-    speaker saga's steps (`replay`)."""
+    the memory protection, as quorum writes, as the saga's own run, then the wait until
+    every replica has finished each command the erasure sent (`every_replica_done`), under
+    the census step's name. `discover` reaches a speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
     with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
@@ -884,6 +886,11 @@ async def _run_steps(
                                 await step(input.org, expanded)
                     except Exception as e:
                         raise ErasureStepError(name, e) from e
+            # The census after the replay (`census`) reads one replica.
+            try:
+                await every_replica_done()
+            except Exception as e:
+                raise ErasureStepError(_CENSUS_STEP, e) from e
         if input.scope_type != "session":
             await marks.bump(input.org, marks.ORG_WIDE, "erasure")
 

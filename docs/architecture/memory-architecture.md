@@ -3823,30 +3823,44 @@ on one replica, and a self-hosted ReplicatedMergeTree replica that has not appli
 mutation still serves its rows to a read it reaches. `erasure/store/mutations.py` sends
 each mutation or lightweight delete with no wait and polls `system.mutations` on every
 server of the cluster (`replicas.read`, through `replica_cluster`) until each lists the
-command done; a failure any of them reports counts, and one that does not answer fails the
-step. A statement sent with `mutations_sync = 2` or `lightweight_deletes_sync = 2` is
-waited on by ClickHouse on every replica. An erasure's partition drop carries
-`alter_sync = 2`, and the listing that picks its partitions reads every replica
-(`clusterAllReplicas` with `skip_unavailable_shards = 0`), so a run again after a drop
-whose wait did not end drops what a replica still holds. The shared proven-query purge
-waits for its mutations on every replica whether or not its run found a record.
+command done; a failure any of them reports counts. A statement sent with
+`mutations_sync = 2` or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every
+replica. An erasure's partition drop carries `alter_sync = 2`, and the listing that picks
+its partitions reads every replica (`clusterAllReplicas` with
+`skip_unavailable_shards = 0`), so a run again after a drop whose wait did not end drops
+what a replica still holds.
 
 A step run again counts its scope on one replica, which can have applied a delete another
 has not, and then sends nothing. So every mutation of rows sent inside a saga carries the
 saga's mark (`saga_scope` sets `ch.marked_mutations`, and the client adds the mark to the
 statement's `WHERE` as a condition that always holds), and before the census
-`wait_for_saga_done` reads every replica's `system.mutations` for commands carrying it and
-waits, within `erasure_mutation_wait_s`, until each replica lists each of them done. A
-replica that does not list one yet counts it pending, and one that does not answer, or
-the wait running out, fails the census step for the saga to run again. This holds inside
-a removal's quorum scope too, where a synchronous statement's wait accepts the active
-replicas ([quorum writes](governance-journal.md#quorum-writes)): the census waits for an inactive
-replica to catch up. A mutation sent to another ClickHouse service, such as a content
-shard, is waited for by its own step alone. On SharedMergeTree every replica lists the one
-shared command, and on ClickHouse Cloud these reads ask every replica of the `default`
-cluster, so a replica that does not answer fails the step there as well. A worker's read of
-its own newest mutation (`latest_mutation`, the retention and patch-fold checks) leaves out
-a replica that does not answer, which still counts against the mutation being done.
+`saga_steps.every_replica_done` reads every replica's `system.mutations` for commands
+carrying it (`wait_for_saga_done`) and waits until each replica lists each of them done. A
+replica that does not list one yet counts it pending. The wait lasts `CENSUS_WAIT_S`
+(300 s), or `erasure_mutation_wait_s` when shorter, and ends a minute before the deadline
+of the worker pass that runs it, so one saga cannot hold the recovery pass's batch. A
+released hold's run of its documents (`hold_waits._run_docs`) waits the same way before
+its residue read, and `loom reconcile` at the end of its replay's steps
+(`replay._run_steps`). The shared proven-query purge confirms a record by a count on one
+replica and leaves its mutations to this wait.
+
+An erasure's read of every replica that a replica does not answer raises
+`ReplicaUnreachable`, and `saga._gives_back_attempt` gives that attempt back: an outage
+never abandons a deletion, and the recovery worker runs the saga again once the replica
+answers. So does a census wait cut by its pass's deadline (`CensusWaitCut`). A replica
+that refuses the read, as one whose remote user lacks the grant, counts the attempt, and
+so does a census wait that runs out (`MutationStillRunning`), as for a replica that
+answers but never lists the saga's command because it lost its Keeper session. Such a
+saga ends abandoned after `max_attempts`, and `loom erasure-re-verify --resume` runs it
+again once the cause is fixed. Inside a removal's quorum scope a synchronous statement's
+wait accepts the active replicas ([quorum writes](governance-journal.md#quorum-writes)),
+but the census waits for every replica: an inactive replica holds the saga until it
+catches up, or ends it abandoned. A mutation sent to another ClickHouse service, such as a
+content shard, is waited for by its own step alone. On SharedMergeTree every replica lists
+the one shared command, and on ClickHouse Cloud these reads ask every replica of the
+`default` cluster. A worker's read of its own newest mutation (`latest_mutation`, the
+retention and patch-fold checks) leaves out a replica that does not answer, which still
+counts against the mutation being done.
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces

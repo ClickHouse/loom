@@ -507,7 +507,8 @@ async def _run_docs(
     such statement before it deletes anything (`saga_steps.wait_out_fill`), so the second
     read finds what they wrote, in the staging table or, past the build's swap, the index
     table. Steps or a second read that fail after a first read with no vector ask for the
-    rebuild unread."""
+    rebuild unread. The residue is read once every replica has finished each command the
+    erasure sent (`saga_steps.every_replica_done`)."""
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
@@ -535,6 +536,10 @@ async def _run_docs(
         if released and not seen:
             note_index_due(namespace)
         raise
+    # The count reads one replica: a run again after a wait that failed finds nothing left
+    # on a replica that finished the first run's deletes, and sends nothing.
+    with saga_scope(erasure_id):
+        await saga_steps.every_replica_done()
     scope: str = user_id or namespace
     spellings = await saga_steps.folded_spellings(org, user_id) if user_id else []
     # Neither a graph table nor the staging table is counted: a vector of the documents in

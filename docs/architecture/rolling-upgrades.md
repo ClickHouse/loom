@@ -36924,32 +36924,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       saga's census waits for every replica** (no migration, no setting, no stored form, no
       wire field; `mutations.wait_for_mutation`, `find_pending_mutation`, `latest_mutation`
       and `wait_for_saga_done` through `mutations.replica_cluster`, `ch.marked_mutations`,
-      `org_scope.delete_running` and `count_orgs`, `steps_index_vectors.EVERY_REPLICA`,
-      `saga_steps._own_mutations_done`). N reads every replica's `system.mutations` for a
-      step's mutation, its probe before a send included, and counts the mutation done once
-      each replica lists it done, with a failure any of them reports. Every mutation of
-      rows N sends inside a saga carries the saga's mark, and before the census N waits,
-      within `LOOM_ERASURE_MUTATION_WAIT_S`, until no command carrying it is pending on any
-      replica of any table, so a step run again that counts no row on the replica it
-      reads still holds the census while another replica runs the first run's delete. An
-      erasure's partition drop lists the table's partitions on every replica and waits for
-      every replica; the shared proven-query purge waits for its mutations on every
-      replica, a run that finds no record too; an org deletion's check for a delete still
-      running asks every replica and counts one a replica does not list yet as running,
-      and its count of `loom.namespaces` reads every replica; the retention and patch-fold
-      workers count a mutation they find by `latest_mutation` done the same way, leaving
-      out a replica that does not answer, which still counts against its being done. A
-      replica that does not answer fails an erasure's read. N-1 reads the replica its
-      statement reaches, so on a self-hosted replicated cluster a step N-1 runs can be
-      recorded, and its saga completed, while another replica has not applied the step's
-      mutation and serves the rows to a read it reaches, until that replica applies it.
-      N finds a command N-1 sent that some replica still runs and waits for it rather
-      than sending another, and its census waits for the commands N-1 tagged with the
-      saga; a statement N-1 sent with `mutations_sync = 2` carries no mark, and a step
-      N-1 recorded is not waited for again. On ClickHouse Cloud every replica lists the
-      one shared command, and N's reads ask every replica of the cluster, so a replica
-      that does not answer fails an erasure step there, where N-1 asks one. On one server
-      both builds answer alike. A rollback needs no step.
+      `saga_steps.every_replica_done`, `mutations.ReplicaUnreachable`,
+      `org_scope.delete_running` and `count_orgs`, `steps_index_vectors.EVERY_REPLICA`).
+      N reads every replica's `system.mutations` for a step's mutation, its probe before a
+      send included, and counts the mutation done once each replica lists it done, with a
+      failure any of them reports. Every mutation of rows N sends inside a saga carries the
+      saga's mark, and before the census, a released hold's residue read and a reconcile's
+      census, N waits, for up to `saga_steps.CENSUS_WAIT_S` and inside its worker pass,
+      until no command carrying it is pending on any replica of any table. A step run again
+      that counts no row on the replica it reads still holds the census while another
+      replica runs the first run's delete. An erasure's partition drop lists the table's
+      partitions on every replica and waits for every replica; an org deletion's check for
+      a delete still running asks every replica and counts one a replica does not list yet
+      as running, and its count of `loom.namespaces` reads every replica; the retention and
+      patch-fold workers count a mutation they find by `latest_mutation` done the same way,
+      leaving out a replica that does not answer, which still counts against its being
+      done. Under N a replica that does not answer an erasure's read gives the saga's
+      attempt back, and one that refuses it or a census wait that runs out counts it. N-1
+      reads the replica its statement reaches, so on a self-hosted replicated cluster a
+      step N-1 runs can be recorded, and its saga completed, while another replica has not
+      applied the step's mutation and serves the rows to a read it reaches, until that
+      replica applies it. N finds a command N-1 sent that some replica still runs and
+      waits for it rather than sending another, and its census waits for the commands N-1
+      tagged with the saga; a statement N-1 sent with `mutations_sync = 2` carries no mark,
+      and a step N-1 recorded is not waited for again. On ClickHouse Cloud every replica
+      lists the one shared command, and N's reads ask every replica of the cluster, where
+      N-1 asks one. On one server both builds answer alike. A rollback needs no step.
       `tests/unit/test_erasure_mutation_wait.py`, `tests/unit/test_erasure_chunk_vectors.py`
       and `tests/unit/test_org_deletion.py` check N's side; the mixed-version gate does
       not check this rule.

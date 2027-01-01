@@ -99,6 +99,7 @@ from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
     MutationsAhead,
+    MutationStillRunning,
     completed,
     current_doc_filter,
     current_saga,
@@ -145,11 +146,12 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
-from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
+from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.settings import settings
+from server.workers import pass_context
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -209,6 +211,42 @@ def mirrors_reached(scope: _NS) -> int:
     return sum(1 for ns in namespaces_of(scope) if is_mirror_name(ns))
 
 
+# The longest one attempt waits, before its census, for every replica to finish the
+# saga's commands: well inside the recovery worker's pass (`recovery.MAX_PASS_SECONDS`,
+# 900 s), so a replica that answers but never lists a command, as one that lost its Keeper
+# session, ends the attempt counted and leaves the pass to the batch's other sagas.
+CENSUS_WAIT_S: Final = 300.0  # not a setting: sized to fit the recovery pass deadline
+# What a census wait leaves of its worker pass, for the run's terminal rows.
+_PASS_MARGIN_S: Final = 60.0  # not a setting: the terminal rows' share of the pass
+
+
+class CensusWaitCut(BackendUnavailableError):
+    """The wait before a census reached its worker pass's deadline with a command of the
+    saga still pending on a replica: the pass ran out, not the replica, so the attempt is
+    given back (`saga._gives_back_attempt`) and a later pass waits again."""
+
+
+async def every_replica_done() -> None:
+    """Wait until every replica has finished each command the running saga sent
+    (`wait_for_saga_done`), before a census that reads one replica: for up to
+    `CENSUS_WAIT_S`, or `erasure_mutation_wait_s` when shorter, past which
+    `MutationStillRunning` counts the attempt. Inside a worker pass the wait ends
+    `_PASS_MARGIN_S` before the pass's deadline when that comes first, and a wait cut there
+    raises `CensusWaitCut`. A replica that does not answer raises `ReplicaUnreachable`,
+    which gives the attempt back; one that refuses the read counts it."""
+    budget = min(float(settings.erasure_mutation_wait_s), CENSUS_WAIT_S)
+    left = pass_context.time_left() - _PASS_MARGIN_S
+    if left >= budget:
+        await wait_for_saga_done(wait_s=budget)
+        return
+    try:
+        await wait_for_saga_done(wait_s=max(0.0, left))
+    except MutationStillRunning as e:
+        raise CensusWaitCut(
+            "the wait for every replica before the census reached its pass's deadline"
+        ) from e
+
+
 async def _step_verify_residue(
     org: str,
     scope_type: str,
@@ -226,10 +264,10 @@ async def _step_verify_residue(
     `erased_scope` added) for the receipt. A namespace scope without its `row` raises
     before any count: a census that left those rows out could pass over them. The count
     waits until every replica has finished each mutation the saga sent
-    (`wait_for_saga_done`): it reads one replica."""
+    (`every_replica_done`): it reads one replica."""
     if scope_type == "namespace" and row is None:
         raise ValueError("a namespace census needs its request row")
-    await wait_for_saga_done()
+    await every_replica_done()
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -884,36 +922,26 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     history and in the Postgres authority, as the census counts them
     (`steps_proven.proven_records`), purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
-    version at, in either store, stays. The step then waits for the saga's mutations on
-    the purge tables to finish on every replica (`_own_mutations_done`), also when it
-    finds no record: the purge confirms a key, and a run again after a wait that stopped
-    finds none, by a count on one replica. A run waits up to `erasure_mutation_wait_s` in
-    all (`_purge_confirmed`)."""
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
+    once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
+    which carry the step's tag, or with none of those pending, any other writer's, behind
+    which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
+    in all. An own mutation that keeps failing fails the run with `MutationFailed`
+    (`wait_for_mutation`), one still running when the wait runs out with
+    `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
+    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
+    writer's that keeps failing, or other writers' that never leave the tables idle, end
+    the saga abandoned for a person to see. With none of them left, the step purges
+    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
+    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
+    saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
-    deadline = time.monotonic() + settings.erasure_mutation_wait_s
-    if every:
-        await _purge_confirmed(org, every, deadline)
-    await _own_mutations_done(deadline)
-    return len(every)
-
-
-async def _purge_confirmed(org: str, every: list[MemoryKey], deadline: float) -> None:
-    """Purge the records `every` names until a count confirms each gone. A key a purge
-    leaves unconfirmed is purged again once the mutations on the purge tables finish
-    (`_mutations_waited`): the purge's own, which carry the step's tag, or with none of
-    those pending, any other writer's, behind which it sends none of its own. An own
-    mutation that keeps failing fails the run with `MutationFailed` (`wait_for_mutation`),
-    one still running at `deadline` with `MutationStillRunning`, and a key the purge after
-    the wait still leaves unconfirmed with `MutationsAhead`. Each counts the attempt: a
-    mutation of the step's own or another writer's that keeps failing, or other writers'
-    that never leave the tables idle, end the saga abandoned for a person to see. With
-    none of them left, the step purges `_PURGE_ROUNDS` times more, counted again from each
-    purge that confirmed a key, then fails counting the records left, as a Loom error,
-    whose text the ledger keeps, and the saga runs it again, which finds the key by its
-    history."""
+    if not every:
+        return 0
     saga, _ = current_saga()
     tag = step_tag()
+    deadline = time.monotonic() + settings.erasure_mutation_wait_s
     left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
@@ -929,7 +957,7 @@ async def _purge_confirmed(org: str, every: list[MemoryKey], deadline: float) ->
         )
         left = sorted(set(left) - set(done))
         if not left:
-            return
+            return len(every)
         if done:
             idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
@@ -941,15 +969,6 @@ async def _purge_confirmed(org: str, every: list[MemoryKey], deadline: float) ->
             raise BackendUnavailableError(unconfirmed)
         else:
             idle += 1
-
-
-async def _own_mutations_done(deadline: float) -> None:
-    """Wait until every replica has finished the running saga's mutations on the purge's
-    mutation tables, until `deadline` (`MutationStillRunning` past it): the count that
-    confirms a key reads one replica, which can have finished a mutation another has not.
-    Nothing outside a saga (`wait_for_saga_mutations`)."""
-    for table in decision_purge.MUTATION_TABLES:
-        await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:

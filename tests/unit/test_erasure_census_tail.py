@@ -121,7 +121,7 @@ async def _run(
         """Every replica has applied the saga's deletes before its census."""
 
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
-    monkeypatch.setattr(saga_steps, "wait_for_saga_done", every_replica_done)
+    monkeypatch.setattr(saga_steps, "every_replica_done", every_replica_done)
     monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
     monkeypatch.setattr(h.audit, "emit", fake_emit)
     monkeypatch.setattr(erasure_census, "residue_census", fake_census)

@@ -568,8 +568,12 @@ create MergeTree-family tables with replicated engines.
    `system.part_log`, `system.processes` and `system.backups` and on the Loom tables, and
    permission to see the tables of both Loom databases, such as `SHOW TABLES` on `loom.*`
    and `loom_telemetry.*`. Every compaction pass fails (code 497) while a remote user lacks
-   `SELECT` on `system.parts` or `system.mutations`, and so does every erasure, which the
-   recovery worker runs again until the grant is in place.
+   `SELECT` on `system.parts` or `system.mutations`. So does every erasure step that reads
+   each replica: each attempt counts, and the saga ends
+   [abandoned](../features/memory/retention-and-erasure.md#abandoned-sagas) after its
+   attempts. Once the grant is in place, resume it with `loom erasure-re-verify --resume`.
+   A replica that does not answer fails the erasure's attempt without counting it, and the
+   recovery worker runs the saga again once the replica answers.
 
 Once the refreshable views exist, run this query as the migration user. Replace both
 occurrences of `loom` with your `LOOM_CH_DATABASE` value. Expect a row for each view

@@ -26,7 +26,7 @@ from server.core.ch import (
     statement_timeout,
     write_limit_s,
 )
-from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code, no_answer
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import BackendUnavailableError
@@ -91,6 +91,30 @@ class MutationFailed(RuntimeError):
 
 class MutationStillRunning(TimeoutError):
     """The saga's mutation was still running when the wait budget ran out."""
+
+
+class ReplicaUnreachable(BackendUnavailableError):
+    """A replica did not answer an erasure's read of every replica: no connection try
+    reached it, or it did not answer in time (`ch_errors.no_answer`). An outage, so the
+    saga gives the attempt back (`saga._gives_back_attempt`) and the recovery worker runs
+    it again once the replica answers. A replica that answers with a refusal, such as one
+    whose remote user lacks the grant (497), is no outage, and its attempt counts."""
+
+
+async def replica_rows(
+    ch: _CHClient, cluster: str, sql: str, params: dict[str, Any], **kw: Any
+) -> list[dict[str, Any]]:
+    """The rows of `sql`, a read of every server of `cluster` ('' for the connected one
+    alone), sent with `kw`: `ReplicaUnreachable` when a server of the cluster did not
+    answer."""
+    try:
+        return await ch.query_all(sql, params=params, **kw)
+    except Exception as e:
+        if cluster and no_answer(e):
+            raise ReplicaUnreachable(
+                "a ClickHouse replica did not answer the read of every replica"
+            ) from e
+        raise
 
 
 class MutationsAhead(BackendUnavailableError):
@@ -447,7 +471,7 @@ async def find_pending_mutation(
     if cluster is None:
         cluster = await replica_cluster(ch)
     sql, params = _mutation_read(cluster, table, tag, pending_only=True)
-    rows = await ch.query_all(sql, params=params)
+    rows = await replica_rows(ch, cluster, sql, params)
     return cast("MutationRow", dict(rows[0])) if rows else None
 
 
@@ -482,22 +506,21 @@ ORDER BY database, table
 """
 
 
-async def wait_for_saga_done(*, ch: _CHClient | None = None) -> None:
+async def wait_for_saga_done(*, wait_s: float, ch: _CHClient | None = None) -> None:
     """Wait until every replica lists each command the running saga sent done, on every
-    table, for up to `erasure_mutation_wait_s` in all: the barrier before the census,
-    which counts on one replica. A step run again after its wait stopped counts on one
-    replica too, which can have applied a command another has not, and sends nothing.
-    Past the wait `MutationStillRunning`, and a command that keeps failing
-    `MutationFailed`; a replica that does not answer fails the read. Nothing outside a
-    saga."""
+    table, for up to `wait_s` in all: the barrier before a census, which counts on one
+    replica. A step run again after its wait stopped counts on one replica too, which can
+    have applied a command another has not, and sends nothing. Past the wait
+    `MutationStillRunning`, a command that keeps failing `MutationFailed`, and a replica
+    that does not answer `ReplicaUnreachable`. Nothing outside a saga."""
     tags = _saga_tags()
     if not tags:
         return
     ch = ch or _default_client()
     cluster = await replica_cluster(ch)
-    deadline = time.monotonic() + settings.erasure_mutation_wait_s
+    deadline = time.monotonic() + wait_s
     sql, params = replicas.read(cluster, _SAGA_PENDING_SQL, {"pat": f"%{tags}%"})
-    for row in await ch.query_all(sql, params=params):
+    for row in await replica_rows(ch, cluster, sql, params):
         await wait_for_mutation(
             f"{row['database']}.{row['table']}",
             tags,
@@ -803,7 +826,7 @@ async def wait_for_mutation(
     the wait ends at the first that lists none, the first poll too: for a tag several
     commands carry (a saga's prefix), where the newest command listed may be a finished
     one. `cluster`: the servers to ask (`replica_cluster`), read here when None. A
-    replica that does not answer fails the poll, and so the step."""
+    replica that does not answer fails the poll, and so the step (`ReplicaUnreachable`)."""
     ch = ch or _default_client()
     if cluster is None:
         cluster = await replica_cluster(ch)
@@ -817,7 +840,7 @@ async def wait_for_mutation(
     failing = 0
     last_reason = ""
     while True:
-        rows = await ch.query_all(sql, params=params)
+        rows = await replica_rows(ch, cluster, sql, params)
         row = rows[0] if rows else None
         elapsed = time.monotonic() - started
         if row is None:

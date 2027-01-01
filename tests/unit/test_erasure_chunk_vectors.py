@@ -166,7 +166,8 @@ def test_a_replica_that_does_not_answer_the_listing_fails_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the listing answers for the replicas that did, or the one the statement
-    reaches alone, and the step is recorded while the silent one may hold the rows."""
+    reaches alone, and the step is recorded while the silent one may hold the rows. The
+    failure is an outage (`ReplicaUnreachable`), which gives the saga's attempt back."""
     monkeypatch.setattr(steps.mutations, "replica_cluster", _on_a_cluster)
 
     class _Silent(_StubCH):
@@ -183,9 +184,9 @@ def test_a_replica_that_does_not_answer_the_listing_fails_the_step(
             return []
 
     ch = _Silent([])
-    with pytest.raises(DatabaseError):
+    with pytest.raises(steps.mutations.ReplicaUnreachable) as raised:
         asyncio.run(steps.drop_partitions_by_namespace("o", "ns", ch=ch))
-    assert ch.executed == []
+    assert ch.executed == [] and isinstance(raised.value.__cause__, DatabaseError)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

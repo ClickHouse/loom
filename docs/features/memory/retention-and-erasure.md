@@ -918,26 +918,7 @@ flowchart TD
   its mutation, then fails naming it, and the server log names the last failure reason
   ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
   sends again starts a mutation of its own, and the step waits for that one before it is
-  recorded.
-- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
-  its own progress on a mutation, and a read it serves holds the rows until it has
-  applied it. So a step reads `system.mutations` on every server of the cluster, the one
-  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
-  one server. The mutation is done once each of them lists it done, and a failure any of
-  them reports counts. A server that does not answer fails the step, and the recovery
-  worker runs it again. On ClickHouse Cloud every replica lists the one shared mutation,
-  and the step asks each replica too, so one that does not answer fails the step there as
-  well. A statement a step sends with `mutations_sync = 2` or `lightweight_deletes_sync =
-2` is waited on by ClickHouse on every replica. A step's partition drop answers once
-  every replica has dropped the partition (`alter_sync = 2`), and the step picks the
-  partitions to drop from every replica's listing. The shared proven-query purge confirms
-  a record by a count on one replica, so it then waits for its mutations on every
-  replica. A step run again counts on one replica and can find nothing left to delete
-  while another replica still applies its first run's delete, so before the census the
-  saga waits, within `LOOM_ERASURE_MUTATION_WAIT_S`, until every replica lists each
-  delete the saga sent done; a replica that does not answer, or the wait running out,
-  fails the census step, which the recovery worker runs again. A saga still running a
-  minute before its call's [write
+  recorded. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt
@@ -955,6 +936,34 @@ flowchart TD
   asked for, one the recovery worker abandoned included; another person's it shows to an
   org admin alone. An `erasure.request` refused because every long Postgres session of the
   process is in use (503 `OVERLOADED`) recorded nothing: send it again.
+- **Every replica, before a step is recorded.** A self-hosted replicated replica reports
+  its own progress on a mutation, and a read it serves holds the rows until it has
+  applied it. So a step reads `system.mutations` on every server of the cluster, the one
+  a Replicated database is named after, else `LOOM_CH_CLUSTER` where it lists more than
+  one server. The mutation is done once each of them lists it done, and a failure any of
+  them reports counts. On ClickHouse Cloud every replica lists the one shared mutation,
+  and the step asks each replica too. A statement a step sends with `mutations_sync = 2`
+  or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every replica. A step's
+  partition drop answers once every replica has dropped the partition (`alter_sync = 2`),
+  and the step picks the partitions to drop from every replica's listing. A step run
+  again counts on one replica and can find nothing left to delete while another replica
+  still applies its first run's delete. So before the census the saga waits until every
+  replica lists each delete the saga sent done, for up to 5 minutes, or
+  `LOOM_ERASURE_MUTATION_WAIT_S` when shorter, and a minute before the end of the
+  recovery pass that runs it. A released hold's run of its documents waits the same way
+  before it counts them, and `loom reconcile` before its census.
+- **A replica outage never abandons an erasure.** A replica that does not answer fails
+  the attempt without counting it, and the recovery worker runs the saga again once the
+  replica answers. A wait that the recovery pass's end cuts short counts none either. A
+  replica that refuses the read, as when its remote user lacks the grant the [deployment
+  guide](../../operations/deployment.md#replicated-mergetree-tables) sets up, counts the
+  attempt, and so does a census wait that runs out, as for a replica that answers but
+  never applies the delete (one that lost its Keeper session). Such a saga ends
+  abandoned after its attempts ([abandoned sagas](#abandoned-sagas)): fix the cause, then
+  resume it with `loom erasure-re-verify --resume`. Inside an erasure's quorum writes, a
+  synchronous statement's wait accepts the active replicas, but the census waits for
+  every replica, so an inactive replica holds the saga until it catches up, or ends it
+  abandoned.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

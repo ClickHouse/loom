@@ -197,6 +197,10 @@ class RecordingCH:
         form_params: bool = False,
         dedup: bool = True,
     ) -> int:
+        from server.core.ch import _marked
+
+        # As `CHClient.execute` sends it: a mutation of rows inside a saga carries its mark.
+        sql, params = _marked(sql, params)
         self.calls.append(("execute", sql, dict(params or {}), external_data))
         return 0
 
