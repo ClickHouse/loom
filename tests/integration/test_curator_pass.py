@@ -45,7 +45,6 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import math
 import time
@@ -269,7 +268,7 @@ async def test_two_ticks_and_a_dead_pass_leave_one_pass(org: _Org, ch_client: An
     replicas then tick at once: without the lease and the read under it both would run
     the pass, and without the abandon rule the dead row would block the namespace."""
     team = await org.namespace("findings")
-    started = int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1
+    started = int(time.time()) - codes.PASS_DEAD_SECONDS - 1
     dead = _plant(ch_client, org, team, started, "active", '{"mode":"findings","outcome":""}')
     (planted,) = await org.passes(team)
     assert (planted["run_id"], planted["status"]) == (dead, "active")
@@ -894,10 +893,13 @@ def _sent(model: _Model, namespace: str) -> list[str]:
 
 async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None = None) -> str:
     """Store a request for opinions on the proposals `ids`, as its filer writes it: each
-    id with the keyed prefix of the content hash the proposal holds now. Returns the
-    request's id."""
-    rows = await curator_store.opinion_rows(org.org, namespace, limit=len(ids), ids=ids)
-    prefix = {r["id"]: curator_opinions.hash_prefix(r["content_sha256"]) for r in rows}
+    id with the keyed prefix of the content hash the proposal holds now. The read answers
+    every copy of an id, newest first, so each id takes its newest copy's prefix, and it
+    reads at least as many rows as ids. Returns the request's id."""
+    limit = max(len(ids), int(settings.memory_proposals_scan_cap))
+    prefix: dict[str, str] = {}
+    for r in await curator_store.opinion_rows(org.org, namespace, limit=limit, ids=ids):
+        prefix.setdefault(r["id"], curator_opinions.hash_prefix(r["content_sha256"]))
     metadata = codes.request_open_metadata([(i, prefix[i]) for i in ids])
     row = await run.open_request(org.org, namespace, filed_s or int(time.time()), metadata)
     return str(row["run_id"])
@@ -1997,10 +1999,15 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
     for problem in problems:
         await _report(org, team, problem)
-    day = datetime.now(UTC).date()
-    monkeypatch.setattr(
-        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
-    )
+    # One day for both passes: a run that crosses midnight between them would read
+    # another day's window.
+    pinned = datetime.now(UTC).date()
+    walked = curator_questions.walk
+
+    def walk(org_id: str, namespace: str, began: float, **_: Any) -> Any:
+        return walked(org_id, namespace, began, day=pinned)
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
 
     def calls() -> int:
         return model.asked(case["problem"])

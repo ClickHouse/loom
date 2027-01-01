@@ -468,9 +468,10 @@ def current() -> RequestWork | None:
 def mark_answered_unverified() -> None:
     """Mark the request's answer the server's (`answered_unverified`) on the bag bound to
     this context, whatever private work hides it (`current`), for a block that keeps the
-    mark of a check it could not verify (`fail_closed.keeping_unverified`): the mark is an
-    authorization outcome the ledger row's `status_class` reads, not a diagnostic. Nothing
-    outside a request."""
+    mark of a check it could not verify (`fail_closed.keeping_unverified`), or a handler
+    that finds from checks it held apart that its refusal is the server's
+    (`mcp_worker_setup_link.handle_worker_unlink`): the mark is an authorization outcome the
+    ledger row's `status_class` reads, not a diagnostic. Nothing outside a request."""
     bag = _current.get()
     if bag is not None:
         bag.answered_unverified = True

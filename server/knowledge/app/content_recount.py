@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import ch, ch_params, content_directory, content_placement, org_registry
+from server.core.background import bounded_gather
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.content_postings import (
     LAST_TERM,
@@ -499,26 +500,50 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     return read
 
 
-async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: str) -> int:
-    """Recount one namespace's `term_df` from its live postings at once: every step read
-    and its corrections written as soon as read, with no settle and no mark. Only for a
-    namespace no batch writes meanwhile: a restore's, which holds its writer leases. `run`
-    names the restore in the corrections' deduplication tokens. The corrections written."""
+def now_concurrency() -> int:
+    """Statements a recount now reads at once, and a restore runs at once across its
+    namespaces: `knowledge_content_recount_now_concurrency`, capped at `ch_pool_maxsize`
+    unless that is 0, since past the pool a statement waits for a slot and is refused."""
+    at_once = settings.knowledge_content_recount_now_concurrency
+    if settings.ch_pool_maxsize > 0:
+        at_once = min(at_once, settings.ch_pool_maxsize)
+    return at_once
+
+
+async def recount_now(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    run: str,
+    slots: asyncio.Semaphore | None = None,
+) -> int:
+    """Recount one namespace's `term_df` from its live postings now: each step read and its
+    corrections written as soon as read, with no settle and no mark, up to
+    `now_concurrency()` steps at once, or each holding one of `slots`, a bound shared with
+    the other namespaces of a restore; the statement that plans the steps holds one too. The
+    first failure cancels the rest and is raised. Only for a namespace no batch writes
+    meanwhile: a restore's, a split's or a cutover's. `run` names the run in the
+    corrections' deduplication tokens. The corrections written."""
     span = settings.knowledge_content_recount_range_postings
-    found = await store.plan(c, org_id, ns_id, span)
-    written = 0
-    for step in recount_steps(found.postings, found.heavy, span, 0, LAST_TERM):
+    gate = slots if slots is not None else asyncio.Semaphore(now_concurrency())
+    async with gate:
+        found = await store.plan(c, org_id, ns_id, span)
+
+    async def one(step: RecountStep) -> int:
         corrections = await _corrections(c, org_id, ns_id, step, math.inf)
         rows = [
             TermCount(org_id, ns_id, term, level, *counts)
             for (term, level), counts in sorted(corrections.items())
         ]
-        if rows:
-            digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
-            token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
-            await store.insert_term_counts(c, rows, token)
-            written += len(rows)
-    return written
+        if not rows:
+            return 0
+        digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
+        token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
+        await store.insert_term_counts(c, rows, token)
+        return len(rows)
+
+    steps = recount_steps(found.postings, found.heavy, span, 0, LAST_TERM)
+    return sum(await bounded_gather(gate, (one(step) for step in steps)))
 
 
 def _count_token(org_id: int, ns_id: int, metric: str, began_ms: int, delta: int) -> str:

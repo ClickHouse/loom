@@ -28,25 +28,27 @@ runs seven legs in each:
   row stores and its value still names: a link at its current value, as a revision
   that sends no entities keeps them (`set_entities.revision_entities`).
 
-The first sweep a build starts is a full one: it reads every key link and every row and
-runs all seven legs. The cursor names the build that started the last full sweep
-(`Cursor.build`), so a build that finds another named there starts one. That sweep
-covers what an earlier build wrote, which may have linked less. A later sweep reads, for
-the third and fourth legs, the key links seen since the sweep before it began, and for
-the last three, which read a row's text, the rows whose head was written since then,
-from that time less the clock margin and the bound on an insert's landing. Outside an
-org it reads whole (below), it runs neither key leg: every build that serves now writes
-a link with its row's key, and the full sweep keyed those an earlier build stored
-without one. A row written since under a key link seen before was written by a build
-that links its own facts, and holds nothing by that link, so a later sweep that skips it
-misses only a link at `NO_VALUE`, which changes no judgement. Every writer stamps a key
-link with the time it lands, a replayed write too (`projections.write_entity_triples`).
-A sweep passes the namespaces of an org that is not active, and reads every key link and
-row of an org whose registry row changed since the sweep before began
-(`org_registry.changed_since`) and runs all seven legs there, as a full sweep does: an
-org made active again holds writes from before its suspension that no window since
-holds. A deleting or deleted org is never active again. A pass that finds the cell
-gate shut stops where it is, so the sweep passes no active org.
+The first sweep a release starts is a full one: it reads every key link and every row
+and runs all seven legs. The cursor names the release that started the last full sweep
+(`Cursor.release`), so a release that finds another named there starts one. That sweep
+covers what an earlier release wrote, which may have linked less. Another commit of the
+same release starts none (rolling-upgrade rule 970): the later sweeps, each reading from
+when the one before it began, read every row written since the release's full sweep
+began. A later sweep reads, for the third and fourth legs, the key links seen since the
+sweep before it began, and for the last three, which read a row's text, the rows whose
+head was written since then, from that time less the clock margin and the bound on an
+insert's landing. Outside an org it reads whole (below), it runs neither key leg: every
+build that serves now writes a link with its row's key, and the full sweep keyed those
+an earlier build stored without one. A row written since under a key link seen before
+was written by a build that links its own facts, and holds nothing by that link, so a
+later sweep that skips it misses only a link at `NO_VALUE`, which changes no judgement.
+Every writer stamps a key link with the time it lands, a replayed write too
+(`projections.write_entity_triples`). A sweep passes the namespaces of an org that is
+not active, and reads every key link and row of an org whose registry row changed since
+the sweep before began (`org_registry.changed_since`) and runs all seven legs there, as
+a full sweep does: an org made active again holds writes from before its suspension that
+no window since holds. A deleting or deleted org is never active again. A pass that
+finds the cell gate shut stops where it is, so the sweep passes no active org.
 
 Each leg reads a page as a key range of one table, in that table's order. A full sweep's
 carried and declared legs page through the row ids of the link table; a later sweep's
@@ -58,7 +60,9 @@ heads of those keys, so the merge covers only their granules (`store.sql.heads_s
 Its own reads do, and so does the write path's judgement it calls on a page with
 candidates (`two_step`). A write runs that judgement with one FINAL read
 (`store.sql.final_sql`): two steps measured slower for its few rows in a small namespace,
-the chain read included.
+the chain read included. On a page the judgement tests the own links of the page's rows
+alone. The pair judgement also reads only the key links of those rows' keys
+(`projections.pairs_held_by_key`).
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
@@ -99,7 +103,6 @@ from server.memory.domain.graph_relink import (
 from server.memory.store import graph_relink as store
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
-from server.settings import settings
 from server.workers import pass_context
 
 # Key links, rows of their keys, or rows, one page reads.
@@ -165,9 +168,9 @@ async def relink(
     seq = org_registry.work_seq()
     if not cursor.began:
         cursor = replace(cursor, began=await _sweep_start(refused), orgs_began=seq)
-        if cursor.build != this_build():
-            # This build has run no full sweep: this one is, and reads every row.
-            cursor = replace(cursor, since="", orgs_since=0, build=this_build())
+        if cursor.release != this_release():
+            # This release has run no full sweep: this one is, and reads every row.
+            cursor = replace(cursor, since="", orgs_since=0, release=this_release())
     # A sweep's seq is the least its passes judged orgs by: a pass in another process
     # can judge by an older map.
     progress.cursor = replace(cursor, orgs_began=min(cursor.orgs_began, seq))
@@ -195,7 +198,7 @@ async def relink(
                 since=at.began,
                 keyed=at.keyed + 1,
                 orgs_since=at.orgs_began,
-                build=at.build,
+                release=at.release,
             )
             progress.swept = True
         else:
@@ -205,12 +208,11 @@ async def relink(
             return progress
 
 
-def this_build() -> str:
-    """The build a full sweep is recorded under: its release and its commit
-    (`LOOM_BUILD_COMMIT`, which an image build stamps, `make dev` with the checked-out
-    commit). A server started without it, as `make server` starts one, counts as one
-    build per release."""
-    return f"{__version__}+{settings.build_commit}"
+def this_release() -> str:
+    """The release a full sweep is recorded under. Only a release bumps `__version__`,
+    so a commit between two releases carries the version of the release before it
+    (rolling-upgrade rule 970)."""
+    return __version__
 
 
 async def _sweep_start(refused: list[str]) -> str:

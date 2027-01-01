@@ -7,7 +7,9 @@ A defect these fail on: a decision purged because an earlier version quotes the 
 decision named only as owner left linked, a kept decision's quoting proposal kept, a quote
 tagged to another version counted for this one, a scrub that redacts a memory version a
 version kept as written still holds, a kept record that loses its names or keeps the
-person's keys, and a record rewrite that fails on a ref holding no key.
+person's keys, one whose ref the rewrite removes no key from and writes in another text,
+a record rewrite that fails on a ref holding no key or nested deeper than the parser
+reads, and a ref that names `keys` twice left as stored.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from datetime import date, datetime
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain import decision_verdicts as dv
 from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 
@@ -236,6 +239,72 @@ def test_a_kept_record_keeps_a_ref_with_no_keys_list_as_stored() -> None:
         {"owner_ref": json.dumps({"keys": ["pk-ana"]})}, scrub=False, person_keys=KEYS
     )
     assert json.loads(str(nameless["owner_ref"])) == {"keys": []}
+
+
+def test_a_kept_record_keeps_a_ref_that_holds_none_of_the_persons_keys_as_stored() -> None:
+    """A ref the rewrite removes no key from keeps the text its writer stored, here with
+    a space after each separator and `name` before `keys`; a ref that loses a key is
+    written as `decision_people.to_record` writes one. Fails when the rewrite writes
+    every ref that has a `keys` list again, which changes the text of one it left."""
+    theirs = json.dumps({"name": "Ana Ruiz", "keys": ["pk-ana", "pk-other"]})
+    other = json.dumps({"name": "Ben Ode", "keys": ["pk-ben"]})
+    cleared = '{"keys":["pk-other"],"name":"Ana Ruiz"}'
+    for mine, left in (REF_FIELDS, REF_FIELDS[::-1]):
+        kept = dv.kept_record({mine: theirs, left: other}, scrub=False, person_keys=KEYS)
+        assert kept == {mine: cleared, left: other}
+    scrubbed = dv.kept_record({"owner_ref": theirs}, scrub=True, person_keys=())
+    assert scrubbed == {"owner_ref": theirs, "scrubbed": True}
+
+
+def test_a_kept_record_reads_only_the_text_entries_of_a_refs_keys() -> None:
+    """An entry of a ref's `keys` that is no text is nobody's key: the rewrite leaves it
+    in the list beside the keys it keeps, and a ref that holds only such entries stays as
+    stored. Fails when the rewrite compares an entry of another kind with the person's
+    keys."""
+    others: list[object] = [["pk-ana"], {"pk-ana": 1}, 7, None]
+    mixed = json.dumps({"name": "Ana Ruiz", "keys": ["pk-ana", *others, "pk-other"]})
+    cleared = dv.kept_record({"owner_ref": mixed}, scrub=False, person_keys=KEYS)
+    assert json.loads(str(cleared["owner_ref"])) == {
+        "name": "Ana Ruiz",
+        "keys": [*others, "pk-other"],
+    }
+    alone = json.dumps({"name": "Ana Ruiz", "keys": others})
+    assert dv.kept_record({"owner_ref": alone}, scrub=False, person_keys=KEYS) == {
+        "owner_ref": alone
+    }
+
+
+def test_a_kept_record_writes_a_ref_that_names_keys_twice_with_one_keys_member() -> None:
+    """A ref's text names `keys` twice: the stored people-field match reads the first
+    member and the rewrite the last. The rewrite writes such a ref as `to_record` writes
+    one, its last member without the person's keys, whatever the two hold, so the text
+    written names `keys` once. A nested object that names `keys` twice is not the ref's
+    own member, and that ref stays as stored. Fails when a ref that names `keys` twice
+    stays as stored, or when a ref is written again for a nested member."""
+    twice = '{{"keys":{},"name":"Ana Ruiz","keys":{}}}'
+    for first, last, written in (
+        ('["pk-ana"]', "[]", []),
+        ("[]", '["pk-ana","pk-other"]', ["pk-other"]),
+        ('["pk-ana"]', "null", None),
+        ('["pk-other"]', '["pk-other"]', ["pk-other"]),
+    ):
+        ref = twice.format(first, last)
+        one = json.dumps({"keys": written, "name": "Ana Ruiz"}, separators=(",", ":"))
+        assert dv.kept_record({"owner_ref": ref}, scrub=False, person_keys=KEYS) == {
+            "owner_ref": one
+        }, ref
+    nested = '{"keys":["pk-other"],"name":"Ana Ruiz","more":{"keys":1,"keys":2}}'
+    assert dv.kept_record({"owner_ref": nested}, scrub=False, person_keys=KEYS) == {
+        "owner_ref": nested
+    }
+
+
+def test_a_kept_record_leaves_a_ref_nested_deeper_than_the_parser_reads_as_stored() -> None:
+    """A ref whose text nests ten thousand arrays is one the parser gives up on: it is no
+    object the rewrite reads, and stays as stored. Fails when the rewrite raises on it,
+    which fails the erasure's rewrite of the record at every run."""
+    deep = '{"keys":' + "[" * 10_000 + "]" * 10_000 + "}"
+    assert dv.kept_record({"owner_ref": deep}, scrub=False, person_keys=KEYS) == {"owner_ref": deep}
 
 
 def test_only_the_extractors_decisions_are_purged_whole() -> None:

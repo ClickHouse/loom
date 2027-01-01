@@ -27,6 +27,7 @@ from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
     LoomServerError,
+    NamespaceRestoring,
     NotFoundError,
 )
 from server.core.leases import RowLease
@@ -130,6 +131,8 @@ def error(status: int, detail: Any) -> LoomServerError:
         return OutcomeUnknown()
     if reason == "namespace_moved":
         return NamespaceMoved(message)
+    if reason == "namespace_restoring":
+        return NamespaceRestoring(message)
     if status == 400:
         return LoomServerError(
             message or "the namespace's writer could not read the forward",

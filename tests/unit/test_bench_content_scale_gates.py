@@ -1,8 +1,9 @@
 """bench/content_scale_gates.py: each gate line's pass and fail and what follows the fail,
 the remedies' order by the path a search took, every row of a cell judged, a figure no
-section holds failing as not measured, the hosted rungs' own lines, and the rung table:
-which gates each rung judges, holds back or points elsewhere, and when a rung refuses to
-start. Pure: no server."""
+section holds failing as not measured, except in a rung L load gate, where it is recorded
+but for the checks the gate judges, the hosted rungs' own lines, and the rung table: which
+gates each rung judges, holds back or points elsewhere, and when a rung refuses to start.
+Pure: no server."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from bench import content_scale_gates as gates
 from bench import embedder_cost
 from bench.content_scale_fit import PlanningLine
 from server.knowledge.app import shard_reads
+from server.knowledge.domain.content_postings import LAST_TERM, recount_steps
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,10 +100,10 @@ def passing_results() -> dict[str, Any]:
         ],
         "vector_growth": {
             "fit": {"status": "fit", "b": 0.45, "interval": [0.4, 0.5], "proven": True},
-            "parts_per_partition": gates.PARTS,
             "across_shards": {"recall": 0.96, "lone": 0.961, "interval": [-0.01, 0.008]},
             "drift": {"fresh": 0.96, "after_30_days": 0.955},
         },
+        "vector_layout": {"parts_per_partition": gates.PARTS},
         "exhaustive": {
             "sweep": [
                 {
@@ -150,7 +152,7 @@ def passing_results() -> dict[str, Any]:
         "embedder": {"correct": True},
         "statements": {"content.search": 3, "content.write": 5},
         "clickhouse_only": {"shapes": "pass", "reads": {"memory.search": [4, 4]}},
-        "leakage": {"cross_org_reads": 0},
+        "leakage": {"cross_org_reads": 0, "ran": 38, "left_out": []},
         "faults": {"cases": {"replica restart": {"held": True, "warm_s": 12.0}}},
         "erasure_lookup": {
             "deletes": [
@@ -187,6 +189,9 @@ def passing_results() -> dict[str, Any]:
         "erasure_passes": {
             "hours": [{"table": "vectors", "part_versions": 3}],
             "masking_cpu_s": 10.0,
+            "masking_s": 40.0,
+            "daily_mask_cpu_s": 50.0,
+            "daily_mask_s": 90.0,
             "patch_parts": {"written": True, "applied": True, "folded": True, "rewritten_parts": 0},
             "compacted_left": 0,
             "cache_drop_accepted": True,
@@ -201,6 +206,7 @@ def passing_results() -> dict[str, Any]:
             "acknowledged_lost": 0,
             "erased_back": 0,
             "replica_serving_s": 300.0,
+            "pooled": dict(POOLED),
         },
         "backup": {
             "hours": 20.0,
@@ -210,6 +216,9 @@ def passing_results() -> dict[str, Any]:
         },
         "moves": {
             "write_pause_s": 120.0,
+            "split_pause_s": 2400.0,
+            "split_recount_postings_per_s": 1.6e7,
+            "split_erasures_unfinished": 0,
             "target_lost": {"acknowledged_lost": 0},
             "org_move": {"acknowledged_lost": 0, "held_versions_lost": 0},
             "restore_waited": True,
@@ -235,6 +244,25 @@ def passing_results() -> dict[str, Any]:
     }
 
 
+# The pooled shard's restore, run as the runbook says: its recount's ranges ran 38,400 s in
+# all, over its 8 slots a 4,800 s share of its 3 h, and its other steps' 6,000 s leave
+# 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36 vCPU at
+# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range.
+POOLED = {
+    "chunks": 1e9,
+    "namespaces": 10_000,
+    "largest_namespace_postings": 7.4e6,
+    "range_postings": 5e7,
+    "concurrency": 8,
+    "serving_s": 3 * 3600.0,
+    "recount_range_s": 38_400.0,
+    "recount_postings": 7.4e10,
+    "recount_vcpu": 64,
+    "recount_thread_postings_per_s": 2.5e5,
+}
+POOLED_SETUP_CHECK = "a pooled shard restored as the runbook says"
+POOLED_SERVING = "a full pooled shard serving again"
+SHARD_TARGET = "content_shard_target_bytes falls until the restore fits"
 CHECKPOINTS = (1e5, 1e6)  # the H1 checkpoints both sources' bytes are measured at
 
 
@@ -447,6 +475,7 @@ def passing_model() -> dict[str, Any]:
         "gets_a_second": 2500.0,
         "listing_rate": 40.0,
         "masking_cpu_s": 12.0,
+        "daily_mask_cpu_s": 60.0,
         "part_versions": 4,
         "merge_rates": {"vectors": 1.1e6},
         "spend": {"H1": 10_000.0, "H2": 40_000.0},
@@ -819,7 +848,6 @@ def test_vector_growth_needs_the_models_planning_line() -> None:
 @pytest.mark.parametrize(
     ("key", "value", "check"),
     [
-        ("parts_per_partition", 12, "parts a partition"),
         (
             "across_shards",
             {"recall": 0.94, "lone": 0.96, "interval": [-0.03, -0.01]},
@@ -835,6 +863,29 @@ def test_vector_growth_fails_each_of_its_other_checks(key, value, check) -> None
     checks = {c.name: c for c in _line("vector_growth", results).checks}
 
     assert checks[check].verdict == "fail"
+
+
+@pytest.mark.parametrize("parts", [1, 4, gates.PARTS, 30])
+def test_vector_growth_records_the_stacks_parts_whatever_the_merges_left(parts) -> None:
+    results = passing_results()
+    results["vector_layout"]["parts_per_partition"] = parts
+
+    found = _line("vector_growth", results)
+
+    check = next(c for c in found.checks if c.name == "parts a partition")
+    assert (check.verdict, check.detail) == ("recorded", f"{parts} after the load")
+    assert found.verdict == "pass"
+
+
+def test_vector_growth_reads_the_parts_from_the_runs_layout_not_the_rigs_section() -> None:
+    results = passing_results()
+    del results["vector_layout"]
+    results["vector_growth"]["parts_per_partition"] = gates.PARTS
+
+    checks = {c.name: c for c in _line("vector_growth", results).checks}
+
+    assert checks["parts a partition"].verdict == "fail"
+    assert "not measured" in checks["parts a partition"].detail
 
 
 def test_exhaustive_takes_the_largest_count_that_fits() -> None:
@@ -1313,8 +1364,271 @@ def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> 
     assert checks["org cold after the restore"].verdict == "recorded"
     del results["restore"]["replica_serving_s"]
     found = _line("restore", results)
-    assert found.then == "content_shard_target_bytes falls until the restore fits"
+    assert found.then == SHARD_TARGET
     assert {c.name: c for c in found.checks}["a lost replica serving"].detail == "not measured"
+
+
+def _pooled(results: dict[str, Any], recount_s: float, **figures: float) -> None:
+    """The pooled shard's recount taking a `recount_s` share of its time (`recount_range_s`
+    over `concurrency`), its other steps kept at 6,000 s."""
+    pooled = results["restore"]["pooled"]
+    pooled |= figures
+    pooled |= {
+        "serving_s": 6000.0 + recount_s,
+        "recount_range_s": recount_s * pooled["concurrency"],
+    }
+
+
+def _pooled_checks(results: dict[str, Any]) -> dict[str, gates.Check]:
+    found = _line("restore", results)
+    return {c.name: c for c in found.checks if c.name in (POOLED_SETUP_CHECK, POOLED_SERVING)}
+
+
+@pytest.mark.parametrize(
+    ("recount_s", "verdict", "then"),
+    [
+        (8404.0, "fail", f"more of the recount's statements at once: {gates.RECOUNT_LEVER}"),
+        (8399.0, "pass", ""),
+    ],
+)
+def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_needed(
+    recount_s, verdict, then
+) -> None:
+    results = passing_results()
+    _pooled(results, recount_s)
+
+    found = _line("restore", results)
+
+    check = {c.name: c for c in found.checks}[POOLED_SERVING]
+    assert (check.verdict, found.verdict) == (verdict, verdict)
+    assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
+    assert gates.RECOUNT_LEVER.startswith(
+        "a higher default knowledge_content_recount_now_concurrency"
+    )
+    assert check.detail == (
+        f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
+        f"{7.4e10 / recount_s:,.0f} postings a second against 8,809,524 needed: its "
+        "74,000,000,000 postings in the 8,400 s its other steps leave; at 250,000 postings a "
+        "second a thread that takes 36 vCPU in all, and the recount ran on 64"
+    )
+
+
+def test_a_pooled_shard_serving_at_the_bound_passes() -> None:
+    """Judged on its `serving_s`, not on rates that floats round apart at the bound."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 14_400.0, "recount_range_s": 38_402.4}
+
+    assert _pooled_checks(results)[POOLED_SERVING].verdict == "pass"
+
+
+def test_a_pooled_shard_late_past_its_recount_names_its_other_steps() -> None:
+    """A recount at 1.6e7 a second on 2 x 32 vCPU, the runbook's rate, with the other steps
+    taking 14,000 s: serving in time would take 740 vCPU, past the recovery compute, so the
+    remedy names the other steps, not the recount."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 18_625.0, "recount_range_s": 37_000.0}
+
+    found = _line("restore", results)
+
+    assert {c.name: c for c in found.checks}[POOLED_SERVING].detail == (
+        "18,625.0 s against 14,400.0 s; its recount 16,000,000 postings a second against "
+        "185,000,000 needed: its 74,000,000,000 postings in the 400 s its other steps leave; "
+        "at 250,000 postings a second a thread that takes 740 vCPU in all, and the recount ran "
+        "on 64"
+    )
+    assert found.then == (
+        "find which of the pooled shard's other steps run long, 14,000 s of 14,400 s: "
+        f"{gates.POOLED_STEPS}; {SHARD_TARGET}"
+    )
+
+
+def test_the_pooled_shard_is_judged_on_its_own_restore() -> None:
+    """Its other steps are its own, each of its namespaces' among them, whichever of the
+    service's shards served last."""
+    results = passing_results()
+    results["restore"]["serving_s"] = 4800.0
+    _pooled(results, 8404.0)
+
+    assert _pooled_checks(results)[POOLED_SERVING].verdict == "fail"
+
+
+def test_a_pooled_shard_whose_other_steps_take_the_bound_names_them() -> None:
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 18_000.0, "recount_range_s": 28_800.0}
+
+    found = _line("restore", results)
+
+    check = {c.name: c for c in found.checks}[POOLED_SERVING]
+    assert check.verdict == "fail"
+    assert check.detail == (
+        "18,000.0 s against 14,400.0 s; its recount 20,555,556 postings a second on 64 vCPU, "
+        "but its other steps take 14,400 s"
+    )
+    assert found.then == (
+        "find which of the pooled shard's other steps run long, 14,400 s of 14,400 s: "
+        f"{gates.POOLED_STEPS}; {SHARD_TARGET}"
+    )
+
+
+def test_a_pooled_shard_recount_takes_its_share_of_the_slots() -> None:
+    """Its ranges ran 37,000 s in all, past the bound alone, but in 8 slots shared with its
+    namespaces' other steps they took 4,625 s of its 22,725 s: the other steps overran."""
+    results = passing_results()
+    results["restore"]["pooled"] |= {"serving_s": 22_725.0, "recount_range_s": 37_000.0}
+
+    found = _line("restore", results)
+
+    assert {c.name: c for c in found.checks}[POOLED_SERVING].detail == (
+        "22,725.0 s against 14,400.0 s; its recount 16,000,000 postings a second on 64 vCPU, "
+        "but its other steps take 18,100 s"
+    )
+    assert found.then == (
+        "find which of the pooled shard's other steps run long, 18,100 s of 14,400 s: "
+        f"{gates.POOLED_STEPS}; {SHARD_TARGET}"
+    )
+
+
+@pytest.mark.parametrize("chunks", [1e9, 1.000_04e9])
+def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks) -> None:
+    """A full shard's chunks or more: namespaces loaded whole documents at a time end past
+    10^5 chunks, and the shard past 10^9."""
+    results = passing_results()
+    results["restore"]["pooled"]["chunks"] = chunks
+
+    check = _pooled_checks(results)[POOLED_SETUP_CHECK]
+
+    assert check == gates.Check(
+        POOLED_SETUP_CHECK,
+        "pass",
+        f"{chunks:,.0f} chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
+        "of 50,000,000 postings, 8 at once, on 64 vCPU",
+    )
+
+
+def test_a_pooled_namespace_of_one_full_range_passes() -> None:
+    """The bound is the recount's own: a namespace of 5 x 10^7 word postings is one range
+    of the default 5 x 10^7, and one posting more is two, and fails below."""
+    bound, width = gates.POOLED_NAMESPACE_POSTINGS, gates.POOLED_RUN["range_postings"]
+    ranges = [len(recount_steps(n, {}, width, 0, LAST_TERM)) for n in (bound, bound + 1)]
+    results = passing_results()
+    results["restore"]["pooled"]["largest_namespace_postings"] = bound
+
+    assert ranges == [1, 2]
+    assert _pooled_checks(results)[POOLED_SETUP_CHECK].verdict == "pass"
+
+
+@pytest.mark.parametrize(
+    ("change", "figures"),
+    [
+        (
+            {"namespaces": 1, "largest_namespace_postings": 7.4e10},
+            "1,000,000,000 chunks in 1 namespace of at most 74,000,000,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"largest_namespace_postings": 7.3e10},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 73,000,000,000 word "
+            "postings, ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"largest_namespace_postings": 50_000_001},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 50,000,001 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"namespaces": 1000, "largest_namespace_postings": 7.4e7, "range_postings": 1e7},
+            "1,000,000,000 chunks in 1,000 namespaces of at most 74,000,000 word postings, "
+            "ranges of 10,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+        (
+            {"concurrency": 1},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 1 at once, on 64 vCPU",
+        ),
+        (
+            {"recount_vcpu": 16},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 16 vCPU",
+        ),
+        (
+            {"chunks": 5e8},
+            "500,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
+            "of 50,000,000 postings, 8 at once, on 64 vCPU",
+        ),
+    ],
+)
+@pytest.mark.parametrize("recount_s", [8404.0, 4800.0])
+def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
+    change, figures, recount_s
+) -> None:
+    """H2's one-namespace shard, one namespace of nearly all the postings beside 9,999 small
+    ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
+    one statement at a time, a recount short of the runbook's vCPU or half a shard: the
+    layout or the compute, not the runbook's procedure, would decide the verdict. Late or in
+    time, its one remedy is the run done again as the runbook says. Its recount's share is
+    still its ranges' seconds over its own concurrency."""
+    results = passing_results()
+    _pooled(results, recount_s, **change)
+
+    found = _line("restore", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks[POOLED_SERVING].detail.startswith(
+        f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
+        f"{7.4e10 / recount_s:,.0f} postings a second"
+    )
+    assert checks[POOLED_SETUP_CHECK] == gates.Check(
+        POOLED_SETUP_CHECK,
+        "fail",
+        f"{figures}, where the runbook says 1,000,000,000 chunks or more in 10,000 namespaces "
+        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, on 64 "
+        "vCPU or more",
+    )
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
+        [POOLED_SERVING] if recount_s > 8400 else []
+    )
+    assert found.then == gates.POOLED_AGAIN
+
+
+def test_a_pooled_shard_run_another_way_beside_a_late_service_names_both_remedies() -> None:
+    results = passing_results()
+    results["restore"]["serving_s"] = 15_000.0
+    results["restore"]["pooled"]["namespaces"] = 1
+
+    assert _line("restore", results).then == f"{gates.POOLED_AGAIN}; {SHARD_TARGET}"
+
+
+@pytest.mark.parametrize(
+    ("key", "failed"),
+    [(k, {POOLED_SERVING}) for k in gates.POOLED_FIGURES if k not in gates.POOLED_SETUP]
+    + [(k, {POOLED_SETUP_CHECK}) for k in gates.POOLED_SETUP if k not in gates.POOLED_FIGURES]
+    + [
+        (k, {POOLED_SETUP_CHECK, POOLED_SERVING})
+        for k in gates.POOLED_FIGURES
+        if k in gates.POOLED_SETUP
+    ],
+)
+def test_the_pooled_shard_needs_each_figure_measured(key, failed) -> None:
+    """A setup figure missing asks for the run again; a serving figure missing alone names
+    no remedy."""
+    results = passing_results()
+    del results["restore"]["pooled"][key]
+
+    found = _line("restore", results)
+
+    assert {c.name for c in found.checks if c.detail == "not measured"} == failed
+    assert found.verdict == "fail"
+    assert found.then == (gates.POOLED_AGAIN if POOLED_SETUP_CHECK in failed else "")
+
+
+def test_the_pooled_shard_missing_fails_both_its_checks_as_not_measured() -> None:
+    results = passing_results()
+    del results["restore"]["pooled"]
+
+    assert {n: c.detail for n, c in _pooled_checks(results).items()} == {
+        POOLED_SETUP_CHECK: "not measured",
+        POOLED_SERVING: "not measured",
+    }
 
 
 @pytest.mark.parametrize(
@@ -1611,6 +1925,11 @@ def test_h1_embedder_judges_the_cost_runs_report_by_its_outcome(report, detail, 
     [
         ("hours", [{"table": "vectors", "part_versions": 5}], "part versions on vectors"),
         ("masking_cpu_s", 30.0, "masking CPU"),
+        ("masking_cpu_s", None, "masking CPU"),
+        ("daily_mask_cpu_s", 200.0, "daily posting step CPU"),
+        ("daily_mask_cpu_s", None, "daily posting step CPU"),
+        ("masking_s", None, "masking wall time"),
+        ("daily_mask_s", None, "daily posting step wall time"),
         (
             "patch_parts",
             {"written": True, "applied": True, "folded": True, "rewritten_parts": 2},
@@ -1633,12 +1952,31 @@ def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None
     assert (stale in found.then) == (key == "stale_cache_keys")
 
 
+def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_its_line() -> None:
+    results = passing_results()
+
+    found = _line("erasure_passes", results)
+
+    by = {c.name: c for c in found.checks}
+    assert by["masking CPU"].detail == "10.0 s against 12.0 s"
+    assert by["daily posting step CPU"].detail == "50.0 s against 60.0 s"
+    assert (by["masking wall time"].verdict, by["masking wall time"].detail) == (
+        "recorded",
+        "40.0 s",
+    )
+    assert by["daily posting step wall time"].detail == "90.0 s"
+    unpriced = _line("erasure_passes", results, {**passing_model(), "daily_mask_cpu_s": None})
+    daily = {c.name: c for c in unpriced.checks}
+    assert daily["daily posting step CPU"].detail == "the model gives no line"
+
+
 @pytest.mark.parametrize(
     ("name", "key", "value"),
     [
         ("statements", "statements", {"content.search": 4, "content.write": 5}),
         ("clickhouse_only", "clickhouse_only", {"shapes": "pass", "reads": {"m": [4, 5]}}),
-        ("leakage", "leakage", {"cross_org_reads": 1}),
+        ("leakage", "leakage", {"cross_org_reads": 1, "ran": 38, "left_out": []}),
+        ("leakage", "leakage", {"cross_org_reads": 0, "ran": 37, "left_out": ["test_x"]}),
         ("faults", "faults", {"cases": {"restart": {"held": False}}}),
         ("embedder", "embedder", {"correct": False}),
         (
@@ -1721,9 +2059,12 @@ def test_gates_another_harness_reports_point_to_one_that_exists() -> None:
 
 
 def test_needs_are_held_by_importable_modules_only() -> None:
-    assert gates.SHARD_SEARCH.held()
-    assert gates.TRAINING.held()
-    assert gates.BACKUPS.held()
+    needs = {n for g in gates.GATES.values() for n in g.needs}
+    needs |= {n for r in gates.RUNGS.values() for n in r.needs}
+
+    # A renamed module fails here rather than holding its gates back unseen.
+    assert [n.label for n in needs if n.module and not n.held()] == []
+    assert [n.label for n in needs if not n.module] == [gates.CUTOVER.label]
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 
@@ -1742,17 +2083,15 @@ def test_a_gate_whose_need_is_missing_is_held_back(monkeypatch) -> None:
     assert "erasure_lookup" in gates.plan(gates.RUNGS["L"])[0]
 
 
-def test_rungs_refuse_to_start_without_what_they_need() -> None:
-    assert gates.refusal(gates.RUNGS["L"]) is None
+def test_rungs_refuse_to_start_without_what_they_need(monkeypatch) -> None:
+    for name in ("L", "H1", "H2"):
+        assert gates.refusal(gates.RUNGS[name]) is None
+    assert gates.refusal(gates.RUNGS["H3"]) == f"rung H3 needs {gates.CUTOVER.label}"
+
     h2 = gates.RUNGS["H2"]
     assert {gates.MASKING, gates.ERASURE_AT_SCALE, gates.BACKUPS} <= set(h2.needs)
-    why = gates.refusal(h2)
-    assert why is not None
-    for need in h2.needs:  # each need the build lacks named, and none it holds
-        assert (need.label in why) is not need.held()
-    why = gates.refusal(gates.RUNGS["H3"])
-    assert why is not None
-    assert gates.CUTOVER.label in why and gates.MOVES.label in why
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+    assert gates.refusal(h2) == f"rung H2 needs {gates.BACKUPS.label}"
 
 
 def test_h3_needs_what_h2_needs_since_its_moves_mask_and_its_org_deletion_erases() -> None:
@@ -1904,19 +2243,95 @@ def test_at_rung_l_a_load_gates_checks_that_read_no_neighbourhood_are_judged(
     assert gates.rung_verdict(list(found.values())) == "fail"
 
 
-@pytest.mark.parametrize("name", LOAD_AT_L)
-def test_at_rung_l_a_load_gates_figure_no_section_holds_fails_as_not_measured(
-    monkeypatch, name
+# The load gates whose figures are judged on a hosted rung alone, by the rungs they are
+# judged at.
+HOSTED_ONLY = {"exhaustive": "H1", "latency": "H1", "lexical": "H2", "cost": "H2"}
+NOT_MEASURED_AS_LOAD = f"{gates.LOAD}; not measured"
+
+
+def test_at_rung_l_a_load_gates_figure_no_section_holds_is_recorded(monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    for name in HOSTED_ONLY:
+        del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    for name in HOSTED_ONLY:
+        assert found[name].verdict == "recorded", name
+        assert {c.verdict for c in found[name].checks} == {"recorded"}
+        assert NOT_MEASURED_AS_LOAD in {c.detail for c in found[name].checks}, name
+    assert gates.rung_verdict(list(found.values())) == "pass"
+
+
+def _rows_left_out(cls: str, cache: str | None = None) -> Any:
+    """Takes out the searches of `cls`, of `cache` alone when given."""
+
+    def change(results: dict[str, Any]) -> None:
+        results["searches"] = [
+            r
+            for r in results["searches"]
+            if r["class"] != cls or (cache is not None and r["cache"] != cache)
+        ]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("gate", "check", "change"),
+    [
+        ("end_to_end", gates.INGESTING, lambda results: results.pop("ingest")),
+        ("end_to_end", gates.LISTS_PROBED, _rows_left_out("one")),
+        ("cold", gates.COLD_ORG, _rows_left_out("org", "cold")),
+    ],
+)
+def test_at_rung_l_a_judged_check_no_section_holds_still_fails_as_not_measured(
+    monkeypatch, gate, check, change
 ) -> None:
     monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
     model = gates.Model.from_json(passing_model())
     results = passing_results()
-    del results["searches" if name in ("end_to_end", "cold") else name]
+    change(results)
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
 
+    assert found[gate].verdict == "fail"
+    failed = [c for c in found[gate].checks if c.verdict == "fail"]
+    assert failed == [gates.Check(check, "fail", "not measured")]
+    assert gates.rung_verdict(list(found.values())) == "fail"
+
+
+def test_at_rung_l_a_figure_a_load_gate_does_not_judge_is_recorded_when_missing(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_results()
+    _rows_left_out("one", "cold")(results)
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, model)}
+
+    assert gates.Check("cold one", "recorded", NOT_MEASURED_AS_LOAD) in found["cold"].checks
+    assert found["cold"].verdict == "pass"  # on the whole org's coverage notes
+    assert gates.rung_verdict(list(found.values())) == "pass"
+
+
+@pytest.mark.parametrize(("name", "rung"), sorted(HOSTED_ONLY.items()))
+def test_a_load_gates_section_missing_on_the_hosted_rung_that_judges_it_fails(
+    monkeypatch, name, rung
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+    results = passing_h1() if rung == "H1" else passing_h2()
+    found = {r.gate: r for r in gates.judge(gates.RUNGS[rung], results, model)}
+    assert found[name].verdict == "pass"
+    del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS[rung], results, model)}
+
     assert found[name].verdict == "fail"
-    assert {c.detail for c in found[name].checks if c.verdict == "fail"} == {"not measured"}
+    assert "not measured" in {c.detail for c in found[name].checks if c.verdict == "fail"}
     assert gates.rung_verdict(list(found.values())) == "fail"
 
 
@@ -1999,8 +2414,7 @@ def test_judge_h2_on_its_own_lines_with_restore_and_backup_held_until_they_exist
     )
 
 
-def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> None:
-    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+def test_judge_h1_on_its_own_lines_with_the_spend_beside_them() -> None:
     model = gates.Model.from_json(passing_model())
 
     found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], passing_h1(), model)}
@@ -2008,13 +2422,28 @@ def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> No
     assert gates.rung_verdict(list(found.values())) == "pass", [
         (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
     ]
-    assert {found[g].verdict for g in ("permissions", "erasure_passes", "migration")} == {"held"}
+    assert "held" not in {r.verdict for r in found.values()}
     assert "32 threads" in {c.name for c in found["latency"].checks}
     assert found["spend"].checks[0].detail == (
         "$9,000 over 30.0 h against the line's $10,000 (rung H1, real corpus: $6,000; rung H1, "
         "generator corpus: $3,000)"
     )
     assert "spend" not in {r.gate for r in gates.judge(gates.RUNGS["L"], passing_h1(), model)}
+
+
+def test_h1_fails_its_permissions_erasure_passes_and_migration_until_they_are_measured() -> None:
+    model = gates.Model.from_json(passing_model())
+    results = passing_h1()
+    unmeasured = ("permissions", "erasure_passes", "migration")
+    for name in unmeasured:
+        del results[name]
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], results, model)}
+
+    assert gates.rung_verdict(list(found.values())) == "fail"
+    for name in unmeasured:
+        assert found[name].verdict == "fail"
+        assert [c.detail for c in found[name].checks] == ["not measured"]
 
 
 def test_spend_not_logged_fails_and_no_line_says_so() -> None:
@@ -2057,23 +2486,46 @@ def test_model_reads_its_file() -> None:
 
 
 # --- rung H3 ------------------------------------------------------------------------------
+MOVE_REMEDIES = (
+    "another delta pass before the leases; "
+    "the source copy is kept until the target's next verified backup"
+)
+
+
 @pytest.mark.parametrize(
-    ("change", "check"),
+    ("change", "check", "then"),
     [
-        ({"write_pause_s": 301.0}, "write pause"),
-        ({"target_lost": {"acknowledged_lost": 2}}, "a move, then its target lost and restored"),
+        ({"write_pause_s": 301.0}, "a whole namespace's write pause", MOVE_REMEDIES),
+        (
+            {"split_pause_s": 3601.0},
+            "a split's write pause",
+            "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
+            "its move run with knowledge_content_recount_now_concurrency at its default 8",
+        ),
+        (
+            {"split_erasures_unfinished": 1},
+            "erasures during a split's pause left unfinished",
+            "find why an erasure during the split's pause did not finish",
+        ),
+        (
+            {"target_lost": {"acknowledged_lost": 2}},
+            "a move, then its target lost and restored",
+            MOVE_REMEDIES,
+        ),
         (
             {"org_move": {"acknowledged_lost": 1, "held_versions_lost": 0}},
             "an org move across the authority switch",
+            MOVE_REMEDIES,
         ),
         (
             {"org_move": {"acknowledged_lost": 0, "held_versions_lost": 3}},
             "held versions after the org move",
+            MOVE_REMEDIES,
         ),
-        ({"restore_waited": False}, "a per-org restore during step 9 waits it out"),
+        ({"restore_waited": False}, "a per-org restore during step 9 waits it out", MOVE_REMEDIES),
     ],
 )
-def test_moves_fail_each_check_off_its_line(change, check) -> None:
+def test_moves_fail_each_check_off_its_line_with_its_own_remedy(change, check, then) -> None:
     results = passing_results()
     results["moves"] = {**results["moves"], **change}
 
@@ -2081,9 +2533,20 @@ def test_moves_fail_each_check_off_its_line(change, check) -> None:
 
     assert found.verdict == "fail"
     assert [c.name for c in found.checks if c.verdict == "fail"] == [check]
-    assert found.then == (
-        "another delta pass before the leases; "
-        "the source copy is kept until the target's next verified backup"
+    assert found.then == then
+
+
+def test_moves_judge_a_splits_pause_against_its_own_bound() -> None:
+    results = passing_results()
+    results["moves"]["split_pause_s"] = 3599.0
+
+    found = _line("moves", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass"
+    assert checks["a split's write pause"].detail == "3,599.0 s against 3,600.0 s"
+    assert checks["a split's recount rate"] == gates.Check(
+        "a split's recount rate", "recorded", "16,000,000 postings a second"
     )
 
 
@@ -2094,6 +2557,9 @@ def test_moves_need_each_case_measured() -> None:
     found = _line("moves", results)
 
     assert [c.name for c in found.checks if c.detail == "not measured"] == [
+        "a split's write pause",
+        "a split's recount rate",
+        "erasures during a split's pause left unfinished",
         "a move, then its target lost and restored",
         "an org move across the authority switch",
         "held versions after the org move",

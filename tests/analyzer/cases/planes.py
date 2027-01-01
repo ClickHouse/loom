@@ -10,6 +10,7 @@ they call, and a provider round trip has no place in a statement corpus.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import functools
 import importlib
@@ -25,6 +26,7 @@ from typing import Any
 
 from server.auth.context import OrgScopeFilter
 from server.core import label_scope
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql, shadow_of
 from server.core.tag_sql import TagFilter
@@ -2110,6 +2112,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.allowlisted_peers(ORG, NS, "k1", ch=ch)
     await C.pair_still_held(ORG, NS, "k1", "0" * 64, "k2", "1" * 64, ch=ch)
     await C.list_conflicted(ORG, NS, before_version=5 if f else None, ch=ch, scope=WHOLE_NAMESPACE)
+    # A page cut inside a version goes on after its last row among that version's rows.
+    after = ("a", "-", "-", "k1", NS)
+    await C.list_conflicted(ORG, NS, before_version=5, after=after, ch=ch, scope=WHOLE_NAMESPACE)
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
@@ -2681,16 +2686,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    report = [Reported("k1", 1)]
-    await runs.receipted_items(ch, ORG, NS, own, report)
-    await runs.receipted_items(ch, ORG, NS, both, report)
-    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
+    # A memory item is read only in the namespaces whose keys the caller may be served.
+    report, judged = [Reported("k1", 1)], [NS]
+    await runs.receipted_items(ch, ORG, NS, own, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"], memory_in=judged)
     # The same read narrowed to named items, and for one request in place of a run, as
     # a caller who administers the namespace is listed it.
     request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
-    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, request, [])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"], memory_in=judged)
+    await runs.receipted_items(ch, ORG, NS, request, [], memory_in=judged)
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)
@@ -3907,13 +3913,26 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
+    # A purge records each head's label on its key's edges, which its deleted edge keeps.
+    # Every read back answers the seeded edge with no label, so the record writes each of
+    # its rounds and then stops the purge.
+    with contextlib.suppress(PreconditionFailedError):
+        label = (NS, ("r#0:default_label",))
+        await store.record_purged_labels(
+            ORG, {key: (_UUID, label)}, uncertain=lambda _: None, ch=ch
+        )
+    await store.set_edge_state(
+        [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
+    )
+    # A move's clean-up, which writes no address-less row over a counted deletion.
+    await store.set_edge_state([edge], state="deleted", cause="moved", recorded_label=True, ch=ch)
     await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
     await store.fold_edges(ORG, [edge], ch=ch)
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
-    await store.kept_edges(ORG, NS, 20, ch=ch)
+    await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
     await store.keys_of_origin(ORG, NS, ["k1"], "chat", ch=ch)
     await store.keys_of_origin(ORG, NS, ["k1"], "recorded", ch=ch)
@@ -3970,6 +3989,10 @@ _DECISION_EDGE_ROWS = rows_by_substring(
                 "speaker": "Ana",
                 "speaker_keys": [],
                 "record_ids": [_UUID],
+                "memory_id": _UUID,
+                "version": 5,
+                "label_namespace": "",
+                "label_removed": [],
             }
         ]
     }
@@ -4302,9 +4325,9 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
-    page, with and without a cursor and prefixes, then the removal events of its
-    addresses and the retirement rows of its sources; and the move row `knowledge.restore`
-    reads for one deleted address."""
+    page, with and without a cursor and prefixes, then the removal events of its rows
+    under the namespace and its derived shadow and the retirement rows of its sources; and
+    the move row `knowledge.restore` reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
     since = _dt.datetime(2026, 1, 1)
@@ -4318,7 +4341,9 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
         ch=ch,
     )
-    await deletions.removal_events(ORG, NS, {"a.md": since, "b.md": since}, ch=ch)
+    await deletions.removal_events(
+        ORG, NS, {(NS, "a.md"): since, (shadow_of(NS), "b.md"): since}, ch=ch
+    )
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )
@@ -4965,9 +4990,11 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The memory rows `memory.evidence` reads with their class: the key's head under a
     `*` user or session, the links of a row stored apart, read under its derived shadow and
-    its target, and the source memories a derived row's links cite."""
+    its target and judged by the newest version of the row's key there, and the source
+    memories a derived row's links cite."""
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_reads
+    from server.memory.domain.search_types import RowKey
 
     scope = (
         WHOLE_NAMESPACE
@@ -4978,7 +5005,8 @@ async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
     )
     await evidence_reads._key_head(ch, inp, scope)
-    await evidence_reads._belief_links(ch, inp, _UUID, shadow_of(NS))
+    row = RowKey(shadow_of(NS), AGENT, "u1", "s1", "k1")
+    await evidence_reads._belief_links(ch, inp, _UUID, row, scope)
     await evidence_reads._source_memories(ch, inp, [_UUID], scope)
 
 
@@ -5511,6 +5539,21 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
     whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
     await recent_page(replace(literal, docset=whole), ch=ch)
+
+
+async def _rollback_links_back(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restoration of a link a refused rollback batch retired: which of its tombstones
+    are still stored, then the link live again above the one found."""
+    from server.memory.store import apart_turns
+
+    tomb = {"org": ORG, "namespace": shadow_of(NS), "memory_key": "k", "memory_id": _UUID}
+    tomb |= {"evidence_id": _UUID, "support_type": "window", "char_start": 0, "char_end": 0}
+    tomb |= {"created_at": _DT, "tombstoned_at": _DT}
+    await apart_turns.restore_turn_links(ORG, shadow_of(NS), [tomb], ch=ch)  # type: ignore[arg-type]
+
+
+# The tombstone the restoration finds still stored, so its insert renders.
+_ROLLBACK_TOMB = {"memory_key": "k", "mid": _UUID, "eid": _UUID, "created_at": _DT}
 
 
 async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -6583,5 +6626,14 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(
+        Case(
+            "rollback_links_back",
+            "server.memory.store.apart_turns",
+            _rollback_links_back,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_ROLLBACK_TOMB]}),
+        )
+    )
     out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

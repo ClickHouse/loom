@@ -163,20 +163,22 @@ stratum passed the gate, the ones Loom ships decision mining on for.
 An item is named by reference only: its address, revision and, for a decision, its memory
 id and key, never its text. An item of the namespace is listed to an admin of it whose
 reads keep its document, deleted or not, under the document's label, as a list of the
-namespace keeps it, and do not withhold its copy. A document the namespace reads through
-its own access list (a mirrored source's per-item copy) is listed only when the caller's
-access list admits that copy now, by the check a get of the copy runs at its exact
-address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only while the caller's reads also serve the decision it sampled, as a
-read of it by memory id does: the miner's live row at its key still holds the sampled
-memory id, the caller's label admits that row, and it is not a `high` row past its
-retention. Its item is hidden once that decision is purged or deleted, whichever writer's
-record holds the key, once the miner holds the key under a new memory id, whose review
-never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. A per-item decision is listed only while its
-mirror is still the namespace's live one and the current access list of the item it
-governs from admits the caller. The page's items the caller's read does not
-admit are counted in `hidden_items`.
+namespace keeps it, and do not withhold its copy. A document a labelled write moved into
+the namespace's derived shadow is judged by its row there, not by the tombstone the move
+left: its item is listed only to a caller who reads that row's label. A document the
+namespace reads through its own access list (a mirrored source's per-item copy) is listed
+only when the caller's access list admits that copy now, by the check a get of the copy
+runs at its exact address. It reads as the namespace with `access: per_item`, never as the
+mirror. A decision is listed only while the caller's reads also serve the decision it
+sampled, as a read of it by memory id does: the miner's live row at its key still holds
+the sampled memory id, the caller's label admits that row, and it is not a `high` row past
+its retention. Its item is hidden once that decision is purged or deleted, whichever
+writer's record holds the key, once the miner holds the key under a new memory id, whose
+review never counts for the item, while the row carries a removal the caller does not
+hold, and once a `high` row's retention has passed. A per-item decision is listed only
+while its mirror is still the namespace's live one and the current access list of the item
+it governs from admits the caller. The page's items the caller's read does not admit are
+counted in `hidden_items`.
 
 ## Labelling
 

@@ -14,7 +14,7 @@ started it holds, is a programming error (`ClaimNested`)."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -281,37 +281,77 @@ async def served_document(
     own_write: bool = True,
 ) -> DocumentRow | None:
     """The document at `source_uri` the request is served under `namespace`'s target and
-    the target's derived shadow: of the head under each name, read side by side, the
-    newest the request's label scope of the target admits (`label_scope.admits`), as
-    `document_pair` serves it. The shadow is read only when the scope may read a row there
-    (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
-    reads it, since no other shadow row could be served. The shadow's read runs uncounted
-    in the request (`documents._newest`), so a row there the scope hides adds nothing to
-    the request's counted work; the target's, which takes its row whatever label columns
-    it carries, holds the request's store figures back by the scope and the org
-    (`documents.judged_scope`). `include_superseded` keeps a deleted
+    the target's derived shadow: of the head under each name, read side by side, the row
+    the address is judged by that the request's label scope of the target admits
+    (`judged_head`), as `document_pair` serves a live one. The shadow is read when the
+    scope may read a row there (`label_scope.reads_shadows`, a capped shadow included), as
+    a search or a listing reads it, since no other live shadow row could be served. The
+    shadow's read runs uncounted in the request (`documents._newest`), so a row there the
+    scope hides adds nothing to the request's counted work; the target's, which takes its
+    row whatever label columns it carries, holds the request's store figures back by the
+    scope and the org (`documents.judged_scope`). `include_superseded` keeps a deleted
     head, as `documents.get_one` does, served only when neither name holds a live document
-    the scope admits: a delete's tombstone outranks the live document under the other name
-    by version. Each head is read as an own write is unless `own_write` is False, for a
-    read that holds its own consistency (`documents.get_one`)."""
+    and it is the newest deleted one: a live or newer row under the other name outranks a
+    tombstone whatever label it carries. So a tombstone a labelled write left under the
+    target when it moved the document into the shadow answers, to a reader who does not
+    read that row's set, as an address that holds nothing. With it the shadow is read
+    whatever the scope reads there, unless the org holds no labelled row or the target is
+    a reserved name (`documents.judges_deleted_heads`), where no shadow row can outrank a
+    tombstone: the names read follow the scope, the name and the org's label state, never
+    what the address holds. Each head is read as an own write is unless `own_write` is
+    False, for a read that holds its own consistency (`documents.get_one`)."""
     # served: hidden_text.served — knowledge.get serves the text of the row returned, which
     # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
     scope = await documents_repo.judged_scope(org, namespace)
+    names = await _head_names(org, target, scope, deleted=include_superseded)
     found = await asyncio.gather(
         *(
             documents_repo.get_one(
                 org, name, source_uri, include_superseded=include_superseded, own_write=own_write
             )
-            for name in (target, *label_scope.reads_shadows(scope, [target]))
+            for name in names
         )
     )
-    admitted = (row for row in found if row is not None and label_scope.admits(row, scope))
-    served = max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+    served = judged_head(found, scope)
     if served is not None:
         # The call's audit rows name the document it is served only to its label's readers.
         audit_label.note(served)
     return served
+
+
+def judged_head[R: (DocumentRow, dict[str, Any])](
+    found: Iterable[R | None], scope: label_scope.LabelScope
+) -> R | None:
+    """Of `found`, an address's newest row under each name it is held under (a document's
+    row, or a head's columns as `documents.head_reach` reads them), the row the address is
+    answered by: the newest of the rows it is judged by that `scope`, the request's label
+    scope of the target, admits (`label_scope.admitted_judged`), as `documents._by_label`
+    judges a deleted head. Live rows under either name outrank a tombstone, and a person's
+    kept version `scope` does not admit decides nothing (`label_scope.decides`). None when
+    `scope` admits none, which answers as an address that holds nothing."""
+    rows = [row for row in found if row is not None and label_scope.decides(row, scope)]
+    return max(label_scope.admitted_judged(rows, scope), key=_version, default=None)
+
+
+def _version(row: DocumentRow | dict[str, Any]) -> int:
+    """The version of a document's row or of a head's columns."""
+    return int(row["version"] if isinstance(row, dict) else row.version)
+
+
+async def _head_names(
+    org: str, target: str, scope: label_scope.LabelScope, *, deleted: bool
+) -> list[str]:
+    """The names a read of `target`'s heads sends: the target and each derived shadow the
+    scope may read a row of (`label_scope.reads_shadows`, a capped shadow included), as a
+    search or a listing reads it, since no other live shadow row could be served. With
+    `deleted`, the target's shadow whatever the scope reads there, since a row there the
+    scope hides can outrank a tombstone under the target, unless the org holds no labelled
+    row or the target is a reserved name (`documents.judges_deleted_heads`). Decided by
+    the scope, the name and the org's label state, never by a row."""
+    if deleted and await documents_repo.judges_deleted_heads(org, target):
+        return naming.key_names(target)
+    return [target, *label_scope.reads_shadows(scope, [target])]
 
 
 async def served_documents(
@@ -362,17 +402,18 @@ async def served_heads(
 ) -> dict[str, dict[str, Any]]:
     """The head at each of `source_uris` the request is served, a deleted one included
     unless `deleted` is False, by address, as `served_document` chooses one: of the newest
-    row under `namespace`'s target and under each derived shadow the scope may read, the
-    newest the request's label scope admits (`label_scope.admits`), a live one before any
-    deleted one. Each with its version, deletion, revision and label columns alone, and
-    with `sized` the UTF-8 bytes of its text (`documents_repo.head_reach`, as an own write
-    unless `own_write` is False): one read of each name for every address, the names read
-    at once. The rows are judged in process and no label set is read, and the shadows'
-    reads run uncounted in the request (`documents._newest`), so the work the request
-    counts is the same whatever a shadow holds at an address; the target's holds the
-    request's store figures back by the scope and the org
-    (`documents.judged_scope`). An address with no head the scope admits
-    is absent, as one that holds nothing. Each one served is noted for the request's audit
+    row under `namespace`'s target and under the derived shadow, the row the address is
+    judged by that the request's label scope admits (`judged_head`), read under the names
+    `served_document` reads (`_head_names`), so with `deleted` a tombstone a live or newer
+    row under the other name outranks is served to no reader. Each with its version,
+    deletion, revision and label columns alone, and with `sized` the UTF-8 bytes of its
+    text (`documents_repo.head_reach`, as an own write unless `own_write` is False): one
+    read of each name for every address, the names read at once. The rows are judged in
+    process and no label set is read, and the shadows' reads run uncounted in the request
+    (`documents._newest`), so the work the request counts is the same whatever a shadow
+    holds at an address; the target's holds the request's store figures back by the scope
+    and the org (`documents.judged_scope`). An address with no head the scope admits is
+    absent, as one that holds nothing. Each one served is noted for the request's audit
     rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await documents_repo.judged_scope(org, namespace)
@@ -382,19 +423,12 @@ async def served_heads(
             documents_repo.head_reach(
                 org, name, uris, deleted=deleted, own_write=own_write, sized=sized
             )
-            for name in (target, *label_scope.reads_shadows(scope, [target]))
+            for name in await _head_names(org, target, scope, deleted=deleted)
         )
     )
     out: dict[str, dict[str, Any]] = {}
     for uri in uris:
-        admitted = (
-            rows[uri] for rows in found if uri in rows and label_scope.admits(rows[uri], scope)
-        )
-        served = max(
-            admitted,
-            key=lambda r: (r.get("superseded_at") is None, int(r["version"])),
-            default=None,
-        )
+        served = judged_head((rows.get(uri) for rows in found), scope)
         if served is not None:
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})

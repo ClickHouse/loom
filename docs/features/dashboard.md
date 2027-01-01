@@ -637,10 +637,11 @@ account** and **Disconnect** for the member's account on each
 ([document sources](knowledge.md#document-sources)). A profile an operator provisions
 takes the connection's ID and generation as the operator gave them, unless its worker
 enrolls no account, where the row says to ask the operator, and **Enroll connection**
-enrolls it; a refused enrollment is said in the dialog, which keeps what was typed. A
-connected account there, and the
-row menu of a source worker's registration for its owner, open **What this server
-supports**: eight lines that each read Yes, No or Not known
+enrolls it; a refused enrollment is said in the dialog, which keeps what was typed.
+After an enrollment whose answer did not arrive, the dialog reads the list again and
+the row shows what the list answers. A connected account there, and the row menu of a
+source worker's registration for its owner, open **What this server supports**: eight
+lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
 A connected account there also offers **Add a source** wherever the section offers it: a
 dialog names the source, takes how it is read and its resources, typed or picked from
@@ -704,7 +705,8 @@ the approval, the source and every other reader as they are. A dialog closes onl
 the server's `ok`, and a refusal does not say which check refused. A place that takes
 no new source leaves out **Read with my account…** and keeps the two unlinks. A paused
 source, and a source where team reads are off, state another reader rule, so their rows
-list none of the three, and `loom knowledge source worker-unlink` ends a link there
+list none of the three. A pause, and team reads being off, end no link, and
+`loom knowledge source worker-unlink` ends a link there
 ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources)).
 
 **Add a source** offers a third account, **A worker subject's connection**, listed
@@ -1677,8 +1679,8 @@ Upstream changes section.
 **Upstream changed** badge, and the assistant's worklist card links each group to its view of the tab.
 
 **Before a change.** Where a memory has others resting on it, the surfaces that change it say
-how many, from `memory.backlinks` (`dependents_total`, at most 20 keys counted for a change
-over many rows):
+how many, from `memory.backlinks` with `dependents_only`, which reads `dependents_total`
+alone (at most 20 keys counted for a change over many rows):
 
 | Surface                                       | What it says                                                                                 |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -2257,7 +2259,7 @@ the server's reason.
 | Already a copy from another namespace                           | Is itself a copy.                                                                  |
 | Changed while the rule ran. The next run looks again.           | Changed in the source between the evaluation and the write.                        |
 | Blocked by a guardrail of this namespace                        | Has a text the namespace's guardrails refuse.                                      |
-| The key here is locked                                          | Has a key that is locked here.                                                     |
+| The key here is locked or pinned                                | Has a key that is locked or pinned here.                                           |
 | Could not be written. Run again to retry.                       | Failed to write for another reason. A later run tries it again.                    |
 | Held back for a reason this dashboard does not know             | Has an outcome a later build of the server names. It is never counted as proposed. |
 
@@ -3694,8 +3696,11 @@ shows the same namespace.
   reason. Guardrails, Health, Holds and erasures, the Audit log, Settings and Usage keep
   what they show of the org and say why their namespace's parts are empty: Holds and
   erasures opens, and only its Legal holds tab says so. For an org admin, Health's projection
-  failures and Usage's breakdown by namespace then cover the org's namespaces they can
-  read, with each row's namespace named, and Retry says it reaches across the org.
+  failures then cover the org's namespaces they can read, with each row's namespace named,
+  and Retry says it reaches across the org. For an org admin of the org on its own token or
+  a flat `*` claim, the Audit log lists the org's events and Usage's breakdown by namespace
+  covers the org's namespaces; anyone else's Audit log events and Usage **Spend** tab read
+  nothing and say so.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without
@@ -3886,11 +3891,14 @@ of the last three is shown as a chip that removes it; the term's chip reads
 the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
 50 loaded events match". The window and the three chips are in the address (`period`,
-`actor`, `event`, `term`). An org admin, who reads the whole org, sees a **Namespace** column. A
-row's details show the request id with **Copy** and, for a row of the picked namespace,
-**What this request served**, which opens the request's panel on the Runs page. When the
-server reports audit rows it could not write, a notice above the list says "This log may
-be incomplete."
+`actor`, `event`, `term`). An org admin of the org on its own token or a flat `*` claim
+reads the org's events, with a **Namespace** column, as `audit.list` reads the whole org
+for it ([reading the trail](observability/audit.md#reading-the-trail)). Anyone else, a
+platform admin in an org it opened included, reads the picked namespace's, and with no
+namespace picked the page reads nothing and says so. A row's details show the request id
+with **Copy** and, for a row of the picked namespace, **What this request served**, which
+opens the request's panel on the Runs page. When the server reports audit rows it could
+not write, a notice above the list says "This log may be incomplete."
 ([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
 lists no row while older ones remain, as when its rows name labelled rows the reader does
 not read, says that no event is loaded yet, never that there are none, above **Load more**.

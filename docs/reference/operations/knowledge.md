@@ -624,6 +624,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
+| `note` | `str` | When the delete names the revision a read serves below a newer version no read serves, or finds no document served below one the caller would be served: why reading again and retrying change nothing until it is published. '' otherwise. |
 
 ## `knowledge.draft_decide`
 
@@ -1025,7 +1026,7 @@ Report a namespace's documents, read-only.
 | `computed_at` | `datetime` | When the report started (UTC). |
 | `documents` | `DocumentTotals` | Live and deleted documents by format and source scheme, and retired versions. |
 | `chunks` | `ChunkTotals` | Live chunks by embedding model, and how many knowledge.search reads (under the Postgres authority it serves the current version's alone, a document written before heads excepted). |
-| `postings` | `PostingsState \| None` | The state of the namespace's postings and the counts behind it; null when the read failed or was not made (`skipped` says which). |
+| `postings` | `PostingsState \| None` | The state of the namespace's postings and the counts behind it; null when the read failed or was not made, as for a caller whose labels may hide a row of the namespace or of its derived shadow (`skipped` says which). |
 | `decisions` | `DecisionTotals` | Decision rows citing a document of the namespace, by stage. |
 | `listed` | `list[InspectDocument]` | The newest live documents, at most `sample_limit`, newest first. |
 | `listed_complete` | `bool` | True when `listed` holds every live document and the count was read, and, under the Postgres authority, every document commit of the namespace was published and the listed rows were checked against it. |
@@ -1040,7 +1041,7 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
-| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out); null with `source_uri` or… |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded; null with `source_uri` or `decisions_of`, or when unread. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -2172,12 +2173,12 @@ One document source: its items, sync state, documents and who reads its copies.
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
-| `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. |
-| `retention_pending` | `int` | Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass; held ones count for namespace admins only. |
-| `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
+| `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass; 0, not counted, where counts_withheld is true. |
+| `retention_pending` | `int` | Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance pass; held ones count for namespace admins only. 0, not counted, where… |
+| `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only, documents and by_type null where counts_withheld is true. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 | `follow_store` | `bool` | Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always removed. |
-| `store_check` | `StoreCheck \| None` | Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. |
+| `store_check` | `StoreCheck \| None` | Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for everyone else and for another kind. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `optout_reaction` | `str` | slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's controls cannot be read. |
 | `secret_policy` | `str` | What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). |
@@ -2190,10 +2191,11 @@ One document source: its items, sync state, documents and who reads its copies.
 | `missing_scopes` | `list[KnowledgeSourceMissingScope]` | Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. |
 | `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
 | `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
-| `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
-| `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
-| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read (`deleted` reads 0 when your labels leave rows of the namespace out). |
+| `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; {}, not counted, where counts_withheld is true. |
+| `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins only, null otherwise. |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed, of those whose row you can read, a purged one by the label its purge recorded. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
+| `counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn maps make over every document are not answered: retention_pending and… |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |
@@ -3691,7 +3693,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 | `protected_by` | `str` |  |
 | `protected_at` | `datetime \| None` |  |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
-| `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
+| `note` | `str` | On a confirm conflict, which section changed again and what to read before confirming it; for a new row at the revision a read serves below a newer version no read serves, why retrying changes nothing until it is published. '' otherwise. |
 | `hidden_visible` | `list[str] \| None` | The hidden passages served after the call, when it set `hidden_visible`; else null. |
 
 ## `knowledge.upsert`

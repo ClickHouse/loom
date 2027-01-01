@@ -18,6 +18,7 @@ import pytest
 
 from server.core import label_scope, request_work
 from server.knowledge.app import writes
+from server.knowledge.domain import mark_notes
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
 from tests.unit.test_hidden_removals_private import (
@@ -32,6 +33,8 @@ from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
 
 # The refusal as written, before _noted_documents replaces it.
 _HEAD_REFUSAL = writes.head_refusal
+# The note of a guarded delete's `conflict` below a head ClickHouse does not hold.
+_UNPUBLISHED = mark_notes.refusal_text("conflict_unpublished", uri="docs://plan.md")
 
 # ------------------------------------------------------------------------ knowledge.delete
 
@@ -64,6 +67,7 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
 
     monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
     monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
+    _noted_label_reads(world, monkeypatch, running)
 
     async def delete() -> Any:
         return (await docs._delete()).model_dump()
@@ -114,13 +118,33 @@ async def test_a_document_delete_over_a_held_hidden_document_logs_it_from_no_req
     assert hidden.apart == [line]
 
 
+def _noted_label_reads(world: Any, monkeypatch: pytest.MonkeyPatch, running: _Running) -> None:
+    """The label reads of the address under either name (`documents._newest_rows`, which
+    `_newest` runs uncounted for a derived shadow), answered from the world's rows, a
+    deleted one included, each noted on the running world: a delete served no document
+    judges the address by them (`documents.moved_away`)."""
+    from server.knowledge.store import documents as documents_repo
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        running.note(f"labels {namespace}")
+        doc = world.live.get(namespace)
+        return (
+            {} if doc is None or doc.source_uri not in uris else {doc.source_uri: doc.model_dump()}
+        )
+
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
+
+
 def _noted_documents(
     world: Any, monkeypatch: pytest.MonkeyPatch, running: _Running, *, authority: str
 ) -> dict[str, Any]:
-    """The document world's reads, counts, head checks, refusals, governance removals and
-    tombstones, each noted on the running world. Returns, by namespace, the head Postgres
-    holds above ClickHouse's copy at the address (a `DocumentHead`, none at first): the
-    head check answers it, and ClickHouse's copy where there is none."""
+    """The document world's reads, counts, head checks, refusals, governance removals,
+    tombstones and label reads (`_noted_label_reads`), each noted on the running world.
+    Returns, by namespace, the head Postgres holds above ClickHouse's copy at the address
+    (a `DocumentHead`, none at first): the head check answers it, and ClickHouse's copy
+    where there is none."""
     from server.core import pg
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
@@ -174,6 +198,7 @@ def _noted_documents(
     monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
     monkeypatch.setattr(docs.writes.governance_journal, "removal", noted_removal)
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    _noted_label_reads(world, monkeypatch, running)
     return above
 
 
@@ -368,7 +393,9 @@ async def test_under_postgres_a_delete_below_a_served_head_clickhouse_does_not_h
     an address whose head under the namespace the call names is above the row its read
     found there and is one the caller is served, answers as for no document: reads would
     serve that head once it is published, so the delete is refused 409, or answers
-    `conflict` when guarded, before it records or retires anything."""
+    `conflict` when guarded, before it records or retires anything. That `conflict` says
+    in its note that reading again and sending the delete again change nothing, decided
+    by the reads that give the 409 its reason."""
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.pg_documents import HeadUnpublished
     from tests.unit import test_label_one_document as docs
@@ -381,12 +408,14 @@ async def test_under_postgres_a_delete_below_a_served_head_clickhouse_does_not_h
     world.chunks[docs.NS] = 3
     above[docs.NS] = documents_repo.DocumentHead(3, "", "-", 3, False, ())
     if guarded:
-        out = await docs._delete(expected_revision=3)
-        assert (out.outcome, out.conflict, out.deleted) == ("conflict", True, False)
+        out = (await docs._delete(expected_revision=3)).model_dump()
+        assert (out["outcome"], out["conflict"], out["deleted"]) == ("conflict", True, False)
+        assert out.get("note") == _UNPUBLISHED
     else:
         with pytest.raises(HeadUnpublished):
             await docs._delete()
-        assert ("refusal c", False) in running.world.sent
+    # The refusal's reads decide the guarded answer's note, as the unguarded one's reason.
+    assert ("refusal c", False) in running.world.sent
     assert world.chunks == {docs.NS: 3} and docs.NS not in world.acted
 
 
@@ -401,7 +430,8 @@ async def test_under_postgres_a_served_row_below_a_head_clickhouse_does_not_hold
     when it is. The address holds one head under the name, so the row's tombstone could
     land only over that head, deleting a version no read serves: both refuse 409
     `head_unpublished` at the tombstone's commit, or answer `conflict` naming the row read
-    when guarded, and delete, record and retire nothing, the head included."""
+    when guarded, with the note that reading again changes nothing, and delete, record and
+    retire nothing, the head included."""
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.pg_documents import HeadMoved
     from tests.unit import test_label_one_document as docs
@@ -456,6 +486,7 @@ async def test_under_postgres_a_served_row_below_a_head_clickhouse_does_not_hold
     assert hidden.answer == seen.answer
     if guarded:
         assert (seen.answer["outcome"], seen.answer["current"]["revision"]) == ("conflict", 1)
+        assert seen.answer.get("note") == _UNPUBLISHED
     else:
         assert seen.answer[0] == "HeadUnpublished"
         assert seen.answer[1]["reason"] == "head_unpublished"

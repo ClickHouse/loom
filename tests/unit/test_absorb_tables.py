@@ -2754,8 +2754,8 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     # The start's rows of the two orgs, and no other org's, named by the pass.
     assert directory() == [("hooli", 1)]
     assert lines == [
-        "  deleted the directory row a start gave acme, sandbox here: org.update and "
-        "org.admin.add refuse them until the absorb lands them or lets them go"
+        "  deleted the directory row a start gave orgs 'acme', 'sandbox' here: org.update "
+        "and org.admin.add refuse them until the absorb lands them or lets them go"
     ]
     own = absorbs_here.Unlanded("absorb:d:*", ("acme", "sandbox"), "")
     assert absorbs_here.unlanded_in(client, "loom") == [own]

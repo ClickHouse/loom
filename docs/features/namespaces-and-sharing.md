@@ -980,7 +980,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `collision`        | Another memory you read in the destination, or an earlier one of this preview, uses the key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
 | `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
@@ -991,7 +991,14 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A memory you
+are not served at the key, such as one stored under a label you do not read, is no memory
+there for your preview or run: the source is judged as with nothing at its key. A run
+proposes it under a new id over a copy you are not served, and beside any other memory
+you are not served, which it leaves as it is. A run never replaces another memory, so one
+filed at the key with no agent, user or session, where the proposal would be stored,
+refuses the run as `collision` whether you read it or not. A service account's preview and
+run, and a scheduled run, judge every memory at the key. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
@@ -1059,7 +1066,7 @@ One memory's refusal does not fail the run. A memory whose source changed betwee
 evaluation and the write is `refused` with `changed`, one whose copy's label names more
 namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
 `label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
-`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+`refused` with `blacklisted`, a locked or pinned copy is `refused` with `held`, and a write that
 failed for another reason is `failed` with the error code. A later run tries a `failed`
 memory again.
 
@@ -1542,7 +1549,7 @@ The report's `coverage` lists the rules that ran (`rules_run`) and those that co
 (`rules_skipped`, also in `skipped` with the reason). Both name the evidence read
 (`evidence`) and, for `namespace.audit`, its summary reads, which most findings are
 measured against, and under the Postgres authority `projection`, the wait for ClickHouse
-to publish what the namespace committed
+to publish what the namespace committed that the caller's label scope admits
 ([storage authority](../architecture/storage-authority.md)). Under the Postgres
 authority `rules_skipped` also names `samples` when Postgres did not answer which
 sampled keys the authority holds; every sample read from the memory tables is then left
@@ -2288,7 +2295,9 @@ milliseconds, so one that slow means the window's statements, sent one after ano
 would not answer in time either. A count that failed is null, and so is `upstream_edges`
 when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
 the counted links into its key whose source key holds a live memory the reader can see,
-one per resting key and relation.
+one per resting key and relation. With `dependents_only` it reads that count alone:
+the key check, the links into the key and, when one is counted and the caller is served the
+key, the versions at the source keys.
 
 #### Names of a replaced decision in the worklist
 
@@ -2321,7 +2330,13 @@ The `stale_section` kind lists the namespace's document sections with an open ma
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+Only the marks of the namespace's own documents that your labels let you read are counted
+and listed: a document that carries a removal you do not hold is left out as if it held
+no mark, and when your removals could not be read, so is every document carrying a removal
+entry you do not hold.
+A labelled document's marks, stored in the namespace's derived shadow, are listed by the
+stale list of `knowledge.list`, not here. Viewers whose labels read the same documents are
+listed the same sections, the oldest mark first. Each one is an entry:
 its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
 worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
@@ -3059,8 +3074,8 @@ are refused. It changes nothing it reads and gives no recall credit. Like
   between the listing and the citation read have no hash. `complete` is false when
   the listing holds fewer rows than the view, the view's counts could not be read, or,
   under the Postgres authority, ClickHouse could not be shown to hold what the
-  namespace committed: the wait ran out or Postgres did not answer (`skipped` names
-  `projection`).
+  namespace committed that the caller's label scope admits: the wait ran out or
+  Postgres did not answer (`skipped` names `projection`).
 - **`activity`**: the calls the ledger files under the subject per operation in
   `window_seconds` (default 7 days), attempted and succeeded, without worker rows or the
   calls of the dashboard, the assistant and the command line's inspection commands. The ledger files a call under the `agent`,
@@ -3438,6 +3453,13 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   restarts. A format no configured extractor declares drafts nothing and is named in
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
+
+Under the Postgres authority, in an org that may hold labelled rows, the reads of the
+population (`documents.population`) and of the failed sources (`extractor.jobs`) judge
+a moved document's tombstone by the committed heads: each is named in `skipped` as
+`ShadowOwedTooMany` when more than 1,000 heads of the namespace's derived shadow wait on
+their publication to ClickHouse, and with the Postgres error's class when Postgres does
+not answer ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,

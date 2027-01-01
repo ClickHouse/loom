@@ -19,7 +19,9 @@ rows it wrote, and the review records, a plain `MergeTree`, are copied only wher
 holds no review of that id. The edges are copied after every other keyed row, in one
 statement, and before the records, which a move copies last: a target that holds the
 decision's edges holds every copied row but the records, and one that holds its records
-too holds the whole copy."""
+too holds the whole copy. A `deleted` edge is not copied: it records what left the source
+at the key, a decision purged for good there or one that moved away, and counts, if at
+all, only there."""
 
 from __future__ import annotations
 
@@ -203,10 +205,12 @@ _REVIEWS_ONTO: Final = _Copy(
     f" if({_ABOUT_COPY}, note, '') AS note",
     final=False,
 )
-# The edges, last, with the scope the moved records name.
+# The edges, last, with the scope the moved records name: every edge of the key but a
+# `deleted` one, which records what left the source at the key, a decision purged for good
+# there or one that moved away, and counts, if at all, only there.
 _EDGES: Final = _Copy(
     "loom.decision_sources",
-    _OWN_KEY,
+    f"{_OWN_KEY} AND state != 'deleted'",
     replace="{to:String} AS namespace, {to_key:String} AS memory_key, {scope:String} AS scope",
 )
 
@@ -426,9 +430,9 @@ async def copy_rows(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
-    `to_key`: its review records, lexical statistics, reinforcement row, pending
-    re-derivations and the reference rows of every id in `memory_ids`. The tables whose
-    copy wrote fewer rows than the source holds."""
+    `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
+    and the reference rows of every id in `memory_ids`. The tables whose copy wrote fewer
+    rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))
@@ -448,8 +452,9 @@ async def copy_edges(
     scope: str,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Every edge of the extractor's key, in any state, again in `to_namespace` at `to_key`
-    with `scope`: one statement, the move's last copy. Whether it wrote every edge."""
+    """Every edge of the extractor's key but a `deleted` one, again in `to_namespace` at
+    `to_key` with `scope`: one statement, the move's last copy. Whether it wrote every
+    edge."""
     params = _params(org, from_namespace, memory_key) | {
         "to": to_namespace,
         "to_key": to_key,

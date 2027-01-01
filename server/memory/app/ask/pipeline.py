@@ -262,6 +262,7 @@ def _synthesized_result(
         premise_conflict=premise.memory_key if premise.conflict else "",
         premise_note=premise_text,
         premise_verdict=ans.premise_verdict,
+        count_recomputed=ans.count_recomputed,
         attribution_note=str(_attr.LAST_ATTRIBUTION.get() or ""),
         identifier_chase_hops=run.chase_hops_done,
         identifier_chase_added=len(run.chase_added),

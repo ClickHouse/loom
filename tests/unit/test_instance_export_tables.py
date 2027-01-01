@@ -107,9 +107,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         }
     ),
     "derived from a document's text, original or source as the target ingests it: its "
-    "parses, turns, anchors, facets, mined decisions and uploader, the links its source's "
-    "rules assert and both ends of every link, a source's listings and stats, and the "
-    "directory groups an org identity source's turns load (the addresses a user erasure "
+    "parses, turns, anchors, facets, label head, mined decisions and uploader, the links its "
+    "source's rules assert and both ends of every link, a source's listings and stats, and "
+    "the directory groups an org identity source's turns load (the addresses a user erasure "
     "keeps out of the directory are counted)": (
         frozenset(
             {
@@ -121,6 +121,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
                 "loom.document_anchors",
                 "loom.document_facet_items",
                 "loom.document_facets",
+                "loom.document_label_heads",
                 "loom.document_link_targets",
                 "loom.document_parses",
                 "loom.item_derivations",

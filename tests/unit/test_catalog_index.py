@@ -53,7 +53,7 @@ class _IndexCH(RecordingCH):
     stored: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.on("length(embedding) AS dim", self._final)
+        self.on("embedding.size0 AS dim", self._final)
         self.on("GROUP BY line_sha256", self._vectors)
         self.on("GROUP BY org, namespace", self._namespaces)
 
@@ -421,7 +421,7 @@ async def test_an_old_tombstone_is_purged_by_its_key_and_the_cutoff(
 
 async def test_the_lines_read_and_written_are_the_namespaces_own(world: _World) -> None:
     await _refresh()
-    [read] = world.ch.statements("length(embedding) AS dim")
+    [read] = world.ch.statements("embedding.size0 AS dim")
     assert "FINAL" in read.sql and read.params["org"] == ORG and read.params["ns"] == NS
     assert {(r["org"], r["namespace"]) for r in world.ch.rows()} == {(ORG, NS)}
 
@@ -536,7 +536,7 @@ async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
     world.ch.calls.clear()
     await _refresh()
     [read] = world.ch.calls
-    assert "length(embedding) AS dim" in read.sql
+    assert "embedding.size0 AS dim" in read.sql
 
 
 async def test_the_refresh_a_change_starts_waits_for_a_refresh_holding_the_lease(

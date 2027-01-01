@@ -23,6 +23,7 @@ from server.core.errors import (
     DerivationRequiredError,
     LabelTooWideError,
 )
+from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
@@ -110,6 +111,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
         return Pair(served=None, hidden=(), live=())
 
+    async def plain(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(targets))  # leaves out no row
+
     async def emit(**row: Any) -> None:
         c.audited.append(row)
 
@@ -125,7 +129,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
-    monkeypatch.setattr(writes.label_scope, "scope", nothing)
+    monkeypatch.setattr(writes.label_scope, "scope", plain)
     monkeypatch.setattr(writes, "handle_knowledge_bulk_add", batch)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     monkeypatch.setattr(writes.audit, "emit", emit)

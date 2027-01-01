@@ -1046,7 +1046,15 @@ checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTIN
 S3 API bucket prefix without which the deployment refuses to start
 ([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
 lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
-since ([restore](../architecture/content-shards.md#restore)).
+since ([restore](../architecture/content-shards.md#restore)). A whole shard's restore brings
+its namespaces back several at once and recounts their term counts on the writer replicas of
+the service it restores into, up to `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY`
+statements at once (8 by default). On replicas of at least 2 × 32 vCPU a shard of 10^9
+chunks serves again in about 3 hours: scale them up before the run and back once it ends. On
+unscaled replicas the recount alone takes about 5 hours and slows the shard's other writes.
+Scale the target of a
+[split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
+before its step 4.
 
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
@@ -1156,25 +1164,25 @@ says; then:
    them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
    says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
-   removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
-   the point and a row whose entry the restored summary lacks would be read by every
-   reader its removal leaves out
-   ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read scans
-   every table whose rows carry removals, so an applied reconcile of either store runs
+   removal entry a ClickHouse row carries, or a decision purge recorded of a purged
+   decision's label, since ClickHouse keeps the rows published after the point and a row
+   whose entry the restored summary lacks would be read by every reader its removal leaves
+   out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That read
+   scans every table whose rows carry removals, so an applied reconcile of either store runs
    under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, with
-   `detail.reason: "head_unpublished"` for a text write or a delete, or `conflict` for a
-   write or a delete with `expected_revision`), a privacy removal that names it (409, with
-   no removal record written), and a hold release, or the store leg, the stale-copy step or
-   the owed thread purges of a governance pass, that would close a removal record, drop a
-   stale-copy entry, or settle an owed purge with nothing purged, at its address (the
-   namespace's release or the source's pass fails with the same 409 and runs again after the
-   reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
-   is not served that head, at an address where the caller is served no live document,
-   answers instead, as it does at that address without the head, but neither answers nor
-   retires a chunk there, which stays for whoever is served the head
+   `detail.reason: "head_unpublished"` for a text write, a metadata edit or a delete, or
+   `conflict` for a write or a delete with `expected_revision`), a privacy removal that
+   names it (409, with no removal record written), and a hold release, or the store leg,
+   the stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again. `knowledge.bulk_delete`
+   from a caller who is not served that head, at an address where the caller is served no
+   live document, answers instead, as it does at that address without the head, but neither
+   answers nor retires a chunk there, which stays for whoever is served the head
    ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
@@ -1619,7 +1627,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
-  the copy may still hold. A user erasure's replay ends with the Postgres side of the
+  the copy may still hold. A version an `anonymize` expiry wrote is one of those
+  redactions only where a redaction scrubbed it ([scrubbing
+  history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)),
+  and that redaction runs again with no reason and no actor, while each row the expiry
+  stamped keeps its reason. A user erasure's replay ends with the Postgres side of the
   rewrite of the user's name on other writers' documents (`document_people.scrub`),
   whatever the restored ledger row records: `<erased>` stands in for a name set up to
   the second the erasure completed in, in the restored heads and owed rows but those of a

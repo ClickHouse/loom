@@ -149,6 +149,31 @@ def test_the_change_requests_table_is_checked_and_its_guarantee_named(
     assert "a coverage ready event, a second reject of a change request, the document" in detail
 
 
+@pytest.mark.parametrize("postgres", [True, False])
+def test_the_belief_sources_table_is_checked_and_its_guarantee_named(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A write that stores a memory under a label admitting more readers retires its links
+    first, and the evidence readers serve a link only when their read sees that retirement
+    and the memory's newest version, in ClickHouse under either authority. Fails when
+    `loom.memory_belief_sources` or `loom.memory` leaves the checked tables or the warning
+    stops naming what a missed write breaks."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    asked: list[dict[str, list[str]]] = []
+
+    def query(_s: object, _sql: str, params: dict[str, list[str]]) -> list[dict[str, object]]:
+        asked.append(params)
+        return [{"table": "memory_belief_sources", "total_replicas": 2}]
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", query)
+    _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
+    assert {"memory", "memory_belief_sources"} <= set(asked[0]["tables"])
+    assert grade == doctor.WARN and "loom.memory_belief_sources (2 replicas)" in detail
+    assert "a memory's link retirement or evidence read" in detail
+
+
 def test_under_postgres_the_tables_postgres_holds_are_not_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -197,7 +222,7 @@ def test_the_code_link_worker_s_tables_are_checked_under_postgres_only(
 
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
     _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
-    worker = {"memory", "memory_code_link_queue", "code_index_state"}
+    worker = {"memory_code_link_queue", "code_index_state"}
     assert (worker <= set(asked[0]["tables"])) is postgres
     assert ("the code-link worker's rescans" in detail) is postgres
     # The conversation state projection is read sequentially only under Postgres too.

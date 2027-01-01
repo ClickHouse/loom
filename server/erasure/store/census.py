@@ -74,6 +74,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    LABEL_SET_USER,
     LISTING_PRESENTER,
     MINING_NS_EQ,
     MIRROR_NS_EQ,
@@ -142,7 +143,7 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
-from server.erasure.store.steps_labels import LABEL_SET_USER, REQUEST_USER, REQUEST_USER_BRANCHES
+from server.erasure.store.steps_labels import REQUEST_USER, REQUEST_USER_BRANCHES
 from server.erasure.store.steps_memory import (
     CONTENT_TERM_STATS_TABLE,
     PRINCIPAL_TABLES,
@@ -487,8 +488,9 @@ _CENSUS: tuple[Substrate, ...] = (
         session_step="link_suggestions.delete",
     ),
     # A request holds the text and the reason an agent sent for a memory: erased with the
-    # memory's user, the asker and either session. The user scope also counts the decisions
-    # the user made, until the step replaces their name in them.
+    # memory's user, the asker, a person its asker's label names (a bot read for them) and
+    # either session. The user scope also counts the decisions the user made, until the
+    # step replaces their name in them.
     Substrate(
         "loom.memory_change_requests",
         f"({CHANGE_REQUEST_PERSON} OR {CHANGE_REQUEST_DECIDED})",
@@ -1239,6 +1241,15 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Each document's newest row as its view copies it: the address, the label columns and
+    # the writer, no text. A user's rows are those they wrote, an older one a merge has not
+    # dropped yet included. Its own step, so a saga that completed without it is found.
+    Substrate(
+        "loom.document_label_heads",
+        UID,
+        "document_label_heads.delete",
+        "document_label_heads.delete",
+    ),
     # Lineage edges of mined decisions: quotes are document text, and `speaker` and
     # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
     # scope counts. In the user scope the edges holding text of the user's documents count:
@@ -1509,11 +1520,12 @@ _CENSUS: tuple[Substrate, ...] = (
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
 # `CONTENT_MASKS`). A user's rows of a table keyed by version are those of the user's heads,
-# read within the org's range of them, since tenants share a shard: postings, vectors and
-# vector codes carry no identity, and a read of segments names the versions it reads, as its
-# key leads with them. Term counts, centres and access bitmaps hold no document, so no user
-# count finds one in them. A posting names its document by the first 8 bytes of the key
-# (`content_postings.doc_key8`), so postings are read by the user's heads' keys cut to them.
+# read within the org's range of them, since tenants share a shard: postings, pairs, vectors
+# and vector codes carry no identity, and a read of segments names the versions it reads, as
+# its key leads with them. Term counts, centres and access bitmaps hold no document, so no
+# user count finds one in them. A posting or a pair names its document by the first 8 bytes
+# of the key (`content_postings.doc_key8`), so both are read by the user's heads' keys cut
+# to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
@@ -1587,6 +1599,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
         for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
     ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
+    # Each chunk's kept-term pairs, keyed as its postings are.
+    _content_row("pair_postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
@@ -1654,6 +1668,7 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
             "content.vector_codes",
             "content.chunk_terms",
             "content.postings",
+            "content.pair_postings",
             "content.embed_queue",
         ),
         _ENDED,
@@ -2213,7 +2228,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
         "cites a document (`audit_label.stored_subject`), and a write's row whose label "
         "carries per-item items no document reference of its `derived_from` "
-        "(`labels.audited_refs`): a citation can name a per-item item by its address."
+        "(`labels.audited_refs`): a citation can name a per-item item by its address. A "
+        "source removal's, a retention change's and an exclusion rule's row names the lapsed "
+        "removal entries its counts were decided under by a truncated hash keyed by the "
+        "root secret and bound to the row's org and namespace (`served_counts.label_hmac`), "
+        "never the entries, which name namespaces."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

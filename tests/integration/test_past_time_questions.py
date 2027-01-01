@@ -2,8 +2,9 @@
 
 Each line of `tests/fixtures/past_time_questions.jsonl` names its sources, the order
 they arrive in, the question with its instants, and what the model must be given:
-`results` and `memory_keys` are the context, `source` and `abstain` the outcome. The
-fake model echoes its prompt, so the test reads the context and never an opinion.
+`results` is the context and `memory_keys` the keys cited from it, `source` and
+`abstain` the outcome. The fake model echoes its prompt, so the test reads the context
+and never an opinion.
 """
 
 from __future__ import annotations

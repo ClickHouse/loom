@@ -98,6 +98,7 @@ import {
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
+  SOURCE_COUNTS_WITHHELD,
   storeCheckRowLine,
   storeHeldLines,
   unconvertedDetail,
@@ -118,7 +119,7 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
-import { administersOrg, hasOrgAdminClaim } from "../lib/role";
+import { administersOrgOf, hasOrgAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
@@ -412,6 +413,9 @@ function SourceRow({
   const daysLine = retentionLine(s);
   const retention = daysLine || retentionSummary(s);
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
+  // The server did not count the source's documents for a caller whose labels may hide
+  // one: its 0 is not a count.
+  const uncounted = !!daysLine && s.counts_withheld === true;
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
@@ -585,7 +589,8 @@ function SourceRow({
             ))}
           </div>
         )}
-        {undated > 0 && (
+        {uncounted && <div className="text-xs text-text-muted">{SOURCE_COUNTS_WITHHELD}</div>}
+        {!uncounted && undated > 0 && (
           <div className="text-xs text-text-muted">
             {undated} {undated === 1 ? "document has" : "documents have"} no date and {undated === 1 ? "is" : "are"}{" "}
             kept.
@@ -907,7 +912,7 @@ function ScopedSourcesList({
     subject,
     admin: manageable,
     writer: manageable || connectedManageable,
-    orgAdmin: administersOrg(whoami) && whoami?.org === org,
+    orgAdmin: administersOrgOf(whoami, org),
     closed,
   };
   // Whether a namespace admin may place a legal hold here: read as a menu first opens.

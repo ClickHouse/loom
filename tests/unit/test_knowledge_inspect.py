@@ -1620,7 +1620,7 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
 
     waits: list[str] = []
 
-    async def behind(org: str, namespaces: Any) -> bool:
+    async def behind(org: str, namespaces: Any, **_: object) -> bool:
         waits.append(org)
         raise ProjectionBehindError()
 
@@ -1886,7 +1886,7 @@ class _Authority:
             assert limit == ki.CANCELS_PAGE
             return Stubs._answer(self.cancels)
 
-        async def nothing_behind(*_: object) -> bool:
+        async def nothing_behind(*_: object, **__: object) -> bool:
             return False  # the memory rows are all in ClickHouse
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1953,7 +1953,7 @@ async def test_under_postgres_an_unanswering_authority_reads_on_and_says_so(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def down(*_: object) -> bool:
+    async def down(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2256,8 +2256,14 @@ async def test_a_failed_read_of_the_stored_names_stops_the_label_scope_read_besi
         await started.wait()
         raise BackendUnavailableError("down")
 
+    async def no_postings(self: Any, model: str) -> tuple[None, None]:
+        return None, None
+
     monkeypatch.setattr(label_scope, "_loader", hang)
     monkeypatch.setattr(store, "stored_names", down)
+    # The postings section reads the scope alone, before the listed documents: it would
+    # hang there, ahead of the read this case is about.
+    monkeypatch.setattr(ki._Inspect, "postings", no_postings)
     report = ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
     with pytest.raises(BackendUnavailableError):
         await asyncio.wait_for(report, 10)
@@ -2322,7 +2328,7 @@ async def test_under_postgres_a_failed_listing_check_lists_clickhouses_rows(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2438,7 +2444,7 @@ async def test_under_postgres_a_failed_job_comparison_reads_the_jobs_on(
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
@@ -2566,7 +2572,7 @@ async def test_under_postgres_an_outage_after_the_job_comparison_says_nothing_of
     from server.core import pg
     from server.memory.app.search import pg_validation
 
-    async def no_wait(*_: object) -> bool:
+    async def no_wait(*_: object, **__: object) -> bool:
         raise AssertionError("the memory sections' wait is not tried against a dead pool")
 
     _whole(stubs)
