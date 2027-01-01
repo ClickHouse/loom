@@ -141,31 +141,16 @@ class _Meetings:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return [str(c) for (c,) in self.ch.query(_ROWS, parameters=params).result_rows]
 
+    def kept(self, uri: str) -> list[str]:
+        """The document's texts in every revision stored and in every chunk: a merge can
+        drop a replaced revision at any time, and its chunks stay until their own purge."""
+        params = {"org": self.org, "ns": self.ns, "uri": uri}
+        chunks = self.ch.query(_ROWS.replace("loom.documents", "loom.chunks"), parameters=params)
+        return self.rows(uri) + [str(c) for (c,) in chunks.result_rows]
+
     def head(self, uri: str) -> str:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return str(self.ch.query(_HEAD, parameters=params).result_rows[0][0])
-
-
-@dataclasses.dataclass
-class _Left:
-    """A meeting Ana's words left after the preview, and the request built from it."""
-
-    meetings: _Meetings
-    org: str
-    admin: str
-    sent: dict[str, Any]
-    meeting_id: str
-    gone: str
-
-
-def _left_below_the_head(build: Callable[[], _Left]) -> _Left:
-    """What `build` makes, in a new org each time, once the revision below the meeting's
-    head still holds Ana's words: a background merge can drop that revision first."""
-    for _ in range(5):
-        left = build()
-        if any(SHIP in content for content in left.meetings.rows(left.gone)):
-            return left
-    raise AssertionError("no revision below the head held the words in any of five tries")
 
 
 def test_an_edit_of_the_persons_words_refuses_until_a_new_preview_and_another_authors_does_not(
@@ -211,22 +196,18 @@ def test_an_edit_of_the_persons_words_refuses_until_a_new_preview_and_another_au
 def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_revision(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
-    def build() -> _Left:
-        org, ns = unique_org("speaker-gone"), f"eng-{uuid.uuid4().hex[:8]}"
-        meetings = _Meetings(ch_client, org, ns)
-        first, second = uuid.uuid4().hex[:10], uuid.uuid4().hex[:10]
-        gone = meetings.sync(first, [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
-        meetings.sync(second, [("Ana Ruiz", STAGING), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
-        admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-        sent = _request(control_plane_url, admin, org, ns)
-        # The next sync of the first meeting holds Ben's line alone; the revision below
-        # keeps Ana's.
-        meetings.sync(first, [("Ben Ortiz", DEMO)], [BEN], 1)
-        return _Left(meetings, org, admin, sent, first, gone)
+    org, ns = unique_org("speaker-gone"), f"eng-{uuid.uuid4().hex[:8]}"
+    meetings = _Meetings(ch_client, org, ns)
+    first, second = uuid.uuid4().hex[:10], uuid.uuid4().hex[:10]
+    gone = meetings.sync(first, [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
+    meetings.sync(second, [("Ana Ruiz", STAGING), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    sent = _request(control_plane_url, admin, org, ns)
 
-    left = _left_below_the_head(build)
-    meetings, org, admin, sent = left.meetings, left.org, left.admin, left.sent
-    first, gone = left.meeting_id, left.gone
+    # The next sync of the first meeting holds Ben's line alone; the revision below keeps
+    # Ana's.
+    meetings.sync(first, [("Ben Ortiz", DEMO)], [BEN], 1)
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
@@ -280,27 +261,24 @@ def test_a_passage_no_copy_holds_since_the_preview_is_already_removed(
 def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorable_head(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
-    def build() -> _Left:
-        org, ns = unique_org("speaker-retired"), f"eng-{uuid.uuid4().hex[:8]}"
-        meetings = _Meetings(ch_client, org, ns)
-        meeting_id = uuid.uuid4().hex[:10]
-        gone = meetings.sync(meeting_id, [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
-        admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
-        sent = _request(control_plane_url, admin, org, ns)
-        # The next sync holds Ben's line alone, then the meeting is deleted: its restorable
-        # head holds none of Ana's words, the revision below still does.
-        meetings.sync(meeting_id, [("Ben Ortiz", DEMO)], [BEN], 1)
-        deleted = _speakers.post(
-            control_plane_url,
-            admin,
-            "knowledge.delete",
-            {"org": org, "namespace": ns, "source_uri": gone},
-        )
-        assert deleted["deleted"] is True, deleted
-        return _Left(meetings, org, admin, sent, meeting_id, gone)
+    org, ns = unique_org("speaker-retired"), f"eng-{uuid.uuid4().hex[:8]}"
+    meetings = _Meetings(ch_client, org, ns)
+    meeting_id = uuid.uuid4().hex[:10]
+    gone = meetings.sync(meeting_id, [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN], 0)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    sent = _request(control_plane_url, admin, org, ns)
 
-    left = _left_below_the_head(build)
-    meetings, org, admin, sent, gone = left.meetings, left.org, left.admin, left.sent, left.gone
+    # The next sync holds Ben's line alone, then the meeting is deleted: its restorable
+    # head holds none of Ana's words, the revision below still does.
+    meetings.sync(meeting_id, [("Ben Ortiz", DEMO)], [BEN], 1)
+    deleted = _speakers.post(
+        control_plane_url,
+        admin,
+        "knowledge.delete",
+        {"org": org, "namespace": ns, "source_uri": gone},
+    )
+    assert deleted["deleted"] is True, deleted
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])

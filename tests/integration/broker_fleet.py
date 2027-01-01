@@ -304,9 +304,10 @@ def _replica(
         out: dict[str, Any] = {"grants": [], "unavailable": 0}
         await asyncio.to_thread(start.wait, 120)
         end = time.time() + plan["seconds"]
-        loop = _draw_loop if plan["via"] == "draw" else _loop
+        loop = _loop
         if plan["via"] == "draw":
             _record_grants(out)
+            loop = _draw_loop
         loops = [
             loop(
                 plan["key"],
