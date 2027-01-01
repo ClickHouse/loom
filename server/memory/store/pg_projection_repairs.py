@@ -83,7 +83,8 @@ async def page(
 
 # The turns the active failures of the namespaces and projections ($2, $3, paired) name, as
 # each user's part of a job's payload records them (`projection_failures._by_user`), each
-# with the failure's projection and the memory ids the part names.
+# with the failure's projection, the memory ids the part names and the links it records of
+# them (NULL when it records none).
 _HELD_TURNS = (
     "SELECT e.eid, j.summary->>'projection' AS projection, ARRAY(SELECT"
     " jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.part->'memory_ids') = 'array'"

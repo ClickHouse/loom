@@ -119,8 +119,9 @@ _STORED_TURNS = """
 """
 
 # The turns the active failures of the evidence links in the namespaces and projections
-# `{held}` name, every one, each with the failure's projection and the memory ids it names:
-# a failure records its payload as JSON.
+# `{held}` name, every one, each with the failure's projection, the memory ids it names and
+# the links it records of them (raw JSON, empty when it records none): a failure records its
+# payload as JSON.
 _HELD_TURNS = """
     SELECT eid, projection, JSONExtract(payload, 'memory_ids', 'Array(String)') AS ids,
         JSONExtractRaw(payload, 'links') AS links

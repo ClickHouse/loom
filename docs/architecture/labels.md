@@ -6986,18 +6986,20 @@ ClickHouse does not show yet: `memory.evidence`, the deep pass and source passag
 the links by ClickHouse's copy, and its older version, under the same id, may admit readers
 the stored version does not. A row whose delivery is parked keeps the failure open until an
 operator retries the delivery, a later write of its key is published or the row is deleted.
-The call itself holds back the same way. Under the Postgres authority its write can answer at
-its commit, before ClickHouse holds the rows it stored apart, so before it links them it
+The call itself holds back the same way. Under the Postgres authority its write can answer
+at its commit, before ClickHouse holds the rows it stored apart, so before it links them it
 reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`). A key
 ClickHouse holds no row for counts as behind, since a kept version can share its id with a
-version at another identity. The call reads again for the rows still behind, as a writer
-waits for its commit's publication (`pg_publish._published`), until `pg_memory.DUE_AFTER_S`
-(50 ms) and two lane passes (`LOOM_PG_PUBLISH_INTERVAL_MS`, 100 ms by default) have passed
-since the first read, 250 ms by default (`extract.evidence._behind_once_due`); with
-`LOOM_PG_DELIVERY_ENABLED` off no lane publishes them, and it does not wait. It links the
-rows ClickHouse holds by then and records the rest for the retry as a failed link is. Those
-reads and links run as private work, since which rows ClickHouse holds can turn on versions
-the capture may not be served.
+version at another identity. The call reads again for the rows still behind after
+`pg_memory.DUE_AFTER_S` (50 ms), when a write alone's delivery comes due, and after each of
+the next two lane passes, as the lanes pace them: `LOOM_PG_PUBLISH_INTERVAL_MS` apart
+(100 ms by default), never closer than `pg_lanes.MIN_PAUSE_S` (50 ms)
+(`extract.evidence._behind_once_due`). That is at most four reads whatever the setting,
+over 50 ms and two passes of sleep: 250 ms by default, 4.05 s at the setting's largest
+value, 2000. With `LOOM_PG_DELIVERY_ENABLED` off no lane publishes the rows, and the call
+does not wait. It links the rows ClickHouse holds by then and records the rest for the
+retry as a failed link is. Those reads and links run as private work, since which rows
+ClickHouse holds can turn on versions the capture may not be served.
 
 A row recorded that way serves none of its turns through `memory.evidence`, the deep pass
 or source passages until the retry links it. The `projection_repair` worker runs a pass
@@ -10003,10 +10005,11 @@ active failure of the evidence links of the shadow and of its target read before
 are: one of the target's own rows, whose retry links whatever row each of its keys then
 holds, and one of rows stored apart whose retry links a memory that stays to that turn:
 the failure's recorded links name the turn for the memory, or record none for it, and the
-retry then links it to every turn the failure names. A memory stays while the authority holds it, a tombstoned one too, and the step
-does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
-under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
-authority a head. One the authority no longer holds is gone, and the retry gives it up.
+retry then links it to every turn the failure names. A memory stays while the authority
+holds it, a tombstoned one too, and the step does not take it: under the ClickHouse
+authority a row of `loom.memory` in its namespace under a key the step does not take
+(`steps_labels.staying_ids`), under the Postgres authority a head. One the authority no
+longer holds is gone, and the retry gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any

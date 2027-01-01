@@ -321,7 +321,6 @@ def _clickhouse_at(
         return out
 
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(ev, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(ev, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
     monkeypatch.setattr(memory_repo, "clickhouse_head_versions", heads)
@@ -331,13 +330,12 @@ def _clickhouse_at(
     return linked, clock
 
 
-def _waited_for_publication(clock: ManualClock) -> None:
-    """The capture's wait at the default lane pass of 100 ms: reads 25 ms apart for two
-    passes, then at most a pass apart, until DUE_AFTER_S and the two passes have passed."""
+def _waited_for_publication(clock: ManualClock, lane_pass: float = 0.1) -> None:
+    """The capture's whole wait: a read after DUE_AFTER_S, then one after each of two lane
+    passes, `lane_pass` seconds each (the default LOOM_PG_PUBLISH_INTERVAL_MS, 100)."""
     from server.memory.store import pg_memory
 
-    assert clock.sleeps[:8] == [0.025] * 8 and max(clock.sleeps) <= 0.1
-    assert sum(clock.sleeps) == pytest.approx(pg_memory.DUE_AFTER_S + 0.2)
+    assert clock.sleeps == [pg_memory.DUE_AFTER_S, lane_pass, lane_pass]
 
 
 async def _capture(
@@ -413,7 +411,7 @@ async def test_a_capture_links_a_fact_clickhouse_publishes_while_it_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ClickHouse holds version 2 of the fact stored apart at version 3 for the capture's
-    first three reads, then version 3. Fails when the capture records the repair at the
+    first two reads, then version 3. Fails when the capture records the repair at the
     first read, leaving the turns unserved until a repair pass, or reads on once the fact
     is published."""
     reads: list[Any] = []
@@ -421,13 +419,33 @@ async def test_a_capture_links_a_fact_clickhouse_publishes_while_it_waits(
 
     def published(key: Any) -> int:
         reads.append(key)
-        return 3 if len(reads) > 3 else 2
+        return 3 if len(reads) > 2 else 2
 
     linked, clock = _clickhouse_at(monkeypatch, published, asked)
     assert await _capture(monkeypatch, {"labelled": "m3"}) == []
     assert [(ns, row[2], private) for ns, row, private in linked] == [(shadow_of("n"), "m3", True)]
-    assert clock.sleeps == [0.025] * 3
+    assert clock.sleeps == [0.05, 0.1]
+    assert asked == [(_LABELLED, True)] * 3
+
+
+@pytest.mark.parametrize(("interval_ms", "lane_pass"), [(0, 0.05), (20, 0.05), (2000, 2.0)])
+async def test_a_capture_waits_two_lane_passes_at_any_publish_interval(
+    monkeypatch: pytest.MonkeyPatch, interval_ms: int, lane_pass: float
+) -> None:
+    """The capture waits DUE_AFTER_S and two lane passes as the lanes pace them: at
+    LOOM_PG_PUBLISH_INTERVAL_MS, but never closer than `pg_lanes.MIN_PAUSE_S`, and reads
+    four times at most. Fails when a setting under that floor ends the wait before two
+    real passes, or when a long pass sends more reads."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", interval_ms)
+    asked: list[Any] = []
+    linked, clock = _clickhouse_at(monkeypatch, 2, asked)
+    failures = await _capture(monkeypatch, {"labelled": "m3"})
+    assert linked == []
+    _waited_for_publication(clock, lane_pass)
     assert asked == [(_LABELLED, True)] * 4
+    _recorded_with_its_turn(failures)
 
 
 async def test_with_delivery_off_a_capture_records_the_fact_at_once(
