@@ -50,7 +50,9 @@ rows are known, as is one that serves a row whose label set its label scope read
 items: a row the check admits that the answer reads past and leaves out marks nothing. The
 item rides a label entry so that a build that does not read `ITEMS` judges it by its
 columns, which no label scope admits, serves the row to nobody, and serves no reader the
-entry (`without_labels`).
+entry (`without_labels`). The row of a review of such a decision that names what let the
+caller review it (`PER_ITEM_REVIEW`) and carries no item entry, as a build that wrote none
+stored it, cannot be judged against the item's list, so it too is served to nobody.
 
 A subject keeps no `source_resource_id` that cites a document (`knowledge:`), which may
 name a per-item item by its address (`stored_subject`). The `derived_from` references of a
@@ -89,13 +91,22 @@ FIELD: Final = "row_labels"
 # The key of a label entry that holds the items a per-item decision is read through
 # (`item_entry`): each item's mirror and the keyed hash of its address there.
 ITEMS: Final = "items"
+# The subject key that only the audit row of a `decision.review` of a per-item decision
+# sets, naming what let the caller review it (`decision_review.review_audit_subject`). A
+# row that sets it and carries no item entry, as a build that wrote no entry stored it,
+# cannot be judged against the item's list, so no reader is served it (`_entries`).
+PER_ITEM_REVIEW: Final = "review_rule"
 # An audit row's labels as a statement that counts audit rows reads them (`served_labels`),
 # decided as `_entries` decides them: '' for a subject that carries none, the JSON of `FIELD`
 # for an object subject (empty when only a value holds the word), and `null`, which no
-# reader is served, for a subject whose labels cannot be read.
+# reader is served, for a subject whose labels cannot be read and for the row of a review of
+# a per-item decision that carries no item entry (`PER_ITEM_REVIEW`).
 LABELS_SQL: Final = (
-    f"multiIf(position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object', "
-    f"JSONExtractRaw(subject, '{FIELD}'), 'null')"
+    f"multiIf(position(subject, '{PER_ITEM_REVIEW}') > 0"
+    f" AND JSONExtractRaw(subject, '{PER_ITEM_REVIEW}') NOT IN ('', '\"\"', 'null')"
+    f" AND NOT arrayExists(e -> JSONHas(e, '{ITEMS}'), JSONExtractArrayRaw(subject, '{FIELD}')),"
+    f" 'null', position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object',"
+    f" JSONExtractRaw(subject, '{FIELD}'), 'null')"
 )
 # The key of an item of `ITEMS` that names its address, by its keyed hash
 # (`decision_mirror.item_hmac`): a hex HMAC-SHA-256.
@@ -344,16 +355,18 @@ _NO_ENTRIES: Final = _Entries([], frozenset())
 
 def _entries(subject: str) -> _Entries | None:
     """The label entries and items of a stored subject; none for a subject with no label.
-    None for one whose labels cannot be read, which no reader is served, and for one with
-    an item entry that names no decision by its key."""
-    if FIELD not in subject:
+    None for one whose labels cannot be read, which no reader is served, for one with an
+    item entry that names no decision by its key, and for the row of a review of a
+    per-item decision that carries no item entry (`PER_ITEM_REVIEW`), which cannot be
+    judged against the item's list."""
+    if FIELD not in subject and PER_ITEM_REVIEW not in subject:
         return _NO_ENTRIES
     try:
         parsed = json.loads(subject)
     except ValueError:
-        return None
+        parsed = None
     if not isinstance(parsed, dict):
-        return None
+        return None if FIELD in subject else _NO_ENTRIES
     entries = parsed.get(FIELD, [])
     if not isinstance(entries, list) or not all(
         isinstance(entry, dict) and isinstance(entry.get("namespace"), str) for entry in entries
@@ -371,6 +384,8 @@ def _entries(subject: str) -> _Entries | None:
             return None
         collection = naming.target_of(entry["namespace"])
         items.update(NamedItem(collection, mirror, key, digest) for mirror, digest in named)
+    if not items and parsed.get(PER_ITEM_REVIEW) not in (None, ""):
+        return None
     return _Entries(labels, frozenset(items))
 
 
@@ -401,8 +416,9 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     admits the row (`label_scope.admits`), and the request would be served the per-item
     decision each item entry names through that item (`_items_admitted`, one check for the
     decisions of every subject), whatever the entry's columns. A subject that carries no
-    label is served, and one whose labels cannot be read is not. A request with no caller
-    reads the plain filter and is served no subject with a label.
+    label is served, and one whose labels cannot be read is not, nor the row of a review
+    of a per-item decision that carries no item entry (`_entries`). A request with no
+    caller reads the plain filter and is served no subject with a label.
 
     It notes nothing on the request but what the label scopes it takes note, so a reader
     that runs it over rows it then leaves out (a page's look-ahead, rows past its end)

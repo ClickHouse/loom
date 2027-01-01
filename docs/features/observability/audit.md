@@ -704,7 +704,11 @@ So are the `memory.sensitive_read` row of a read of a per-item decision and the
 listed only to a caller the decision's own check admits, on its own read under no
 audience, as the decision is read, while the decision governs from the item the row names
 by a keyed hash of its address
-([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). A
+`decision.review` row of a per-item decision that names no such item, as a build that
+wrote none stored it, is listed to no caller, and no count that judges audit rows by their
+labels includes it: it names the `review_rule` that let its reviewer review the decision,
+which only such a row names.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

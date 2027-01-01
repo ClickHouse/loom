@@ -3400,7 +3400,13 @@ sees nothing rather than a refusal.
   decision governs from that item. A viewer of the collection the item's list leaves out,
   a writer among them, is served neither the row nor the decision's key, id, reviewer or
   time. A decision purged or moved out of the mirror serves the row to nobody. The entry
-  rides every action's row, a correction's `dry_run` included.
+  rides every action's row, a correction's `dry_run` included. A review row that names
+  its `review_rule`, which only a per-item decision's review row sets, and carries no
+  item entry, as a build that wrote none stored it, cannot be judged against the item's
+  list: the audit readers serve it to no caller, and no count that judges audit rows by
+  their labels counts it (`audit_label.PER_ITEM_REVIEW`). A row of a confirm by a person
+  who took part only in an item a later version quotes names no rule, so such a row
+  stored with no entry is listed as any review row.
 - **One item for the participant rule.** A decision keyed by its list origin gathers
   edges from several items of that origin, and a later item may state its current
   version. The participant rule is still judged on the governing item alone (the

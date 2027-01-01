@@ -2628,7 +2628,9 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
         if out.get(flag):
             subject[flag] = True
     if out.get("review_rule"):
-        subject["review_rule"] = str(out["review_rule"])
+        # Set only for a per-item decision: a row with it and no item entry is served to
+        # nobody (`audit_label.PER_ITEM_REVIEW`).
+        subject[audit_label.PER_ITEM_REVIEW] = str(out["review_rule"])
     per_item = request_work.audit_notes()
     if audit_label.FIELD not in per_item:
         return subject
