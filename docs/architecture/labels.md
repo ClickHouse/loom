@@ -837,10 +837,9 @@ guards still read a pinned row that holds the write's key under another agent, u
 session whatever it carries, and hide from them one that scope leaves out, as from a
 request that cannot read it (`label_scope.judging`): such a row refuses the write whether
 it states the row's text or another, and the refusal names no row. Other writes with no
-caller,
-such as the decision extractor's and the code link worker's, judge with the plain filter
-and bind no scope: some of them rewrite a row they read, held to its hash, which that
-scope would read as missing where the row carries a lapsed entry. In the scope of no
+caller, such as the decision extractor's and the code link worker's, judge with the plain
+filter and bind no scope: some of them rewrite a row they read, held to its hash, which
+that scope would read as missing where the row carries a lapsed entry. In the scope of no
 principal, a read whose scope was never loaded is refused, as under an installed loader
 (`label_scope.scoped`). A serving replica reports not ready until the loader is
 installed.
