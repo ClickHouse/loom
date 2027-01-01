@@ -35333,7 +35333,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_record_query_page_label_scope.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1337. **A source's removal, retention preview and rule preview count its documents only for
+1339. **A source's removal, retention preview and rule preview count its documents only for
       a caller whose labels hide none of the namespace's** (no migration, no setting, no
       stored form; wire fields `counts_withheld` on `would_delete` and on a rule preview,
       every count of both nullable; `documents` and `by_type` of a pending change,
