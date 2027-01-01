@@ -706,15 +706,14 @@ async def code_namespaces(
     return [(str(r["org"]), str(r["code_namespace"])) for r in rows]
 
 
-_HEADS = """
+_HEAD_COLUMNS = """
 SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(memory_id) AS mid, value, tags, files,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
-       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
-FROM loom.memory FINAL
-"""
+       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor"""
+_HEADS = _HEAD_COLUMNS + "\nFROM loom.memory FINAL\n"
 # The `_HEADS` columns a stored row holds under the same name.
 _HEAD_FIELDS = (
     "org", "namespace", "agent", "user_id", "session_id", "memory_key", "actor", "value",
@@ -726,7 +725,9 @@ _HEAD_FIELDS = (
 # `labels.left_by_a_move`) and the removal entries that can hide a row of a target from a
 # reader of its shadow (`reach_removed`), which decide whether a row takes copies of its
 # id's links (`code_links._moved`). The other reads built on `_HEADS` do not select them.
-_TRACED_HEADS = _HEADS.replace("\nFROM", ",\n       source_trace, reach_removed\nFROM", 1)
+# Each statement names its table, so the label census sees what it reads
+# (`tests/unit/label_reads.py`).
+_TRACED_HEADS = _HEAD_COLUMNS + ",\n       source_trace, reach_removed\nFROM loom.memory FINAL\n"
 _TRACED_FIELDS = (*_HEAD_FIELDS, "source_trace", "reach_removed")
 
 
