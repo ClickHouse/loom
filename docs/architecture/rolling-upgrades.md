@@ -36480,6 +36480,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1375. **`knowledge.list` decides its store figures before it reads a page of the
+      namespaces' documents by their names** (no migration, no setting, no stored form,
+      no wire field; `documents.list_with_chunk_counts`, `documents.directory_entries`,
+      `document_marks.stale_page` and `document_parses.repos_of_namespaces` load their
+      scope through `request_work.decided_scope` in place of `label_scope.scope`). N holds
+      back the statement count, rows and bytes read of a list by time, a folder and a
+      stale list, whatever the page holds, under a scope whose condition reads a label
+      column, and under the plain filter in an org that may hold a labelled row: its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*` or
+      `out_pg_*` figures. `knowledge.inspect`, the document checks and the repository
+      documents a `code.context_pack` lists read through these functions too, and on N
+      decide the same way before them. N-1 holds the figures back only where a later read
+      of the page's addresses does: a page with no row reaches none, and a read of the
+      target's addresses decides by this replica's org check alone. So while both builds
+      serve, N-1 can report figures that tell a namespace whose only document is hidden
+      from one that holds no document. In an org with no label set and no removal entry
+      both builds report the same figures. Both builds answer the same body and write the
+      same rows. A rollback needs no step.
+      `tests/unit/test_knowledge_list_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

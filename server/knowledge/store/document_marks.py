@@ -966,8 +966,11 @@ async def stale_page(
     open rows): no page, cursor, `since` or count depends on a document or mark the
     caller cannot read. `documents_term` keeps only such documents already; with none,
     the label condition is read over the documents that hold an open mark the page keeps,
-    past `after`, whose addresses bound its read of `loom.documents`."""
-    scope = await label_scope.scope(org, namespaces)
+    past `after`, whose addresses bound its read of `loom.documents`. Those reads take
+    every open row and document of the names in their granules, a hidden one's too, so
+    the request's store figures are decided by the scope and the org before the statement
+    (`request_work.decided_scope`), whatever it finds."""
+    scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
         "c_last": int(after[0]),
