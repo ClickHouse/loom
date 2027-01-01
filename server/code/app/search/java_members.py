@@ -20,7 +20,8 @@ _LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' + "|" + r"'(?:\\.|[^'\\])*'")
 _INERT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|" + _LITERAL.pattern)
 _POLAR = re.compile(r"(?:^|[.?!,]\s+)(?:is|are|will|does|do|can|would)\s+[^?]+\?", re.I)
 _CALLER = re.compile(
-    r"\b(?:call(?:s|ed|ing)?|(?:us|invok|referenc)(?:e[ds]?|ing))\b",
+    r"\b(?:call(?:s|ed|ing)?|(?:us|invok|referenc|delegat)(?:e[ds]?|ing)|"
+    r"construct(?:s|ed|ing|ion|ors?)?)\b",
     re.I,
 )
 
@@ -86,7 +87,7 @@ def _request(text: str) -> str:
         request,
         flags=re.I,
     )
-    if _CALLER.search(verbs) or re.search(r"\bconstructors?\b", request, re.I):
+    if _CALLER.search(verbs):
         return ""
     return request
 
@@ -99,6 +100,9 @@ def select_java_members(
     from server.code.app.search.function_question import group_subject
 
     text = _LITERAL.sub(" ", query)
+    # An introductory library name is context. Keep every type in the
+    # example itself, even if only its outline matched.
+    text = re.sub(r"^(?:In|Using) \w+,? (?=I |we )", "", text)
     if (
         ranked[0].kind != "class_skeleton"
         or "(" not in text
@@ -150,7 +154,15 @@ def select_java_members(
         return ()
     # A setup can mention both methods and ask about a third, even when
     # the third method did not enter the pool.
-    if called_names(request) - {a, b}:
+    actual = called_names(request)
+    if actual - {a, b}:
+        return ()
+    # Require a question about the outcome if all calls appear in the setup.
+    if not actual and not re.search(
+        r"\b(?:results?|returns?|same|different|shared|copied|equal|changes?|happens?)\b",
+        request,
+        re.I,
+    ):
         return ()
     # Keep the full qualifier. A package can contain another type with the
     # same simple name. A different member can be named without parentheses.
@@ -167,7 +179,7 @@ def select_java_members(
     # A weaker hit on the second receiver can leave just two strong hits
     # on the first. Unqualified calls do not settle that comparison.
     extra = set(owners).difference((left, right))
-    if extra & subjects or (not qualified and (extra or (left == right and competing))):
+    if extra & subjects or (not qualified and (extra or competing)):
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)

@@ -173,6 +173,9 @@ async def test_the_other_receiver_can_have_a_weaker_match(outline: str) -> None:
         "I call TreeBranch.weight() and TreeLeaf.weight(). What does Root do afterward?",
         "I call weight() on TreeBranch and TreeLeaf. Is collect still needed?",
         "I call weight() on Root, TreeBranch and TreeLeaf. Is the result the same?",
+        "I call weight() on TreeBranch and TreeLeaf. Does another class delegate to either of them?",
+        "I call weight() on TreeBranch and TreeLeaf. How does TreeBranch get constructed?",
+        "I call weight() on TreeBranch and TreeLeaf. How do I set up a new TreeBranch?",
         "Is weight() on TreeBranch and TreeLeaf ever invoked inside Root?",
     ],
 )
@@ -182,6 +185,21 @@ async def test_a_question_about_the_caller_keeps_the_original_hits(question: str
     st = _state(1, 2)
     assert await place_related(st, rows, question, []) is rows
     assert not st.body_group
+
+
+async def test_a_third_receiver_cannot_be_discarded_when_only_its_outline_matched() -> None:
+    rows = _rows()
+    rows[-1] = _unit(8, "Root")
+    question = "I call weight() on Root, TreeBranch and TreeLeaf. Is the result the same?"
+    assert await place_related(_state(), rows, question, []) is rows
+
+
+async def test_a_library_in_the_introduction_is_not_an_extra_receiver() -> None:
+    rows = _rows()
+    rows[-1] = _unit(8, "Forest")
+    st = _state()
+    await place_related(st, rows, "In Forest, " + _QUERY, [])
+    assert st.body_group == ("5", "7")
 
 
 async def test_both_qualified_calls_keep_their_owners() -> None:
