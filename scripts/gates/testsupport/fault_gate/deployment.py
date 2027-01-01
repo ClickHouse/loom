@@ -380,6 +380,8 @@ class Deployment:
         self.plan_env: dict[str, str] = {}
         self.issuer_env: dict[str, str] = {}
         self.extractor_env: dict[str, str] = {}
+        # The ClickHouse user of every store the run reaches, the servers' and the gate's.
+        self.ch_user, self.ch_password = CH_USER, CH_PASSWORD
         # The worker plan and D (child.py `facts`); a profile that deletes no org has none.
         self.facts: dict[str, Any] = {
             "settings": {},
@@ -413,8 +415,8 @@ class Deployment:
                 "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]]),
                 "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk" / "python")]),
                 "LOOM_EMBEDDING_BASE_URL": self.embedder.base_url,
-                "LOOM_CH_USER": CH_USER,
-                "LOOM_CH_PASSWORD": CH_PASSWORD,
+                "LOOM_CH_USER": self.ch_user,
+                "LOOM_CH_PASSWORD": self.ch_password,
                 "LOOM_CH_DATABASE": "loom",
                 "LOOM_CH_TELEMETRY_DATABASE": "loom_telemetry",
                 "LOOM_CH_SECURE": "false",
@@ -623,11 +625,11 @@ class Deployment:
         """Every process the run started, by exact name; each step goes on past a failure."""
         self._sampling = False
         for s in self.servers.values():
-            _quietly(functools.partial(self.stop_server, s.name))
+            quietly(functools.partial(self.stop_server, s.name))
         for proc in self.extras:
-            _quietly(proc.stop)
-        _quietly(self.embedder.stop)
-        _quietly(self.proxies.close)
+            quietly(proc.stop)
+        quietly(self.embedder.stop)
+        quietly(self.proxies.close)
 
 
 class ReplicatedDeployment(Deployment):
@@ -675,8 +677,16 @@ class ReplicatedDeployment(Deployment):
     # -- ClickHouse -------------------------------------------------------------------------
 
     def compose(self, *args: str, timeout: float = 300) -> None:
+        # The replicas take the run's ClickHouse user (the compose file's defaults are the
+        # dev user).
+        env = {
+            **os.environ,
+            "LOOM_REPLICAS_CH_USER": self.ch_user,
+            "LOOM_REPLICAS_CH_PASSWORD": self.ch_password,
+        }
         self.run(
             ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), *args],
+            env=env,
             timeout=timeout,
         )
 
@@ -686,8 +696,8 @@ class ReplicatedDeployment(Deployment):
         client = clickhouse_connect.get_client(
             host="127.0.0.1",
             port=CH_PORTS[replica - 1],
-            username=CH_USER,
-            password=CH_PASSWORD,
+            username=self.ch_user,
+            password=self.ch_password,
             database="default",
         )
         try:
@@ -699,7 +709,10 @@ class ReplicatedDeployment(Deployment):
         import clickhouse_connect
 
         client = clickhouse_connect.get_client(
-            host="127.0.0.1", port=CH_PORTS[replica - 1], username=CH_USER, password=CH_PASSWORD
+            host="127.0.0.1",
+            port=CH_PORTS[replica - 1],
+            username=self.ch_user,
+            password=self.ch_password,
         )
         try:
             client.command(sql)
@@ -766,7 +779,7 @@ class ReplicatedDeployment(Deployment):
 
     def teardown(self) -> None:
         super().teardown()
-        _quietly(
+        quietly(
             lambda: subprocess.run(
                 ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), "down", "-v"],
                 capture_output=True,
@@ -1128,7 +1141,7 @@ class PostgresDeployment(ReplicatedDeployment):
             "--cell",
             CELL,
             "--ch-allow-user",
-            CH_USER,
+            self.ch_user,
             env=self.operator_env(),
             timeout=900,
         )
@@ -1222,7 +1235,21 @@ class LiteDeployment(Deployment):
 SHARD_CONFIG = ROOT / "dev" / "clickhouse-shard"
 SYSTEM_LOGS = ROOT / "deploy" / "clickhouse-config" / "system_logs.xml"
 SHARDS = ("pooled-1", "pooled-2", "dedicated")
+SHARD_DATABASE = "fg_directory"
 BACKUP_BUCKET = "content-backups"
+
+
+def shard_target(
+    writer: str, search: str, database: str, cloud_service: str = ""
+) -> dict[str, str]:
+    """A shard as a child registers it, sent as JSON: its writer and search endpoints, its
+    database, and the ClickHouse Cloud service that backs it up, "" when Loom does."""
+    return {
+        "writer": writer,
+        "search": search,
+        "database": database,
+        "cloud_service": cloud_service,
+    }
 
 
 class ContentDeployment(PostgresDeployment):
@@ -1283,7 +1310,8 @@ class ContentDeployment(PostgresDeployment):
         for shard in SHARDS:
             name = self.shard_container(shard)
             argv = ["docker", "run", "-d", "--name", name, "--memory", "1536m"]
-            argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
+            argv += ["-e", f"CLICKHOUSE_USER={self.ch_user}"]
+            argv += ["-e", f"CLICKHOUSE_PASSWORD={self.ch_password}"]
             argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
             argv += ["-v", f"{SYSTEM_LOGS}:{config}/config.d/system_logs.xml:ro"]
             argv += ["-e", f"LOOM_CONTENT_BACKUP_DESTINATION={self.backup_destination}"]
@@ -1297,6 +1325,15 @@ class ContentDeployment(PostgresDeployment):
             wait_for(functools.partial(answers, port), 120, f"shard {shard}")
         self._read_at = int(time.time())
 
+    def shard_targets(self) -> dict[str, dict[str, str]]:
+        """Each shard as a child registers it (directory_cases.py `register_shards`): its
+        writer and search endpoints, here its container's one port, its database, and no
+        Cloud service, since Loom backs it up."""
+        return {
+            shard: shard_target(f"127.0.0.1:{port}", f"127.0.0.1:{port}", SHARD_DATABASE)
+            for shard, port in self.shard_ports.items()
+        }
+
     def shard_query(
         self, shard: str, sql: str, settings: dict[str, Any] | None = None, **params: Any
     ) -> list[tuple[Any, ...]]:
@@ -1305,8 +1342,8 @@ class ContentDeployment(PostgresDeployment):
         client = clickhouse_connect.get_client(
             host="127.0.0.1",
             port=self.shard_ports[shard],
-            username=CH_USER,
-            password=CH_PASSWORD,
+            username=self.ch_user,
+            password=self.ch_password,
         )
         try:
             result = client.query(sql, parameters=params, settings=settings)
@@ -1353,7 +1390,7 @@ class ContentDeployment(PostgresDeployment):
         return query_id
 
     def judge_backups(self, report: Report) -> None:
-        payload = {"shards": self.shard_ports, "over": self._backed_up}
+        payload = {"shards": self.shard_targets(), "over": self._backed_up}
         found = shard_backups.loaded(self.child("backups", payload))
         self._backed_up |= {f.shard: f.newest for f in found if f.newest}
         shard_backups.judge(SHARDS, found, report)
@@ -1375,7 +1412,7 @@ PROFILES: dict[str, type[Deployment]] = {
 }
 
 
-def _quietly(action: Callable[[], Any]) -> None:
+def quietly(action: Callable[[], Any]) -> None:
     try:
         action()
     except Exception as e:  # noqa: BLE001 — teardown removes everything else past one failure
