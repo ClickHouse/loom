@@ -18,7 +18,6 @@ from server.code.domain.index.repos import RegistryUnread
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import copy_freshness, marks_read
 from server.knowledge.app import document_checks as dc
-from server.knowledge.app.link_targets import TargetHead
 from server.knowledge.app.near_duplicates import INLINE_SKIPPED, NearDuplicates, Skipped
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
@@ -39,6 +38,7 @@ INTRO = SectionCol("k-intro", ["Intro"], 1, 1, 100, 200, "h", "", "", "")
 
 def _anchor(uri: str, key: str, **kw: Any) -> dict[str, Any]:
     return {
+        "namespace": NS,
         "source_uri": uri,
         "anchor_key": key,
         "section_key": "k-setup",
@@ -57,6 +57,7 @@ def _link(
     uri: str, line: int, raw: str, *, ns: str = "", target: str = "", ordinal: int = 0
 ) -> MdLinkRow:
     return MdLinkRow(
+        namespace=NS,
         source_uri=uri,
         ordinal=ordinal or line,
         section_key="k-intro",
@@ -92,6 +93,7 @@ def _over(
     found = big or []
     return OverBudgetRow(
         **{
+            "namespace": NS,
             "source_uri": uri,
             "content_bytes": content_bytes,
             "big_keys": [b[0] for b in found],
@@ -136,7 +138,7 @@ class World:
         self.cross: list[MdLinkRow] = []
         self.present: set[str] = set()
         self.readable: set[tuple[str, str]] = set()
-        self.heads: dict[tuple[str, str], TargetHead] = {}
+        self.live: set[tuple[str, str]] = set()  # the targets a served document is at
         self.gone: list[tuple[str, str, str]] = []
         self.sections: dict[str, list[SectionCol]] = {}
         self.reads = {REPO.code_namespace: True}
@@ -192,12 +194,9 @@ class World:
             self._read("readable", lambda _org, targets: set(targets) & self.readable),
         )
         p(
-            dc.link_targets,
-            "heads",
-            self._read(
-                "heads",
-                lambda _org, targets: {t: self.heads[t] for t in targets if t in self.heads},
-            ),
+            dc,
+            "served_live_at",
+            self._read("served_live_at", lambda _org, targets: set(targets) & self.live),
         )
         p(
             dc.document_links,
@@ -414,7 +413,6 @@ async def test_derived_from_gone_names_no_source(world: World) -> None:
 
 @pytest.mark.asyncio
 async def test_unreadable_and_missing_cross_namespace_targets_read_alike(world: World) -> None:
-    head = TargetHead(1, "sha", "-", False, 1)
     world.cross = [
         _link("a.md", 1, "knowledge:team/live.md", ns="team", target="live.md"),
         _link("a.md", 2, "knowledge:team/missing.md", ns="team", target="missing.md"),
@@ -422,11 +420,7 @@ async def test_unreadable_and_missing_cross_namespace_targets_read_alike(world: 
         _link("a.md", 4, "knowledge:team/deleted.md", ns="team", target="deleted.md"),
     ]
     world.readable = {("team", "live.md"), ("team", "missing.md"), ("team", "deleted.md")}
-    world.heads = {
-        ("team", "live.md"): head,
-        ("team", "deleted.md"): TargetHead(1, "sha", "-", True, 0),
-        ("secret", "x.md"): head,
-    }
+    world.live = {("team", "live.md"), ("secret", "x.md")}
     (f,) = (await _run(["document_link_broken"])).findings
     assert [s.line for s in f.sections] == [2, 3, 4]
     for s, link in zip(f.sections, world.cross[1:], strict=True):

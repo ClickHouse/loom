@@ -720,9 +720,9 @@ class AnchorStateCount(BaseModel):
 
 
 class AnchorTotals(BaseModel):
-    # Live documents with a live anchor; anchors by state and channel; the open marks you
-    # are served, and by cause and state ("code.changed": 3). Null when the read failed
-    # (`skipped` says why).
+    # The live documents you are served with a live anchor; their anchors by state and
+    # channel; the open marks you are served, and by cause and state ("code.changed": 3).
+    # Null when the read failed (`skipped` says why).
     anchored_documents: int | None = None
     anchors: list[AnchorStateCount] = Field(default_factory=list)
     open_marks: int | None = None

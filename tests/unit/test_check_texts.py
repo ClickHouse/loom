@@ -18,7 +18,6 @@ from server.knowledge.api.models_inspect import CheckTextIn, CheckTextResult
 from server.knowledge.app import code_readers, document_checks, link_targets
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.anchor_grammar import AnchorWarning
-from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.mark_notes import warning_text
 from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.store.documents import DocumentRow
@@ -34,8 +33,8 @@ _READABLE = link_targets.readable
 
 
 class _Caller:
-    """What the caller reads, which link targets hold a live document, and the rows stored
-    at the texts' addresses."""
+    """What the caller reads, which link targets hold a live document it is served, and the
+    rows stored at the texts' addresses."""
 
     def __init__(self) -> None:
         self.reads = {BILLING.code_namespace}
@@ -56,8 +55,8 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     async def readable(org: str, targets: Collection[Address]) -> set[Address]:
         return {t for t in targets if t[0] in c.reads}
 
-    async def heads(org: str, targets: Collection[Address]) -> dict[Address, TargetHead]:
-        return {t: TargetHead(1, "", "-", deleted=False) for t in targets if t in c.live}
+    async def served_live(org: str, targets: Collection[Address]) -> set[Address]:
+        return set(targets) & c.live
 
     async def stored(
         org: str, namespace: str, uris: list[str], *, include_superseded: bool
@@ -69,7 +68,7 @@ def caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Caller:
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(code_readers, "repositories_by_id", lambda org: dict(world.repos))
     monkeypatch.setattr(link_targets, "readable", readable)
-    monkeypatch.setattr(link_targets, "heads", heads)
+    monkeypatch.setattr(document_checks, "served_live_at", served_live)
     return c
 
 

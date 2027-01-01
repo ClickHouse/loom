@@ -3390,6 +3390,54 @@ async def admitted_at(
     }
 
 
+async def served_live_at(
+    org: str, targets: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` targets among `targets`, each under a namespace's own
+    name, that hold a live document the request's label scope serves, as a read of live
+    documents serves one: the row at the address under the namespace's name, or under its
+    derived shadow where the scope reads a set there, that the condition admits. A
+    document carrying a removal the caller does not hold, one of a shadow set it does not
+    read, and the tombstone a labelled write left under the namespace when it moved the
+    document into the shadow serve nothing; a document moved into a set the caller reads
+    is served from the shadow. A derived shadow's own address serves nothing, as the gate
+    refuses every caller a shadow. No permission is checked (`link_targets.readable`
+    decides which targets a caller may know of). One statement per piece of the
+    namespaces whose names one form field carries (`label_scope.pieces`) and per form
+    field's worth of addresses, bound only at the names the piece's scope reads, its store
+    figures decided by that scope first (`request_work.decided_scope`), whatever the
+    addresses hold. No target, no read."""
+    by_namespace: dict[str, list[str]] = {}
+    for namespace, uri in sorted(set(targets)):
+        if not is_shadow(namespace):
+            by_namespace.setdefault(namespace, []).append(uri)
+    client = ch or _default_client()
+    found: set[tuple[str, str]] = set()
+    for piece in label_scope.pieces(by_namespace):
+        scope = await request_work.decided_scope(org, piece)
+        params: dict[str, Any] = {"org": org}
+        admitted = label_scope.namespaces_sql(scope, params)
+        read = set(label_scope.read_names(scope))
+        params["keys"] = [
+            (name, uri)
+            for namespace in piece
+            for name in (namespace, shadow_of(namespace))
+            if name in read
+            for uri in by_namespace[namespace]
+        ]
+        params["n"] = len(params["keys"])
+        rows = await query_all_sliced(
+            client,
+            "SELECT namespace, source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+            " AND (namespace, source_uri) IN {keys:Array(Tuple(String, String))}"
+            f" AND {admitted} AND superseded_at IS NULL LIMIT {{n:UInt32}}",
+            params,
+            "keys",
+        )
+        found |= {(target_of(str(r["namespace"])), str(r["source_uri"])) for r in rows}
+    return found
+
+
 async def _rows_at(
     ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
 ) -> list[dict[str, Any]]:

@@ -1,5 +1,5 @@
 """The document check's statements, run as real SQL on clickhouse-local: broken anchors
-leave out what is muted, pending or not judged; a link holds at either of its addresses
+are read only at a live document and leave out what is muted, pending or not judged; a link holds at either of its addresses
 and only a current record at the links' parse version is read; a parse row behind its
 text is never current; derived_from sources gone page by edge id; the precision counts
 read one repository's closes in the window; the budgets read current records at the
@@ -108,6 +108,11 @@ async def _anchor(ch: KeptCH, uri: str, key: str, **kw: Any) -> None:
 
 
 async def test_broken_anchors_exclude_muted_pending_and_repository_unknown(ch: KeptCH) -> None:
+    for uri in ("a.md", "b.md", "c.md"):
+        await _doc(ch, uri)
+    # an anchor left at an address whose document is deleted is none of a live document's
+    await _doc(ch, "d.md", gone=True)
+    await _anchor(ch, "d.md", "k0")
     await _anchor(ch, "a.md", "k1", repo_id="a1b2c3d4e5")
     await _anchor(ch, "a.md", "k2", state="unresolved", reason="ambiguous")
     await _anchor(ch, "a.md", "k3", state="pending")
@@ -134,6 +139,7 @@ async def test_broken_anchors_exclude_muted_pending_and_repository_unknown(ch: K
     assert await keys(code_namespaces=["acme-other"]) == [("c.md", "k9")]
     # one document's rows, whatever their repository
     assert await keys(code_namespaces=[], source_uri="c.md") == [("c.md", "k9")]
+    assert await keys(code_namespaces=[], source_uri="d.md") == []
     assert await keys(code_namespaces=[]) == []
 
 

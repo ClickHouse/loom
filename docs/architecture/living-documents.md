@@ -1569,15 +1569,16 @@ with no rows answers `checked` too: a server that cannot check a repository neve
 one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
-**Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
-by state and channel in every trunk its records are scoped to and in `''` (one statement
-with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
-name none; its open marks by cause and state are those the caller is served. Its
-`repositories` lists only the scope repositories the caller reads (the two sections
-share one read of the scope), each with its open code marks in the namespaces the
-caller reads that hold one it is served, found as `repo`'s are, and a 30-day trend: the
-open count now, worked back day by day through that repository's own `opened` and
-`closed` event rows. The trend reads those namespaces and the ones in which a mark
+**Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the live anchors of the
+namespace's live documents the caller is served, under its name and the shadow sets its
+labels read (`document_anchors.totals`), by state and channel in every trunk its records
+are scoped to and in `''` (one statement with `GROUPING SETS`), whether or not the caller
+reads those repositories: the totals name none; its open marks by cause and state are
+those the caller is served. Its `repositories` lists only the scope repositories the
+caller reads (the two sections share one read of the scope), each with its open code
+marks in the namespaces the caller reads that hold one it is served, found as `repo`'s
+are, and a 30-day trend: the open count now, worked back day by day through that
+repository's own `opened` and `closed` event rows. The trend reads those namespaces and the ones in which a mark
 opened or closed during the 30 days (`document_marks.event_namespaces_page`, one key
 range of the events), each kept only when the caller reads it and is served such an
 event there (`served_event_namespaces`), before the same cap of 200, so marks that all
@@ -1677,9 +1678,9 @@ model, so a re-run after the fixes finds nothing.
 
 | Rule                      | Reads                                                                                                                                                                             | A place                                                                     |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved`, by the code namespaces of the repositories the namespace's records are scoped to                      | `(source_uri, anchor_key)`, the anchor as declared and its state            |
+| `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved` of the documents the caller is served, by the code namespaces of the repositories the records name     | `(source_uri, anchor_key)`, the anchor as declared and its state            |
 | `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, index)`, the warning's sentence and section                   |
-| `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)                              | `(source_uri, ordinal)`, the link as written and its line                   |
+| `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets` and `served_live_at`)         | `(source_uri, ordinal)`, the link as written and its line                   |
 | `derived_from_gone`       | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                                             | `(source_uri, edge_id)`, the source's state, never its address              |
 | `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days the caller is served, in the namespaces it reads                                               | none; `repositories` lists each low channel or change kind                  |
 | `near_duplicate_sections` | `near_duplicates.section_counts`, `section_spans`, `section_vectors_page` and `section_vectors` over the live chunks under the server's model; `document_parses.identical_bodies` | `(group, source_uri, section key)`, the section it repeats and their cosine |
@@ -1690,6 +1691,19 @@ model, so a re-run after the fixes finds nothing.
 `no_repository_scope` (`anchor_invalid` reports the declaration) and one in a repository
 not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
 backticked name waits out its window with no finding.
+
+**Labels.** Every rule reads only the live documents the caller's label scope serves,
+under the namespace's name and the shadow sets it reads, each matched to its anchors,
+parse record and edges by namespace and address (`document_anchors._served`,
+`document_parses.current_of_live`, `document_links.gone_sources`). An anchor and a
+record carry no label, so the document row at the address decides: a document carrying
+a removal the caller does not hold, one of a shadow set it does not read, and the
+tombstone a labelled write left under the namespace when it moved the document into the
+shadow, whose anchors can stay at the address, give no finding, count, place or
+`skipped` line. A place is named from the record of the name that stores it
+(`Place.namespace`), a labelled document's in the shadow. Each read decides the
+request's store figures by the caller's scope before its statement, and what it sends
+depends on that scope alone ([labels](labels.md#reading-labelled-rows)).
 
 **Links.** Parse version 8 refreshes the stored links of unchanged documents on the
 regular reconciliation pass once the decision links gate is open. During a rolling
@@ -1717,8 +1731,13 @@ a file of the repository whose trunk is the namespace, which the index holds at 
 is not broken even when the mirror left the file out (`memory_links.present_paths`); an
 address naming another repository holds no document the mirror writes there, and is
 checked as an address. A link into another namespace is broken when the caller cannot
-read the target (an unreadable namespace, a withheld copy) or no live document is there:
-the two read alike.
+read the target (an unreadable namespace, a withheld copy), its label scope there hides
+the document, or no live document is there: the three read alike. The targets the caller
+reads are judged as a read of live documents judges them, under the target's name and
+the shadow sets the caller reads there (`documents.served_live_at`), so a document moved
+into a set the caller reads holds the link. Like the own-namespace check, it reads
+ClickHouse's rows: under the Postgres authority a target committed and not yet
+published reads as missing until it is.
 
 **Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
 later, current for its document's text (`CURRENT_SQL`, `current_of_live`).

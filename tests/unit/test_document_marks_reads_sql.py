@@ -352,6 +352,18 @@ async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
         " ('acme', '', '', '*', 'docs', 'doc://b.md', 'k3', 'automatic', 'unresolved', 0, 1),"
         " ('acme', 'secret', 'c.py', 'h', 'docs', 'doc://b.md', 'k4', 'inline', 'fresh', 1, 1)"
     )
+    # Only a live document's anchors count: c.md's document is deleted.
+    await ch.execute(
+        "INSERT INTO loom.document_anchors (org, code_namespace, path, qualified_name,"
+        " namespace, source_uri, anchor_key, channel, state, tracks, version) VALUES"
+        " ('acme', 'widgets', 'd.py', 'i', 'docs', 'doc://c.md', 'k5', 'inline', 'fresh', 1, 1)"
+    )
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        " superseded_at) VALUES ('acme', 'docs', 'doc://a.md', 'a', 1, NULL),"
+        " ('acme', 'docs', 'doc://b.md', 'b', 1, NULL),"
+        " ('acme', 'docs', 'doc://c.md', 'c', 2, toDateTime('2026-03-01 09:00:00'))"
+    )
     rows = await document_anchors.totals("acme", "docs", ["widgets", ""], ch=ch)
     by = {(r["state"], r["channel"]): r for r in rows if not r["rolled"]}
     assert {k: (r["anchors"], r["tracking"]) for k, r in by.items()} == {

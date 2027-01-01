@@ -220,13 +220,13 @@ its state and reason alone.
 
 ### Where else stale sections are counted
 
-- `knowledge.inspect` answers `anchors`: the namespace's documents with an anchor, its
-  anchors by state and channel, and the open marks you are served by cause and state
-  (`"code.changed": 3`). `repositories` holds each repository you can read that its
-  documents are scoped to, with its check state, the open code marks you are served in the
-  namespaces you can read and their last 30 UTC days (open, raised and cleared per day). A
-  mark on a document your labels hide counts nowhere. Each listed document carries its
-  `anchors` and `marks`.
+- `knowledge.inspect` answers `anchors`: the namespace's documents you are served with
+  an anchor, their anchors by state and channel, and the open marks you are served by
+  cause and state (`"code.changed": 3`). `repositories` holds each repository you can
+  read that its documents are scoped to, with its check state, the open code marks you
+  are served in the namespaces you can read and their last 30 UTC days (open, raised and
+  cleared per day). An anchor or a mark on a document your labels hide counts nowhere.
+  Each listed document carries its `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
   the oldest first, with the document's address, the mark's id and worst
@@ -1305,6 +1305,10 @@ clean, and so are the links of a document past its first 500 and, for `anchor_br
 scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
 is not checked: an agent is never shown it. A detail names an anchor as declared and its
 state, never a code path, commit or author.
+
+Each check covers only the documents your labels serve, under the namespace or in its
+derived shadow: a document hidden from you gives no finding, count or place, and a link
+to one, in this namespace or another, counts as missing.
 
 `finding: <code>` reports that one check alone, with `sample_limit` places a page;
 `next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a

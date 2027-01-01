@@ -37407,6 +37407,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_inspect_postings.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1403. **`knowledge.inspect`'s document check and anchor totals take only the documents
+      its caller's labels serve** (no migration, no setting, no stored form, no wire
+      field; `document_anchors.broken` and `totals` keep an anchor only at a live
+      document the caller's label scope admits, under the namespace's name and the
+      shadow sets it reads, a link into another namespace holds only at a document the
+      scope there serves (`documents.served_live_at`), and a place is named from the
+      record of the name that stores it). On N, `anchor_broken`, the `anchors` totals and
+      `document_link_broken` leave out a document carrying a removal the caller does not
+      hold, one in a shadow set it does not read, and the anchors left at an address
+      whose document a labelled write moved into the shadow, and count a served
+      document's in the shadow; a link to a target the caller's labels hide is broken,
+      and one to a document moved into a set the caller reads holds. N-1 reads the
+      anchors under the namespace's name alone, whatever document stands at their
+      address, and judges a link into another namespace by the stored head with no label
+      condition. So while both builds serve, one report can count, list or name other
+      places on N-1 than on N. N sends one statement per form field's worth of link
+      targets, bound at the names the caller's scope reads, where N-1 sent a head read and
+      a parse read of them; the store figures of each read are decided by the caller's
+      scope on N. Both builds write the same rows. A rollback needs no step.
+      `tests/unit/test_inspect_served_findings.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

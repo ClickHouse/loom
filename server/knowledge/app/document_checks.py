@@ -13,6 +13,14 @@ trusted only in a record at `LINKS_SINCE_PARSE_VERSION` or later, sizes at
 counted as not checked. The content rules (near duplicates, budgets) leave out a document
 with `check: false` or `loom-check: false`.
 
+Every rule reads only the live documents the caller's label scope serves, under the
+namespace's name and the shadow sets it reads, each matched to its anchors, records and
+edges by namespace and address; a place is named from the record of the name that
+stores it. A document hidden from the caller (a removal it does not hold, a shadow set it
+does not read, the tombstone a labelled write left under the namespace when it moved the
+document into the shadow) gives no finding, count or place, and a link into another
+namespace holds only at a document the caller's scope there serves.
+
 `check_texts` checks a checkout's Markdown instead: it parses each text it is sent as the
 repository mirror would (`anchoring.dry_run`), over the document stored at its address
 (whose text it reads), against the trunk's code index and the documents stored now, and
@@ -71,7 +79,12 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_anchors, document_links, document_marks
 from server.knowledge.store import document_parses as parses
-from server.knowledge.store.documents import DocumentRow, carry_sticky, get_many_by_uris
+from server.knowledge.store.documents import (
+    DocumentRow,
+    carry_sticky,
+    get_many_by_uris,
+    served_live_at,
+)
 from server.observability import degradations
 from server.settings import settings
 
@@ -377,6 +390,7 @@ class _Run:
                 _anchor_detail(r),
                 section_key=str(r["section_key"]),
                 section_path=tuple(r["section_path"]),
+                namespace=str(r["namespace"]),
             )
             for r in rows[: rules.ROWS_MAX]
         }
@@ -602,6 +616,7 @@ class _Run:
                 f"{n} bytes; the budget is {limit}",
                 section_key=key,
                 section_path=tuple(path),
+                namespace=r["namespace"],
             )
             for r in kept
             if _measured(r)
@@ -692,6 +707,7 @@ def _link_place(r: parses.MdLinkRow) -> Place:
         f"link to `{r['raw']}`: no Loom document there",
         section_key=r["section_key"],
         line=r["line"],
+        namespace=r["namespace"],
     )
 
 
@@ -719,25 +735,19 @@ def _anchor_detail(row: dict[str, object]) -> str:
 
 async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[parses.MdLinkRow]:
     """The links into other namespaces whose target the caller cannot know of (an
-    unreadable namespace, a withheld document) or that holds no live document: alike."""
+    unreadable namespace, a withheld document, a document its label scope there hides) or
+    that holds no live document: alike."""
     live = await _live_for_caller(org, {(r["target_namespace"], r["target_uri"]) for r in links})
     return [r for r in links if (r["target_namespace"], r["target_uri"]) not in live]
 
 
-async def _live(org: str, targets: Collection[Address]) -> set[Address]:
-    """The targets that hold a live document; no permission is checked."""
-    if not targets:
-        return set()
-    heads = await link_targets.heads(org, targets)
-    return {t for t, head in heads.items() if not head.deleted}
-
-
 async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
-    """The targets that hold a live document the caller may know of: one in a namespace
-    the caller cannot read, or a withheld document, reads as missing."""
+    """The targets that hold a live document the caller is served: one in a namespace the
+    caller cannot read, a withheld document, and one its label scope there hides
+    (`documents.served_live_at`) read as missing."""
     if not targets:
         return set()
-    return await _live(org, await link_targets.readable(org, targets))
+    return await served_live_at(org, await link_targets.readable(org, targets))
 
 
 async def _fold(
@@ -964,29 +974,37 @@ def _not_checked(n: int) -> str:
 
 async def _addresses(
     org: str, namespace: str, places: Sequence[Place]
-) -> dict[tuple[str, Key], str]:
-    """(source_uri, key) -> the address of each listed place: one read of the sections of
-    the documents whose places name a section by key."""
+) -> dict[tuple[str, str, Key], str]:
+    """(record name, source_uri, key) -> the address of each listed place: one read of the
+    sections of the documents whose places name a section by key, each in the record of
+    the name that stores the place (`Place.namespace`, the report's namespace when empty),
+    so a labelled document's place is named from its own record in the derived shadow and
+    never from one at its address under the namespace."""
     keyed = sorted(
-        {p.source_uri for p in places if p.address is None and p.section_key != DOCUMENT_KEY}
+        {
+            (p.namespace or namespace, p.source_uri)
+            for p in places
+            if p.address is None and p.section_key != DOCUMENT_KEY
+        }
     )
-    found = await parses.sections_of_many(org, [(namespace, uri) for uri in keyed]) if keyed else {}
-    lookups = {uri: SectionLookup(from_record(cols)) for (_, uri), cols in found.items()}
-    out: dict[tuple[str, Key], str] = {}
+    found = await parses.sections_of_many(org, keyed) if keyed else {}
+    lookups = {key: SectionLookup(from_record(cols)) for key, cols in found.items()}
+    out: dict[tuple[str, str, Key], str] = {}
     for p in places:
+        at = (p.namespace, p.source_uri, p.key)
         if p.address is not None:
-            out[(p.source_uri, p.key)] = p.address
+            out[at] = p.address
         elif p.section_key == DOCUMENT_KEY:
-            out[(p.source_uri, p.key)] = ""
+            out[at] = ""
         else:
-            lookup = lookups.get(p.source_uri)
+            lookup = lookups.get((p.namespace or namespace, p.source_uri))
             named = lookup.address(p.section_key) if lookup is not None else ""
-            out[(p.source_uri, p.key)] = named or SEPARATOR.join(p.section_path)
+            out[at] = named or SEPARATOR.join(p.section_path)
     return out
 
 
 def _finding(
-    code: str, page: _Page, sections: dict[tuple[str, Key], str], sample_limit: int
+    code: str, page: _Page, sections: dict[tuple[str, str, Key], str], sample_limit: int
 ) -> DocumentFinding:
     check = CHECKS[code]
     contract = check.contract
@@ -996,7 +1014,7 @@ def _finding(
     places = [
         FindingSection(
             source_uri=p.source_uri,
-            section=sections[(p.source_uri, p.key)],
+            section=sections[(p.namespace, p.source_uri, p.key)],
             detail=p.detail,
             line=p.line,
             group=p.group,
@@ -1106,8 +1124,9 @@ class _Group:
     dries: list[DryRun]  # one per entry
     head: str  # the indexed commit; '' before the first index
     selects: Callable[[str], bool]  # whether the mirror stores the file at a path
-    # the link targets in the trunk code namespace a live document, or a Markdown file the
-    # index holds at the head, is at (the mirror may have left the file out)
+    # the link targets in the trunk code namespace a live document the caller is served,
+    # or a Markdown file the index holds at the head, is at (the mirror may have left the
+    # file out)
     found: set[Address]
     cross: set[Address]  # the link targets in other namespaces, read once for the call
 
@@ -1143,7 +1162,7 @@ async def _parsed(org: str, repository: Repository, entries: Sequence[CheckTextI
         for link in links
         if link.target_namespace not in trunk
     }
-    live, at_head = await gather_or_cancel(_live(org, own), _at_head(org, repository, own))
+    live, at_head = await gather_or_cancel(served_live_at(org, own), _at_head(org, repository, own))
     return _Group(
         repository,
         entries,
