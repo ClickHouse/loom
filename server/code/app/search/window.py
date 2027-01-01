@@ -213,6 +213,8 @@ def _spread_files(
             query=query,
             head=distinct if refillable else ranked[:top_k] + resolved,
         )
+        if not skip and _calls_initialism(query, distinct):
+            skip = "named_symbol"
         # A reranked repeat fixes every distinct hit even before a later page includes it.
         fixed = _fixed_prefix(st.reranked, chain(distinct, duplicates) if refillable else ranked)
         if not skip and fixed and fixed >= len(ranked):
@@ -446,6 +448,15 @@ def _same_path_in_window(ranked: list[CodeUnit], top_k: int) -> int:
 _INITIAL_CALL = re.compile(r"\b([A-Z]{2,}[a-z]{2}[a-zA-Z0-9]*)\s*\(")
 
 
+def _calls_initialism(query: str, distinct: list[CodeUnit]) -> bool:
+    # A retry can ask for more hits. Check the same distinct prefix at every depth.
+    calls = set(_INITIAL_CALL.findall(query))
+    return bool(calls) and any(
+        u.kind in {"function", "class_skeleton"} and not calls.isdisjoint(u.symbol.split("::")[1:])
+        for u in distinct[:_FIRST_PAGE]
+    )
+
+
 def _saturation_skip_reason(
     *, route: str, path_prefix: str, query: str, head: list[CodeUnit] | None = None
 ) -> str:
@@ -462,19 +473,12 @@ def _saturation_skip_reason(
     if asks_for_tests(query):
         return "test_intent"
     named = embedded_idents(query)
-    calls = set(_INITIAL_CALL.findall(query))
-    if not head or not (named or calls):
+    if not named or not head:
         return ""
     # A guide heading can repeat an option the first hit passes to a
     # helper. Other named headings still identify the requested source.
     headings: set[str] = set()
     for unit in head:
-        if (
-            calls
-            and unit.kind in {"function", "class_skeleton"}
-            and not calls.isdisjoint(unit.symbol.split("::")[1:])
-        ):
-            return "named_symbol"
         parts = (c.lstrip("~") for c in unit.symbol.split("::"))
         if matched := {part for part in parts if part.lower() in named}:
             if unit.kind != "comment_block" or not unit.path.lower().endswith(
