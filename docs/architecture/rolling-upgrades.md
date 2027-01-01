@@ -37326,11 +37326,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build that names no run serves them as before, and one that names another run served
       no contrast reflection before either. N reserves every run id that starts `process:`
       as it does a curator's: a `run.begin` under one opens the caller's run under an id of
-      its own, and a `run.complete`, a `run.progress` or a brief save on one answers as for
-      a run that does not exist. N-1 opens and closes a caller's run under such an id, and a
-      run it opened there is closed by the idle close on N. A rollback needs no step: N-1
-      writes under no run again and accepts those ids, and a duplicate N stored stays and
-      still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`,
+      its own, a `run.complete` or a `run.progress` on one answers as for a run that does
+      not exist, and a brief save under one fills no summary. N-1 opens and closes a
+      caller's run under such an id, and a run it opened there is closed by the idle close
+      on N. A rollback needs no step: N-1 writes under no run again and accepts those ids,
+      and a duplicate N stored stays and still leaves the session out. `tests/unit/test_reflection_pick_label_scope.py`,
       `tests/unit/test_worker_write_label_scope.py` and `tests/unit/test_pass_run_id.py`
       check N's side; the mixed-version gate does not check this rule.
 

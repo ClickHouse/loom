@@ -41,8 +41,8 @@ class ResolvedRun:
 
 
 def refuse_reserved(run_id: str) -> None:
-    """NotFoundError for an id the server reserves (an MCP session's run, a curator's),
-    which no caller addresses: the refusal reads nothing."""
+    """NotFoundError for an id the server reserves (an MCP session's run, a curator's, a
+    pipeline's), which no caller addresses: the refusal reads nothing."""
     if is_reserved_run_id(run_id):
         raise NotFoundError(NO_RUN, run_id=run_id)
 
