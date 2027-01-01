@@ -38001,31 +38001,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_conflicts_list.py` and `tests/unit/test_conflicts_repo.py` check
       N's side, and the mixed-version gate does not check this rule.
 
-1422. **A read at a past time takes the head of a row key whose stored head is another
-      person's kept version from its history** (no migration, no setting, no wire field;
-      no stored row changes shape; `past_time.bounds_and_heads`,
-      `past_time._changes`, `past_time._heads_taken`,
+1422. **A read at a past time on ClickHouse takes the head of a row key whose stored head
+      is another person's kept version from its history** (no migration, no setting, no
+      wire field; no stored row changes shape; `past_time.bounds_and_heads`,
+      `past_time._changes`, `past_time.heads_behind`, `past_time._heads_taken`,
       `upstream_reads.ladder_versions`, `upstream_reads.version_states`). A person's kept
       version written over a shared version or delete under the same name and identity in
       the derived shadow is that row key's stored head in `loom.memory`. For a request that
-      reads a set of the shadow and not the kept set, N takes the head of such a row key
-      on ClickHouse from the history: its newest version the request does not leave out,
+      reads a set of the shadow and not the kept set, N on ClickHouse takes the head of
+      such a row key from the history: its newest version the request does not leave out,
       judged under the whole condition, and no head where the history holds no version at
       or above the stored head. So at a past time `memory.get`, `memory.list`,
       `memory.search` and the guards of `memory.history` on N serve such a reader the
-      shared line as where the kept version was never written, where N-1 answers the key
-      as one that never existed at every bound; and `memory.changes` and
-      `namespace.history_coverage` list and count its write and delete on N under either
-      authority, and nothing on N-1. N's upstream ladder leaves such a kept version out
-      before it judges an identity's list under the shadow, and its kind states leave it
-      out alike, where N-1 answers that list as missing: on ClickHouse an edge into the
-      key is judged over the shared line on N and without it on N-1. Under the Postgres
-      authority, the other past-time reads check the authority's heads and the ladder its
-      Postgres heads, both under the whole condition on both builds, so those answers are
-      the same on both. While both builds serve, a request gets the answer of the build
-      that serves it; neither serves a row its reader may not read. Both builds write the
-      same rows, so a rollback needs no step. `tests/unit/test_past_time_kept_heads.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      shared line as where the kept version was never written, and `memory.changes`,
+      `namespace.history_coverage` and the gaps a list counts list and count it alike,
+      where N-1 answers the key as one that never existed at every bound and lists and
+      counts nothing of it. N's upstream ladder leaves such a kept version out before it
+      judges an identity's list under the shadow, and its kind states leave it out alike,
+      where N-1 answers that list as missing: on ClickHouse an edge into the key is judged
+      over the shared line on N and without it on N-1. Under the Postgres authority both
+      builds read those heads under the whole condition, the reads by key and the ladder
+      the authority's and the changes and a list's gaps ClickHouse's stored heads, so those
+      answers are the same on both. While both builds serve, a request gets the answer of
+      the build that serves it; neither serves a row its reader may not read. Both builds
+      write the same rows, so a rollback needs no step.
+      `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

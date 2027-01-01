@@ -1390,6 +1390,63 @@ async def test_a_key_left_out_for_a_hidden_version_counts_a_deleted_head_the_win
     assert pages == pages_without
 
 
+# A shadow set the reader reads, a shared line's, and a reader of it and of the shadow's set
+# 1 who does not read the person's kept set `THEIRS`, which the loader marks kept.
+_LINE_SET: tuple[int, tuple[str, ...]] = (3, ())
+_KEPT_READER = replace(READER, shadows={SHADOW: (1, 3)}, kept={SHADOW: frozenset({THEIRS[0]})})
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_left_out_for_a_hidden_version_counts_the_gap_of_a_head_below_a_kept_one(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """A key whose version under the namespace that decides at the time asked carries a
+    removal the reader lacks, above one the reader reads, and whose shared line in the
+    shadow ends before that time in a delete past its own expiry under a retention window,
+    with another person's kept version stored over that delete as the shadow row key's
+    head, counts once as `retention_window`, as in the namespace without the kept version,
+    whose shadow head is the delete, and as a read by key answers (`not_retained`), which
+    takes the shadow's head from the history below the kept version. Both read by key
+    alike, by the same statements, and every page answers alike. Fails when the statement
+    that reads the heads of the keys a list reads for a hidden version reads the kept head
+    under the whole condition alone: the key then has no head the reader may read under
+    either name, and no gap counts it."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(_KEPT_READER, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    target = (_values(NS, "m", SHARED), _values(NS, "m", SHARED, (REMOVAL,), at=_BETWEEN))
+    line = (
+        _values(SHADOW, "m", _LINE_SET),
+        _values(SHADOW, "m", _LINE_SET, at=_BETWEEN, deleted=True, expires_at=_LATER),
+    )
+    kept = _values(SHADOW, "m", THEIRS, at=_LATER)
+    worlds = (
+        ((*target, *line, kept), (target[-1], kept)),
+        ((*target, *line), (target[-1], line[-1])),
+    )
+    world = _ASKED if world_time else None
+    reads = [
+        await _read_key(clickhouse, versions, heads, _ASKED, world) for versions, heads in worlds
+    ]
+    assert reads[1][0][0] == "not_retained"
+    assert reads[0] == reads[1]
+    runs = [
+        await _list(
+            clickhouse,
+            _setup(*_READABLE, *versions, heads=(*_READABLE, *heads)),
+            world_time=world_time,
+            limit=10,
+        )
+        for versions, heads in worlds
+    ]
+    assert _listed(runs[1][0]) == ["a", "z"]
+    assert _behind(runs[1][0]) == [("retention_window", 1)]
+    assert runs[0] == runs[1]
+
+
 async def _both_worlds(
     clickhouse: Any,
     history: tuple[str, ...],

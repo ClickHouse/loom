@@ -42,17 +42,19 @@ statements that test the whole condition on each row (`scope_reduction`, the his
 `before_retained_history`) leave such a version out already, and take the term only
 inside the fence. Nor is it a head: a row key keeps one stored row, so a kept version
 stored over a readable version under the same name and identity is that name's stored
-head. The heads leg and the change statement's heads take the head of a row key whose
+head. On ClickHouse the heads leg, the change statement's heads and the heads of the
+keys a list reads for a hidden version (`heads_behind`) take the head of a row key whose
 stored head the term leaves out from its history instead, its newest version the term
 keeps, judged under the whole condition once taken (`_heads_taken`), and read the history
 only for such row keys. A row key whose history holds no version at or above its stored
 head gives no head, so the head check drops the key under that name
 (`app.past_time.head_verdict`), as for a version the history does not hold yet that may
 be a delete. Under the Postgres authority the authority's heads (`_authority_heads`) are
-read under the whole condition: where one is another person's kept version, the reader
-may not read that name's head, so the name contributes nothing to the key, and a key held
-under that name alone answers as one the reader may not read at every bound
-(`app.past_time.judge_names`). The term is sent whenever the request reads a set of the
+read under the whole condition, and so are the change statement's and the list's:
+where one is another person's kept version, the reader may not read that name's head,
+so the name contributes nothing to the key, and a key held under that name alone answers
+as one the reader may not read at every bound (`app.past_time.judge_names`). The term is
+sent whenever the request reads a set of the
 shadow, with an empty list when the shadow holds no kept set it does not read, so whether
 the shadow holds one changes no statement and no column it reads, only the values it binds
 and, past one form field of sets, how many parameters bind them. Every other hidden
@@ -426,12 +428,14 @@ _HEADS_LEG_SQL = (
 )
 
 # The columns of a head that the head check and a pick across the names read.
-_HEAD_COLS = "version, created_at, tombstoned_at, expires_at, status"
+_HEAD_COLS = ("version", "created_at", "tombstoned_at", "expires_at", "status")
 
 
-def _heads_taken(keyed: str, history_keys: str, unkept: str) -> str:
+def _heads_taken(
+    keyed: str, history_keys: str, unkept: str, columns: Sequence[str] = _HEAD_COLS
+) -> str:
     """The head of each row key (a name and a key) of `loom.memory` that `keyed` names,
-    one row a row key in the name's and the key's columns and `_HEAD_COLS`. `keyed` and
+    one row a row key in the name's and the key's columns and `columns`. `keyed` and
     `history_keys` test the sort key's columns alone, so each holds for every version of a
     row key alike, and `history_keys` names at least the row keys `keyed` does.
 
@@ -455,25 +459,27 @@ def _heads_taken(keyed: str, history_keys: str, unkept: str) -> str:
     cheaper test than `keyed` where `keyed` holds a subquery of its own, which would
     otherwise run twice. The term is tested over both reads at once and in that subquery,
     each a `has` over the bound sets (`ch_params.one_of_unfolded`), which builds no set."""
+    taken = ", ".join(f"picked.{i} AS {column}" for i, column in enumerate(columns, 1))
+    read = ", ".join(dict.fromkeys((*columns, "label_set_id")))
     return f"""
-            SELECT namespace, {_KEY_COLS}, picked.1 AS version, picked.2 AS created_at,
-                   picked.3 AS tombstoned_at, picked.4 AS expires_at, picked.5 AS status
+            SELECT namespace, {_KEY_COLS}, {taken}
             FROM (
                 SELECT namespace, {_KEY_COLS},
-                       argMaxIf(({_HEAD_COLS}, readable), version, NOT left_out) AS picked,
+                       argMaxIf(({", ".join(columns)}, readable), version, NOT left_out)
+                           AS picked,
                        max(stored) AS has_stored,
                        maxIf(version, stored AND left_out) AS stored_left_out,
                        maxIf(version, NOT stored) AS held
                 FROM (
                     SELECT *, NOT (1{unkept}) AS left_out
                     FROM (
-                        SELECT 1 AS stored, namespace, {_KEY_COLS}, {_HEAD_COLS},
-                               label_set_id, /*label*/ AS readable
+                        SELECT 1 AS stored, namespace, {_KEY_COLS}, {read},
+                               /*label*/ AS readable
                         FROM loom.memory FINAL
                         PREWHERE {keyed}
                         UNION ALL
-                        SELECT 0 AS stored, namespace, {_KEY_COLS}, {_HEAD_COLS},
-                               label_set_id, /*label*/ AS readable
+                        SELECT 0 AS stored, namespace, {_KEY_COLS}, {read},
+                               /*label*/ AS readable
                         FROM loom.memory_versions FINAL
                         PREWHERE org = {{org:String}} AND namespace = {{uk_shadow:String}}
                           AND (namespace, {_KEY_COLS}) IN (
@@ -484,7 +490,7 @@ def _heads_taken(keyed: str, history_keys: str, unkept: str) -> str:
                     )
                 )
                 GROUP BY namespace, {_KEY_COLS}
-                HAVING has_stored AND picked.6 AND stored_left_out <= held
+                HAVING has_stored AND picked.{len(columns) + 1} AND stored_left_out <= held
             )"""
 
 
@@ -1593,7 +1599,11 @@ async def heads_behind(
     bound, as the reduction leaves its partition out. With `keeps`, only the heads whose
     row it keeps, by the row's namespace, label set and writer. With `listed` (a list)
     under a scope that reads label columns, also the keys the reduction leaves out for a
-    hidden version, each as a `HiddenKey` (`_with_hidden_keys`).
+    hidden version, each as a `HiddenKey` (`_with_hidden_keys`). On ClickHouse, for a
+    request that reads a set of the shadow, that form's heads take the head of a row key
+    whose stored head is another person's kept version from its history, as a read by key
+    does (`_heads_taken`); under the Postgres authority they are read under the whole
+    condition, as a read by key reads the authority's (`_authority_heads`).
 
     The keys of a user under an unfinished erasure are left out (`_UNFENCED`). One
     statement, over the scope's range of the heads and of the history. The heads are
@@ -1633,10 +1643,11 @@ async def heads_behind(
     # (`/*label*/`): the live ones alone, but for the list's form under a scope that
     # reads label columns, which reads every one.
     alive = "" if listed is not None and label.reads_labels else "tombstoned_at IS NULL AND "
-    heads = f"""
+    head = f"""
             SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
                    tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
-                   ('', toString(status)) AS newest_state, namespace, label_set_id, actor
+                   ('', toString(status)) AS newest_state, namespace, label_set_id, actor"""
+    heads = f"""{head}
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND /*key*/
             WHERE {alive}/*label*/{where}{_UNFENCED}"""
@@ -1652,7 +1663,20 @@ async def heads_behind(
         sql = label_scope.fill(sql, label, params, table="loom.memory")
         rows = await ch.query_all(sql, params)
         return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
-    sql = _with_hidden_keys(query, listed, label, params, where=where, heads=heads, unread=unread)
+    unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
+    if unkept and not pg.enabled():
+        # A row key whose stored head is another person's kept version takes its head from
+        # its history, as a read by key takes it (`bounds_and_heads`).
+        keyed = f"org = {{org:String}} AND /*key*/{where}"
+        taken = _heads_taken(
+            keyed + _UNFENCED, keyed, unkept, (*_HEAD_COLS, "label_set_id", "actor")
+        )
+        heads = f"""{head}
+            FROM ({taken}
+            )"""
+    sql = _with_hidden_keys(
+        query, listed, params, where=where, heads=heads, unread=unread, unkept=unkept
+    )
     sql = label_scope.fill(sql, label, params, table="loom.memory")
     # The key set reads the rows the label condition refuses (`NOT /*label*/`): a
     # condition cache entry made before a label set was removed could skip a granule
@@ -1664,16 +1688,18 @@ async def heads_behind(
 def _with_hidden_keys(
     query: ScopeQuery,
     listed: Listed,
-    label: LabelScope,
     params: dict[str, Any],
     *,
     where: str,
     heads: str,
     unread: str,
+    unkept: str,
 ) -> str:
     """`heads_behind`'s statement for a list under a scope that reads label columns, over
-    its key filters `where`, its heads statement `heads` and its test `unread` that the
-    history holds no readable row of a head; its parameters are set in `params`. Beside
+    its key filters `where`, its heads statement `heads`, its test `unread` that the
+    history holds no readable row of a head and the request's term that leaves out
+    another person's kept versions (`unkept`, `label_scope.unkept_and`); its parameters are
+    set in `params`. Beside
     the heads the history holds no readable row of, it returns the keys `scope_reduction`
     leaves out because no name passes it where, under a name, the version that decides
     at the bound is hidden and the versions the request may read there alone pass, so a
@@ -1727,8 +1753,7 @@ def _with_hidden_keys(
     if query.head is not None and not keeps_high(query.head.tag_filter):
         never_high = f" AND {_NEVER_HIGH}"
     # The fence leaves out another person's kept versions (`fenced_and`), as the read by
-    # key does, so the consolidated flag does too.
-    unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
+    # key does, so the consolidated flag does too (`unkept`).
     # A head the head check answers for before the label check, under its name's
     # readable newest version (`held`, 0 for none).
     answers = "head_tombstoned_at IS NULL AND newest > held"
@@ -2472,12 +2497,14 @@ def _changes(
     deleted nor past its own expiry, then a served one, then the newest) decides for the
     whole key: where its head fails the check, the key is not returned, as a read by key
     answers with that name's `pending`, `not_retained` or drop. So a page and the counts
-    hold the same keys, which are those a read by key serves. For a request that reads a
-    set of the shadow, a row key whose stored head is another person's kept version takes
-    its head from its history, as the heads leg of `bounds_and_heads` does
+    hold the same keys, which are those a read by key serves. On ClickHouse, for a request
+    that reads a set of the shadow, a row key whose stored head is another person's kept
+    version takes its head from its history, as the heads leg of `bounds_and_heads` does
     (`_heads_taken`): the history is read for the range's such row keys alone, touched or
-    not, so the narrow pass runs no third time. The heads are ClickHouse's under either
-    authority; the Postgres authority's can be ahead of them.
+    not, so the narrow pass runs no third time. Under the Postgres authority a read by key
+    reads the authority's heads under the whole condition (`_authority_heads`), so the
+    stored heads here are too, and such a row key has no head in either. The heads are
+    ClickHouse's under either authority; the Postgres authority's can be ahead of them.
 
     The head read takes the range the history read takes (`_change_range`). The `IN` sets
     of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
@@ -2509,7 +2536,7 @@ def _changes(
     heads = f"""FROM loom.memory FINAL
         WHERE {_EACH}{where}
           AND ({_KEY_COLS}) IN ({touched})"""
-    if unkept:
+    if unkept and not pg.enabled():
         keyed = f"{_NAMES}{where}"
         heads = (
             f"FROM ({_heads_taken(f'{keyed} AND ({_KEY_COLS}) IN ({touched})', keyed, unkept)}"

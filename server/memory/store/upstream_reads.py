@@ -95,11 +95,16 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId, heads_filled, scope_filled
+from server.memory.store.past_time import (
+    _UNKEPT_WHERE,
+    LADDER_VERSIONS,
+    KeyId,
+    heads_filled,
+    scope_filled,
+)
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
-_UNKEPT_WHERE = "/*unkept_where*/"
 _LABEL_COLUMNS = "/*label_columns*/"
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -138,7 +143,8 @@ _LADDER_VERSIONS_SQL = (
         PREWHERE org = {org:String} AND /*key*/
           AND """
     + _HOLDERS
-    + """/*unkept_where*/
+    + _UNKEPT_WHERE
+    + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
         """
@@ -168,9 +174,9 @@ _OLDEST_ADMITTED_SQL = (
 
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
-# less the kept sets the request does not read (`/*unkept_where*/`, as `ladder_versions`
-# leaves them out), so an identity's `per` newest under each name hold every kind version
-# among the `per` the ladder lists there.
+# less the kept sets the ladder's label scope does not read (`/*unkept_where*/`, as
+# `ladder_versions` leaves them out), so an identity's `per` newest under each name hold
+# every kind version among the `per` the ladder lists there.
 # What `Version.state` and `Version.state_cause` hold, set only on the versions the
 # ladder lists and judged.
 _VERSION_STATES_SQL = (
@@ -182,7 +188,8 @@ _VERSION_STATES_SQL = (
           AND memory_type IN {{kinds:Array(String)}}
           AND """
     + _HOLDERS
-    + """/*unkept_where*/
+    + _UNKEPT_WHERE
+    + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
         """
@@ -413,22 +420,17 @@ async def _ladder(
     }
     if label is None:
         label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
-    # Another person's kept version is left out before a list is judged: as the newest
-    # version of the identity's list under the shadow it would answer that list as missing,
-    # the shared line below it with it. A list by name leaves nothing out, so there such a
-    # kept version over a shared line under the shadow ends that list.
-    unkept = (
-        ""
-        if by_name
-        else label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
-    )
-    where = "\n        WHERE " + unkept.removeprefix(" AND ") if unkept else ""
-    sql = sql.replace(_UNKEPT_WHERE, where)
+    # Another person's kept version is left out before a list is judged
+    # (`_UNKEPT_WHERE`): as the newest version of the identity's list under the shadow it
+    # would answer that list as missing, the shared line below it with it. A list by name
+    # leaves nothing out, so there such a kept version over a shared line under the shadow
+    # ends that list.
+    sql = _LADDER_VERSIONS_SQL
     if by_name:
-        sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
-    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
+        sql = sql.replace(_UNKEPT_WHERE, "").replace(
+            _LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}"
+        )
+    sql = await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
     reads = [query_all_sliced(ch, sql, params, "keys")]
     if by_name:
         # Read on every call, whatever the lists hold: the statements a read sends never
@@ -452,7 +454,9 @@ async def _ladder(
     for versions in out.values():
         versions.sort(key=lambda v: v.version, reverse=True)
     if states and stated:
-        found = await version_states(org, namespace, sorted(stated), scope=scope, ch=ch)
+        found = await version_states(
+            org, namespace, sorted(stated), scope=scope, ch=ch, label=label
+        )
         for key in stated:
             out[key] = [
                 replace(v, state=kind_state.state, state_cause=kind_state.cause)
@@ -480,12 +484,14 @@ async def version_states(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
+    label: LabelScope | None = None,
 ) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
     identity's newest `LADDER_VERSIONS` kind versions under each name read, less the kept
-    sets the request does not read (`label_scope.unkept_and`), as `ladder_versions` leaves
-    them out. The namespace is read by its names alone: a caller sets a state only on a
+    sets `label` does not read (`label_scope.unkept_and`), as `ladder_versions` leaves
+    them out under the same `label`, by default the request's label scope of the
+    namespace. The namespace is read by its names alone: a caller sets a state only on a
     version its ladder lists, which `ladder_versions` judged under the whole condition in
     its statement."""
     if not keys:
@@ -496,7 +502,9 @@ async def version_states(
         "kinds": sorted(KIND_TYPES),
         "per": LADDER_VERSIONS,
     }
-    sql = await scope_filled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
+    sql = await scope_filled(
+        _VERSION_STATES_SQL, scope, params, org=org, namespace=namespace, label=label
+    )
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
         (str(r["memory_id"]), int(r["version"])): VersionState(

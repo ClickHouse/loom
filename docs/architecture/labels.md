@@ -3168,18 +3168,22 @@ The other labelled tables follow the same placement:
   `high` version, ladder rung, holder, as-of head or fenced key. Nor is it a head: a row
   key keeps one stored row, so a kept version stored over a readable version or delete
   under the same name and identity is that name's stored head. On ClickHouse, the heads
-  `memory.get`, `memory.list`, `memory.search` and the guards of `memory.history` check,
-  and those of `memory.changes` and `namespace.history_coverage` under either authority,
-  take the head of such a row key from its history instead: its newest version the term
-  keeps, judged under the whole condition once taken (`store.past_time._heads_taken`). The
-  reader then gets the readable version's value at a time before the delete, and the
-  delete after it, as where the kept version was never written. A row key whose history
-  holds no version at or above its stored head gives no head, and the key is dropped under
-  that name, as for a version the history does not hold yet, which may be a delete. Under
-  the Postgres authority the heads `memory.get`, `memory.list`, `memory.search` and the
-  guards of `memory.history` check are the authority's, read under the whole condition:
-  where one is another person's kept version, that name adds nothing to the key, and a key
-  held under that name alone answers as one that never existed at every bound. A search
+  `memory.get`, `memory.list`, `memory.search`, `memory.changes`,
+  `namespace.history_coverage` and the guards of `memory.history` check, those of the keys
+  a list reads for a hidden version among them, take the head of such a row key from its
+  history instead: its newest version the term keeps, judged under the whole condition
+  once taken (`store.past_time._heads_taken`). The reader then gets the readable version's
+  value at a time before the delete, and the delete after it, as where the kept version
+  was never written. A row key whose history holds no version at or above its stored head
+  gives no head, and the key is dropped under that name, as for a version the history does
+  not hold yet, which may be a delete. That guard sees only a history behind the stored
+  head: a write cut off between its row and its history row below a kept head the history
+  holds is not seen, and the history's newest version the term keeps stands in for it.
+  Under the Postgres authority those heads are read under the whole condition, the
+  authority's for the reads by key and ClickHouse's stored heads for the changes and the
+  keys a list reads for a hidden version: where one is another person's kept version,
+  that name adds nothing to the key, and a key held under that name alone answers as one
+  that never existed at every bound and is no change. A search
   ranks the key by the as-of head the term leaves it, and then judges it under each name
   (`app.past_time.read_ranked`). A kept version under another name than the shared one
   leaves the shared one's head as it is. A holder whose past-time read reads the kept set
@@ -9748,14 +9752,12 @@ test fails any function under `server/` that calls `pair_of` without either.
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
   `memory.changes` lists. A kept version stored as a key's head under its name is no
-  head either: on ClickHouse, and for `memory.changes` under either authority, that
-  name's head is taken from its history, its newest version the reader does not leave
-  out. Under the Postgres authority the other reads check the authority's heads under the
-  whole condition, where such a kept head is hidden, so that name adds nothing to the key
-  for such a reader. A document read
-  at a past time, by time or by revision, and the ingestions a search at a past time
-  judges its hits by, find a document's newest ingestion without another person's kept
-  revision. Both planes leave each such version or revision out, save one whose set the
+  head either: on ClickHouse that name's head is taken from its history, its newest
+  version the reader does not leave out. Under the Postgres authority the reads check
+  heads read under the whole condition, where such a kept head is hidden, so that name
+  adds nothing to the key for such a reader. A document read at a past time, by time or
+  by revision, and the ingestions a search at a past time judges its hits by, find a
+  document's newest ingestion without another person's kept revision. Both planes leave each such version or revision out, save one whose set the
   scope's copy of the sets lacks where no subquery reads the sets
   ([reading labelled rows](#reading-labelled-rows)).
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
