@@ -2145,8 +2145,7 @@ dropped namespace's `(org_id, ns_id)`:
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors, org list rows and per-document rows, which `knowledge.restore` brings back with
-the code rows and chunk terms it writes again, and the postings and pairs where the shard no
-longer holds them ([org lists](#org-lists), [the daily step](#the-daily-step)). A delete
+the code rows, chunk terms and postings it writes again ([org lists](#org-lists)). A delete
 that takes deleted versions leaves each one whose newest head is `live` when it reads it, or
 that a restore's marker names at its newest head while that restore's head can still land. A
 writer's restore of a deleted version inserts that marker, a `pass_sets` row in partition 0,
@@ -2210,41 +2209,35 @@ again. The keys are handed over rather than staged again from heads, since a run
 batch that never reached its head insert only by its segments, which its own delete on
 `segments` takes.
 
-The daily step (`content_masking.mask_postings`) reads the handed runs, inserts a
-`postings_deleting` row of org and namespace 0 in each one's partition, and sends each
+The daily step (`content_masking.mask_postings`) reads the handed runs and sends each
 posting table one lightweight delete of those runs' keys of the ended states
 (`census.CONTENT_DAILY_MASKS`), matched on their first 8 bytes, `doc_key8`. It leaves a
 deleted version a restore made live again or can still make live, as a run's deletes do,
 counting the restore markers inserted after the settle time and the orphan lag before the
 shard's clock. Once both deletes have returned it drops each run's partition, its `handed`
-and `postings_deleting` rows with it, and writes the shard's `postings` mark in `pass_marks`
-(org and namespace 0). A failed delete drops nothing: the next step names the same runs.
+row with it, and writes the shard's `postings` mark in `pass_marks` (org and namespace 0). A
+failed delete drops nothing: the next step names the same runs.
 
 The compaction pass runs the step first on each shard, so the same run's rewrite takes what
 it deleted once the shard's bound is due ([the compaction pass](#the-compaction-pass)). It
 waits for no writer replica: its bound is an erasure's, as the hourly deletes' is. A step
 that fails is logged and leaves its runs to the next pass's, and the shard's run goes on: no
-other step's bound waits on a posting delete. A look that runs a failed shard again runs no
-daily step, so a shard that keeps failing sends no posting delete more than once a pass.
-With `erasure_reclaim_enabled` off no compaction pass runs, and the masking pass runs the
-step on a shard after the shard's run, whether or not that run went through, once its
-`postings` mark is `content_compaction_interval_hours` old, and never while reclaim is on. A
-version's postings and pairs so go within one compaction interval of the run that staged it,
-and leave storage at that compaction run's rewrite, within the shard's bound. A dropped
-namespace's postings and pairs go in the hourly run with its other rows: an org deletion on
-a pooled shard and a move's source drop wait for the `dropped` row the run writes.
+other step's bound waits on a posting delete. A look that runs a failed shard again runs the
+step only if none went through on the shard since the pass started, as when the pass failed
+the shard before its step. With `erasure_reclaim_enabled` off no compaction pass runs, and
+the masking pass runs the step on a shard after the shard's run, whether or not that run
+went through, once its `postings` mark is `content_compaction_interval_hours` old, and never
+while reclaim is on. A version's postings and pairs so go within one compaction interval of
+the run that staged it, and leave storage at that compaction run's rewrite, within the
+shard's bound. A dropped namespace's postings and pairs go in the hourly run with its other
+rows: an org deletion on a pooled shard and a move's source drop wait for the `dropped` row
+the run writes.
 
-A restore of a deleted version writes its postings and pairs again only where the shard no
-longer holds the version's own. Once its marker is in, the writer reads one posting of each
-version it restores, by the key and group index the restore writes, along with whether any
-`postings_deleting` row is left (`content_postings.held_postings`), and leaves out the
-postings and pairs of each version the read finds. The step leaves those rows: one that
-starts after the read reads the marker, and the version's newest head once the restore
-lands. While a step is deleting, its deletes may take a version's rows before they read the
-marker, so the read finds none and the restore writes them all again. A second copy, which
-the lexical leg would score twice and the recount count twice, so remains only for a restore
-that lands while a step's deletes run, or whose version's postings sit under another group
-index.
+A restore of a deleted version writes its postings and pairs again, as it writes its chunk
+terms. One that lands before the daily step has deleted the version's own leaves them beside
+the new ones, since the step leaves a version whose newest head is live: the lexical leg
+scores the version's postings twice and the recount counts its chunks twice, until the
+version ends again and a later step deletes both copies.
 
 ## The compaction pass
 
@@ -2252,9 +2245,9 @@ The compaction pass (`server/erasure/app/content_compaction.py`, the `content_co
 worker) runs under the Postgres authority alone, with `erasure_reclaim_enabled`, once a
 `content_compaction_interval_hours` (24 by default; `erasure_compaction_interval_hours`
 keeps governing the cell's tables): the worker looks every 10 minutes and keeps the last
-pass's start in its cursor, with the shards whose run failed, which each look runs again,
-all but the daily step, and those whose rewrite waits for a writer replica, whose rewrite
-each look runs again alone, until it goes through ([with a writer replica
+pass's start in its cursor, with the shards whose run failed, which each look runs again
+whole, and those whose rewrite waits for a writer replica, whose rewrite each look runs
+again alone, until it goes through ([with a writer replica
 down](#with-a-writer-replica-down)). A pass runs within `content_compaction_pass_seconds`. A
 run of a shard first runs the masking pass's [daily step](#the-daily-step), then works on
 the namespaces the masking pass does:

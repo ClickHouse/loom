@@ -256,9 +256,7 @@ bug leaves.
    first inserts its marker in `pass_sets` (`content_batch.restore_marker`), answered
    before any other row goes, so a masking delete that could take the rows it writes
    leaves the version while its head can still land ([the masking
-   pass](content-shards.md#the-masking-pass)). It then leaves out the postings and pairs
-   of a version whose own the shard still holds while no daily step is deleting, so the
-   lexical leg reads one copy ([the daily step](content-shards.md#the-daily-step)).
+   pass](content-shards.md#the-masking-pass)).
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure

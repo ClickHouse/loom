@@ -7,9 +7,10 @@ masked parts once its own compaction bound is due
 (`server.erasure.domain.compaction_bound`). The cursor on its status row holds that start,
 the shards whose run failed and the shards whose rewrite waits for a writer replica, each
 with when its bound ends, so the next lease holder keeps them: each look runs a failed shard
-again, all but its daily step, and a waiting shard's rewrite alone, until it goes through.
-The cursor names at most `_NAMED` shards; the others wait for the next pass. A pass cut
-short leaves the cursor as it was, and the next look starts again.
+again, its daily step only if none went through since the pass started, and a waiting
+shard's rewrite alone, until it goes through. The cursor names at most `_NAMED` shards; the
+others wait for the next pass. A pass cut short leaves the cursor as it was, and the next
+look starts again.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.settings import settings
@@ -46,7 +48,8 @@ async def run_pass() -> dict[str, Any]:
             result = await content_compaction.run()
             started, left = now, 0
         else:
-            result = await content_compaction.retry(failed, deferred)
+            since = datetime.fromtimestamp(started, UTC)
+            result = await content_compaction.retry(failed, deferred, since)
         pass_context.set_cursor(cursor_text(started, result.failed, result.deferred, left))
         rec.outcome = result.as_dict()
     return rec.outcome

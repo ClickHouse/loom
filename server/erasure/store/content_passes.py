@@ -15,9 +15,9 @@ a later run stages the version of a marker whose restore can no longer land.
 
 A run sends no delete to the posting tables (`DAILY_MASKED`) for an ended version: once its
 other deletes have returned, a run that staged such a version keeps its partition and hands
-it over in one `handed` row there (`hand_over`). The masking pass's daily step marks the
-handed runs `postings_deleting` (`mark_deleting`), sends one delete per posting table that
-reads the keys of every handed run (`mask_handed`), then drops their partitions.
+it over in one `handed` row there (`hand_over`). The masking pass's daily step sends one
+delete per posting table that reads the keys of every handed run (`mask_handed`), then drops
+their partitions.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from server.erasure.store.census import (
     CONTENT_MOVED,
     CONTENT_SHARD_SUBSTRATES,
 )
-from server.knowledge.domain.content_batch import POSTINGS_DELETING, RESTORES_RUN, RESTORING
+from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
@@ -232,11 +232,18 @@ def mask_sql(
     return f"/* content:{marker} */ DELETE FROM {table} WHERE {named}"
 
 
-def mask_params(states: Collection[str], cutoff: datetime, **runs: Any) -> dict[str, Any]:
-    """The parameters of a delete (`mask_sql`) of the runs `runs` binds, `run=` a run's
-    number (`RUN`) or `runs=` the daily step's (`RUNS`), which counts the restore markers
-    inserted after `cutoff`."""
-    return {**runs, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+def mask_params(
+    states: Collection[str],
+    cutoff: datetime,
+    *,
+    run: int | None = None,
+    runs: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """The parameters of a delete (`mask_sql`) that reads the keys of `run` (`RUN`) or of
+    the daily step's `runs` (`RUNS`), which counts the restore markers inserted after
+    `cutoff`."""
+    of_run = {"run": run} if runs is None else {"runs": list(runs)}
+    return {**of_run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
 
 
 def named_sql(table: str, states: Collection[str], dropping: bool, of_run: str = RUN) -> str:
@@ -430,35 +437,25 @@ _HANDED_RUNS = (
 )
 
 
-def _run_row(run: int, kind: str) -> dict[str, Any]:
-    """A `pass_sets` row of `kind` in run `run`'s partition, of org and namespace 0."""
-    return {
+async def hand_over(c: ch.ContentShardClient, run: int) -> None:
+    """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, of org
+    and namespace 0, in the partition the run keeps, which the step drops."""
+    row = {
         "org_id": 0,
         "ns_id": 0,
         "run": run,
-        "kind": kind,
+        "kind": HANDED,
         "doc_key": bytes(16),
         "content_version": 0,
         "org": "",
         "namespace": "",
     }
-
-
-async def hand_over(c: ch.ContentShardClient, run: int) -> None:
-    """Hand run `run`'s keys of `DAILY_STATES` to the daily step: its `handed` row, in the
-    partition the run keeps, which the step drops."""
-    await c.insert("pass_sets", [_run_row(run, HANDED)])
+    await c.insert("pass_sets", [row])
 
 
 async def handed_runs(c: ch.ContentShardClient) -> list[int]:
     """The runs that handed their keys over, in order."""
     return [int(r["run"]) for r in await c.query_all(_HANDED_RUNS)]
-
-
-async def mark_deleting(c: ch.ContentShardClient, runs: Sequence[int]) -> None:
-    """Mark `runs` as the daily step's before its deletes (`POSTINGS_DELETING`): while a
-    mark is left, a restore writes its version's postings and pairs again."""
-    await c.insert("pass_sets", [_run_row(run, POSTINGS_DELETING) for run in runs])
 
 
 async def mask_handed(

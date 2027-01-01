@@ -354,18 +354,15 @@ async def mask_shard(shard_id: int, result: Result) -> None:
 
 
 async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
-    """The daily step on the shard behind `c`, whose clock read `now`: the handed runs
-    marked as the step's, one delete per posting table of their keys, with the restore
-    markers counted from the settle time and the orphan lag before `now`, as a run counts
-    them; once both returned, each run's partition dropped and the shard's `postings` mark
-    written. Returns the runs whose keys it deleted. A delete that fails drops nothing, and
-    the next step names the same runs."""
+    """The daily step on the shard behind `c`, whose clock read `now`: one delete per
+    posting table of the handed runs' keys, with the restore markers counted from the
+    settle time and the orphan lag before `now`, as a run counts them; once both returned,
+    each run's partition dropped and the shard's `postings` mark written. Returns the runs
+    whose keys it deleted. A delete that fails drops nothing, and the next step names the
+    same runs."""
     with within():
         runs = await store.handed_runs(c)
     if runs:
-        # Before the deletes, which may take a version's postings before its restore's
-        # marker lands: that restore reads the mark and writes them again.
-        await store.mark_deleting(c, runs)
         upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
         cutoff = store.marker_cutoff(upto, orphan_lag_s())
         for table in store.DAILY_MASKED:
@@ -378,6 +375,13 @@ async def mask_postings(c: ch.ContentShardClient, now: datetime) -> int:
     return len(runs)
 
 
+async def last_daily_step(c: ch.ContentShardClient) -> datetime:
+    """When the daily step last went through on the shard behind `c`, by the shard's clock:
+    its `postings` mark, or the epoch."""
+    mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
+    return EPOCH if mark is None else mark.watermark
+
+
 async def _daily_step(shard_id: int, result: Result) -> None:
     """The daily step on shard `shard_id`, once its `postings` mark is a compaction interval
     old (`content_compaction_interval_hours`): as often as the compaction pass runs it. One
@@ -385,9 +389,8 @@ async def _daily_step(shard_id: int, result: Result) -> None:
     try:
         c = await content_directory.writer_client(shard_id)
         now = await store.now(c)
-        mark = (await store.marks(c, [POSTINGS])).get((0, 0, POSTINGS))
-        last = EPOCH if mark is None else mark.watermark
-        if now - last >= timedelta(hours=settings.content_compaction_interval_hours):
+        interval = timedelta(hours=settings.content_compaction_interval_hours)
+        if now - await last_daily_step(c) >= interval:
             result.daily_runs += await mask_postings(c, now)
     except Exception as e:  # noqa: BLE001 — one shard's failure must not stop the rest
         log.warning(
