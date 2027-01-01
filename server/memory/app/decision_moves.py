@@ -30,8 +30,9 @@ the source last, at the decision's key, or a narrowing's at the key it moves to 
 every row the purge removes from the source that a move copies (`MOVE_TABLES`) written there
 under that key. It is refused while the target holds another decision at that key or the
 target's blacklist refuses the decision's active record, and left `busy` while ClickHouse
-lacks a version or a record the Postgres authority holds of the key, or the target still
-deletes the history of a copy removed there. It writes every memory version as stored
+lacks a version or a record the Postgres authority holds of the key, or while the target
+still holds the rows of a copy a stopped move left there with no head, which the move
+removes first (`_finish_removals`). It writes every memory version as stored
 through the authority's own insert, its search documents and chunks through their writers,
 its proposals, then the rows no other writer owns, each counted against the source's, its
 edges (`server/memory/store/decision_moves.py`) and, last, its records
@@ -91,14 +92,17 @@ redact and purge. A widening removes, under the review leases, a copy such a rem
 a decision that stays in the mirror before that decision retires, carrying a request filed
 on it with the stamp the move stored, and none where none is stored: a copy holding one the
 source lacks is then left. A removal carries no request back where the source's key holds a
-redacted version, or where that read fails (`_redacted`): the copy goes with every request
-on it, an ask filed on it since the stamp too, as on a build that carries none. A move that
-finds at its target the rows of a copy a stopped move left but no head, as under Postgres a
-removal left unconfirmed once the authority's deletes ran, removes that copy first with the
-stamp stored (`_finish_removals`). Each removal is purged again while it is not confirmed,
-and one left unconfirmed is found again by its rows or its edges. A repeat runs every copy
-again, each landing on what the target holds (the versions and records copy only what it
-lacks or the source wrote since), so a move stopped between its copies and its purge
+version a redaction stamped, or where that read fails (`_redacted`): under ClickHouse alone
+a carry out of the source, and under either authority a repeat move over a landed copy,
+bring the copy requests above the stamp the removal counts from, which a redaction at the
+source since deleted there. The copy goes with every request on it, an ask an agent filed or
+a decision a person recorded on it since the stamp too, as on a build that carries none. A
+move that finds at its target the rows of a copy a stopped move left but no head, as a
+removal left unconfirmed leaves them under either authority, removes that copy first with
+the stamp stored (`_finish_removals`). Each removal is purged again while it is not
+confirmed, and one left unconfirmed is found again by its rows or its edges. A repeat runs
+every copy again, each landing on what the target holds (the versions and records copy only
+what it lacks or the source wrote since), so a move stopped between its copies and its purge
 completes with no duplicate; a widening also purges a move whose source rows are already
 gone. A widening starts new retires and moves for `SWITCH_BUDGET_S` and leaves the rest to
 the next assignment.
@@ -1371,24 +1375,35 @@ async def _redacted(
     renamed: Mapping[str, str],
 ) -> set[str]:
     """Of the keys `ids` whose copy a removal takes, those whose key in the move's source
-    `to_store` holds a redacted version, under either of its names (`store.redacted_keys`);
-    every key where that read failed. A carry out of the source raises the source's stamp
-    alone, so the removal's check of the copy counts a request that carry brought there; a
-    redaction at the source since deleted it there, and carrying it back would undo that
-    delete. A version's `redacted_at` is when its redaction began, before it deleted the
-    key's change requests (`curation.redact_version`), so no time tells such a request from
-    an ask filed on the copy: any redacted version counts, and the ask is lost with the
-    copy, as a removal takes it on a build that carries none."""
+    `to_store` holds a version a redaction stamped, under either of its names
+    (`store.redacted_keys`); every key where that read failed. The removal's check of the
+    copy counts from the stamp for the target's checks, and requests above it reach the
+    copy from the source too: under ClickHouse alone a carry out of the source raises the
+    source's stamp alone (`_raise_stamps`), and under either authority a repeat move over a
+    landed copy copies the source's requests above the stamp it kept and raises the
+    source's alone (`_move_held`). A redaction at the source since deleted such a request
+    there, and carrying it back would undo that delete. A version's `redacted_at` is when
+    its redaction began, before it deleted the key's change requests
+    (`curation.redact_version`), so no time tells such a request from one filed on the copy
+    since the stamp: any redacted version counts, and an ask an agent filed or a decision a
+    person recorded on the copy is lost with it, as a removal takes them on a build that
+    carries none."""
     at = {_at(renamed, k): k for k in ids}
     try:
         with decision_reads(), own_write_reads():
             redacted = await store.redacted_keys(org, to_store, at)
     except Exception as e:  # noqa: BLE001 — a copy whose source was not read goes with its requests
-        log.warning("decisions of %s: redactions not read: %s", to_store, e)
+        log.warning(
+            "decisions of %s: redactions not read, carrying none back;"
+            " the removal takes every request: %s",
+            to_store,
+            e,
+        )
         return set(ids)
     if gone := {at[t] for t in redacted if t in at}:
         log.info(
-            "decisions %s of %s: redacted at the source; copies removed with their requests",
+            "decisions %s of %s: redacted at the source, carrying none back;"
+            " the removal takes every request",
             sorted(gone),
             to_store,
         )
@@ -1695,14 +1710,16 @@ async def _finish_removals(
 ) -> set[str]:
     """Remove, before a move of `ids` (key -> memory id) stores its own stamp, each copy an
     earlier stopped move left at the target with rows it copied (`_strays`) but no head at
-    the key it is written at (`_at`; `there`: the target's heads), as under Postgres a
-    removal left at a change request to carry or a content send leaves it once the
-    authority's deletes ran: with the stamp that move stored, so a request filed on that
-    copy is carried back first (`_remove_held_strays`), as `_finish_gone` finishes a purge
-    with it. The caller holds the review leases `leased` names. The stamp is deleted once
-    the copy is removed. The keys whose copy is still left, or whose stamp was not read,
-    which the move leaves `busy` with nothing copied: its own stamp stored over that one
-    would lose the request, and its copy would find the left history (`_write_target`)."""
+    the key it is written at (`_at`; `there`: the target's heads), as a removal left
+    unconfirmed leaves it under either authority: one whose deletes of the copy's history
+    still run once its head's ran, or, under Postgres, one left at a change request to carry
+    or a content send once the authority's deletes ran. It goes with the stamp that move
+    stored, so a request filed on that copy is carried back first (`_remove_held_strays`),
+    as `_finish_gone` finishes a purge with it. The caller holds the review leases `leased`
+    names. The stamp is deleted once the copy is removed. The keys whose copy is still left,
+    or whose stamp was not read, which the move leaves `busy` with nothing copied: its own
+    stamp stored over that one would lose the request, and its copy would find the left
+    history (`_write_target`)."""
     headless = {k: i for k, i in ids.items() if _at(renamed, k) not in there}
     found = await _strays(org, headless, from_store=from_store, to_store=to_store, renamed=renamed)
     if not (left := {k: headless[k] for k in found.keys()}):
@@ -1890,8 +1907,10 @@ async def _redacted_there(
     erasure of it reaches them. A version the redaction refuses as the row's live head,
     which only a head written there since the read can be, ends the wait, logged. A read or
     a redaction that fails leaves the key waiting, logged, and the other keys go on. The
-    key's change requests stay (`keep_requests`): the purge carries each one the target
-    lacks before it deletes them, as for any key (`_purge`)."""
+    key's change requests stay (`keep_requests`) for the purge that follows (`_purge`): a
+    move's carries each one the target lacks before it deletes them, as for any key, and a
+    narrowing's of a decision it copied into other keys (`purge_moved`) carries none and
+    deletes them with the decision's rows."""
     key = extractor_key(namespace, memory_key)
     try:
         out = await decision_purge.redact_kept_history(org, key, row, copy=copy, keep_requests=True)
