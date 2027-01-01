@@ -363,6 +363,8 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "Including hard links, how does du() calculate disk usage?",
         "Including hidden files, how many entries does scan() return?",
         "Including empty files, how does du() calculate disk usage?",
+        "What happens if the second caller receives a stale reference?",
+        "What happens if the first caller gets the last line?",
         "If the hook raises, how does that error reach the caller?",
         "What does read() return? I pass an empty path.",
         "I pass an empty path. What does read() return?",

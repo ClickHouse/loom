@@ -385,7 +385,13 @@ def asks_for_behavior_source(query: str) -> bool:
         prefix = part[: ask.start()] if ask else ""
         request = part[len(prefix) :].lstrip(", ")
         text = _runtime_request(prefix, request)
-        expanded |= text != request
+        if text != request:
+            # A conditional input may already have been recognized as such.
+            # Only reconsider a request that would have returned locations.
+            if _source_lookup(request):
+                expanded = True
+            else:
+                text = request
         if _source_lookup(text) or re.match(
             r"including\s+(?:[\w-]+\s+){0,3}call sites?\b", prefix, re.I
         ):
