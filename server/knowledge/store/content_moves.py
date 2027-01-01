@@ -1063,6 +1063,8 @@ __all__ = [
     "drop_buckets",
     "end_aborted",
     "end_from",
+    "end_renumbered",
+    "ended",
     "finish",
     "flipped_onto",
     "insert",

@@ -957,12 +957,8 @@ async def _set_back(move: content_moves.Move) -> bool:
         return False
     entry = found[0]
     if move.target not in entry.shard_ids():
-        # Placed back by an earlier attempt. An erasure may have ended the move since the
-        # row was read.
-        try:
-            await content_moves.finish(move, "reverted")
-        except content_moves.MoveEnded:
-            return False
+        # Placed back by an earlier attempt.
+        await _end_reverted(move)
         return True
     flipped = move.flipped_at
     if flipped is None:
@@ -1049,8 +1045,16 @@ async def _set_back(move: content_moves.Move) -> bool:
         await content_placement.insert(target, [dropping])
     except Exception as e:  # noqa: BLE001 — a lost service serves nothing; a restore drops it
         log.warning("content restore: moved copy on shard %d not marked: %s", move.target, e)
-    await content_moves.finish(move, "reverted")
+    await _end_reverted(move)
     return True
+
+
+async def _end_reverted(move: content_moves.Move) -> None:
+    """End `move` `reverted`, the namespace serving from its source copy again. The set-back
+    holds no lock here, so an erasure that gave the namespace a fresh id since it came back
+    may have ended the move `dropped` already (`content_moves.end_renumbered`)."""
+    with contextlib.suppress(content_moves.MoveEnded):
+        await content_moves.finish(move, "reverted")
 
 
 # -- a whole shard ------------------------------------------------------------------------

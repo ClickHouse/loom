@@ -693,7 +693,6 @@ CLAIMED = ["backup?", "locked", "restore?", "claimed", "sleep:12", "src:dropping
         ("target", "dropping", "", False, ["sleep:12", "src:dropping:5"]),
         ("dropping", "flipped", "", False, []),
         ("target", "flipped", "dropping", False, ["backup?", "locked"]),
-        ("target", "flipped", "erased", False, ["backup?", "locked"]),
     ],
     ids=[
         "set_back_runs",
@@ -705,7 +704,6 @@ CLAIMED = ["backup?", "locked", "restore?", "claimed", "sleep:12", "src:dropping
         "resumed",
         "being_dropped",
         "dropped_since",
-        "erased_since",
     ],
 )
 async def test_the_source_copy_drops_only_after_the_runs_claim(
@@ -720,9 +718,7 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     from the target and no restore of the target runs. A run that finds the namespace set
     back, being set back or being dropped, before the lock or under it, or a restore of the
     target unfinished, writes nothing on the source copy, and says which it waits for; a
-    claimed run goes on without waiting for the backup again. One that finds the name under
-    a fresh id an erasure gave it raises MoveEnded and writes nothing: the erasure ended the
-    move in the transaction that gave the id."""
+    claimed run goes on without waiting for the backup again."""
     calls: list[str] = []
     run = _flip_run(monkeypatch, calls)
     on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
@@ -731,7 +727,6 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
         "restoring": replace(on_target, state="restoring"),
         "source": replace(on_target, shards=ENTRY.shards, generation=6),
         "dropping": replace(on_target, state="dropping"),
-        "erased": replace(on_target, ns_id=ENTRY.ns_id + 1, generation=6),
     }
     run.entry = rows[served]
     run.move = replace(run.move, step=step, flipped_at=T0)
@@ -768,22 +763,51 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     monkeypatch.setattr(moves, "claim_drop", claim_drop)
     monkeypatch.setattr(settings, "ch_timeout_read_s", 2)
 
-    if locked == "erased":
-        with pytest.raises(moves.MoveEnded):
-            await content_move._drop_source(run, "")
-    else:
-        await content_move._drop_source(run, "")
+    await content_move._drop_source(run, "")
 
     assert calls == expected
     if expected[-1:] == ["src:dropping:5"]:
         waiting = "the source shard's masking pass, which drops the source copy"
-    elif locked == "erased":
-        waiting = ""
     elif "dropping" in (served, locked):
         waiting = content_move.DROPPING
     else:
         waiting = content_move.SET_BACK
     assert run.report.waiting == waiting
+
+
+async def test_a_claim_that_finds_the_name_under_a_fresh_id_raises_move_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure gave the name a fresh id after the run read its row, and ended the move in
+    that transaction: the claim raises MoveEnded and writes nothing on the source copy."""
+    calls: list[str] = []
+    run = _flip_run(monkeypatch, calls)
+    on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
+    run.entry = on_target
+    run.move = replace(run.move, step="flipped", flipped_at=T0)
+
+    async def placed(_c: str, _org_id: int, _ns_ids: Any) -> dict[int, Any]:
+        return {11: content_placement.Placed(7, 11, 4, "draining", 0, "acme", "docs")}
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        calls.append("backup?")
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def lock_entry(_conn: Any, _org: str, _namespace: str) -> Entry:
+        calls.append("locked")
+        return replace(on_target, ns_id=ENTRY.ns_id + 1, generation=6)
+
+    monkeypatch.setattr(content_placement, "rows", placed)
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "lock_entry", lock_entry)
+    with pytest.raises(moves.MoveEnded):
+        await content_move._drop_source(run, "")
+    assert calls == ["backup?", "locked"]
 
 
 async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_new_one(
@@ -825,7 +849,7 @@ async def test_a_run_that_finds_its_namespace_renumbered_ends_with_the_move_ende
     since a `draining` row would name the fresh id."""
     calls: list[str] = []
     run, _ = _run(monkeypatch)
-    flipped = replace(run.move, step="flipped", flipped_at=T0)
+    flipped: moves.Move = replace(run.move, step="flipped", flipped_at=T0)
     run.move = flipped
     run.entry = replace(
         ENTRY, ns_id=12, state="active", shards=ENTRY.target, target=(), generation=1

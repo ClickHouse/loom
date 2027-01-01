@@ -850,7 +850,7 @@ async def test_a_restore_of_the_target_before_the_drop_sets_the_namespace_back_o
     assert (await _current(source, back, THIRD)).state == "live"
 
 
-@pytest.mark.parametrize("when", ["drop_first", "fenced", "ending"])
+@pytest.mark.parametrize("when", ["drop_first", "fenced", "ending", "erased"])
 async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
@@ -859,7 +859,9 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     turns the row `restoring`. A set-back that listed the move before the drop's claim
     leaves the source copy to the restore; a drop that read the directory row before a
     set-back fenced the source writes no row there; and a drop once the namespace serves
-    from its source again leaves its rows alone."""
+    from its source again leaves its rows alone. An erasure that runs once the namespace
+    serves from its source again, before the set-back ends the move, ends it `dropped`, and
+    the set-back still counts the namespace."""
     org = unique_org("cm-race")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -915,6 +917,9 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
     async def ending(move: content_moves.Move, step: str, **kw: Any) -> content_moves.Move:
         if when == "ending" and step == "reverted":
             drops.append(await content_move.move(org, "docs"))
+        if when == "erased" and step == "reverted":
+            # After the set-back handed its leases back, before the move's end.
+            assert await content_erasure.drop_namespaces(org, ["docs"], mark=_mark) == 1
         return await finish(move, step, **kw)
 
     async def read_before(_org: str, _namespace: str) -> content_directory.Entry:
@@ -927,6 +932,15 @@ async def test_a_moves_drop_and_a_set_back_never_both_take_the_source_copy(
         monkeypatch.setattr(content_move, "_entry", read_before)
 
     assert await content_restore.set_back(target) == 1
+
+    if when == "erased":
+        assert await _move_row(org) == {"step": "dropped", "target": target, "ended": True}
+        fresh = await _now(org, "docs")
+        assert fresh.ns_id != entry.ns_id and fresh.state == "active"
+        for shard in (source, target):
+            placed = await _placed(shard, entry)
+            assert placed is not None and placed.state == "dropping", shard
+        return
 
     [report] = drops
     assert report.step == "flipped"

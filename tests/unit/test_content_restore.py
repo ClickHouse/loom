@@ -1315,24 +1315,26 @@ async def test_a_set_back_of_a_renumbered_namespace_writes_nothing(
     assert calls == []
 
 
-async def test_a_set_back_whose_move_ended_meanwhile_sets_nothing_back(
+async def test_a_set_back_whose_move_ended_meanwhile_still_counts_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace an earlier set-back placed back on its source, whose move an erasure
     ended after this set-back read the namespace's row: the `reverted` end finds the move
-    ended, and the set-back counts nothing."""
+    ended and leaves it so, and the namespace counts as set back."""
+    ends: list[str] = []
 
     async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
-        return [_entry(state="active")]
+        # Back on the move's source, shard 4.
+        return [dataclasses.replace(_entry(state="active"), shards=(ShardRange(0, 1, 4),))]
 
     async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
-        assert step == "reverted"
+        ends.append(step)
         raise content_moves.MoveEnded("the move ended meanwhile")
 
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(content_moves, "finish", finish)
-    # The directory places the namespace on shard 5, not on the move's target.
-    assert not await restore._set_back(_move(target=6))
+    assert await restore._set_back(_move())
+    assert ends == ["reverted"]
 
 
 def _connect_failed(cause: BaseException) -> BackendUnavailableError:
