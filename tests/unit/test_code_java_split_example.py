@@ -119,6 +119,8 @@ def test_example_requires_the_same_configuration_and_operation(old: str, new: st
         ("writer.field", "/* writer.field"),
         ("For", "writer = new FrameWriter(); For"),
         ("For", "writer = another; For"),
+        ("For", "I set `writer` = `new FrameWriter()`. For"),
+        ("For", "I set `writer` = new FrameWriter(). For"),
     ],
 )
 async def test_an_inactive_or_different_receiver_keeps_the_ordinary_page(
@@ -128,6 +130,26 @@ async def test_an_inactive_or_different_receiver_keeps_the_ordinary_page(
     query = _QUERY.replace(old, new)
     if new == "/* writer.field":
         query = query.replace("asText()", "asText() */")
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 815)
+    assert not st.body_group
+    assert st.result.units == budget_units(ordered, 815)[0]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        'After writer.field("date").trim(), what does other.decode(3) return?',
+        'After writer.field("date").trim(), what does payload() return?',
+        'I configure writer.field("date").trim(). For other.encode("a"), what does writer.field("a") return?',
+        'I configure writer.field("date").trim(). For writer.encode("a"), what does other.decode(3) return?',
+    ],
+)
+async def test_the_requested_action_must_be_separate_from_configuration(question: str) -> None:
+    rows = _rows()
+    rows[3].body = rows[3].body.replace(".asText()", "")
+    query = "I use a FrameWriter with writer.strict(true). " + question
     st = _state(1, 2)
     ordered = await _order(st, rows, query)
     await _serve(st, ordered, query, 815)

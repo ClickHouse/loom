@@ -511,8 +511,9 @@ def _same_action(
     """Only matching literal types can identify the same overload in an example."""
     signatures: set[tuple[str, ...]] = set()
     for source, obj in ((text, receiver), (example, name)):
+        setup = _CHAIN.search(source)
         calls = list(re.finditer(rf"(?<![\w$.]){obj}\.{method}\s*\(", source))
-        if not 1 <= len(calls) <= _MAX_NAMES:
+        if not setup or not 1 <= len(calls) <= _MAX_NAMES or calls[0].start() < setup.end():
             return False
         for call in calls:
             args, close, _ = source[call.end() :].partition(")")
@@ -549,6 +550,7 @@ def complete_chains(text: str) -> list[tuple[str, str]]:
 
 def plain_receiver(text: str, receiver: str) -> bool:
     """Do not infer active calls on one object from comments, qualifiers or assignments."""
+    text = text.replace("`", "")
     return not (
         any(token in text for token in ("//", "/*", "*/", "->", "::", "\\u"))
         or re.search(rf"\.\s*{receiver}\s*\.|\b{receiver}\s*=(?!=)", text)
@@ -570,12 +572,17 @@ def _configured_example(
     if len(chains) != 1:
         return ()
     receiver, setup = chains[0]
-    if not plain_receiver(text, receiver):
+    # The operation must be separate from the configuration. A question
+    # about a different object can still mention the setup in its premise.
+    if not plain_receiver(text, receiver) or "=" in text or _CHAIN.search(request):
         return ()
-    actions = re.findall(rf"(?<![\w$.]){receiver}\.([a-z]\w*) *\(", request)
+    actions = set(re.findall(r"(?<![\w$.])(\w+)\s*\.\s*([a-z]\w*) *\(", request))
+    if len(actions) != 1:
+        return ()
+    obj, action = actions.pop()
     # A word before a call, as in "For writer.send()", can look like a type.
     declarations = re.sub(rf"\b{receiver}(?=\.[a-z]\w* *\()", "", text)
-    if len(set(actions)) != 1 or _variable_type(declarations, receiver) != owner:
+    if obj != receiver or _variable_type(declarations, receiver) != owner:
         return ()
     example = head.body.partition("<pre>")[2].partition("</pre>")[0]
     example = re.sub(r"(?m)^[ \t]*\*[ \t]*", "", example)
@@ -585,7 +592,7 @@ def _configured_example(
     if (
         len(names) != 1
         or not plain_receiver(constructed.sub("(", code), names[0])
-        or not _same_action(pool, actions[0], text, receiver, code, names[0], methods)
+        or not _same_action(pool, action, text, receiver, code, names[0], methods)
         or complete_chains(code) != [(names[0], setup)]
     ):
         return ()
@@ -607,7 +614,7 @@ def _configured_example(
             if u.start_line + source.count("\n", 0, declaration) != root.start_line:
                 continue
             if any(
-                method != actions[0]
+                method != action
                 and method != setup[1:].partition("(")[0].strip()
                 and (signature := _link_signature(tail, "", method))
                 and len(signature) == 1
