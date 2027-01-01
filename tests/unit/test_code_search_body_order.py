@@ -220,6 +220,11 @@ def test_a_called_method_and_the_code_it_uses_fit_before_class_outlines() -> Non
         "What does this code do?\n~~~py\ncompose(x)\n~~~",
         "What does this code do?\n```py\ncompose(x)\n```",
         "What does the documentation say about ops.compose(x)?",
+        "Which functions wrap ops.compose(x)?",
+        "Which functions return ops.compose(x)?",
+        "What class methods delegate to ops.compose(x)?",
+        "Which components pass their output through ops.compose(x)?",
+        "What other routines depend on ops.compose(x)?",
         (
             "A data ingestion job pulls records from several services and normalizes each "
             "item before writing it to disk. When the input is valid the result looks fine. "
@@ -413,6 +418,13 @@ def test_another_python_import_can_match_the_same_call(path: str, symbol: str) -
 
 
 def test_another_result_can_identify_the_written_owner() -> None:
+    assert (
+        called_body(
+            "What does unrelated.library.ops.compose(x) return?",
+            [_body("src.flow::build"), _body("src.ops::compose", path="src/ops.py")],
+        )
+        is None
+    )
     rows = [
         _body("src.alpha.ops::build", path="src/alpha/ops.py"),
         _body("src.ops::compose", path="src/ops.py"),

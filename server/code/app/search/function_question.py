@@ -19,6 +19,11 @@ from server.code.domain.units import CodeUnit
 from server.settings import settings
 
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
+    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+    re.I,
+)
 _LOOKUP = re.compile(
     r"\b(?:where|files?|paths?|locate|find|(?:define|declare|export)[ds]?|"
     r"callers?|references?|signatures?)\b",
@@ -284,7 +289,10 @@ def _owns_call(
         and "::" not in written
         and len(path) >= 3
         and all(p.islower() for p in path[:-1])
-        and (module == path[-2] or (leaf.startswith("_") and package == ".".join(path[:-2])))
+        and (
+            (len(path) == 3 and module == path[-2])
+            or (leaf.startswith("_") and package == ".".join(path[:-2]))
+        )
         and path[-2] not in {bare_name(s).casefold() for s in symbols}
         and not any(("." + s.partition("::")[0]).endswith("." + requested) for s in symbols)
         and not any(("/" + u.path).endswith(sources) for u in units)
@@ -303,6 +311,7 @@ def called_body(query: str, units: list[CodeUnit], *, page_size: int | None = No
         or "(" not in query
         or not (asks_about_behavior(query) or _RESULT_QUESTION.search(query.rpartition("?")[0]))
         or _LOOKUP.search(query)
+        or _OTHER_SUBJECT.search(query)
         or _TEST_REQUEST.search(query)
         or _ASSERTION.search(query)
         or re.search(r"\bconstructor\b", query, re.I)
