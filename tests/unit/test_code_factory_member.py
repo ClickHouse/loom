@@ -163,6 +163,9 @@ async def test_a_later_import_cannot_prove_the_owner_of_a_split_export(header: s
         "support_replaced_factory",
         "support_replaced_class",
         "support_replaced_call",
+        "support_public_patch",
+        "support_package_patch",
+        "support_wrapper_patch",
     ],
 )
 async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
@@ -213,6 +216,12 @@ async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
         files[rows[2].path] += b"Check = other\n"
     if case == "support_replaced_call":
         files[rows[2].path] += b"Check.__call__ = other\n"
+    if case == "support_public_patch":
+        files["src/public/__init__.py"] += b"from forms import model\nmodel.compose = other\n"
+    if case == "support_package_patch":
+        files["src/forms/__init__.py"] += b"from .model import Check\nCheck.__call__ = other\n"
+    if case == "support_wrapper_patch":
+        files[rows[0].path] += b"from . import model\nmodel.Check = other\n"
     head = "c" * 40
     index: Any = SimpleNamespace(
         get_state=AsyncMock(return_value=head),
@@ -354,6 +363,22 @@ async def test_nested_arguments_can_belong_to_a_direct_factory_call() -> None:
     rows, hidden = _rows()
     query = _QUERY.replace("small)", "small(')'))")
     assert (await _place(rows, hidden, query))[1:4] == rows[5:]
+
+
+@pytest.mark.parametrize("module", ["__init__", "api"])
+@pytest.mark.parametrize("target", ["Setting.check", "model.compose", "Check.__call__"])
+async def test_a_visible_assignment_in_an_importer_shortens_the_verified_chain(
+    module: str, target: str
+) -> None:
+    rows, hidden = _rows()
+    patch = _row("", 63, f"{target} = other", module=module)
+    patch.symbol, patch.kind = "", "other"
+    rows.append(patch)
+    result = await _place(rows, hidden)
+    if target == "Setting.check":
+        assert result is rows
+    else:
+        assert result == [rows[0], rows[5], *rows[1:5], *rows[6:]]
 
 
 @pytest.mark.parametrize("replacement", [False, True])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 
 from server.code.app.search import callable_factory, public_import
+from server.code.app.search.factory_member import importer_overrides
 from server.code.app.search.python_bindings import (
     binding_counts,
     namespace_access,
@@ -218,7 +219,9 @@ async def binds_factory(
             )
             if not spec or first_present_candidate(unit.path, spec, set(texts)) != factory.path:
                 return None
-        return _verified_method(texts[factory.path], factory, method, names, support)
+        importers = (text for path, text in texts.items() if path != factory.path)
+        candidates = () if support and importer_overrides(importers, *support) else support
+        return _verified_method(texts[factory.path], factory, method, names, candidates)
 
     sources = public_import.RankedSources(plan.packages, modules, plan.shadows, match)
     return await public_import._ranked_export(repo, org, ns, st, sources)

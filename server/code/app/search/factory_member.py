@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from itertools import islice
 
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -297,6 +297,21 @@ def _available(
     return True
 
 
+def importer_overrides(texts: Iterable[str], *units: CodeUnit) -> bool:
+    """A module importing a factory can replace a helper in the defining module."""
+    names = {name for u in units for name in u.symbol.split("::")[1:]}
+    for text in texts:
+        if not any(n in text for n in names):
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return True
+        if writes_attribute(ast.walk(tree), names):
+            return True
+    return False
+
+
 def _rebound(unit: CodeUnit, evidence: list[CodeUnit]) -> bool:
     name = bare_name(unit.symbol)
     return any(u.path == unit.path and _replaced(u, {name: {}}, {name}) for u in evidence)
@@ -397,14 +412,27 @@ async def select_decorator(
     support = _composition(ranked, hidden, index, calls, helper)
     if support is None:
         return ()
-    # A split import can omit the package name. Only the indexed export
-    # chain can establish that a different package binds this factory.
-    if package != owner:
+    candidates = tuple(ranked[i] for i in support)
+    if package == owner:
+        importers = [
+            u.body
+            for u in evidence
+            if u.path in {entry, root.path}
+            and u.path != source.path
+            and u.kind in {"file_header", "other"}
+        ]
+        if any(len(t) > MAX_BODY_CHARS for t in importers) or importer_overrides(
+            importers, definition, source, method
+        ):
+            return ()
+        if candidates and importer_overrides(importers, *candidates):
+            return (index,)
+    else:
+        # A split import can omit the package name. Only the indexed export
+        # chain can establish that a different package binds this factory.
         if not verify:
             return ()
-        last = await verify(
-            package, definition, forwarded, method, tuple(ranked[i] for i in support)
-        )
+        last = await verify(package, definition, forwarded, method, candidates)
         if not last:
             return ()
         if last == method.symbol:
