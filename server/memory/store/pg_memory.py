@@ -3087,7 +3087,7 @@ async def gap(
     # read, whoever's: up to the newest kept, the confirm could leave as many as the wait
     # over the caller's revisions reads (`unpublished`), and one marker more would hold it.
     past = {n for n, found in markers_of.items() if any(m.get("past") for m in found)}
-    for r in probed if past else ():
+    for r in probed:
         if r["namespace"] in past and r["marker"] is not None:
             newest[r["namespace"]] = max(newest[r["namespace"]], int(r["marker"]))
     if not within:
