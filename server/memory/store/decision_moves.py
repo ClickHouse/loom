@@ -132,16 +132,19 @@ class _Copy:
     """The rows of `table` that `where` names in the source namespace, again in the target
     ({to}) with `replace` (the namespace and the key, {to_key}, and the scope for the
     edges), every other column kept: `count` counts them, `insert` copies them, filtering
-    in an inner query."""
+    in an inner query. `source`: the rows `where` filters, read in place of the table's
+    own (with FINAL unless `final` is False)."""
 
     table: str
     where: str
     replace: str = "{to:String} AS namespace, {to_key:String} AS memory_key"
     final: bool = True
+    source: str = ""
 
     @property
     def _rows(self) -> str:
-        return f"FROM {self.table}{' FINAL' if self.final else ''} WHERE {self.where}"
+        source = self.source or f"{self.table}{' FINAL' if self.final else ''}"
+        return f"FROM {source} WHERE {self.where}"
 
     @property
     def count(self) -> str:
@@ -177,17 +180,27 @@ _BY_IDS: Final = tuple(
         "loom.memory_belief_sources",
     )
 )
-# The change requests of the ids at a version no newer than the move's stamp, every one of
-# which landed before the stamp was drawn: the move's copy.
-_ASKS: Final = _Copy("loom.memory_change_requests", f"{_OF_IDS} AND version <= {{until:UInt64}}")
-# The change requests of the ids written since a key's stamp, which a move's purge found
-# the other store lacks, and no later than the stamp the carry drew before it, but a
-# `closed` decision: one store's verdict on a change against its own head, which the other
-# store reaches from its own (`change_requests.not_held_in`).
+# Each change request of the ids as it stood at a stamp ({until}): the newest row at or
+# below it of each memory id, change and requester, as the table keeps them. Read without
+# FINAL, under which a filter on the version runs after the newest row is picked, so a
+# request asked again or decided above the stamp between a copy's count and its insert
+# leaves the same rows to both. A background merge in that interval can still fold such a
+# row into the newer one: that copy then writes short, and the move's next call copies again.
+_ASKS_AT: Final = f"""(
+  SELECT * FROM loom.memory_change_requests
+  WHERE {_OF_IDS} AND version <= {{until:UInt64}}
+  ORDER BY version DESC
+  LIMIT 1 BY memory_id, fingerprint, requester)"""
+# The move's copy: every one of them, each of which landed before `request_stamp` returned.
+_ASKS: Final = _Copy("loom.memory_change_requests", "1", source=_ASKS_AT)
+# Those written since a key's stamp, which a move's purge found the other store lacks, or
+# which a repeat over a landed copy brings, but a `closed` decision: one store's verdict on
+# a change against its own head, which the other store reaches from its own
+# (`change_requests.not_held_in`).
 _ASKS_SINCE: Final = _Copy(
     "loom.memory_change_requests",
-    f"{_OF_IDS} AND version > {{since:UInt64}} AND version <= {{until:UInt64}}"
-    " AND state != 'closed'",
+    "version > {since:UInt64} AND state != 'closed'",
+    source=_ASKS_AT,
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
 _REVIEWS: Final = _Copy(
@@ -465,13 +478,14 @@ async def copy_change_requests(
     until: int,
     ch: _CHClient | None = None,
 ) -> bool:
-    """The change requests of `memory_ids` at a version no newer than `until`, a stamp
-    below which every one landed (`decision_purge.request_stamp`), again in `to_namespace`
-    at `to_key`: with `since` None every such one, a move's copy, else those at a version
-    newer than `since` but a `closed` decision, what a decision move carries once its purge
-    found the other store lacks one written since the key's stamp
-    (`decision_purge.AsksLeft`). Whether the insert wrote at least the rows its count read,
-    True with none to copy."""
+    """The change requests of `memory_ids` as they stood at `until`, a stamp at or below
+    which every one landed (`decision_purge.request_stamp`), each the newest row at or
+    below it (`_ASKS_AT`), again in `to_namespace` at `to_key`: with `since` None every
+    such one, a move's copy, else those at a version newer than `since` but a `closed`
+    decision, what a decision move carries once its purge found the other store lacks one
+    written since the key's stamp (`decision_purge.AsksLeft`), or copies again over a copy
+    an earlier move of the key landed. Whether the insert wrote at least the rows its
+    count read, True with none to copy."""
     params: dict[str, Any] = {
         "org": org,
         "ns": from_namespace,

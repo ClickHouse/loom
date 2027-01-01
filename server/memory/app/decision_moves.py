@@ -60,7 +60,11 @@ key's to it for the checks of the store it copies out of alone. The move stores 
 the control state before its copy, until its purge is confirmed or its copy removed
 (`_keep_stamps`), so the purge that `_finish_gone` finishes once the source's head is gone
 carries with the same stamp; one that finds none stored checks every request and carries
-none, and a key whose request the target lacks stays `purging`. An ask or a person's
+none, and a key whose request the target lacks stays `purging`. A move of a key left
+`purging` while the source's head stands, over the copy the earlier move landed, keeps that
+stamp, copies the requests above it alone, as a carry does, and then raises it
+(`_move_stamps`): a request the target lacks at or below it was deleted there since, as a
+redaction of the copy deletes them. An ask or a person's
 decision reads the memory's head again and draws its version once its write holds its place
 (`change_requests.suggest`), which the purge's delete of the head comes before or waits for,
 so none lands in the source once the deletes ran. A decision's address names the store that
@@ -1215,13 +1219,16 @@ async def _copy_keyed(
     to_key: str,
     scope: str,
     stamp: int,
+    asks_since: int | None = None,
 ) -> None:
     """The keyed copies of the key at `to_key`, its change requests last among them, those
-    at a version no newer than the move's `stamp`, with their asks' labels
-    (`_with_ask_labels`), then the edges, only once every other one wrote whole
-    (`store.copy_rows`): RuntimeError naming what wrote short, so no edge stands at the
-    target beside rows written short. A request above the stamp is left to the purge's
-    check, which finds the target lacks it and carries it (`_carry_asks`)."""
+    at a version no newer than the move's `stamp` and, over a copy an earlier move landed,
+    newer than `asks_since`, the stamp that move stored for the source's checks, as a carry
+    copies them (`_carry_key`), with their asks' labels (`_with_ask_labels`), then the
+    edges, only once every other one wrote whole (`store.copy_rows`): RuntimeError naming
+    what wrote short, so no edge stands at the target beside rows written short. A request
+    above the stamp is left to the purge's check, which finds the target lacks it and
+    carries it (`_carry_asks`)."""
 
     async def rows() -> None:
         short = await store.copy_rows(
@@ -1233,7 +1240,7 @@ async def _copy_keyed(
             from_namespace=from_store,
             to_namespace=to_store,
             to_key=to_key,
-            since=None,
+            since=asks_since,
             until=stamp,
         ):
             short.append("loom.memory_change_requests")
@@ -1464,25 +1471,26 @@ async def _write_target(
     to_key: str,
     set_keys: Mapping[str, Any],
     stamp: int,
+    asks_since: int | None = None,
 ) -> _Copied:
     """Steps one to three of a move of the decision `head` heads to `to_key`, under its
     review lease, which the caller holds: unless refused, every memory version, its search
     documents, its proposals, the keyed rows, the change requests at or below the move's
-    `stamp` among them, its edges and, last, its records, with the scope links it holds at
-    the source. The records go last so that a move stopped before
-    them holds none at the target: an older build takes records stating a part's versions
-    at their times for its own copy of that part, and would purge the collection's
-    decision onto it (rolling-upgrade rule 1124). Their checks run first
-    (`records.check_copy`), as the versions' reads and the authority's delivery check do
-    (`_versions_to_copy`), so a target another decision's active record holds is refused,
-    and a version the journal has not delivered answers `busy`, before anything is
-    written. Refused when the target's head `there` at `to_key` is
-    another decision, or, where the target holds no head yet, when its blacklist refuses
+    `stamp` among them (over a landed copy, those above `asks_since` alone: `_copy_keyed`),
+    its edges and, last, its records, with the scope links it holds at the source. The
+    records go last so that a move stopped before them holds none at the target: an older
+    build takes records stating a part's versions at their times for its own copy of that
+    part, and would purge the collection's decision onto it (rolling-upgrade rule 1124).
+    Their checks run first (`records.check_copy`), as the versions' reads and the
+    authority's delivery check do (`_versions_to_copy`), so a target another decision's
+    active record holds is refused, and a version the journal has not delivered answers
+    `busy`, before anything is written. Refused when the target's head `there` at `to_key`
+    is another decision, or, where the target holds no head yet, when its blacklist refuses
     this one; `busy` where the target holds no head yet but a history of the key, a history
     left by a removed copy whose delete still runs, which the version copy would take for
-    versions it holds. A head there under an earlier incarnation of the source's key is
-    the start of this decision's own copy, which a move stopped partway left
-    (`_copied_head`): the move goes on over it."""
+    versions it holds. A head there under an earlier incarnation of the source's key is the
+    start of this decision's own copy, which a move stopped partway left (`_copied_head`):
+    the move goes on over it."""
     memory_key = head.memory_key
     try:
         if there is not None and str(there.memory_id) != str(head.memory_id):
@@ -1529,6 +1537,7 @@ async def _write_target(
             to_key=to_key,
             scope=scope,
             stamp=stamp,
+            asks_since=asks_since,
         )
         await records.copy_records(
             org,
@@ -1598,6 +1607,41 @@ async def _keep_stamps(
     keys = sorted(memory_ids)
     kept = await bounded_gather(MOVES_AT_ONCE, (keep(k) for k in keys))
     return [k for k, ok in zip(keys, kept, strict=True) if ok]
+
+
+async def _move_stamps(
+    org: str,
+    ids: Mapping[str, str],
+    at: Mapping[str, str],
+    there: Mapping[str, MemoryRow],
+    *,
+    from_store: str,
+    to_store: str,
+    since: int,
+) -> tuple[dict[str, _Stamp], dict[str, int]]:
+    """The stamp of each move of `ids` (key -> memory id) that the control state holds once
+    this returns, and the stamp of the source's checks of each key whose target holds the
+    copy an earlier move of the decision landed (`_landing`; `there`: the target's heads
+    at the keys `at` names), whose stamp is stored. Such a key keeps that stamp: every
+    change request of the source at or below it was in the target once that copy or a
+    later carry landed, so one the target lacks was deleted there since, as a redaction of
+    the copy deletes them, and the copy brings only those above it, as a carry does
+    (`_carry_key`); and should this move stop, the removal of the copy still carries a
+    request filed on it since that move (`_remove_held_strays`). Each other key's stamp is
+    `since`, stored over any other (`_keep_stamps`); one not stored is left out."""
+    # The copy a move of this decision landed holds its head under the source's id.
+    standing = {
+        k: at[k] for k, i in ids.items() if at[k] in there and str(there[at[k]].memory_id) == i
+    }
+    prior = await _stamps(org, [ids[k] for k in standing], from_store=from_store)
+    kept: dict[str, _Stamp] = {}
+    if held := {k: to_key for k, to_key in standing.items() if ids[k] in prior}:
+        land = await _landing(org, held, from_store=from_store, to_store=to_store)
+        kept = {k: prior[ids[k]] for k in land.landed}
+    fresh = {k: i for k, i in ids.items() if k not in kept}
+    stored = await _keep_stamps(org, fresh, from_store=from_store, since=since)
+    stamps = {**dict.fromkeys(stored, _Stamp(since)), **kept}
+    return stamps, {k: stamp.of(from_store) for k, stamp in kept.items()}
 
 
 async def _stamps(org: str, memory_ids: Collection[str], *, from_store: str) -> dict[str, _Stamp]:
@@ -1795,13 +1839,15 @@ async def _move_held(
     until: float,
     before_copy: BeforeCopy | None = None,
 ) -> tuple[dict[str, str], list[str], _Stamps | None]:
-    """Steps one to five of the moves of `heads` (key -> its source head), under their review
-    leases, which the caller holds: each read again there, and with `docs`, the source's
-    documents, judged again as a widening judges it (`_judge`, `_carried`), then
+    """Steps one to five of the moves of `heads` (key -> its source head), under their
+    review leases, which the caller holds: each read again there, and with `docs`, the
+    source's documents, judged again as a widening judges it (`_judge`, `_carried`), then
     `before_copy`, whose answer other than '' stops every move there with nothing copied,
-    the move's stamp drawn (`decision_purge.request_stamp`) and stored (`_keep_stamps`), a
-    move whose stamp is not stored `busy` with nothing copied, its target written at the key
-    it moves to with the change requests at or below the stamp (`_at`, `_write_target`), its
+    the move's stamp drawn (`decision_purge.request_stamp`) and stored, or, over the copy an
+    earlier move of the decision landed, that move's stamp kept (`_move_stamps`), a move
+    whose stamp is not stored `busy` with nothing copied, its target written at the key it
+    moves to with the change requests at or below the stamp drawn, over a landed copy those
+    above the kept stamp alone, which is then raised to it (`_at`, `_write_target`), its
     link set sent, then the source purged at the version copied, with the change requests
     written since the stamp that the target lacks carried there first (`_purge`), which
     names it in the target in each link another decision holds to it, and the stamp deleted
@@ -1831,19 +1877,21 @@ async def _move_held(
         todo = {k: row for k, row in todo.items() if k not in out}
     if todo and before_copy is not None and (why := await before_copy()):
         return out | dict.fromkeys(todo, why), [], None
-    # Drawn before any copy, once no change request of the source below it can still land:
-    # one newer may be one the copy missed, and one no newer was there for the copy
+    # Drawn before any copy, once no change request of the source at or below it can still
+    # land: each of those was there for the copy, and none above it is in the copy
     # (`_purge`).
     since = await decision_purge.request_stamp(org, from_store) if todo else None
     if since is None:
         return out | dict.fromkeys(todo, "busy"), [], None
     ids = {k: str(row.memory_id) for k, row in todo.items()}
-    stamped = set(await _keep_stamps(org, ids, from_store=from_store, since=since))
-    out |= {k: "busy" for k in todo if k not in stamped}
-    todo = {k: row for k, row in todo.items() if k in stamped}
-    stamps = _Stamps.held(from_store, {ids[k]: _Stamp(since) for k in todo}, ids)
     at = {k: _at(renamed, k) for k in todo}
     there = await extractor_heads(org, to_store, at.values())
+    held, over = await _move_stamps(
+        org, ids, at, there, from_store=from_store, to_store=to_store, since=since
+    )
+    out |= {k: "busy" for k in todo if k not in held}
+    todo = {k: row for k, row in todo.items() if k in held}
+    stamps = _Stamps.held(from_store, {ids[k]: held[k] for k in todo}, ids)
     got = await bounded_gather(
         MOVES_AT_ONCE,
         (
@@ -1856,6 +1904,7 @@ async def _move_held(
                 to_key=at[k],
                 set_keys=set_keys,
                 stamp=since,
+                asks_since=over.get(k),
             )
             for k, row in todo.items()
         ),
@@ -1864,6 +1913,12 @@ async def _move_held(
     out |= {k: c.left for k, c in copies.items() if c.left}
     undo = [k for k, c in copies.items() if c.left and c.wrote]
     copied = sorted(k for k, c in copies.items() if not c.left)
+    # Over a landed copy, the source's requests at or below this stamp are in the target
+    # now, or were deleted there since: the source's checks count from it, as once a carry
+    # landed (`_raise_stamps`).
+    await _raise_stamps(
+        org, stamps, {ids[k]: since for k in copied if k in over}, namespace=from_store
+    )
     sent = await bounded_gather(
         MOVES_AT_ONCE,
         (_link(org, to_store, at[k], memory_id=ids[k], links=copies[k].links) for k in copied),
@@ -1898,44 +1953,33 @@ async def _move_held(
     return out, undo, stamps
 
 
-async def _finish_gone(
-    org: str,
-    memory_keys: Collection[str],
-    *,
-    from_store: str,
-    to_store: str,
-    renamed: Mapping[str, str],
-    until: float,
-) -> dict[str, str]:
-    """The moves of `memory_keys`, keys with no row left at the source: one whose copy
-    landed at the target (the target holds a live or kept edge at the key it moves to
-    (`_at`) under a memory id the source's edges of the key name, its head under one of
-    those ids, and records, which a move writes last, unless the source's key holds no
-    record in any version and none of the copy's edges, in any state, names one
-    (`record_ids`), as for a decision with none, whose move copies none) had its purge
-    sent and not confirmed, and only that purge is finished, with the stamp the move
-    stored (`_stamps`): a change request written since it that the target lacks, such as
-    one a carry that failed left, is carried then (`_purge`), and a key with no stamp
-    stored carries none and stays `purging` while the target lacks a request its source
-    holds; the stamp is deleted once the purge is confirmed. Any other is `gone`, a head
-    there under another id included, which is no copy of the move's and keeps its key:
-    the decision's edges there alone are written `deleted` (`_edges_deleted`), as a
-    removal finds them where another write took the key, and the key is `purging` until
-    they are. A copy writes its head before its edges, and both before its records, so
-    edges with no head at the target, or a head and edges with no record while the
-    source's key still holds records or one of the copy's edges names one, are what a
-    move stopped before its records or a removal of a copy left unconfirmed, whose source
-    is gone since: that copy is removed, at the head's version where it has one, and the
-    key is `purging` until the removal is confirmed. A key `gone` after either ends there,
-    and its move's stamp is deleted with it. An edge names records only once a
-    placement pins it, so a decision no other document was placed onto, such as one only
-    the document it was mined from states, has edges that name none: its copy stopped
-    before its records, whose source's records a purge took with its rows, reads as one
-    of a decision with none and is kept, its move finished, by choice, since a copy is
-    deleted only where the stores show what it lacks."""
-    if not memory_keys:
-        return {}
-    at = {k: _at(renamed, k) for k in memory_keys}
+@dataclass(frozen=True, slots=True)
+class _Landing:
+    """What the target holds of a move's copies, by the source's key (`_landing`): the
+    memory ids of the source's edges under which it holds a live or kept edge at the key
+    the move writes at (`edged`), its heads at those keys, by that key (`heads`), the
+    copies that landed, each with its head there (`landed`), those stopped before their
+    records (`cut`), the keys whose head there is under another id (`taken`), and, for
+    those and the copies no record decided, the target's edges under those ids (`edges`)."""
+
+    edged: dict[str, set[str]]
+    heads: dict[str, MemoryRow]
+    landed: dict[str, MemoryRow]
+    cut: set[str]
+    taken: set[str]
+    edges: dict[str, list[LineageEdge]]
+
+
+async def _landing(org: str, at: Mapping[str, str], *, from_store: str, to_store: str) -> _Landing:
+    """What the target holds of the copies of moves of the keys `at` (the source's key ->
+    the key a move writes it at, `_at`). A copy landed where the target holds a live or
+    kept edge at that key under a memory id the source's edges of the key name, its head
+    under one of those ids, and records, which a move writes last, unless the source's key
+    holds no record in any version and none of the copy's edges, in any state, names one
+    (`record_ids`), as for a decision with none, whose move copies none. A copy writes its
+    head before its edges, and both before its records, so a head and edges with no record
+    while the source's key holds records or one of the copy's edges names one are what a
+    move stopped before its records left, or a removal of a copy whose deletes ran."""
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
     heads = await extractor_heads(org, to_store, [at[k] for k in edged])
@@ -1959,19 +2003,57 @@ async def _finish_gone(
             there = await decision_sources.edges_of_decisions(
                 org, [extractor_key(to_store, at[k]) for k in sorted(edges_of)]
             )
-
-    def edges_at(k: str) -> list[LineageEdge]:
-        return [
-            e for e in there.get(extractor_key(to_store, at[k]), []) if str(e.memory_id) in edged[k]
-        ]
-
+    edges = {
+        k: [e for e in there.get(extractor_key(to_store, at[k]), []) if str(e.memory_id) in ids]
+        for k, ids in edged.items()
+        if k in edges_of
+    }
     # Records the source still holds, or an edge a placement pinned to a record, which the
     # move copies before the records, show a copy stopped before its records.
-    cut = {k for k in unrecorded if k in sourced or any(e.record_ids for e in edges_at(k))}
+    cut = {k for k in unrecorded if k in sourced or any(e.record_ids for e in edges[k])}
     landed = {k: head for k, head in copied.items() if k not in cut}
+    return _Landing(edged, heads, landed, cut, taken, edges)
+
+
+async def _finish_gone(
+    org: str,
+    memory_keys: Collection[str],
+    *,
+    from_store: str,
+    to_store: str,
+    renamed: Mapping[str, str],
+    until: float,
+) -> dict[str, str]:
+    """The moves of `memory_keys`, keys with no row left at the source: one whose copy
+    landed at the target (`_landing`) had its purge sent and not confirmed, and only that
+    purge is finished, with the stamp the move
+    stored (`_stamps`): a change request written since it that the target lacks, such as
+    one a carry that failed left, is carried then (`_purge`), and a key with no stamp
+    stored carries none and stays `purging` while the target lacks a request its source
+    holds; the stamp is deleted once the purge is confirmed. Any other is `gone`, a head
+    there under another id included, which is no copy of the move's and keeps its key:
+    the decision's edges there alone are written `deleted` (`_edges_deleted`), as a
+    removal finds them where another write took the key, and the key is `purging` until
+    they are. A copy writes its head before its edges, and both before its records, so
+    edges with no head at the target, or a head and edges with no record while the
+    source's key still holds records or one of the copy's edges names one, are what a
+    move stopped before its records or a removal of a copy left unconfirmed, whose source
+    is gone since: that copy is removed, at the head's version where it has one, and the
+    key is `purging` until the removal is confirmed. A key `gone` after either ends there,
+    and its move's stamp is deleted with it. An edge names records only once a
+    placement pins it, so a decision no other document was placed onto, such as one only
+    the document it was mined from states, has edges that name none: its copy stopped
+    before its records, whose source's records a purge took with its rows, reads as one
+    of a decision with none and is kept, its move finished, by choice, since a copy is
+    deleted only where the stores show what it lacks."""
+    if not memory_keys:
+        return {}
+    at = {k: _at(renamed, k) for k in memory_keys}
+    land = await _landing(org, at, from_store=from_store, to_store=to_store)
+    edged, heads, cut, landed = land.edged, land.heads, land.cut, land.landed
     out = dict.fromkeys(memory_keys, "gone")
-    if taken:
-        edges = {k: [e for e in edges_at(k) if e.state in SUPPORTING_STATES] for k in taken}
+    if land.taken:
+        edges = {k: [e for e in land.edges[k] if e.state in SUPPORTING_STATES] for k in land.taken}
         out |= dict.fromkeys(
             await _edges_deleted({k: es for k, es in edges.items() if es}), "purging"
         )

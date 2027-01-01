@@ -1028,6 +1028,13 @@ async def _purge_group(
                 # A request still on its way may land after the check below and go with the
                 # deletes, uncarried: the group answers unconfirmed, and the next call waits
                 # and checks again.
+                log.info(
+                    "decision purge: %d content sends of namespace %s (org %s) may still "
+                    "land; the move's group checks its change requests at the next call",
+                    len(sends),
+                    namespace,
+                    org,
+                )
                 return
         if moved_to is not None:
             await _asks_held(org, namespace, moved_to, ids, since=asks_since)
@@ -1063,7 +1070,7 @@ async def _purge_group(
         # move's purge, `AsksLeft`, or one that fails, included), whether or not it confirms.
         if taken:
             await _downgrade_and_announce(org, namespace, group, heads.values())
-    if not fenced:
+    if not fenced or (moved_to is not None and sends):
         return []
     return await _after_deletes(
         org,
@@ -1077,7 +1084,6 @@ async def _purge_group(
         sends=sends,
         schemas=schemas,
         by_id=with_ids is not None,
-        moved=moved_to is not None,
     )
 
 
@@ -1094,21 +1100,9 @@ async def _after_deletes(
     sends: Sequence[content_deliveries.InFlight],
     schemas: Sequence[str] | None,
     by_id: bool,
-    moved: bool,
 ) -> list[str]:
     """A group's steps once its deletes ran: the names its rows held pruned again, then,
-    with no content send left, its residue check (`_clean`): the keys with nothing left.
-    Nothing for a decision move's group (`moved`) with a content send left, whose
-    ClickHouse deletes did not run (`_purge_group`): the next call runs them."""
-    if moved and sends:
-        log.info(
-            "decision purge: %d content sends of namespace %s (org %s) may still land; the "
-            "move's group checks its change requests at the next call",
-            len(sends),
-            namespace,
-            org,
-        )
-        return []
+    with no content send left, its residue check (`_clean`): the keys with nothing left."""
     if names:
         # Again once the rows are gone: a purge of other keys beside this one, whose prune
         # ran while these rows held its names, left them to this one.

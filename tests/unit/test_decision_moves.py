@@ -136,6 +136,9 @@ class _World:
     there: Any = None
     confirmed_after: int = 0  # purge calls before a key is confirmed
     purges: int = 0
+    # Whether the fence of the source's purge stays busy: each call deletes and confirms
+    # nothing.
+    fence_busy: bool = False
     undo_confirmed_after: int = 0  # the same, of a copy's removal at the target
     undos: int = 0
     moved_first: set[str] = field(default_factory=set)
@@ -468,6 +471,8 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
             return list(keys)
         w.purges += 1
         w.log.append(("purge", namespaces, kw["cause"], kw.get("held_at")))
+        if w.fence_busy:
+            return []
         if w.purges == 1 and (moved := [k[4] for k in keys if k[4] in w.moved_first]):
             raise decision_purge.HeadsMoved(moved)
         if w.moved_later and w.purges > 1:
@@ -515,8 +520,8 @@ def world(monkeypatch: pytest.MonkeyPatch, control: _Control) -> _World:
             yield lambda _: None
 
     async def in_scope(org: str, namespaces: list[str]) -> list[Any]:
-        assert namespaces == [MIRROR]
-        return ["row"] if w.in_flight else []
+        assert namespaces in ([MIRROR], [COLLECTION])
+        return ["row"] if w.in_flight and namespaces == [MIRROR] else []
 
     async def wait_gone(org: str, seen: list[Any], **_: Any) -> list[Any]:
         if seen:
@@ -1334,6 +1339,79 @@ def test_an_ask_not_carried_keeps_the_source_and_the_copy(
     assert carried == []
     assert _purge_steps(world) == [("purge", [MIRROR]), ("asks left", MIRROR), ("released", ID)]
     assert world.target_versions == [40, 41, 42]
+
+
+def _left_purging(world: _World, monkeypatch: pytest.MonkeyPatch, authority: str) -> None:
+    """A move whose purge's fence stayed busy through its wait, under `authority`: the key
+    is left `purging`, the source's head and its requests in place and the copy serving in
+    the collection, with the move's stamp stored."""
+    world.pg = authority == "postgres"
+    world.asks[MIRROR] = {"asked before": BEFORE}
+    world.fence_busy = True
+    with monkeypatch.context() as patch:
+        # Room for the lease, none for a second call after the first wait.
+        patch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+        assert _move() == decision_moves.Moved(KEY, "purging")
+    assert _asks(world) == {MIRROR: {"asked before"}, COLLECTION: {"asked before"}}
+    assert [v.body for v in world.control.keys.values()] == [{"from": MIRROR, "since": STAMP}]
+    world.fence_busy, world.there = False, _row(namespace=COLLECTION)
+    world.log.clear()
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_does_not_bring_back_a_request_a_redaction_there_deleted(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, and a redaction of the copy in
+    the collection, which takes no lease, then deleted the change request the copy brought.
+    Fails when the next assignment's move, over that landed copy, copies the request back
+    from the source, where it still stands: a copy up to a stamp of its own reads it. The
+    move keeps the stamp the earlier one stored, copies only the requests above it, an ask
+    filed at the source since among them, and purges the source."""
+    _left_purging(world, monkeypatch, authority)
+    world.redacted[COLLECTION], world.asks[COLLECTION] = set(world.asks[COLLECTION]), {}
+    world.asks[MIRROR]["asked since"] = AFTER
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _asks(world) == {MIRROR: set(), COLLECTION: {"asked since"}}
+    assert ("asks", MIRROR, COLLECTION, KEY, [ID]) in world.log
+    assert "copy" not in _names(world)
+    assert world.control.keys == {}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_checks_from_its_own_stamp_once_its_copy_lands(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, an ask filed at the source
+    since, and the next assignment's move over that landed copy, which brings the ask; a
+    redaction of the copy in the collection then deleted it before the purge's check.
+    Fails when the check counts from the kept stamp rather than the move's own, once its
+    copy landed: the ask, below the move's stamp, was in the collection for that copy, and
+    carrying it back would undo the redaction."""
+    _left_purging(world, monkeypatch, authority)
+    world.asks[MIRROR]["asked since"] = AFTER
+    world.redacted_after_copy = {COLLECTION}
+    assert _move() == decision_moves.Moved(KEY, "")
+    assert _asks(world) == {MIRROR: set(), COLLECTION: set()}
+    assert world.control.keys == {}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_a_repeat_over_a_landed_copy_that_stops_carries_an_ask_filed_on_it_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A key left `purging` with the source's head standing, an agent then filed an ask on
+    the copy in the collection, and the next assignment's move over that copy stopped (its
+    records' copy failed). Fails when the copy's removal deletes the ask with the copy: the
+    removal's check counts the collection's requests from the stamp the move stored, and a
+    stamp drawn since, stored over the earlier one, would hide an ask filed between the
+    two. The removal carries the ask to the source first."""
+    _left_purging(world, monkeypatch, authority)
+    world.asks[COLLECTION]["asked on the copy"] = AFTER
+    world.copy_fails = RuntimeError("the store refused")
+    assert _move() == decision_moves.Moved(KEY, "failed")
+    assert _asks(world) == {MIRROR: {"asked before", "asked on the copy"}, COLLECTION: set()}
+    assert world.control.keys == {}
 
 
 @pytest.mark.parametrize(("authority", "left"), [("clickhouse", "busy"), ("postgres", "purging")])
@@ -2880,7 +2958,7 @@ def test_every_copy_filters_its_rows_in_an_inner_query() -> None:
         head, _, inner = copy.insert.partition(" FROM (SELECT * FROM ")
         assert "REPLACE (" in head and "WHERE" not in head, copy.table
         assert inner.endswith(")") and "namespace = {ns:String}" in inner, copy.table
-        assert copy.count.startswith(f"SELECT count() AS n FROM {copy.table}")
+        assert copy.count.startswith(f"SELECT count() AS n FROM {copy.source or copy.table}")
 
 
 def test_a_copy_that_writes_fewer_rows_than_the_source_holds_is_named() -> None:

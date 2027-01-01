@@ -1006,6 +1006,64 @@ async def test_a_moves_copy_of_the_change_requests_writes_none_above_its_stamp(
     ]
 
 
+class AskedAgainCH(KeptCH):
+    """A `KeptCH` on which `again`, a change request asked again, lands right after a
+    copy's count and before its insert, and whose `INSERT ... SELECT` of the change
+    requests answers the rows it wrote, as a server's summary does."""
+
+    again: dict[str, Any] | None = None
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        row = await super().query_one(sql, params)
+        if sql.startswith("SELECT count() AS n") and self.again is not None:
+            again, self.again = self.again, None
+            await self.insert(domain.TABLE, [again])
+        return row
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        if not sql.startswith(f"INSERT INTO {domain.TABLE} SELECT"):
+            return await super().execute(sql, params, **kw)
+        before = await self._rows()
+        await super().execute(sql, params, **kw)
+        return await self._rows() - before
+
+    async def _rows(self) -> int:
+        (row,) = await self.query_all(f"SELECT count() AS rows FROM {domain.TABLE}")
+        return int(row["rows"])
+
+
+@pytest.mark.parametrize("since", [None, 1], ids=["move", "carry"])
+async def test_a_request_asked_again_above_the_stamp_during_a_copy_is_copied_whole(
+    tmp_path: Path, since: int | None
+) -> None:
+    """A request at or below a copy's stamp is asked again above it between the copy's
+    count and its insert. Fails when the copy reads the requests with FINAL, under which
+    its filter on the version runs after the newest row is picked: the insert then misses
+    the row its count read, and the copy answers that it wrote short, which fails the
+    move or drops the carry. The copy reads each request's newest row at or below the
+    stamp, the same in both statements, and writes it; the purge's check carries the row
+    asked again."""
+    ch = AskedAgainCH(tmp_path, ddl("memory_change_requests"))
+    asked = _ask(MIRROR, "r1", version=STAMP - 1)
+    await ch.insert(domain.TABLE, [asked])
+    ch.again = {**asked, "version": STAMP + 2}
+    assert await move_store.copy_change_requests(
+        ORG,
+        [asked["memory_id"]],
+        from_namespace=MIRROR,
+        to_namespace=COLLECTION,
+        to_key=OLD,
+        since=since,
+        until=STAMP,
+        ch=ch,
+    )
+    held = await ch.query_all(
+        "SELECT requester, version FROM loom.memory_change_requests WHERE namespace = {ns:String}",
+        {"ns": COLLECTION},
+    )
+    assert held == [{"requester": "r1", "version": STAMP - 1}]
+
+
 async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_label(
     moved: Moved, monkeypatch: pytest.MonkeyPatch
 ) -> None:
