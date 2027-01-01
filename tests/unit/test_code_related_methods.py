@@ -41,7 +41,13 @@ def _rows(method: str = "Count") -> list[CodeUnit]:
                 "type Tree struct {\n" + "".join(f"    index{j} int\n" for j in range(80)) + "}\n"
             )
         elif name == method:
-            code = f"func (t *Tree) {name}() int {{ return t.nodes() }}\n"
+            code = (
+                f"func (t *Tree) {name}() int {{\n"
+                "    if t == nil {\n        return 0\n    }\n"
+                "    size := t.nodes()\n"
+                "    if size < 0 {\n        return 0\n    }\n"
+                "    return size\n}\n"
+            )
         rows.append(
             CodeUnit(
                 unit_id=name or "Tree",
@@ -110,7 +116,8 @@ async def test_the_type_leads_but_the_call_and_its_helper_get_the_space(
         assert await _order(_state(), rows, query, k=k) == order
     cards, _ = budget_units(order[:5], 0, bodies="none")
     cap = sum(map(estimate_unit_tokens, [order[0], *cards[1:]]))
-    assert budget_units(order[:5], cap)[0][0] == order[0]
+    regular, _ = budget_units(order[:5], cap)
+    assert regular[0] == order[0] and regular[1].elided
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
