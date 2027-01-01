@@ -37565,28 +37565,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       changes). On N every refusal check of a write, and every read that predicts or
       mirrors one (a read of the past, a restore's marks, a change request's refused
       values), binds both names a key is held under (`naming.key_names`) in its one
-      statement; a ClickHouse write takes a refusal stripe of the namespace scope of both
-      names, and a Postgres write tries the namespace lock of both. N-1 checks a row
-      against the refusals of the name it is stored in alone, an evidence import's chunk
-      in a shadow against its target's too, and takes the stripe and tries the lock of
-      that name alone. While both serve, N-1 can store a text deleted or erased under the
-      other name, as it did before; N refuses it. Each fence still meets its deletion. On
-      ClickHouse a forget of a row with user `-` takes every stripe of the namespace scope
-      of the name its row is stored in, a forget of a named user's row takes that user's
-      scope whole, and an erasure takes every stripe of the scope it erases. On Postgres
-      every forget takes its user's lock exclusively, and an erasure page takes its
-      namespaces' locks. A writer on either build holds a stripe of its user's scope, or
-      takes its user's lock, and holds a stripe, or tries the lock, of each name its check
-      reads, so it meets every deletion whose refusals that check reads. N runs every
-      refusal read of a request as uncounted work (`ch.uncounted_in_request`), so its
-      `Server-Timing` and ledger rows leave those statements out, while N-1 counts them:
-      the same call reports fewer statements on N. A text N-1 stored in the window stays,
-      as a write before the deletion would, until its writer deletes it. No operator step
-      is needed and a rollback needs none: both builds read the same rows.
+      statement; a ClickHouse write takes a refusal stripe of the namespace scope of
+      both names, and a Postgres write tries the namespace lock of both. N-1 checks a
+      row against the refusals of the name it is stored in alone, an evidence import's
+      chunk in a shadow against its target's too, and takes the stripe and tries the
+      lock of that name alone (an import's shadow chunk takes both). While both serve,
+      N-1 can store a text deleted or erased under the other name, as it did before; N
+      refuses it. Each fence still meets its deletion. On ClickHouse a forget of a row
+      with user `-` takes every stripe of the namespace scope of the name its row is
+      stored in, a forget of a named user's row takes that user's scope whole, and an
+      erasure takes every stripe of the scope it erases. On Postgres every forget takes
+      its user's lock exclusively, and an erasure page takes its namespaces' locks. A
+      writer on either build holds a stripe of its user's scope, or takes its user's
+      lock, and holds a stripe, or tries the lock, of each name its check reads, so it
+      meets every deletion whose refusals that check reads. N runs every refusal read of
+      a request as uncounted work (`ch.uncounted_in_request`), so its `Server-Timing`
+      and ledger rows leave those statements out, while N-1 counts them: the same call
+      reports fewer statements on N. A text N-1 stored in the window stays, as a write
+      before the deletion would, until its writer deletes it. No operator step is needed
+      and a rollback needs none: both builds read the same rows.
       `tests/unit/test_refusal_scopes_shadow_writes.py`,
       `tests/unit/test_refusal_erasure_scope.py` and
-      `tests/unit/test_memory_refusal_fence.py` check N's side; the mixed-version gate does
-      not check this rule.
+      `tests/unit/test_memory_refusal_fence.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -263,14 +263,15 @@ class _HeldUnder(_Policy):
         self.bound: list[list[str]] = []
 
     async def fetch(self, sql: str, *args: Any) -> Any:
-        names = list(args[1]) if isinstance(args[1], list | tuple) else [args[1]]
+        names = args[1]
+        assert isinstance(names, list), "a policy statement binds the names as $2"
         self.bound.append(names)
         if self.name not in names:
             return []
         return await super().fetch(sql, *args)
 
     async def query_all(self, sql: str, params: Any = None) -> Any:
-        names = list(params["names"]) if "names" in params else [params["ns"]]
+        names = list(params["names"])
         self.bound.append(names)
         if self.name not in names:
             return []
@@ -329,6 +330,28 @@ async def test_a_restore_marks_a_text_deleted_under_the_other_name(
     monkeypatch.setattr(refusals.pg, "connection", connection)
     texts = [("u", DELETED), ("u", KEPT)]
     assert await refusals.refused_whole_texts(store, "o", written, texts) == [True, False]
+    assert store.bound and all(names == naming.key_names(N) for names in store.bound)
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize(("recorded", "written"), ACROSS, ids=ACROSS_IDS)
+async def test_the_refused_values_of_a_key_include_a_text_deleted_under_the_other_name(
+    monkeypatch: pytest.MonkeyPatch, native: bool, recorded: str, written: str
+) -> None:
+    """`refused_values`, which a change request and a read of one key's values ask, finds
+    a text deleted under the other name of the key as refused, and a kept text not.
+    Fails when it reads the refusals of the key's stored name alone."""
+    store = _HeldUnder(recorded, DELETED)
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[_HeldUnder]:
+        yield store
+
+    monkeypatch.setattr(refusals.pg, "enabled", lambda: native)
+    monkeypatch.setattr(refusals.pg, "connection", connection)
+    key = ("o", written, "u")
+    assert await refusals.refused_values(store, key, [SAID], erasure_only=False)
+    assert not await refusals.refused_values(store, key, [KEPT], erasure_only=False)
     assert store.bound and all(names == naming.key_names(N) for names in store.bound)
 
 
@@ -485,9 +508,7 @@ class _DeletedUnder(DeletedValues):
         self.inserts: dict[str, list[dict[str, Any]]] = {}
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        bound = params or {}
-        names = bound.get("names") or [bound.get("ns")]
-        if "memory_refusals" in sql and self.name not in names:
+        if "memory_refusals" in sql and self.name not in (params or {})["names"]:
             return []
         return await super().query_all(sql, params)
 

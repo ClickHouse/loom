@@ -10484,17 +10484,22 @@ A content refusal holds under both names of a key. `memory.delete`, a user erasu
 namespace erasure record a refusal under the name the deleted row is stored in, and every
 refusal check reads the refusals of the key's namespace and of its shadow
 (`naming.key_names`): a write of `memory.set` or `memory.bulk_set`, a capture's facts and
-turns, an evidence import's chunks, and a decision move's copies, stored in either name, are
-each refused a text deleted or erased under the other. So are the reads that predict or
-mirror that check: a read of the past, a restore's marks of refused values and a change
+turns, an evidence import's chunks, and a decision move's copies, stored in either name,
+are each refused a text deleted or erased under the other. So are the reads that predict
+or mirror that check: a read of the past, a restore's marks of refused values and a change
 request's refused values. Both names are bound in the check's one statement, under
 ClickHouse and Postgres, so a check sends no more statements than one under a single name.
 A ClickHouse write takes a refusal stripe of the namespace scope of each name, and a
 Postgres write tries the namespace lock of each, so a deletion or an erasure under either
-name holds it back while it records. A write refused for a text deleted from a row stored
-under the other name gets the answer a write refused under its own name does: 422
-`VALIDATION_FAILED`, reason `forgotten`, from the same statements. It names no key, row,
-namespace or label set.
+name holds it back while it records. So a ClickHouse write into `n` waits in `fence.admit`
+while a deletion holds the gate of the namespace scope of `n~derived`, a forget of a user
+`-` row stored there or an erasure's capture of that scope, and answers 503
+`BACKEND_UNAVAILABLE` once it has waited the 60 s write limit; a Postgres write into `n`
+fails its try-lock, a retryable 503 `RefusalLocked`, while an erasure page holds the lock
+of `n~derived`. A write into `n~derived` waits or fails the same way on a deletion in `n`.
+A write refused for a text deleted from a row stored under the other name gets the answer
+a write refused under its own name does: 422 `VALIDATION_FAILED`, reason `forgotten`, from
+the same statements. It names no key, row, namespace or label set.
 
 The cost is one bit. A writer of the namespace without the grant of a label learns that
 the value it writes contains a text, as the policy compares texts after normalising them,
