@@ -6618,7 +6618,7 @@ async def _removed_unserved(
     (ErasureUnfinished, worded as the write's own store words it, as at an address with no
     such document) raise, as from a single write's removal (`_remove_landed_over`): no
     removal there could pass. A bulk delete's removal runs as private work, where what
-    raises is only logged for the operator, in the write's words."""
+    raises reaches only the operator's log, as its type and status, never its words."""
     uris = [d.source_uri for d in docs]
     try:
         # No audit row of the request takes the label of a document left behind.

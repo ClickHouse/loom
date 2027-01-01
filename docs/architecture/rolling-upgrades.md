@@ -37584,8 +37584,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read, or one ClickHouse does not hold) or 423 (a hold placed since the check), where
       N-1 answers the call. N's `knowledge.delete` also removes the other name's documents
       when its tombstone commits with its publication owed (503 `PUBLICATION_PENDING`),
-      where N-1 leaves them for the address's next write or delete. A rollback needs no step: what N removed stays
-      removed, as a `knowledge.delete` on N-1 removes it.
+      where N-1 leaves them for the address's next write or delete. A rollback needs no
+      step: what N removed stays removed, as a `knowledge.delete` on N-1 removes it.
       `tests/unit/test_bulk_document_writes_labelled.py` and
       `tests/unit/test_label_one_document.py` check N's side; the mixed-version gate does
       not check this rule.
