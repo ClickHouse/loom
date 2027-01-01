@@ -1,8 +1,10 @@
 """Per-request state of one memory.ask that crosses call boundaries without a
 parameter: the overrides an ask sets (`pipeline.ask` and `past_time.ask_at`) and the
 synthesizer reads, the telemetry the synthesizer writes and the result reads
-(`pipeline._synthesized_result` and `past_time.ask_at`), and whether a synthesis
-prompt held text no memory key names, which the answer's judge reads."""
+(`pipeline._synthesized_result` and `past_time.ask_at`), the premise verdict and the
+count mark of a synthesis call, which the answer served takes from the call that wrote
+it (`cascade._AskAnswer.serve`), and whether a synthesis prompt held text no memory key
+names, which the answer's judge reads."""
 
 from __future__ import annotations
 
@@ -60,15 +62,14 @@ def _reset_synth_telemetry() -> None:
 
 def _synth_telemetry(client: Any) -> dict[str, Any]:
     """What the ask's synthesis calls left for its result: the model that answered the
-    last one (the client's nominal model where the response named none), the call count,
-    the per-block token estimate, and whether the last call's count was rewritten."""
+    last one (the client's nominal model where the response named none), the call count
+    and the per-block token estimate."""
     from server.memory.domain import prompt_blocks as _pb
 
     return {
         "synth_model": _LAST_SYNTH_MODEL.get() or str(getattr(client, "model", "") or ""),
         "synth_calls": int(_SYNTH_CALLS.get() or 0),
         "prompt_blocks": _pb.current(),
-        "count_recomputed": bool(_LAST_COUNT_RECOMPUTED.get()),
     }
 
 
@@ -78,6 +79,11 @@ def _premise_verdict_of_last_call() -> str:
     from server.memory.domain.premise_line import LAST_PREMISE
 
     return str(LAST_PREMISE.get() or "")
+
+
+def _count_mark_of_last_call() -> bool:
+    """Whether the most recent synthesis call rewrote its count from its own item list."""
+    return bool(_LAST_COUNT_RECOMPUTED.get())
 
 
 def _retain_task_result(t: asyncio.Task[Any]) -> None:

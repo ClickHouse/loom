@@ -596,10 +596,16 @@ restorable removal record of that `doc_id` (`source_retired`, `store_retired`,
 `copy_expired`: a sync's retirement records one, which names its cause before its delete
 row does); the sync's own delete row (`store_retired`); any other tombstone (`deleted`);
 no row: `ttl` where documents expire, else `unknown`. The audit rows come before the
-record because a restored document keeps its `doc_id`: a person's delete after a restore
-answers `deleted`, never the cause of the retirement the restore undid. A `deferred`
-privacy record is never a privacy cause: a held document stays restorable, and its
-decisions retire like any deleted document's.
+record because a restored document keeps its `doc_id`: a person's delete whose row the
+cascade is served answers `deleted` after a restore, never the cause of the retirement the
+restore undid. A delete's row is filed under the namespace, so it counts for a document
+cited under the namespace or its derived shadow; a move's own row counts only for the
+name it left. The cascade runs with no caller, so it is served no audit row that carries
+a label, and it reads no event of a tombstone whose candidate rows carry more than eight
+distinct label lists (`deletions.LABEL_LISTS_MAX`): such a tombstone takes the rules
+after the audit rows, so a person's labelled delete after a restore answers the cause of
+the retirement the restore undid. A `deferred` privacy record is never a privacy cause:
+a held document stays restorable, and its decisions retire like any deleted document's.
 `excluded` is a cause only the deleted list reads (`knowledge.list` `deleted_only`).
 
 ### Acting
@@ -1413,6 +1419,23 @@ A caller is served a decision's text (`reader_view`) only when it holds the view
 the namespace, a decision row at the key lies in its read scope, and the identity that
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
+
+Each decision a caller may read goes to the run's record beside the reply's own rows
+(`request_work.note_served_aside`): the rows in its read scope that make the key readable
+and name its last writer, and the record whose text is served, each under the name it is
+stored in and with its label columns. Under the Postgres authority an active record's
+label columns are those of its writer's memory row at the key, which the head is judged by
+(`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
+a decision of another namespace records that namespace, and a decision stored in a derived
+shadow records its label set, whatever rows of its own the get notes. A decision the
+caller cannot read notes nothing of its own, and the successor of a get's departed Rests
+on key is read only once that key reads readable, the one case its entry serves it; a
+write's `not_live` key, which the write found a row of its writer's at, reads its
+successor whatever its view. A readable view its caller reads is noted whether or not the
+reply serves it, which over-records the run's record and never under-records it: a page
+reads a decision part's successor in the same round as the part, a get whose answer cuts
+its frontmatter reads every entry of its parse record, a write's warnings read every part
+of the open mark, and a confirm reads the views it is judged by and serves none of them.
 
 How a decision left and which decision superseded it come from the rows the caller reads.
 A document's Rests on list and a write's `decisions` warnings read them with

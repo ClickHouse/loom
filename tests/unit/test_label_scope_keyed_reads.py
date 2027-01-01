@@ -295,17 +295,32 @@ async def test_a_report_reference_to_a_hidden_head_finds_nothing(
     assert now == {ref: None if unheld else 2}
 
 
-async def test_a_hidden_head_is_no_address_a_report_may_name(unheld: bool) -> None:
-    """The label columns are read only while the condition leaves rows of the namespace
-    out: otherwise the address check reads the versions alone, as before."""
+@pytest.mark.parametrize("labelled_org", [True, False], ids=["labelled org", "plain org"])
+async def test_a_hidden_head_is_no_address_a_report_may_name(
+    unheld: bool, labelled_org: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In an org that may hold a labelled row the address check reads the label columns
+    under the namespace and its derived shadow, whose row outranks a tombstone a labelled
+    write left (`known_uris`); in one that holds none, the namespace's alone, and the
+    label columns only while the condition leaves rows of the namespace out: otherwise it
+    reads the versions alone."""
+    read: list[tuple[str, bool]] = []
 
     class _Rows:
         async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
-            assert ("reach_removed" in sql) is unheld
+            read.append((params["ns"], "reach_removed" in sql))
+            if params["ns"] != NS:
+                return []
             return [{"source_uri": URI, "version": 3, "reach_removed": [ENTRY]}]
 
+    async def possible(org: str) -> bool:
+        return labelled_org
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
     known = await documents_repo.known_uris(ORG, NS, [URI], ch=_Rows())  # type: ignore[arg-type]
     assert known == (set() if unheld else {URI})
+    shadow = naming.shadow_of(NS)
+    assert sorted(read) == ([(NS, True), (shadow, True)] if labelled_org else [(NS, unheld)])
 
 
 async def test_a_discussion_of_a_hidden_head_holds_no_facts_and_no_text(

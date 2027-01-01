@@ -991,7 +991,10 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
-and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
+and not listed. A copy made with `memory.copy_to` counts as the rule's own. A copy you are
+not served, such as one stored under a label you do not read, is no copy for your preview
+or run: the memory is judged as with no copy at its key, and a run proposes it under a new
+id. A service account's preview and run, and a scheduled run, judge every copy. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
 the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
 do not read too.
@@ -1059,7 +1062,7 @@ One memory's refusal does not fail the run. A memory whose source changed betwee
 evaluation and the write is `refused` with `changed`, one whose copy's label names more
 namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
 `label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
-`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+`refused` with `blacklisted`, a locked or pinned copy is `refused` with `held`, and a write that
 failed for another reason is `failed` with the error code. A later run tries a `failed`
 memory again.
 
@@ -2288,7 +2291,9 @@ milliseconds, so one that slow means the window's statements, sent one after ano
 would not answer in time either. A count that failed is null, and so is `upstream_edges`
 when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
 the counted links into its key whose source key holds a live memory the reader can see,
-one per resting key and relation.
+one per resting key and relation. With `dependents_only` it reads that count alone:
+the key check, the links into the key and, when one is counted, the versions at the source
+keys.
 
 #### Names of a replaced decision in the worklist
 

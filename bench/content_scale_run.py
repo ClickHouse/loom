@@ -2,8 +2,9 @@
 calibrated, loaded onto a stack of the ladder's own, the exact hybrid truth computed from
 the same stream, then every class and readable share searched warm, cold-data and fully
 cold. The generator is load, not evidence: the run takes it whether the rig's check passed
-or not, and its results' generator section holds the spec with the rig's checks, marked as
-load (`rig_generator`).
+or not, and its results' load_generator section holds the spec with the rig's checks,
+marked as load (`rig_generator`). The growth file's generator section is another, which
+rung H3's gate reads.
 
 The stack keeps the shards' parts on an object store behind a filesystem cache, as
 ClickHouse Cloud does, and the run refuses one that does not and records which object store
@@ -706,7 +707,7 @@ async def _on_stack(
         )
     results: Results = {
         "rung": "L",
-        "generator": dict(generator),
+        "load_generator": dict(generator),
         "drawn": drawn(args),
         "object_stores": list(storage.stores),
         "searches": list(kept),

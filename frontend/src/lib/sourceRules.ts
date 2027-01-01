@@ -13,6 +13,7 @@ import {
   REMOVAL_WORDS,
   ruleAlreadySays,
   ruleLabel,
+  foundNothing,
   storeStill,
   typedCounts,
   type PendingChange,
@@ -329,6 +330,10 @@ export function ruleAddedToast(source: string, changes: readonly PendingChange[]
   const added = `Added the exclusion rule to ${source}.`;
   const change = changes[0];
   if (!change) return `${added} Loom never ${ruleKind === "min_length" ? "stores" : "reads"} what it matches.`;
+  // In an org with labelled documents a rule that matched nothing waits its hour too, and
+  // deletes what it matches then.
+  if (foundNothing(change))
+    return `${added} It takes effect ${momentAhead(change.deletes_at)}: what it matches then is deleted. Until then, Cancel on the source's row stops it.`;
   // Counts the server withholds: the caller's labels may hide an item the rule matches.
   const what = change.documents === null ? "What it matches" : typedCounts(change.by_type, change.documents);
   return `${added} ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
@@ -353,12 +358,14 @@ function deletedNoun(sourceKind: string, n: number): string {
 }
 
 /** What follows a rule's words in its row, each part " · "-led: who added it and when, and
- *  what it deleted; a document rule's says whether its document was deleted for good. */
+ *  what it deleted; a document rule's says whether its document was deleted for good, and
+ *  where the server withholds its tally (null) that what it removed stays deleted. */
 export function ruleRowTail(rule: RuleOut): string {
   const when = utcDate(rule.created_at);
   const on = when ? ` on ${when}` : "";
   const by = rule.created_by ? ` by ${rule.created_by}` : "";
   const removed = rule.removed ?? 0;
+  if (rule.kind === "document" && rule.removed === null) return ` · added${on}${by} · what it removed stays deleted`;
   if (rule.kind === "document") return ` · ${removed > 0 ? "deleted for good" : "added"}${on}${by}`;
   if (rule.kind === "unreadable") return "";
   const parts = [`added${by}${on}`];
@@ -373,7 +380,8 @@ export function ruleRowLine(rule: RuleOut): string {
   return `${rule.kind === "document" ? "One document: " : ""}${ruleLabel(rule)}${ruleRowTail(rule)}`;
 }
 
-/** Under a rule's row: what removing it reads again, and what it deleted for good. */
+/** Under a rule's row: what removing it reads again, and what it deleted for good; where
+ *  the server withholds the tally (null), that what it removed stays deleted. */
 export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?: number): string {
   const items = matchedNoun(rule.kind, sourceKind);
   const what: Record<string, string> = {
@@ -389,9 +397,11 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?
     min_length: `new ${items} shorter than ${rule.value?.chars ?? ""} characters`,
   };
   const lead = `Removing it: ${what[rule.kind] ?? "what it excluded"} will be read again.`;
+  const store = storeStill(sourceKind, backfillDays);
+  if (rule.removed === null)
+    return `${lead} What it removed stays deleted; only what it removed ${store.that} comes back.`;
   const n = rule.removed ?? 0;
   if (n <= 0) return lead;
-  const store = storeStill(sourceKind, backfillDays);
   return n === 1
     ? `${lead} The ${deletedNoun(sourceKind, 1)} it removed was deleted for good; it comes back only if ${store.it}.`
     : `${lead} The ${n} ${deletedNoun(sourceKind, n)} it removed were deleted for good; only those ${store.that} come back.`;
