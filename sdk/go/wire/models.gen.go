@@ -8141,19 +8141,20 @@ type CuratorFlagged struct {
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
-	Maintenance *map[string]int64         `json:"maintenance,omitempty"`
-	RunID       string                    `json:"run_id"`
-	StartedAt   string                    `json:"started_at"`
-	Status      string                    `json:"status"`
-	Outcome     string                    `json:"outcome"`
-	DurationMs  int64                     `json:"duration_ms"`
-	Mode        string                    `json:"mode"`
-	Counts      *map[string]int64         `json:"counts,omitempty"`
-	Model       *string                   `json:"model,omitempty"`
-	LLMCalls    *int64                    `json:"llm_calls,omitempty"`
-	SpendUsd    *float64                  `json:"spend_usd,omitempty"`
-	Questions   *[]CuratorQuestionCount   `json:"questions,omitempty"`
-	Corrections *[]CuratorCorrectionCount `json:"corrections,omitempty"`
+	Maintenance    *map[string]int64         `json:"maintenance,omitempty"`
+	RunID          string                    `json:"run_id"`
+	StartedAt      string                    `json:"started_at"`
+	Status         string                    `json:"status"`
+	Outcome        string                    `json:"outcome"`
+	DurationMs     int64                     `json:"duration_ms"`
+	Mode           string                    `json:"mode"`
+	Counts         *map[string]int64         `json:"counts,omitempty"`
+	Model          *string                   `json:"model,omitempty"`
+	LLMCalls       *int64                    `json:"llm_calls,omitempty"`
+	SpendUsd       *float64                  `json:"spend_usd,omitempty"`
+	Questions      *[]CuratorQuestionCount   `json:"questions,omitempty"`
+	Corrections    *[]CuratorCorrectionCount `json:"corrections,omitempty"`
+	CountsWithheld *bool                     `json:"counts_withheld,omitempty"`
 }
 
 // CuratorLastReminder is a model used by Loom operations.
@@ -8285,15 +8286,16 @@ type CuratorReports struct {
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest struct {
-	RequestID  string            `json:"request_id"`
-	State      string            `json:"state"`
-	FiledAt    string            `json:"filed_at"`
-	Asked      *int64            `json:"asked,omitempty"`
-	Answered   *int64            `json:"answered,omitempty"`
-	Calls      *int64            `json:"calls,omitempty"`
-	Usd        Optional[float64] `json:"usd,omitempty"`
-	Model      *string           `json:"model,omitempty"`
-	ModelTitle *string           `json:"model_title,omitempty"`
+	RequestID      string            `json:"request_id"`
+	State          string            `json:"state"`
+	FiledAt        string            `json:"filed_at"`
+	Asked          *int64            `json:"asked,omitempty"`
+	Answered       *int64            `json:"answered,omitempty"`
+	Calls          *int64            `json:"calls,omitempty"`
+	Usd            Optional[float64] `json:"usd,omitempty"`
+	Model          *string           `json:"model,omitempty"`
+	ModelTitle     *string           `json:"model_title,omitempty"`
+	CountsWithheld *bool             `json:"counts_withheld,omitempty"`
 }
 
 // CuratorSetup is a model used by Loom operations.
@@ -10087,6 +10089,7 @@ type ErasureListRow struct {
 	ReversalsCount         *int64                           `json:"reversals_count,omitempty"`
 	ResidueCount           *int64                           `json:"residue_count,omitempty"`
 	VerifiedAt             Optional[string]                 `json:"verified_at,omitempty"`
+	CountsWithheld         *bool                            `json:"counts_withheld,omitempty"`
 	HeldSkipped            Optional[int64]                  `json:"held_skipped,omitempty"`
 	WaitingOnHolds         Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
 	HoldsPartial           Optional[bool]                   `json:"holds_partial,omitempty"`
@@ -10137,6 +10140,7 @@ type ErasureRequestOutput struct {
 	Purge                        *bool                           `json:"purge,omitempty"`
 	FailureReason                *string                         `json:"failure_reason,omitempty"`
 	StepsCompleted               *[]string                       `json:"steps_completed,omitempty"`
+	CountsWithheld               *bool                           `json:"counts_withheld,omitempty"`
 	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
 	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
 }
@@ -10221,6 +10225,7 @@ type ErasureStatusOutput struct {
 	VerifiedAt                    Optional[string]                 `json:"verified_at,omitempty"`
 	Census                        Optional[map[string]int64]       `json:"census,omitempty"`
 	CopiesReached                 Optional[[]CopyReachedOut]       `json:"copies_reached,omitempty"`
+	CountsWithheld                *bool                            `json:"counts_withheld,omitempty"`
 	StorageClearAt                Optional[string]                 `json:"storage_clear_at,omitempty"`
 	KeysRetired                   Optional[bool]                   `json:"keys_retired,omitempty"`
 	Purge                         *bool                            `json:"purge,omitempty"`
@@ -16023,9 +16028,9 @@ type KnowledgeSourceRevocation struct {
 	LearnedAt string             `json:"learned_at"`
 	DueBy     string             `json:"due_by"`
 	DoneAt    *string            `json:"done_at,omitempty"`
-	Removed   *int64             `json:"removed,omitempty"`
-	Purged    *int64             `json:"purged,omitempty"`
-	Deferred  *int64             `json:"deferred,omitempty"`
+	Removed   Optional[int64]    `json:"removed,omitempty"`
+	Purged    Optional[int64]    `json:"purged,omitempty"`
+	Deferred  Optional[int64]    `json:"deferred,omitempty"`
 	HoldIds   Optional[[]string] `json:"hold_ids,omitempty"`
 }
 
@@ -25462,10 +25467,11 @@ type OrgCreateOutput = OrgClaimed
 
 // OrgDeleteInput is the request to org.delete.
 type OrgDeleteInput struct {
-	Name           string  `json:"name"`
-	Immediate      *bool   `json:"immediate,omitempty"`
-	Reason         *string `json:"reason,omitempty"`
-	ReissueReceipt *bool   `json:"reissue_receipt,omitempty"`
+	Name           string          `json:"name"`
+	Immediate      *bool           `json:"immediate,omitempty"`
+	Reason         *string         `json:"reason,omitempty"`
+	ReissueReceipt *bool           `json:"reissue_receipt,omitempty"`
+	Version        Optional[int64] `json:"version,omitempty"`
 }
 
 // OrgDeleteOutput is the response from org.delete.

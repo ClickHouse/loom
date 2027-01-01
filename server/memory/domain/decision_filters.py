@@ -9,11 +9,18 @@ A person is matched through the people tags a decision's row carries, one per pe
 of its owner and of its decision maker; an origin through the decision's live and kept
 lineage edges, which store it: no origin tag is written, since a tags-only write is a new
 memory version of every decision it tags. An edge that names a proposal as its version is
-no source of the decision: it supports a change waiting for a reviewer."""
+no source of the decision: it supports a change waiting for a reviewer.
+
+A read that serves a `high` decision without its value serves none of its people tags
+(`decision_schema.without_people_tags`), so a filter built here that names a person keeps
+no `high` row: neither a person filter, nor a tag filter that names a people tag
+(`people_tag_where`; `names_people` for a statement that builds its own tag predicate).
+The origin and the window name no person and judge a `high` row as any other."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import unicodedata
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -21,7 +28,9 @@ from typing import Any, Final, Literal
 from server.core import label_scope
 from server.core.keyed_hash import CONTACT_RE
 from server.core.label_scope import LabelScope
+from server.core.tag_sql import TagFilter
 from server.knowledge.domain.date_range import DateRange
+from server.memory.domain.decision_schema import is_people_tag
 from server.memory.domain.entity_kinds import parse_address
 from server.memory.domain.lineage import EXTRACTOR_ROWS_SQL
 
@@ -81,10 +90,15 @@ def person_form(value: str) -> PersonForm | None:
     return "email" if CONTACT_RE.fullmatch(value.strip()) else None
 
 
-def passes(f: DecisionFilter, dated_at: datetime, of_origin: bool, tags: Collection[str]) -> bool:
+def passes(
+    f: DecisionFilter, dated_at: datetime, of_origin: bool, tags: Collection[str], *, high: bool
+) -> bool:
     """Whether a row passes `f`, as `filter_sql` decides it in a statement: `dated_at` is
     the row's `valid_at`, else its write time, `of_origin` whether its sources
-    (`edge_rows_sql`) hold `f.origin`, or any origin for `RECORDED`, and `tags` its tags."""
+    (`edge_rows_sql`) hold `f.origin`, or any origin for `RECORDED`, `tags` its tags, and
+    `high` whether its sensitivity is `high`: such a row passes no tag group."""
+    if f.tag_groups and high:
+        return False
     if any(not set(tags).intersection(group) for group in f.tag_groups):
         return False
     if f.window is not None and not f.window.holds(dated_at):
@@ -142,17 +156,26 @@ def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias:
 
 
 def people_origin_sql(
-    f: DecisionFilter, label: LabelScope, params: dict[str, Any], *, alias: str = ""
+    f: DecisionFilter,
+    label: LabelScope,
+    params: dict[str, Any],
+    *,
+    alias: str = "",
+    high_rows: bool = True,
 ) -> list[str]:
     """The predicates of `f`'s people and origin over a table of memory rows (`alias.` on
     each column; "" for none), their values bound in `params` under `df_` names: one
-    `hasAny` per tag group, and the origin's (`origin_sql`, over the edges of the names
-    `label` reads). Reads the statement's `org`. A search applies these alone: it bounds
-    the window by its own `since` and `until`."""
+    `hasAny` per tag group, on a row that is not `high`, and the origin's (`origin_sql`,
+    over the edges of the names `label` reads). Reads the statement's `org`. A search
+    applies these alone: it bounds the window by its own `since` and `until`. `high_rows`
+    is False for a table that holds no `high` row and no `sensitivity` column, the search
+    copies: a `high` row is never embedded, and a head a search found is judged again as
+    read (`passes`)."""
     col = f"{alias}." if alias else ""
     parts = []
     for i, group in enumerate(f.tag_groups):
-        parts.append(f"hasAny({col}tags, {{df_tags{i}:Array(String)}})")
+        held = f"hasAny({col}tags, {{df_tags{i}:Array(String)}})"
+        parts.append(f"({not_high_sql(alias)} AND {held})" if high_rows else held)
         params[f"df_tags{i}"] = list(group)
     if f.origin:
         parts.append(origin_sql(f.origin, label, params, alias=alias))
@@ -179,6 +202,43 @@ def filter_sql(
     return parts
 
 
+def not_high_sql(alias: str = "") -> str:
+    """The predicate over a table of memory rows (`alias.` on the column; "" for none)
+    that keeps the rows whose sensitivity is not `high`."""
+    return f"{alias}.sensitivity != 'high'" if alias else "sensitivity != 'high'"
+
+
+def _without_marks(tag: str) -> str:
+    """`tag` in its compatibility decomposition, less its combining marks."""
+    decomposed = unicodedata.normalize("NFKD", tag)
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def names_people(tags: Iterable[str]) -> bool:
+    """Whether one of `tags` names a people tag. The gate errs to the wide side: a tag
+    that reaches a people prefix once its combining marks are dropped is judged as one
+    (`decision_schema.is_people_tag` of `_without_marks`), whatever case mapping the store
+    folds an asked tag with. A statement lowers the asked tags in ClickHouse, whose
+    mapping of a letter may be an ASCII letter where Python's is that letter and a mark."""
+    return any(is_people_tag(_without_marks(t)) for t in tags)
+
+
+def keeps_high(tag_filter: TagFilter | None) -> bool:
+    """Whether a `high` row may pass `tag_filter`: only a filter that names no people tag,
+    among the tags it requires and those it leaves out, in any case. A read serves a
+    `high` row without its people tags, so a filter that names one judges no `high` row,
+    whichever of its tags the row carries."""
+    return tag_filter is None or not names_people((*tag_filter.tags, *tag_filter.exclude))
+
+
+def people_tag_where(tag_filter: TagFilter | None) -> list[str]:
+    """The predicates a statement over memory rows adds beside `tag_where(tag_filter)`, on
+    the bare column: no `high` row under a filter that names a people tag (`keeps_high`),
+    and none for any other filter or for no filter. The table holds `sensitivity`, as
+    `loom.memory` does."""
+    return [] if keeps_high(tag_filter) else [not_high_sql()]
+
+
 __all__ = [
     "RECORDED",
     "DecisionFilter",
@@ -186,9 +246,13 @@ __all__ = [
     "edge_rows_sql",
     "filter_of",
     "filter_sql",
+    "keeps_high",
+    "names_people",
+    "not_high_sql",
     "not_proposal_sql",
     "origin_sql",
     "passes",
     "people_origin_sql",
+    "people_tag_where",
     "person_form",
 ]

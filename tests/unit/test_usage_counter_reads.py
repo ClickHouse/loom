@@ -43,7 +43,7 @@ async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int]) -> None:
     from server.memory.app.reinforcement import build_reinforcement_row
 
     await kept.insert(
-        "loom.memory_reinforcement",
+        "loom.memory_folds",
         [
             build_reinforcement_row(
                 org=ORG,
@@ -60,7 +60,7 @@ async def _folded(kept: KeptCH, *rows: tuple[str, str, str, int]) -> None:
 
 @pytest.fixture
 async def kept(tmp_path: Path) -> KeptCH:
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_folds"))
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
@@ -190,6 +190,67 @@ async def test_totals_have_a_nullable_recall_time(kept: KeptCH, whole_scope: boo
     }
 
 
+async def test_the_folded_join_gives_a_row_of_the_shadow_its_own_folded_score(
+    kept: KeptCH,
+) -> None:
+    """A person's kept version keeps the shared row's identity and id in the namespace's
+    derived shadow, beside a labelled row there. The fold keeps one row per memory under the
+    name it is stored in, so each row of the shadow is ordered by its own score, the same
+    whether or not a copy its reader is not served was folded. Fails when the kept version
+    takes the shared row's score (9), a row of the shadow takes none (1), or a hidden copy's
+    fold moves one (7)."""
+    from server.core.naming import shadow_of
+    from server.memory.app.reinforcement import build_reinforcement_row
+
+    shadow = shadow_of(NS)
+    labelled = "6b47c9b7-0000-0000-0000-000000000005"
+    hidden = "6b47c9b7-0000-0000-0000-000000000006"
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version) VALUES "
+        f"('{ORG}', '{shadow}', 'x', '-', '-', 'used', '{USED}', '\"kept\"', 2), "
+        f"('{ORG}', '{shadow}', 'x', '-', '-', 'labelled', '{labelled}', '\"v\"', 1)"
+    )
+
+    async def fold(*rows: tuple[str, str, str, int]) -> None:
+        await kept.insert(
+            "loom.memory_folds",
+            [
+                build_reinforcement_row(
+                    org=ORG,
+                    namespace=ns,
+                    agent="x",
+                    memory_key=key,
+                    memory_id=mid,
+                    reinforcement_count=score,
+                )
+                for ns, key, mid, score in rows
+            ],
+        )
+
+    async def helped() -> dict[tuple[str, str], int]:
+        rows = await kept.query_all(
+            f"SELECT namespace, memory_key, {usage_score.helped_sql()} AS helped "
+            "FROM loom.memory FINAL "
+            f"{usage_counters.folded_join('agent = {agent:String}')} "
+            "WHERE org = {org:String} AND namespace IN ({ns:String}, {shadow:String})",
+            {"org": ORG, "ns": NS, "shadow": shadow, "agent": "x"},
+        )
+        return {
+            (r["namespace"], r["memory_key"]): int(r["helped"])
+            for r in rows
+            if r["memory_key"] in ("used", "labelled")
+        }
+
+    await fold((NS, "used", USED, 9))
+    assert await helped() == {(NS, "used"): 9, (shadow, "used"): 1, (shadow, "labelled"): 1}
+    await fold((shadow, "used", USED, 4), (shadow, "labelled", labelled, 6))
+    own = {(NS, "used"): 9, (shadow, "used"): 4, (shadow, "labelled"): 6}
+    assert await helped() == own
+    await fold((shadow, "labelled", hidden, 7))
+    assert await helped() == own
+
+
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
     """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads
@@ -259,12 +320,12 @@ async def test_the_stacks_recent_section_leaves_out_what_no_plain_search_returns
     assert [e.memory_key for e in fill.entries] == ["fact"]
 
 
-async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
+async def test_a_key_in_two_sessions_orders_each_copy_by_its_own_fold(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fold's table holds one row per (agent, user_id, memory_key), so of `k` in s1
-    and s2, both used, only s2's memory, folded last, takes its score: in s1, `k` ranks at
-    its write's count, below `j`."""
+    """The fold's table holds one row per memory, so of `k` in s1 and s2, both used, each
+    copy takes its own score, s1's although s2's was folded after it: in s1, `k` ranks
+    above `j`. Fails when s1's `k` ranks at its write's count, below `j`."""
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import query, stack
     from server.memory.app.reinforcement import build_reinforcement_row
@@ -301,7 +362,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         ],
     )
     await kept.insert(
-        "loom.memory_reinforcement",
+        "loom.memory_folds",
         [
             build_reinforcement_row(
                 org=ORG,
@@ -324,11 +385,11 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
             kept, MemoryStackInput(org=ORG, namespace=NS, agent="z", session_id=sid), fill
         )
         recent[sid] = [(e.memory_key, e.recall_count) for e in fill.entries]
-    assert recent == {"s1": [("j", 1), ("k", 2)], "s2": [("k", 3)]}
+    assert recent == {"s1": [("k", 2), ("j", 1)], "s2": [("k", 3)]}
 
     monkeypatch.setattr(query, "get_client", lambda: kept)
     out = await _score_list(agent="z", session_id="s1")
-    assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
+    assert [(e.memory_key, e.recall_count) for e in out.entries] == [("k", 2), ("j", 1)]
 
 
 def _under_postgres(

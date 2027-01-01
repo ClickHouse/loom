@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import eventually, overrides_adopted, term_leg_joined
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
@@ -1086,7 +1087,14 @@ async def test_cleanup_erases_marked_namespaces_and_lists_what_remains(
     code, record = cleaned
     assert (code, record["cleanup"]) == (0, "completed")
     assert [e["namespace"] for e in record["erasures"]] == [TEAM, OWN]
-    assert all((e["status"], e["residue_count"]) == ("completed", 0) for e in record["erasures"])
+    # The tokens are answered without counts, which each entry records; each erasure's
+    # ledger row holds a census that found nothing.
+    assert all(
+        (e["status"], e["counts_withheld"], e["residue_count"]) == ("completed", True, None)
+        for e in record["erasures"]
+    )
+    for e in record["erasures"]:
+        assert await asyncio.to_thread(erasure_counts.nothing_left, None, e["erasure_id"]), e
     # The cleanup keeps the run's own record.
     assert record["status"] == "passed" and record["checks"] == second.result["checks"]
 
@@ -1117,7 +1125,9 @@ async def test_the_reporter_erases_its_own_namespace_on_its_registration_grant(
     assert [(g["subject"], g["role"]) for g in grants] == [(SUBJECTS["reporter"], "admin")]
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await second.call("reporter", "erasure.status", **receipt)
-    assert (status["status"], status["residue_count"]) == ("completed", 0)
+    assert status["status"] == "completed", status
+    erasure_counts.withheld(status)
+    assert await asyncio.to_thread(erasure_counts.nothing_left, None, erased["erasure_id"])
     # Its grant does not reach the team namespace.
     request = {"scope_type": "namespace", "scope_value": TEAM, "requester": SUBJECTS["reporter"]}
     assert (await second.send("reporter", "erasure.request", **request)).status_code == 403
@@ -1200,7 +1210,9 @@ async def test_cleanup_reads_an_erasure_whose_answer_was_lost_from_the_ledger(
     # The erasure ran inside the request: its id comes from the ledger, not a second request.
     assert sent.count("/v1/erasure.request") == 1 and "/v1/erasure.list" in sent
     [erased] = record["erasures"]
-    assert (erased["namespace"], erased["status"], erased["residue_count"]) == (OWN, "completed", 0)
+    shown = (erased["namespace"], erased["status"], erased["counts_withheld"])
+    assert (*shown, erased["residue_count"]) == (OWN, "completed", True, None), erased
+    assert await asyncio.to_thread(erasure_counts.nothing_left, None, erased["erasure_id"])
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await partial.call("reporter", "erasure.status", **receipt)
     assert (status["found"], status["scope_value"]) == (True, OWN)

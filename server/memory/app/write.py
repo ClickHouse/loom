@@ -119,20 +119,60 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
-# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
-# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+# What the label of a kind's row refused as stored apart holds, the `{what}` of its text.
+_NAMES_APART: Final = "names namespaces or a person not every reader there reads: {names}"
+_ITEMS_APART: Final = "carries per-item content not every reader there reads"
+# A kind's row, or a write over one, refused a label stored apart (`_set_fetch_existing`):
+# its typed record is stored in the namespace, and a redaction pairs a record with the
+# namespace's versions.
 _KIND_ROW_APART: Final = (
-    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
-    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
-    "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under a type of no kind and without the "
-    "`decision` tag."
+    labels.KIND_ROW_STORED + " This write is such a row or replaces one, and would be stored "
+    "under a label, its own or that of the version of the key it replaces, that {what}. "
+    "Nothing was written. Write the key from a call that reads none of it and is served no "
+    "labelled version of the key, or save the content with memory.set under a type of no "
+    "kind and without the `decision` tag, at a key that holds no such row."
 )
-KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
-    "{what}", "names namespaces or a person not every reader there reads: {names}"
+KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace("{what}", _NAMES_APART)
+KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace("{what}", _ITEMS_APART)
+# A held restatement refused so (`_judge_kind_again`): it keeps the held row's type
+# whatever type it sends (`_as_held`), so it is stored only under a label not stored apart.
+_KIND_ROW_HELD: Final = (
+    labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
+    "that row's type whatever type it sends, and its row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "Write the key from a call that reads none of the label and is served no labelled "
+    "version of the key."
 )
-KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
-    "{what}", "carries per-item content not every reader there reads"
+# A held memory.move whose source is stored apart (`_renamed_apart`): its label carries
+# the source's whatever the call reads (`move._carried_label`, `rewritten_label`), so a
+# call that reads none of it stores no such row at that key.
+_KIND_ROW_HELD_MOVE: Final = (
+    labels.KIND_ROW_STORED + " This move restates a protected row of the new key, so it "
+    "keeps that row's type whatever type it sends, and its row would be stored under a "
+    "label, its own or that of the version of the key it replaces, that {what}. Nothing "
+    "was written. The row you move is stored apart under its own label, which a move keeps "
+    "whatever the call reads, so move it to another key, one that holds no such row."
+)
+# A held restatement of a row stored apart (`_judge_kind_again`): every write of the key
+# that is served that row takes its label (`_label_over`), so no call stores the
+# restatement at that key.
+_KIND_ROW_HELD_APART: Final = (
+    labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
+    "that row's type whatever type it sends, and its row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "That row is stored apart, and every write of this key that is served it takes its "
+    "label, so save the content with memory.set under a type of no kind and without the "
+    "`decision` tag at another key, one that holds no such row."
+)
+# memory.move's row over such a row of the new key when the row it renames is stored apart
+# (`_renamed_apart`): its label carries that row's whatever the call reads
+# (`move._carried_label`, `rewritten_label`), so only another key stores it.
+_KIND_ROW_MOVE_OVER: Final = (
+    labels.KIND_ROW_STORED + " This move replaces such a row of the new key, and its row "
+    "would be stored under a label, its own or that of the version of the key it replaces, "
+    "that {what}. Nothing was written. The row you move is stored apart under its own "
+    "label, which a move keeps whatever the call reads, so move it to another key, one "
+    "that holds no such row."
 )
 
 
@@ -213,45 +253,78 @@ def _writer(input: MemorySetInput) -> Identity:
 
 
 async def _key_holder(
-    input: MemorySetInput, tags: list[str], ch: Any, *, own_pin: bool = False
+    input: MemorySetInput,
+    tags: list[str],
+    ch: Any,
+    *,
+    own_pin: bool = False,
+    label: LabelSet | None,
 ) -> PinnedHolder | None:
     """The pinned row that holds the write's key in the scope of `tags`, under any identity,
-    or under another one for a write that pins or says its own pinned row again (`own_pin`).
-    A person's write that pins asks for none."""
+    or under another one for a write that pins or says its own pinned row again (`own_pin`),
+    among the rows a row of `label` (None: unlabelled) is judged beside: the target's, and
+    for a labelled row those of its own set in the shadow, with the one of the other name
+    beside it (`conflict_candidates.pinned_key_holders`, `PinnedHolder.beside`). A person's
+    write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     pins = input.pinned or own_pin
     guarded = [key] if not pins or protection_gate.judges() else []
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), guarded, [scope_id], others=pins
+        ch,
+        _writer(input),
+        guarded,
+        [scope_id],
+        others=pins,
+        written=pin_guard.written_label(label),
+        held_now=pin_guard.entries_held,
     )
     return holders.get((key, scope_id))
 
 
 async def _over_note(
-    input: MemorySetInput, existing: MemoryRow | None, holder: PinnedHolder | None, ch: Any
+    input: MemorySetInput,
+    existing: MemoryRow | None,
+    holder: PinnedHolder | None,
+    ch: Any,
+    *,
+    label: LabelSet | None,
 ) -> tuple[MemorySetInput, PinnedHolder | None]:
     """A write over a private note with the tags its version stores, and the pinned row that
-    holds the key in their scope, which the note's team is part of: `holder` was read for
-    the tags the write names. Over any other row, both as they are."""
+    holds the key in their scope, which the note's team is part of, beside a row of `label`:
+    `holder` was read for the tags the write names. Over any other row, both as they
+    are."""
     if existing is None or not private_notes.private_to(existing):
         return input, holder
     tags = carry_state(input.tags, existing.tags)
     if tags == input.tags:
         return input, holder
-    return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
+    held = await _key_holder(input, tags, ch, label=label)
+    return input.model_copy(update={"tags": tags}), held
 
 
 async def _guard_existing_row(
-    existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
+    existing: Any,
+    input: MemorySetInput,
+    retyped_from: str,
+    holder: PinnedHolder | None = None,
+    *,
+    label: LabelSet | None,
 ) -> tuple[bool, MemorySetOutput | None]:
-    """What the live row under this key, and the pinned row that holds the key and scope
-    under any identity (`holder`), permit a memory.set to do.
+    """What the live row under this key, and the pinned rows that hold the key and scope
+    under any identity (`holder`, which ranks the writer's own row first, and those beside
+    it under the write's other names, each judged by `pin_guard.refusing`), permit a
+    memory.set to do.
+    `label`: the label the row is stored with (None: unlabelled), beside whose rows a
+    holder read again is read (`_key_holder`); a row it stores in the shadow offers no
+    change request for its text (`pin_guard.held_change`).
 
     Returns ``(restated, refusal)``. A byte-identical value is a restatement: it passes every
-    guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
-    first, then the pin: a write that does not itself pin never evicts a pinned row, nor
-    stands beside one — 409 PINNED_CONFLICT, the refusal a close write against a pinned
-    peer gets, applied also to the same key the peer search excludes. A restatement that
+    guard, and a restatement of a pinned row keeps the pin, but one stored for readers its
+    served version does not reach meets the pins as a new text does
+    (`pin_guard.reaches_past`). A changed value meets the lock first, then the pin: a write
+    that does not itself pin never evicts a pinned row, nor stands beside one — 409
+    PINNED_CONFLICT, the refusal a close write against a pinned peer gets, applied also to
+    the same key the peer search excludes. A restatement that
     keeps its row's scope answers to the pin there. Where only people change protected
     memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
     none either (423, `pin_guard.pin_refusal`), and an entry a bulk write writes alone is
@@ -279,6 +352,9 @@ async def _guard_existing_row(
                 input, blocker, retyped_from, e.message, e.to_detail()
             )
     own_pin = bool(getattr(existing, "pinned", False))
+    # A restatement stored where its served version is not read tells those readers its text
+    # anew, so the pinned rows beside it judge it as a new text.
+    said = restated and not pin_guard.reaches_past(existing, pin_guard.written_label(label))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
     ):
@@ -286,15 +362,16 @@ async def _guard_existing_row(
         # them, beside whoever else holds the key there.
         holder = (
             None
-            if own_pin and served_now(existing)
-            else await _key_holder(input, kept, get_client(), own_pin=own_pin)
+            if own_pin and served_now(existing) and said
+            else await _key_holder(input, kept, get_client(), own_pin=own_pin, label=label)
         )
+    apart = label is not None and label.stored_apart
     if input.pinned or (own_pin and restated):
         over = None
         if holder is not None and not pin_guard.pin_stands(
-            existing, holder.scope_id, restated=restated
+            existing, holder.scope_id, restated=said
         ):
-            over = await pin_guard.pin_refusal(holder, input, input.value)
+            over = await pin_guard.pin_refusal(holder, input, input.value, apart=apart)
         if over is None:
             input.pinned = True
             return restated, None
@@ -308,18 +385,17 @@ async def _guard_existing_row(
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
         change = protection.change_of(existing, "text", input.value, written=input)
-    elif (
-        holder is None
-        # A create over the writer's own row is told that the row exists.
-        or (input.if_match_sha256 == "absent" and not _absent(existing))
-        or not pin_guard.refuses(
-            holder, sha, existing if restated else None, valid_to=input.valid_to
-        )
-    ):
-        return restated, None
     else:
-        blocker = pin_guard.blocker_id(holder)
-        change = pin_guard.held_change(holder, input, input.value)
+        # A create over the writer's own row is told that the row exists.
+        absent = input.if_match_sha256 == "absent" and not _absent(existing)
+        head = existing if said else None
+        blocking = (
+            None if absent else pin_guard.refusing(holder, sha, head, valid_to=input.valid_to)
+        )
+        if blocking is None:
+            return restated, None
+        blocker = pin_guard.blocker_id(blocking)
+        change = pin_guard.held_change(blocking, input, input.value, apart=apart)
     refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
@@ -356,7 +432,8 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
     sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
-    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`), and so
+    is any write over such a row of the namespace (`labels.retires_kind_row`)."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
@@ -650,7 +727,8 @@ class _KeyReads(NamedTuple):
     # The key's head under the name the row lands in, of whichever label set wrote it, a
     # deleted one too: what the row's version and commit are held to.
     head: Any
-    # The pinned row that holds the key and scope under any identity.
+    # The pinned row that holds the key and scope under any identity, beside a row of the
+    # stored label's set (`_key_holder`).
     holder: PinnedHolder | None
     # The key's live versions under its target and the target's derived shadow, split by
     # the request's label scope (`labels.split_key`).
@@ -676,13 +754,19 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
     (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
-    apart. For memory.move's new text it is refused where it would not land under its
-    row's user with its row's kept entries
-    (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
+    apart, or for any row whose label stored apart would supersede such a row of the
+    namespace that the request reads (`labels.retires_kind_row`). For memory.move's new
+    text it is refused where it would not land under its row's user with its row's kept
+    entries (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
     follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
     for no pinned row, but for an agent's, which may stand beside no protected one.
+
+    The pinned row is read beside the key's versions for a row of the write's own label
+    set, the target's and, for a labelled row, those of that set in the shadow
+    (`_key_holder`), and read again once the stored label names another set: a write
+    that adds the served version's label, or one that computed none and keeps it.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). The namespace's write config rides the same round trip.
@@ -705,12 +789,14 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
                 strong=True,
                 include_tombstoned=True,
             ),
-            _key_holder(input, input.tags, ch),
+            _key_holder(input, input.tags, ch, label=input._label),
         )
     heads, holder = found
     head, pair, stored, asked = await _settled_at_key(input, identity, heads)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
+    if label_rules.set_id_of(stored) != label_rules.set_id_of(input._label):
+        holder = await _key_holder(input, input.tags, ch, label=stored)
     return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
 
 
@@ -726,17 +812,44 @@ async def _settled_at_key(
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
-    if input._kind_row and stored is not None and stored.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
-        raise labels.not_carried(text, stored.names, cause="record")
+    stored_in = _stored_in(input, stored)
+    _refuse_kind_row_apart(input, pair, stored_in, stored)
     if input._renamed_user is not None:
         labels.refuse_renamed_readers(
             stored, input.user_id, input._renamed_label, input._renamed_user
         )
-    stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
     return head, pair, stored, asked
+
+
+def _refuse_kind_row_apart(
+    input: MemorySetInput, pair: Pair[Any], stored_in: str, stored: LabelSet | None
+) -> None:
+    """Refuse, cause `record`, a kind's or a decision's row whose label stores it apart
+    (`MemorySetInput._kind_row`), and any row whose label stored apart would supersede such
+    a row of the namespace that the request reads (`labels.retires_kind_row`): for
+    memory.move of a row stored apart (`MemorySetInput._renamed_apart`), whose label no
+    call's reads clear, in a text that says to move it to another key
+    (`_KIND_ROW_MOVE_OVER`)."""
+    if stored is None:
+        return
+    if input._kind_row and stored.stored_apart:
+        move_over = False
+    elif labels.retires_kind_row(pair, stored_in, stored):
+        move_over = input._renamed_apart
+    else:
+        return
+    if move_over:
+        text = _KIND_ROW_MOVE_OVER.replace("{what}", _apart_by(stored))
+    else:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+    raise labels.not_carried(text, stored.names, cause="record")
+
+
+def _apart_by(label: LabelSet) -> str:
+    """What `label` holds that stores a kind's row apart, the `{what}` of its refusal."""
+    return _NAMES_APART if label.names else _ITEMS_APART
 
 
 async def refuse_as_stored(input: MemorySetInput) -> None:
@@ -1715,7 +1828,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     own_kind_row = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     _refuse_moved_revision(input, existing if asked is None else asked.served)
-    input, holder = await _over_note(input, existing, holder, ch)
+    input, holder = await _over_note(input, existing, holder, ch, label=stored_label)
     if existing is None and not input.dry_run:
         # A new live head as the caller sees the key, refused at the org's limit before
         # anything is embedded: a hidden version is never counted.
@@ -1731,7 +1844,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
-    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
+    _restated, _pin_refusal = await _guard_existing_row(
+        existing, input, retyped_from, holder, label=stored_label
+    )
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
@@ -1753,7 +1868,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if held and existing is not None:
         input = _as_held(input, existing)
     if not input._kind_row and not own_kind_row:
-        _judge_kind_again(input, stored_label)
+        _judge_kind_again(input, stored_label, existing)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1811,18 +1926,30 @@ def _shape_advice(value: Any, memory_type: str) -> list[str]:
     return advice
 
 
-def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+def _judge_kind_again(input: MemorySetInput, stored_label: Any, held: Any) -> None:
     """A held restatement takes the head's type after `_set_fetch_existing` judged the write
     by its own. A write whose own type and tags make no kind's row, and which the held head
     makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
-    (false here) or sets none, and refused when its label stores it apart. A writer that
-    set the flag true, memory.move's kept redirect among them, was judged there whatever
-    its own type and tags. A write whose own type and tags already make a kind's row and
-    whose writer sets no flag (an in-process copy of a stored row) is stored where its
-    label puts it."""
+    (false here) or sets none, and refused when its label stores it apart, in a text that
+    offers no other type at the key: `_KIND_ROW_HELD_MOVE` for memory.move's new row when
+    the row it renames is stored apart (`MemorySetInput._renamed_apart`), whose label no
+    call's reads clear; `_KIND_ROW_HELD_APART` when the `held` head is stored apart, since
+    every write of the key that is served it takes its label (`_label_over`) and only
+    another key stores the content; `_KIND_ROW_HELD` otherwise, a kept write's restatement
+    of a held row of the namespace (a write that is not kept is refused over such a row by
+    `_refuse_kind_row_apart` first). A writer that set the flag true, memory.move's kept
+    redirect among them, was judged there whatever its own type and tags. A write whose
+    own type and tags already make a kind's row and whose writer sets no flag (an
+    in-process copy of a stored row) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
+        if input._renamed_apart:
+            text = _KIND_ROW_HELD_MOVE
+        elif held is not None and naming.is_shadow(str(held.namespace)):
+            text = _KIND_ROW_HELD_APART
+        else:
+            text = _KIND_ROW_HELD
+        text = text.replace("{what}", _apart_by(stored_label))
         raise labels.not_carried(text, stored_label.names, cause="record")
 
 

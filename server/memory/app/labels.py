@@ -237,12 +237,26 @@ COPY_FROM_ITEMS_TEXT: Final = (
     "only to readers those documents admit, or upload from a run that read none once this "
     "writer's reads of them have left labels_token_run_window_s."
 )
+# What an upload refused for reads a run lost does next, its body's `next_step`, which
+# replaces its reason's: a write of the same text from the same run is held as well.
+UPLOAD_RUN_LOST_NEXT_STEP: Final = (
+    "Upload from a new run that neither continues nor cites a run that lost reads, and from "
+    "a new MCP session when the MCP session's own run lost them."
+)
 # The same for an upload whose run's item reads were not all recorded, which no resend of
 # it passes: refused as the one document, so its source's sync goes on.
 COPY_ITEMS_LOST_TEXT: Final = (
     "This run, a run it continues, the run the upload cites or the MCP session's run read "
     "restricted documents whose reads were not all recorded, so what this upload draws on "
-    "is unknown; nothing was stored. " + RUN_INCOMPLETE_NEXT_STEP
+    "is unknown; nothing was stored. " + UPLOAD_RUN_LOST_NEXT_STEP
+)
+# An upload under the person rules into a target that labels people's writes, whose run, a
+# run it continues or the run it cites lost reads (`_read_label`): refused as the one
+# document, as no resend of it passes.
+COPY_RUN_LOST_TEXT: Final = (
+    "This namespace labels people's writes, and this run, a run it continues or the run the "
+    "upload cites lost reads while their record could not be stored, so what this upload "
+    "draws on is unknown; nothing was stored. " + UPLOAD_RUN_LOST_NEXT_STEP
 )
 # The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
 # read through its own document's list alone: refused for text drawn from any other.
@@ -631,12 +645,14 @@ async def label_for_write(
     whose run lost item reads (`_refuse_upload_items`), `label_too_wide` and
     `derivation_required`, which a bot's write that declares nothing after reading nothing
     gets on every op, as does a personal agent's undeclared write into a namespace that
-    labels people's writes; 503 `derivation_pending` when a record, label state, grant or
-    item it needs could not be read, when a person's run, a run it continues or the run it
-    cites lost reads there, or, for an ingest op's write, while its writer identity's item
-    reads within `labels_token_run_window_s` are not all recorded (`_hold`). Last, a label
-    that names a namespace waits for every live build to store labelled rows, and one that
-    drops a namespace for every reader of the target for every build to apply removals: 503
+    labels people's writes, and an ingest op's write there under the person rules whose run,
+    a run it continues or the run it cites lost reads (cause `run_incomplete`); 503
+    `derivation_pending` when a record, label state, grant or item it needs could not be
+    read, when a person's run, a run it continues or the run it cites lost reads there, on
+    any other op, or, for an ingest op's write, while its writer identity's item reads
+    within `labels_token_run_window_s` are not all recorded (`_hold`). Last, a label that
+    names a namespace waits for every live build to store labelled rows, and one that drops
+    a namespace for every reader of the target for every build to apply removals: 503
     `rollout_incomplete` until then. An op that stores content then takes the per-item reads
     that attribute the write (`resolve_outcome`): its label carries their items, and the
     write may be kept, withheld or refused (422 `per_item_label_over_limit`). An op whose
@@ -696,14 +712,15 @@ async def _refuse_upload_items(ctx: WriteContext, found: rules.ItemEvidence) -> 
     for more reads than one read holds; 422 `derived_from_mirror` for reads a run lost,
     which hold a content write for good (`_lost_for_good`): no resend of the document
     passes, so it is refused as that one document, which a source worker counts failed while
-    its turn goes on; 503 `derivation_pending` while its writer identity's lost reads stay
-    within `labels_token_run_window_s`, which every upload of that writer waits out
-    (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each
+    its turn goes on, with the step to upload from a new run (`UPLOAD_RUN_LOST_NEXT_STEP`)
+    in place of the reason's; 503 `derivation_pending` while its writer identity's lost
+    reads stay within `labels_token_run_window_s`, which every upload of that writer waits
+    out (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each
     `derived_from_mirror` is counted as a refused write (`_refuse_drawn`)."""
     if found.truncated:
         raise _too_many_reads()
     if _lost_for_good(found):
-        _refuse_drawn(ctx, COPY_ITEMS_LOST_TEXT)
+        _refuse_drawn(ctx, COPY_ITEMS_LOST_TEXT, next_step=UPLOAD_RUN_LOST_NEXT_STEP)
     await _hold(ctx, found)
     if found.entries:
         _refuse_drawn(ctx, COPY_FROM_ITEMS_TEXT)
@@ -743,6 +760,12 @@ async def _read_label(
             # records them: the write waits for that, as for the fleet gate.
             raise machines.rollout_refusal()
         if out.reason == "derivation_pending":
+            if ctx.op.ingest:
+                # No resend of the upload passes, and a source worker ends its turn at a
+                # 503: refused as that one document, so the source's sync goes on.
+                raise DerivationRequiredError(
+                    COPY_RUN_LOST_TEXT, cause="run_incomplete", next_step=UPLOAD_RUN_LOST_NEXT_STEP
+                )
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if out.reason == "derivation_required":
             if not out.namespaces and p.rule == "bot" and not declared.complete:
@@ -1068,14 +1091,19 @@ async def refuse_drawn_from_other_items(
 
 
 def _refuse_drawn(
-    ctx: WriteContext, text: str, *, items: tuple[Sequence[str], int] | None = None
+    ctx: WriteContext,
+    text: str,
+    *,
+    items: tuple[Sequence[str], int] | None = None,
+    next_step: str = "",
 ) -> NoReturn:
     """422 `derived_from_mirror` with `text` and, for a caller who may be told, `items`:
-    the items named and the count of them all. Counted as a refused write drawn from a
-    mirror unless it is a dry run, which stores nothing."""
+    the items named and the count of them all; `next_step` in place of the reason's step,
+    when given. Counted as a refused write drawn from a mirror unless it is a dry run, which
+    stores nothing."""
     if not ctx.dry_run:
         metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=(), items=items)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items, next_step=next_step)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
@@ -2102,7 +2130,8 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`).
+# refusal of one (`write._KIND_ROW_APART`, its held forms and its move form,
+# `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`, `KIND_COPY_OVER_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
@@ -2134,6 +2163,14 @@ KIND_COPY_APART_TEXT: Final = (
     "Nothing was copied. Save the content there with memory.set under a type of no kind "
     "and without the `decision` tag."
 )
+# A copy whose label stores it apart over such a row of the destination at its key
+# (`retires_kind_row`).
+KIND_COPY_OVER_TEXT: Final = (
+    KIND_ROW_STORED + " Such a row holds this copy's key in the destination, and this "
+    "copy's label names namespaces or a person not every reader there reads: {names}, so "
+    "the copy would be stored apart and supersede that row. Nothing was copied. Copy it "
+    "under another target_key, one that holds no such row."
+)
 
 
 def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
@@ -2148,6 +2185,23 @@ def kind_row_apart(label: LabelSet, memory_type: str, tags: Collection[str]) -> 
     beside no typed record: a copy refuses it (`_copied_kind_row`) and a namespace.restore
     leaves it out (`snapshot_rows.restore_plan`)."""
     return label.stored_apart and is_kind_row(memory_type, tags)
+
+
+def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet) -> bool:
+    """Whether a keyed write of `label` whose row lands in `stored_in` supersedes a kind row
+    of the namespace itself (`is_kind_row`) that the request reads: when `label` stores the
+    row apart, one of the key's versions under the target that go with it (`Pair.others`,
+    which a memory.set and a copy tombstone once the row is in), whatever type and tags
+    the row has. That row's record would stay paired with a version no reader is served.
+    A kept row supersedes none, and a version the request does not read is never judged,
+    as it is never compared: it is superseded as any such version is."""
+    if not label.stored_apart:
+        return False
+    retired = pair.admitted(pair.others(stored_in, kept=is_kept(label)))
+    return any(
+        is_kind_row(str(rules.column(r, "memory_type", "")), rules.column(r, "tags") or ())
+        for r in retired
+    )
 
 
 def refuse_kind_row_in_shadow(
@@ -2918,14 +2972,17 @@ async def pair_versions[R](
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope
+    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
     alone, never under the per-item mode `none`), or None: for a read that compares
-    against it and removes nothing. A capped shadow's unknown sets take one read for every
-    group (`_split_all`)."""
-    return {k: pair.served for k, pair in (await _split_all(org, groups, scope)).items()}
+    against it and removes nothing. Versions of `table`, a table that names its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
+    it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
+    capped shadow's unknown sets take one read for every group (`_split_all`)."""
+    split = await _split_all(org, groups, scope, table=table)
+    return {k: pair.served for k, pair in split.items()}
 
 
 async def serves(org: str, row: Any) -> bool:
@@ -3070,11 +3127,14 @@ async def _tombstone_superseded(rows: Sequence[MemoryRow], op: str) -> None:
 
 
 @contextmanager
-def _unserved_apart() -> Iterator[None]:
-    """The block as `remove_unserved` runs its work: inside a request, private work under
-    the op's name with copies of the request's memos, whose log lines are logged once it
-    ends from no request (`private_work` with `logs_apart`); outside one, as written. Its
-    notes never reach a `degraded`."""
+def unserved_apart() -> Iterator[None]:
+    """The block as `remove_unserved` runs its work, for work over rows the request is not
+    served that the same call over none of them never runs (the end of what a hidden
+    document left at an address a write lands on, the retirement of its held rows): inside
+    a request, private work under the op's name with copies of the request's memos, whose
+    log lines are logged once it ends from no request (`private_work` with `logs_apart`);
+    outside one, or inside other private work, as written. Its notes never reach a
+    `degraded`. A label scope the work decides by is built before it."""
     with degradations.scoped():
         if codes_only() or not request_work.in_request():
             yield
@@ -3083,12 +3143,19 @@ def _unserved_apart() -> Iterator[None]:
             yield
 
 
+# What `remove_unserved` logs of a failure where the request's diagnostics withhold lines.
+_UNSERVED_LEFT_WITHHELD = (
+    "a removal of rows a request is not served failed, and they stay for the next write or delete"
+)
+
+
 async def remove_unserved(
     op: str,
     count: int,
     work: Callable[[], Awaitable[Any]],
     *,
     left: str | Callable[[], str] = "",
+    withheld: str = _UNSERVED_LEFT_WITHHELD,
 ) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
@@ -3104,17 +3171,20 @@ async def remove_unserved(
     request runs fewer statements for it. The request's time still includes it. A failure
     leaves what was not removed, for the key's next write or delete, and is logged for the
     operator from no request (`diagnostics.log_apart`), as `left` says, or as what it
-    returns once the work stopped (by default, that `count` rows stay). Outside a request (a
-    worker's pass, the CLI) it runs as written, for no caller."""
+    returns once the work stopped (by default, that `count` rows stay), with the op and
+    the error. Where the request's diagnostics withhold lines (other private work, a
+    request a mirror leg marked), what the work logs is dropped and the failure is the
+    fixed text `withheld` alone. Outside a request (a worker's pass, the CLI) it runs as
+    written, for no caller."""
     if not count:
         return
     try:
-        with _unserved_apart():
+        with unserved_apart():
             await work()
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
         said = left() if callable(left) else left
         stays = said or f"{count} row(s) the request is not served stay"
-        log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
+        log_apart(log, logging.WARNING, withheld, "%s: %s: %s", op, stays, error_summary(e))
 
 
 async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:

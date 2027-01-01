@@ -20254,6 +20254,7 @@ class CuratorLastPass(TypedDict, total=False):
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
     corrections: NotRequired[list["CuratorCorrectionCount"]]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
@@ -20443,6 +20444,7 @@ class CuratorRequest(TypedDict, total=False):
     usd: NotRequired[Optional[float]]
     model: NotRequired[str]
     model_title: NotRequired[str]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorBudget(TypedDict, total=False):
@@ -21898,6 +21900,7 @@ class ErasureListRow(TypedDict, total=False):
     reversals_count: NotRequired[int]
     residue_count: NotRequired[int]
     verified_at: NotRequired[Optional[str]]
+    counts_withheld: NotRequired[bool]
     held_skipped: NotRequired[Optional[int]]
     waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
     holds_partial: NotRequired[Optional[bool]]
@@ -21975,6 +21978,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    counts_withheld: NotRequired[bool]
     ignored_args: NotRequired[list[str]]
     memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
     memories_written_left_truncated: NotRequired[bool]
@@ -22328,6 +22332,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
     copies_reached: NotRequired[Optional[list["CopyReachedOut"]]]
+    counts_withheld: NotRequired[bool]
     storage_clear_at: NotRequired[Optional[str]]
     keys_retired: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
@@ -31330,9 +31335,9 @@ class KnowledgeSourceRevocation(TypedDict, total=False):
     learned_at: Required[str]
     due_by: Required[str]
     done_at: NotRequired[str]
-    removed: NotRequired[int]
-    purged: NotRequired[int]
-    deferred: NotRequired[int]
+    removed: NotRequired[Optional[int]]
+    purged: NotRequired[Optional[int]]
+    deferred: NotRequired[Optional[int]]
     hold_ids: NotRequired[Optional[list[str]]]
 
 
@@ -47875,6 +47880,7 @@ class OrgDeleteInput(TypedDict, total=False):
     immediate: NotRequired[bool]
     reason: NotRequired[str]
     reissue_receipt: NotRequired[bool]
+    version: NotRequired[Optional[int]]
 
 
 class OrgDeleteBody(TypedDict, total=False):
@@ -47882,6 +47888,7 @@ class OrgDeleteBody(TypedDict, total=False):
     immediate: NotRequired[bool]
     reason: NotRequired[str]
     reissue_receipt: NotRequired[bool]
+    version: NotRequired[Optional[int]]
 
 
 class OrgDeleteOutput(TypedDict, total=False):

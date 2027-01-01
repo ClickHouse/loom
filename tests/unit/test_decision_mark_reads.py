@@ -17,6 +17,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.core import request_work
+from server.core.diagnostics import private_work
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import decision_links, decision_mark_reads
 from server.knowledge.app.decision_mark_reads import (
@@ -35,8 +38,10 @@ from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, ReaderView
+from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.store.records import ScopedRow
 from server.observability import degradations, invocation
+from server.operations.base import Role
 from tests.unit._served_marks import decision_change, stored_decision_mark
 from tests.unit.test_decision_targets import D2, D3, OWN_A, PAYLOAD, T0, D, Store, history, ver
 from tests.unit.test_decision_targets import NS as TEAM
@@ -468,6 +473,36 @@ async def test_page_decisions_reads_views_and_the_successors_of_departed_keys(
     assert await decision_mark_reads.page_decisions("acme", []) is decision_mark_reads.NO_DECISIONS
 
 
+@pytest.mark.parametrize("named", ["part", "departed"])
+async def test_a_decision_whose_grant_went_unread_marks_a_page_read_in_private_work(
+    store: Store, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A page's marks read runs as private work under a plan that binds a mirror
+    (`knowledge.list` from its row reads on, `knowledge.synthesize`, a parked page, a
+    search's page, `knowledge.inspect`), and the reader's check of a decision's namespace
+    (`row_in_scope`) marks the answer when the caller's grant there could not be read.
+    Fails when that private work drops the mark: the decision a mark's part names
+    (`reader_view`) reads as unreadable, so the answer is the server's. The departed case
+    is a mechanism test of `reader_states`, the same check: only a get passes departed
+    Rests on keys, and a get's marks read runs outside private work."""
+
+    async def unread(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        return None
+
+    monkeypatch.setattr(decision_targets, "row_in_scope", authz.row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", unread)
+    ref = (TEAM, D)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), private_work():
+        if named == "part":
+            m = doc_mark(decision_change(join_address(*ref), change_kind="revised", successor=""))
+            page = await decision_mark_reads.page_decisions("o", [m])
+        else:
+            page = await decision_mark_reads.page_decisions("o", [], departed=[ref])
+    assert page.read and not page.decision(ref, DOC_NS).readable and ref not in page.states
+    assert bag.answered_unverified
+
+
 def _withdrawn_by_a(store: Store) -> None:
     """Reader A's own rows at D and D2, withdrawn ten minutes in, and A's record of each."""
     at = T0 + timedelta(minutes=10)
@@ -560,6 +595,28 @@ async def _written(entries: list[str]) -> tuple[tuple[LinkWarning, ...], list[st
             open_mark=None,
         )
     return plan.warnings, [w.message for w in out]
+
+
+async def test_a_page_reads_a_decision_whose_record_holds_text_utf8_cannot_encode(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the decisions a page rests on raises over a record that
+    holds half of a surrogate pair, and the page is answered as not read
+    (`decisions_unread`): the page is read, with the words of the decision and, for one
+    that left, its state and the digests of its record."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    _withdrawn_by_a(store)
+    half = PAYLOAD | {"reasoning": "Rollback\ud800 in seconds.", "realized_outcome": "ok\udc00"}
+    store.history[TEAM] = {D: history(half, user="A"), D2: history(half, user="A")}
+    ref = split_address(join_address(TEAM, D))
+    page = await decision_mark_reads.page_decisions("acme", [], [ref], departed=[ref])
+    assert page.read
+    view = page.views[ref]
+    assert (view.readable, view.scenario) == (True, PAYLOAD["scenario"])
+    assert view.realized_outcome == "ok\udc00"
+    state = page.states[ref]
+    assert state.departure == "retired"
+    assert (state.claims, state.outcome) == (claims_digest(half), outcome_digest(half))
 
 
 async def test_a_writers_departure_warning_reads_the_same_whatever_rows_outside_its_scope_hold(

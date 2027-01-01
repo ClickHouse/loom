@@ -121,7 +121,13 @@ def _placed(table: str) -> str:
 
 
 def _key(i: int) -> str:
-    return f"k-{i:03d}"
+    """A key with syllables of its own: keys that differ in a digit alone embed at equal
+    distances, and the recall check of the `key` leg counts a tie it breaks otherwise as a
+    neighbour it missed."""
+    rng = random.Random(f"key-{i}")
+    return f"k-{i:03d}-" + "-".join(
+        "".join(rng.choice(SYLLABLES) for _ in range(3)) for _ in range(3)
+    )
 
 
 def _large_key(i: int) -> str:

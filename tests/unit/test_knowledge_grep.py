@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-import subprocess
 import sys
 import weakref
 from collections.abc import Callable
@@ -39,6 +38,7 @@ from server.knowledge.store.document_grep import GrepKey, GrepRow
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import invocation
 from server.settings import settings
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock
 
 Key = tuple[str, str]
@@ -717,7 +717,8 @@ def test_grep_imports_no_model_provider() -> None:
         "loaded = [m for m in sys.modules if m.startswith(('server.llm', 'server.embedding'))]\n"
         "assert not loaded, loaded\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 async def test_a_line_and_its_context_are_masked_for_a_reader_without_the_class(

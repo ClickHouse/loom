@@ -19,7 +19,9 @@ matches in a namespace its caller administers, else with those its seal covers, 
 any other row as its caller's content, settled by the caller's per-item reads
 (`restore_plan`). It leaves out a decision's or another kind's row whose label is stored
 apart, which no typed record would pair with in the shadow (`labels.kind_row_apart`), and
-one matched to a stored version its caller is not served, wherever that version lies."""
+one matched to a stored version its caller is not served, wherever that version lies. A
+restore that reads the stored versions holds its store figures back, as what it reads
+follows versions its caller may not read (`_by_version`)."""
 
 from __future__ import annotations
 
@@ -609,9 +611,20 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
     stored version of its text nearest the number it sends (`_version_span`). A stored
     version the caller does not administer verifies nothing; a grant that cannot be read
     refuses the restore (503), so no row is written as the caller's content for want of
-    it."""
+    it.
+
+    The read finds the versions wherever they lie, in a namespace the caller cannot read
+    and under a label it is not served too, and the reads after it follow what it found:
+    the reach check of each namespace holding one, the item sets of a matched shadow
+    version's label, and the label scope of a matched kind's row's namespace
+    (`_unserved_kind_rows`). So a payload with a row holds the request's store figures
+    back (`request_work.withhold_store_parts`), decided before the read: `Server-Timing`
+    and the ledger row tell no version from one the caller may not read, wherever it
+    lies."""
     from server.operations.base import Role  # handlers import lazily: operations import us
 
+    if memories:
+        request_work.withhold_store_parts()
     spans = [_version_span(m) for m in memories]
     wanted = [(str(m.memory_id), lo, hi) for m, (_, lo, hi) in zip(memories, spans, strict=True)]
     of_id: dict[str, list[HistoryTarget]] = {}
@@ -789,15 +802,20 @@ def _kept_label(label: LabelSet) -> bool:
     return any(label_scope.is_kept_entry(e) for e in label.entries)
 
 
-async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> int:
+async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> None:
     """After a restore's `rows` are in: the live head of each restored key under the other
     name than its newest restored row's (the target's derived shadow for a row stored in
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
-    current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. A kept version, restored or
-    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
-    how many were tombstoned."""
+    current version across both names, the restored one. The heads are read whatever the
+    caller may read and split by the request's label scope of their target, which is read
+    whatever they hold: those the caller is served are tombstoned on the request, and the
+    rest the same way as private work (`labels.supersede_unserved`), so the request sends
+    and counts what the same restore of keys with none of them does. A head only a person
+    may change stays, as the restore leaves such a head's own name. A kept version,
+    restored or live, is neither: it sits beside the shared one (`label_rules.holds_kept`).
+    A failure to tombstone a served head fails the restore; one of a head the caller is
+    not served is logged from no request and leaves that head for the key's next write."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.domain.labels import SUPERSEDED_TRACE
 
@@ -808,19 +826,28 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
+    if not newest:
+        return
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [
-        h
-        for h in heads.values()
-        if not protection.is_protected(h) and not label_rules.holds_kept(h)
-    ]
-    if not left:
-        return 0
-    done = await tombstone_unannounced(
-        left, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
-    )
-    return len(done)
+    scopes = {
+        (org, target): await label_scope.scope(org, [target])
+        for org, target in sorted({key[:2] for key in newest})
+    }
+    served: list[store.MemoryRow] = []
+    hidden: list[store.MemoryRow] = []
+    for (org, namespace, *_), h in heads.items():
+        if protection.is_protected(h) or label_rules.holds_kept(h):
+            continue
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        current = scopes[(org, naming.target_of(namespace))]
+        (served if label_scope.admits(h, current, table="loom.memory") else hidden).append(h)
+    if served:
+        await tombstone_unannounced(
+            served, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
+        )
+    await labels.supersede_unserved(hidden, "namespace.restore")
 
 
 async def without_erased(

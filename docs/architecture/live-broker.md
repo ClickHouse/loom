@@ -695,6 +695,70 @@ is not served, runs uncounted (`ch.uncounted_in_request`, or `private_work` with
 `ch.op_named`), so its statements count for no request and are grouped under the op in
 `system.query_log`. [Labels](labels.md) names each such use where it describes the work.
 
+A check that refuses because a read it needed failed marks the request's answer the
+server's, which its ledger row counts as a server failure
+(`fail_closed.note_answered_unverified`). Private work hides the request's work bag, and a
+check that keeps its mark (`fail_closed.keeping_unverified`) carries it to the request
+whatever private work surrounds the check; a read that hears its checks apart
+(`fail_closed.noting_unverified` with `apart`) still keeps the mark to itself. Source
+access keeps the marks of a plan's preparation, its checks, its counts of stale and
+left-out copies and a fresh re-read's check of a list: a bot's mapped user whose person
+lookup failed, a connected source whose index cannot be verified for the caller, and a
+gate check that could not verify. So a listing that runs its selection as private work, a
+dry run's sample of a mirrored source and a search's legs count such a read as the
+server's failure in the request's ledger row (the deployment's event views), and so does
+a search's `current` prior whose replacers could not be read, in a page rendered as
+private work.
+
+The checks of a page's reads keep their marks too: the reader's check of the namespace of
+each decision a page's marks name or a get's Rests on list lists
+(`decision_targets.reader_view`, `reader_states`), a profile render's read of the
+collection limits that clamp it (`profile._refused_sets`), and a read by id's check of a
+collection against the soft-deleted namespaces (`id_namespace._live_holders`, in
+`decision_mirror.collection_of_id`). So `knowledge.list`, `knowledge.synthesize`,
+`knowledge.inspect`, a parked page, a search's page, `memory.stack` and `context.pack`
+under a plan that binds a mirror, and a read by id of a per-item decision, count such a
+read as the server's failure too. A check whose answer is whole without its namespace
+marks nothing of its own: the namespace hint's check
+(`decision_mark_reads.reads_namespace`) counts a grant it could not read as none. The
+gate's label step still marks such a check, like any gate check (`authz.row_reach`), when
+the caller's reach of a namespace the label names could not be read
+(`namespace_labels.filter_reach`); under private work that mark reaches the request only
+where the check keeps it, as source access's plan preparation does.
+
+A check keeps the marks noted inside it, the label step's among them, through the private
+work a request with a mirror runs its page reads in when its namespace is one the caller
+is served or names, where a failed check leaves part of the answer out: a page's
+repository code, its stored links' targets, its open drafts and legal hold fields, a
+catalogue's composite cards and admin view, a session's `deletable` flag, a live leg's
+reach, a memory read's code links, cited documents and review roles, the guidance on a
+document a served memory cites (`use_guidance`), a session start's out-of-date slot and
+repositories, an archive's named replacements and the linked trackers. So do two checks
+over namespaces the caller names, is served or may read: the check of the namespaces a
+read names or covers, a collection inside the searched one among them (`readable`), and
+the role checks that decide which field classes a read shows (`field_access.held`), at a
+search's hits and facet counts, a list's rows, a synthesis's cited chunks, the items a
+link read's edges are masked under, a served item's text, a query's columns, a live leg's
+rows, the candidates a link graph's neighbour search finds in its own scope, and a query's
+or a calculation's refusal. A check over namespaces Loom finds itself keeps them when the
+answer already notes the same unverified check, so the mark depends on nothing the answer
+does not show: the namespaces that hold a page's marks (`mark_namespaces_unverified`), a
+source's overlaps (`source_overlaps_unverified`), a consolidation's opened sources
+(`source_opens_unverified`), the namespaces of a read's entities
+(`entity_reach_unverified`) and a session start's kept count (`kept_dropped`). Beside the
+label step's mark, three of these keep a mark of their own, as they do outside private
+work: a linked tracker's gate for a grant it could not verify on a tracker the caller
+named (`binding._gated`, `dupcheck_fanout._may_read_tracker`), a pack's repositories for a
+grant it could not verify (`code_refs.readable_repo_ids`), and a session's `deletable`
+flag for the label scope its writers' read builds (`conversations.deletable_sessions`). A
+document's replacers and dependants keep the label step's mark through their callers: each
+runs `link_targets.readable_rows` inside `item_links_read.uncounted`, which keeps every
+mark noted in it. The mark stays dropped at the namespace hint's check, whose namespaces a
+read found holding a key, a person's home, which is not the token's to learn, a live
+call's audience cut, which reads nothing either way, the mentor's code listing, which
+keeps its checks' notes off the request, and a vocabulary's admin check, whose stale count
+hides nothing.
+
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
 record, and it names the registration and the operation alone. The leg's state, reason,

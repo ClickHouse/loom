@@ -7,8 +7,9 @@ that a JavaScript client's rounding of the version breaks, or that survives an e
 restore that trusts a payload's entries without a stored version or a seal, verifies a
 version in a namespace its caller does not administer, writes a row only another person
 reads, stores a decision's or another kind's row in the derived shadow, counts one it
-leaves out by where a version its caller is not served lies, or stores a sealed row's
-items after the label that carries them.
+leaves out by where a version its caller is not served lies, stores a sealed row's
+items after the label that carries them, or keeps store figures that tell a stored version
+its caller may not read from none, or where it lies.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from server.core import (
     secrets_at_rest,
 )
 from server.core.errors import DerivationPendingError, OverloadedError
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef, LabelScope
 from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
@@ -43,7 +45,9 @@ from server.memory import store
 from server.memory.app import labels, snapshot_rows
 from server.memory.domain.labels import LabelSet
 from server.memory.store.history import HistoryTarget
+from server.observability.event_args import request_work_columns
 from server.settings import settings
+from server.transport.http import server_timing_header
 
 ME, OTHER = "human:ana", "human:bo"
 SHADOW = naming.shadow_of("team")
@@ -762,6 +766,118 @@ async def test_a_kinds_row_on_a_version_the_caller_is_served_is_judged_by_where_
         planned, org="o", target_namespace="dest", rebind_agent=None, version_base=1, actor=ME
     )
     assert [r["namespace"] for r in rows] == (["dest"] if restored else [])
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each read of the plan folds statements into the request, as its client folds them:
+    the stored versions' read, one row more for each version it finds; a reach check's
+    grant read; a label scope's load; and the read of a shadow's item sets, sent only for
+    a set asked."""
+
+    def fold(rows: int = 1) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 4096 * rows, "elapsed_ns": 1_000_000}
+        )
+
+    find, reach = store.find_history_targets, authz.row_reach
+    scope, carried = label_scope.scope, labels.items_of_sets
+
+    async def counted_find(org: str, spans: Any, *, ch: Any) -> list[HistoryTarget]:
+        found = await find(org, spans, ch=ch)
+        fold(1 + len(found))
+        return found
+
+    async def counted_reach(org: str, namespace: str, role: Any = None) -> bool | None:
+        fold()
+        return await reach(org, namespace, role)
+
+    async def counted_scope(org: str, targets: Any) -> LabelScope:
+        fold()
+        return await scope(org, targets)
+
+    async def counted_carried(org: str, wanted: Any) -> dict:
+        if wanted:
+            fold()
+        return await carried(org, wanted)
+
+    monkeypatch.setattr(store, "find_history_targets", counted_find)
+    monkeypatch.setattr(authz, "row_reach", counted_reach)
+    monkeypatch.setattr(label_scope, "scope", counted_scope)
+    monkeypatch.setattr(labels, "items_of_sets", counted_carried)
+
+
+async def _figures(world: _World, row: _SnapshotLabelledRow) -> tuple[dict, str, dict]:
+    """A restore plan of `row` run in a request: the counts it answers, its `Server-Timing`
+    and its ledger row's figures."""
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        _, counts = await world.plan(row)
+        timing = server_timing_header(1, narrowed=False)
+    return counts.nonzero(), timing, request_work_columns(work)
+
+
+@pytest.mark.parametrize("memory_type", ["semantic", "decision"])
+async def test_where_a_version_the_caller_is_not_served_lies_leaves_the_figures_alike(
+    world: _World, monkeypatch: pytest.MonkeyPatch, memory_type: str
+) -> None:
+    """Fails when the store figures of a restore tell where a matched version its caller is
+    not served lies: in the derived shadow of a namespace it administers, whose item sets
+    the plan reads, or in the namespace behind a removal entry, whose label carries none.
+    The answer is the same, and so are `Server-Timing` and the ledger row's figures."""
+    _counted(monkeypatch)
+    world.readable, world.unheld = (), ("hr#2:everyone",)
+    seen = []
+    for where in ("apart", "removal"):
+        world.stored.clear()
+        row = _forged_on(world, where).model_copy(update={"memory_type": memory_type})
+        seen.append(await _figures(world, row))
+    (counts, timing, ledger), other = seen
+    assert other == (counts, timing, ledger)
+    assert timing == "app;dur=1" and ledger == {STORE_PARTS_WITHHELD: "true"}
+
+
+@pytest.mark.parametrize("where", ["elsewhere", naming.shadow_of("elsewhere")])
+async def test_a_version_in_a_namespace_the_caller_does_not_administer_leaves_the_figures_alike(
+    world: _World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when the store figures of a restore tell a payload row that matches a stored
+    version in a namespace its caller does not administer, or that namespace's shadow,
+    from one that matches none: the row is written as the caller's content either way, and
+    `Server-Timing` and the ledger row's figures are the same."""
+
+    async def reach(org: str, namespace: str, role: Any = None) -> bool | None:
+        return namespace == "team"
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    _counted(monkeypatch)
+    row = _payload("mine")
+    alone = await _figures(world, row)
+    world.store_version(row, where, input_namespaces=("hr#1",), label_set_id=PLAIN_SET)
+    assert await _figures(world, row) == alone
+    counts, timing, ledger = alone
+    assert counts == {"written_as_content": 1}
+    assert timing == "app;dur=1" and ledger == {STORE_PARTS_WITHHELD: "true"}
+
+
+async def test_a_plan_with_no_memory_keeps_the_figures(world: _World) -> None:
+    """Fails when a restore whose file holds no memory to match, as one of types and grants
+    alone, holds its store figures back: it reads no stored version, and a statement the
+    request sends besides still shows in `Server-Timing`."""
+    with request_work.http_owner({}):
+        work = request_work.begin()
+        assert await snapshot_rows.restore_plan(
+            [],
+            org="o",
+            target="dest",
+            payload_org="o",
+            source_namespace="team",
+            snapshot_id="s1",
+            ch=None,
+        ) == ([], snapshot_rows.RestoreCounts())
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 1_000_000})
+        timing = server_timing_header(1, narrowed=False)
+    assert not work.store_parts_withheld
+    assert timing == 'app;dur=1, ch;dur=1.0;desc="1 statement, 4 kB"'
 
 
 @pytest.mark.parametrize(

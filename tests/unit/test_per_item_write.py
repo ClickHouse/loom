@@ -13,11 +13,12 @@ from typing import Any
 
 import pytest
 from annotated_types import Le
+from fastapi import HTTPException
 
 from server.auth import context as auth_context
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
-from server.auth.jwt import AuthInfo
+from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
 from server.core import instances, label_scope, naming, pg
 from server.core.errors import (
@@ -32,17 +33,22 @@ from server.core.errors import (
     ValidationError,
     classified,
 )
+from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef, TargetGrants
 from server.identity.app import readers
 from server.knowledge.app import item_check
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_labels import WITHHELD_ITEMS_MAX, KeptIn
-from server.memory.app import labels, run_reads
+from server.memory.app import labels, pin_guard, run_reads, write
+from server.memory.domain import fact_scope
 from server.memory.domain.labels import ItemEntry, LabelSet, MirrorRead, Resolved
 from server.memory.domain.run_reads import BeginRow, RunReads
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.key_write_lock import KeyBusy
 from server.observability import run_context
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, settings
+from tests.unit.memory_rows import memory_head
 
 ORG = "acme"
 MIRROR = "acl-" + "ab" * 12
@@ -757,7 +763,9 @@ async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
     content write is: no resend passes such a hold, so a source's sync would stop at the
     document for as long as the run's record lives. It is refused 422
     `derived_from_mirror` as that one document, which the worker counts failed while its
-    turn goes on, and counted as a refused write."""
+    turn goes on, and counted as a refused write. Its `next_step` is the message's own, to
+    upload from a new run, and not the reason's step to write with an op that stores
+    content, which the same run's reads would hold too."""
 
     async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
         run = f"run:{run_id}"
@@ -766,10 +774,110 @@ async def test_an_upload_whose_run_lost_item_reads_is_refused_as_its_document(
     monkeypatch.setattr(run_reads, "cited", cited)
     with pytest.raises(DerivedFromMirrorError) as e:
         await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
-    detail = e.value.to_detail()
+    detail = classified(e.value.to_detail(), e.value.status_code)
     assert (e.value.status_code, detail["reason"]) == (422, "derived_from_mirror")
     assert detail["message"] == labels.COPY_ITEMS_LOST_TEXT
+    assert detail["next_step"].startswith("Upload from a new run")
+    assert labels.COPY_ITEMS_LOST_TEXT.endswith(detail["next_step"])
     assert world.counted == [("refused", "service_account")]
+
+
+# A service account's token that names the person credential kind and does not read as its
+# creator, as a gateway in LOOM_JWT_PUBLIC_KEYS_JSON may sign one: the source worker ops take
+# it, and its writes follow the person rules. Signed here with a test secret.
+GATEWAY_SECRET = "g7" * 16
+
+
+def _gateway_person() -> AuthInfo:
+    token = mint_token(
+        "sa:gateway-sync",
+        ORG,
+        ["team"],
+        ["writer"],
+        credential_kind="person",
+        secret=GATEWAY_SECRET,
+    )
+    return verify_token(token, secret=GATEWAY_SECRET)
+
+
+def _person_run_lost(monkeypatch: pytest.MonkeyPatch, world: World, route: str) -> str:
+    """A target that labels people's writes, and a run that lost reads by `route`: the run
+    the write cites, or the request's own run. The `derived_from_run` to send."""
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return True
+
+    monkeypatch.setattr(labels.namespace_labels, "label_person_writes", person_writes)
+    if route == "cited":
+
+        async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+            run = _record(f"run:{run_id}", entries=("team",))
+            return dataclasses.replace(run, incomplete=True)
+
+        monkeypatch.setattr(run_reads, "cited", cited)
+        return "c1"
+    family = run_reads.principal(_gateway_person()).family
+
+    async def begun(org: str, run_id: str, *, fresh: bool = False) -> BeginRow:
+        return BeginRow(family, SINCE)
+
+    monkeypatch.setattr(run_reads, "family_of_run", begun)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    world.records["run:r1"] = dataclasses.replace(
+        _record("run:r1", entries=("team",)), incomplete=True
+    )
+    return ""
+
+
+@pytest.mark.parametrize("route", ["cited", "own"])
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_under_the_person_rules_whose_run_lost_reads_is_refused_as_its_document(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str, route: str
+) -> None:
+    """Fails when an upload under the person rules into a target that labels people's
+    writes, whose run or cited run lost reads, is stored, or held 503 as a person's content
+    write is: no resend of the document passes, so a source worker would end each turn at
+    it for as long as the run's record lives. It is refused 422 `derivation_required` with
+    cause `run_incomplete` as that one document, which the worker counts failed while its
+    turn goes on, with the step to upload from a new run. Not counted as a write drawn
+    from a mirror or as a bot's undeclared write."""
+    auth = _gateway_person()
+    assert run_reads.principal(auth).rule == "person"
+    cites = _person_run_lost(monkeypatch, world, route)
+    missing: list[str] = []
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
+    with pytest.raises(DerivationRequiredError) as e:
+        await labels.label_for_write(_ctx(auth, op), labels.Declared(derived_from_run=cites))
+    detail = classified(e.value.to_detail(), e.value.status_code)
+    assert (e.value.status_code, detail["reason"], detail["cause"]) == (
+        422,
+        "derivation_required",
+        "run_incomplete",
+    )
+    assert (detail["category"], detail["retryable"]) == ("input", False)
+    assert detail["message"] == labels.COPY_RUN_LOST_TEXT and detail["namespaces"] == []
+    assert detail["next_step"].startswith("Upload from a new run")
+    assert labels.COPY_RUN_LOST_TEXT.endswith(detail["next_step"])
+    assert world.counted == [] and missing == []
+
+
+@pytest.mark.parametrize("route", ["cited", "own"])
+@pytest.mark.parametrize("op", ["memory.set", "knowledge.upsert"])
+async def test_a_content_write_under_the_person_rules_whose_run_lost_reads_is_still_held(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str, route: str
+) -> None:
+    """Fails when the same write on an op that is no upload stops answering 503
+    `derivation_pending`, not retryable, classed `configuration`, with the step to write
+    from a new run: its caller is shown the remedy at once and no SDK resends it."""
+    cites = _person_run_lost(monkeypatch, world, route)
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.label_for_write(
+            _ctx(_gateway_person(), op), labels.Declared(derived_from_run=cites)
+        )
+    detail = _classified(e.value)
+    assert (e.value.status_code, detail["reason"]) == (503, "derivation_pending")
+    assert (detail["category"], detail["retryable"]) == ("configuration", False)
+    assert detail["message"] == labels.RUN_INCOMPLETE_TEXT
 
 
 @pytest.mark.parametrize("op", UPLOADS)
@@ -1184,6 +1292,60 @@ async def test_a_labelled_revision_of_a_kept_row_drops_its_kept_entry(
     assert again is not None and again.resolved.outcome == "kept" and again.entries == (kept,)
 
 
+@pytest.mark.parametrize("served_as", ["kept", "disclosed", "labelled"])
+async def test_a_restatement_the_label_it_stores_widens_meets_the_pins_as_a_new_text(
+    world: World, revising: dict[str, Any], monkeypatch: pytest.MonkeyPatch, served_as: str
+) -> None:
+    """Fails when memory.set's pin guard lets a restatement of the text its served version
+    holds pass another identity's pin of another text where the label `_label_over` stores
+    over that version reaches readers the version does not: a labelled revision of the
+    person's kept version drops its kept entry, and a disclosure drops its items. A
+    labelled revision of a labelled version keeps both, so it passes."""
+    kept = [label_scope.kept_entry(P1)] if served_as == "kept" else []
+    served = memory_head(
+        org=ORG,
+        namespace="team~derived",
+        memory_key="k",
+        value="Ship Friday.",
+        content_sha256=sha256_value("Ship Friday."),
+        label_set_id=7,
+        input_namespaces=kept,
+    )
+    ctx = _ctx(PERSON, requested="labelled") if served_as == "kept" else _ctx(PERSON)
+    body = MemorySetInput(
+        org=ORG,
+        namespace="team",
+        agent=served.agent,
+        user_id=served.user_id,
+        session_id=served.session_id,
+        memory_key="k",
+        value="Ship Friday.",
+    )
+    if served_as == "disclosed":
+        body._disclosed = (_item(9),)
+    computed = await labels.label_for_write(ctx, labels.Declared())
+    stored = await write._label_over(body, ctx, computed, served)
+    assert stored is not None and (stored.item_set_id != 0) == (served_as != "disclosed")
+    assert not any(label_scope.is_kept_entry(e) for e in stored.entries)
+    scope_id = fact_scope.scope_id(served.tags, served.session_id)
+    other = sha256_value("Ship Monday.")
+    holder = PinnedHolder(scope_id, "pin-1", "-", "-", other, own=False)
+
+    async def offer(change: Any) -> tuple[str, dict[str, Any]]:
+        return "", {}
+
+    monkeypatch.setattr(pin_guard.change_requests, "offer", offer)
+    if served_as == "labelled":
+        assert await write._guard_existing_row(served, body, "", holder, label=stored) == (
+            True,
+            None,
+        )
+        return
+    with pytest.raises(HTTPException) as refused:
+        await write._guard_existing_row(served, body, "", holder, label=stored)
+    assert (refused.value.status_code, refused.value.detail["pinned_blocker_id"]) == (409, "pin-1")
+
+
 async def test_a_refused_revision_stores_nothing(
     world: World, person_read: Any, revising: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1283,7 +1445,7 @@ def key_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         read_under.append(identity.user_id)
         return []
 
-    async def key_holder(*a: Any) -> None:
+    async def key_holder(*a: Any, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(conflicts, "start_write_config", lambda *a: None)
