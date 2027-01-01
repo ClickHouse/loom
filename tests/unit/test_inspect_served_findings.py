@@ -339,4 +339,5 @@ async def test_the_check_and_the_anchor_totals_refuse_when_the_label_scope_canno
     out = await checked
     assert (out.findings, out.rules_run) == ([], [])
     assert out.rules_skipped == dict.fromkeys(CODES, "RuntimeError")
-    assert out.skipped == [f"{code}: RuntimeError" for code in CODES]
+    # the rules run at once, so their lines come in the order they fail
+    assert sorted(out.skipped) == [f"{code}: RuntimeError" for code in sorted(CODES)]
