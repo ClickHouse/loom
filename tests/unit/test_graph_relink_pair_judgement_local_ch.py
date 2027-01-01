@@ -1,8 +1,9 @@
 """The relink pass's judgement of a page's pairs (`projections.pairs_held_by_key`) on
 clickhouse-local against the production tables. A page names a few rows of hub keys: keys
-that name pairs thousands of other keys name too. The judgement answers which pairs those
-rows hold by their key's link alone, and it reads the page's rows, their keys and the
-links of those keys' rows, not every row of every key that names a pair of the page."""
+that name pairs thousands of other keys name too, and that hold rows in many sessions. The
+judgement answers which pairs those rows hold by their key's link alone. It tests the own
+links of the page's rows and reads the key links of the page's keys, and it reads every
+row link of the page's pairs."""
 
 from __future__ import annotations
 
@@ -20,6 +21,9 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 GRANULE = 64
 # Keys of the smaller namespace; the larger holds twice as many and the same page.
 KEYS = {"small": 4000, "large": 8000}
+# Each key of the page also holds a row in each of this many sessions, twice as many in
+# the larger namespace: a key's rows spread over the sessions and users that write it.
+SESSIONS = {"small": 100, "large": 200}
 # Every third key names the eight hub pairs; every key names twenty pairs of its own.
 HUBS = [(f"h{i}", "hub") for i in range(8)]
 OWN = 20
@@ -46,22 +50,22 @@ PAIRS = [*HUBS, ("o0-0", "x"), ("o0-1", "x"), ("o7-0", "x")]
 
 
 def _id(namespace: str, session: str, key: str = "number") -> str:
-    """SQL for the id of the row of key `k<key>` and `session`."""
-    return f"reinterpretAsUUID(MD5(concat('{namespace}', '{session}', toString({key}))))"
+    """SQL for the id of the row of key `k<key>` and `session` (SQL)."""
+    return f"reinterpretAsUUID(MD5(concat('{namespace}', {session}, toString({key}))))"
 
 
 def _sha(session: str, key: str = "number") -> str:
-    """SQL for the value hash of the row of key `k<key>` and `session`."""
-    return f"hex(SHA256(concat('{session}', toString({key}))))"
+    """SQL for the value hash of the row of key `k<key>` and `session` (SQL)."""
+    return f"hex(SHA256(concat({session}, toString({key}))))"
 
 
 def _rows(table: str, namespace: str, session: str, numbers: str, at: str) -> str:
     """Insert into `table` (loom.memory or its versions) a row of key `k<number>` and
-    `session` for each number of `numbers`, written at `at`."""
+    `session` (SQL) for each number of `numbers`, written at `at`."""
     return (
         f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_id, memory_type, value, version, content_sha256, created_at, updated_at)"
-        f" SELECT 'acme', '{namespace}', 'bot', 'u', '{session}', concat('k', toString(number)),"
+        f" SELECT 'acme', '{namespace}', 'bot', 'u', {session}, concat('k', toString(number)),"
         f" {_id(namespace, session)}, 'fact', 'v', 1, {_sha(session)}, '{at}', '{at}'"
         f" FROM {numbers}"
     )
@@ -78,12 +82,12 @@ def _key_links(namespace: str, pairs: str, numbers: str, at: str) -> str:
 
 
 def _row_links(namespace: str, session: str, pairs: str, numbers: str) -> str:
-    """Insert the links of the row of `k<key>` and `session` to (`pair_a`, `pair_b`), at
-    its value, for each number of `numbers`."""
+    """Insert the links of the row of `k<key>` and `session` (SQL) to (`pair_a`,
+    `pair_b`), at its value, for each number of `numbers`."""
     return (
         "INSERT INTO loom.entity_edge_rows (org, namespace, memory_id, user_id,"
         " content_sha256, entity_a, entity_b, agent, session_id, memory_key)"
-        f" SELECT 'acme', '{namespace}', id, 'u', sha, pair_a, pair_b, 'bot', '{session}',"
+        f" SELECT 'acme', '{namespace}', id, 'u', sha, pair_a, pair_b, 'bot', {session},"
         f" concat('k', toString(key)) FROM (SELECT {pairs}, {_id(namespace, session, 'key')}"
         f" AS id, {_sha(session, 'key')} AS sha FROM {numbers})"
     )
@@ -98,8 +102,9 @@ _HUB_PAIRS = (
 )
 
 
-def _seed(namespace: str, keys: int) -> list[str]:
-    """The inserts of `keys` keys and their rows in `namespace`, and of the page."""
+def _seed(namespace: str, keys: int, sessions: int) -> list[str]:
+    """The inserts of `keys` keys and their rows in `namespace`, of the page, and of a row
+    of each of the page's keys in each of `sessions` sessions."""
     hub_numbers = f"numbers({keys * 8}) WHERE intDiv(number, 8) % 3 = 0"
     own_numbers = f"numbers({keys * OWN})"
     newer = f"numbers(2 * {len(NEWER)})"
@@ -107,25 +112,32 @@ def _seed(namespace: str, keys: int) -> list[str]:
         f"arrayElement({list(NEWER)}, intDiv(number, 2) + 1) AS key,"
         " concat('h', toString(number % 2)) AS pair_a, 'hub' AS pair_b"
     )
+    # The page's keys in each session, a session's key as `number`.
+    session = "concat('s', toString(s))"
+    of_sessions = (
+        f"(SELECT arrayElement({list(PAGE)}, i % {len(PAGE)} + 1) AS number,"
+        f" intDiv(i, {len(PAGE)}) AS s FROM (SELECT number AS i FROM"
+        f" numbers({sessions * len(PAGE)})))"
+    )
 
     def page(numbers: tuple[int, ...]) -> str:
         return f"numbers(100) WHERE number IN ({', '.join(map(str, numbers))})"
 
     return [
         # Each key's row, linking each pair its key names at its value.
-        _rows("memory", namespace, "-", f"numbers({keys})", WRITTEN),
-        _rows("memory_versions", namespace, "-", f"numbers({keys})", WRITTEN),
+        _rows("memory", namespace, "'-'", f"numbers({keys})", WRITTEN),
+        _rows("memory_versions", namespace, "'-'", f"numbers({keys})", WRITTEN),
         _key_links(namespace, _OWN_PAIRS, own_numbers, WRITTEN),
         _key_links(namespace, _HUB_PAIRS, hub_numbers, WRITTEN),
-        _row_links(namespace, "-", _OWN_PAIRS, own_numbers),
-        _row_links(namespace, "-", _HUB_PAIRS, hub_numbers),
+        _row_links(namespace, "'-'", _OWN_PAIRS, own_numbers),
+        _row_links(namespace, "'-'", _HUB_PAIRS, hub_numbers),
         # The page's rows: written later, some first written before rows were linked.
-        _rows("memory", namespace, "later", page(PAGE), LATER),
-        _rows("memory_versions", namespace, "later", page((*PRE, MINE)), BEFORE),
-        _rows("memory_versions", namespace, "later", page((*AFTER, *NEWER)), LATER),
+        _rows("memory", namespace, "'later'", page(PAGE), LATER),
+        _rows("memory_versions", namespace, "'later'", page((*PRE, MINE)), BEFORE),
+        _rows("memory_versions", namespace, "'later'", page((*AFTER, *NEWER)), LATER),
         _row_links(
             namespace,
-            "later",
+            "'later'",
             f"number AS key, 'o{MINE}-0' AS pair_a, 'x' AS pair_b",
             page((MINE,)),
         ),
@@ -133,7 +145,17 @@ def _seed(namespace: str, keys: int) -> list[str]:
         # written; one row of those keys links h0.
         _key_links(namespace, newer_pairs, newer, SEEN),
         _row_links(
-            namespace, "-", "number AS key, 'h0' AS pair_a, 'hub' AS pair_b", page((LINKS_H0,))
+            namespace, "'-'", "number AS key, 'h0' AS pair_a, 'hub' AS pair_b", page((LINKS_H0,))
+        ),
+        # A row of each of the page's keys in each session, linking one pair of its key's
+        # own that no other key names.
+        _rows("memory", namespace, session, of_sessions, WRITTEN),
+        _row_links(
+            namespace,
+            session,
+            f"number AS key, s, concat('o', toString(key), '-', toString(s % {OWN})) AS pair_a,"
+            " 'x' AS pair_b",
+            of_sessions,
         ),
     ]
 
@@ -153,7 +175,7 @@ def kept(tmp_path_factory: pytest.TempPathFactory) -> Path:
         f" '{APPLIED}')",
     ]
     for namespace, keys in KEYS.items():
-        setup += _seed(namespace, keys)
+        setup += _seed(namespace, keys, SESSIONS[namespace])
     setup += [f"OPTIMIZE TABLE loom.{table} FINAL" for table in _TABLES]
     run(setup, "SELECT 1", path=path)
     return path
@@ -175,9 +197,10 @@ class Measured:
 
 def _page(namespace: str) -> dict[int, str]:
     """The ids of the page's rows in `namespace`, by key number."""
+    later = _id(namespace, "'later'")
     found = run(
         [],
-        f"SELECT number AS key, toString({_id(namespace, 'later')}) AS id FROM numbers(100)"
+        f"SELECT number AS key, toString({later}) AS id FROM numbers(100)"
         f" WHERE number IN ({', '.join(map(str, PAGE))})",
     )
     return {int(r["key"]): str(r["id"]) for r in found}
@@ -193,7 +216,9 @@ async def _judged(path: Path, namespace: str) -> tuple[set[tuple[str, str, str]]
 
 
 @pytest.mark.parametrize("namespace", sorted(KEYS))
-async def test_the_page_judgement_answers_as_before(kept: Path, namespace: str) -> None:
+async def test_the_page_judgement_holds_pairs_by_key_for_rows_with_no_link_of_their_own(
+    kept: Path, namespace: str
+) -> None:
     held, _ = await _judged(kept, namespace)
 
     # A row first written before rows were linked holds every pair its key names. A row
@@ -207,10 +232,13 @@ async def test_the_page_judgement_answers_as_before(kept: Path, namespace: str) 
     assert held == expected
 
 
-async def test_the_page_judgement_reads_the_pages_rows_not_the_namespace(kept: Path) -> None:
-    # Fails when the judgement tests own links, or reads the rows of keys, for every row
-    # of every key that names a pair of the page: a hub pair's keys span the namespace,
-    # and the read doubles with it, past the namespace's link rows.
+async def test_the_page_judgement_reads_the_own_links_of_its_rows_and_the_key_links_of_its_keys(
+    kept: Path,
+) -> None:
+    # Fails when the judgement tests the own links of every row of the page's keys, whose
+    # sessions double with the namespace here, or reads the key links of every key that
+    # names a pair of the page, which a hub pair's keys span. Either read grows nearly as
+    # fast as the namespace.
     _, small = await _judged(kept, "small")
     _, large = await _judged(kept, "large")
 
@@ -219,7 +247,10 @@ async def test_the_page_judgement_reads_the_pages_rows_not_the_namespace(kept: P
         "SELECT toUInt64(count()) AS n FROM loom.entity_edge_rows WHERE namespace = 'large'",
         path=kept,
     )
-    # What grows is the share of the page's keys that sit in granules of their own, and
-    # the false positives of the bloom filters on ids and keys.
+    # The read still grows with the links of the page's pairs, which `rowed` reads whole.
+    # In production `keyed` also reads the whole of those pairs' key links, which fill a
+    # granule or two that the page's keys cannot skip. The link tables take a granule of
+    # 64 rows here: at their 8192, tables this small fill a few granules, and every read
+    # of them would take them whole.
     assert large < 1.5 * small, (small, large)
     assert large < int(links["n"]) / 2, (large, links)

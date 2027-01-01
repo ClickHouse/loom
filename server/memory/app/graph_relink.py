@@ -59,8 +59,8 @@ Its own reads do, and so does the write path's judgement it calls on a page with
 candidates (`two_step`). A write runs that judgement with one FINAL read
 (`store.sql.final_sql`): two steps measured slower for its few rows in a small namespace,
 the chain read included. On a page the judgement tests the own links of the page's rows
-alone. That of pairs also reads only the key links of those rows' keys and the row links
-of those keys' rows (`projections.pairs_held_by_key`).
+alone. The pair judgement also reads only the key links of those rows' keys
+(`projections.pairs_held_by_key`).
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
