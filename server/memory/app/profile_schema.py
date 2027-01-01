@@ -181,10 +181,10 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
         # the reader's: the worker builds nothing under it either.
         return ProfileStructuredOutput(status="no_schema")
     sha = str(schema["schema_sha256"])
-    # The digest scans the namespace's facts, those the caller is not served too, and the
-    # profile row's read takes every row at its key, so the bytes read would tell such a
-    # row from none.
-    request_work.withhold_store_parts()
+    # The digest scans the namespace's facts by its name, and the profile row's read takes
+    # the rows at its key: in an org that may hold a row its caller is not served, the bytes
+    # read would tell such a row from none. A scope that reads labels is one of such an org.
+    await request_work.withhold_store_parts_in(input.org)
     scope = await pg_validation.caller_scope(input.org, [input.namespace])
     await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, scope=scope)
     with own_write_reads():

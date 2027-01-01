@@ -4428,7 +4428,8 @@ carry its head's label:
   of the namespace reads each of them, so the status is the same whatever its caller is
   served, and the profile row's tags count no fact hidden from a reader of the row. The
   digest's scan reads the namespace's facts by its name, those a removal hides too, so
-  `profile.structured` holds its store figures back (`request_work.withhold_store_parts`).
+  `profile.structured` holds its store figures back in an org that may hold a labelled row
+  (`request_work.withhold_store_parts_in`).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not

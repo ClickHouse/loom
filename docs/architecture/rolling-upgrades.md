@@ -37093,8 +37093,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build folds, and N's two profile workers count none in
       `loom.labels.derivation_skipped`. Under the Postgres authority N's read waits for
       the revisions its caller's label scope admits, where N-1 waits for every revision of
-      the namespace. N's `Server-Timing` and ledger row of the answer carry no ClickHouse
-      or Postgres figures; N-1's carry them. Those profile versions aside, a rollback
+      the namespace. In an org that may hold a labelled row, N's `Server-Timing` and
+      ledger row of the answer carry no ClickHouse or Postgres figures; N-1's carry them. Those profile versions aside, a rollback
       changes no data and needs no step. `tests/unit/test_profile_schema.py`,
       `tests/unit/test_profile_current_facts.py` and
       `tests/unit/test_reads_wait_for_readable_revisions.py` check N's side, and the

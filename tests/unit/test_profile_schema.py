@@ -541,17 +541,25 @@ async def test_a_build_beside_a_fact_with_a_removal_counts_it_nowhere(
 
 @_needs_ch
 @pytest.mark.asyncio
-async def test_the_answer_holds_its_store_figures_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the answer's `Server-Timing` keeps the bytes its statements read: the
-    digest scans the namespace's facts, those its caller is not served too, and the profile
-    row's read takes the key's rows, so the figures would tell such a row from none."""
-    from server.core import request_work
+@pytest.mark.parametrize("possible", [True, False])
+async def test_the_answer_holds_its_store_figures_back(
+    monkeypatch: pytest.MonkeyPatch, possible: bool
+) -> None:
+    """Fails when the answer's `Server-Timing` keeps the bytes its statements read in an
+    org that may hold a labelled row: the digest scans the namespace's facts, those its
+    caller is not served too, and the profile row's read takes the key's rows, so the
+    figures would tell such a row from none. An org that holds none keeps them."""
+    from server.core import label_scope, request_work
 
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
     built = await _built(_fact(_A, "u1", "tz", "a"))
     try:
         request_work.begin()
         await _profile_answer(monkeypatch, *built)
-        assert request_work.store_parts_withheld()
+        assert request_work.store_parts_withheld() is possible
     finally:
         request_work._current.set(None)
 

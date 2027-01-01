@@ -315,7 +315,8 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   waits until ClickHouse holds the namespace's earlier writes that its caller reads, and
   answers 503 `PROJECTION_BEHIND` when the wait runs out. It does not wait for a write
   whose delivery is parked ([delivery](../../architecture/storage-authority.md#delivery)).
-  Its `Server-Timing` and its ledger row carry no ClickHouse or Postgres figures.
+  In an org that may hold a labelled row, its `Server-Timing` and its ledger row carry
+  no ClickHouse or Postgres figures.
 - **Output cap.** The model may write the `structured_profile` entry of `LLM_MAX_TOKENS`
   (32, changed through `LOOM_LLM_MAX_TOKENS_OVERRIDES`) plus the schema's estimate of a
   full answer: each key with its punctuation, and each value (one per property, `maxItems`
