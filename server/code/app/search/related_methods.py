@@ -315,6 +315,11 @@ def place_java_context(
         documented, request = select_documentation(ranked, query, duplicates, reserved)
         if not documented:
             return ranked
+        if len(documented) == 1:
+            # A single outline needs no change to file decay or cursor order.
+            if st.result.budget is None or st.result.budget.left_ms():
+                st.body_group = (ranked[documented[0]].unit_id,)
+            return ranked
         # Evidence already on the page needs a body, not a new position.
         keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
         order = _place(st, ranked, query, [], documented, reserved=keep)
