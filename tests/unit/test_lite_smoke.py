@@ -40,7 +40,8 @@ def test_the_smoke_pins_the_org_its_agent_names_for_lite(
         names.append(org)
         raise RuntimeError("the agent is made")
 
-    # What the script imports, which run_path imports again.
+    # runpy runs the script in a fresh namespace, whose `from loom import Agent, lite` reads
+    # these.
     monkeypatch.setattr("loom.lite.ephemeral", ephemeral)
     monkeypatch.setattr("loom.Agent", agent)
     monkeypatch.setattr(sys, "argv", ["lite_smoke.py", "--pair"])
