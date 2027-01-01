@@ -3236,13 +3236,15 @@ table ran on the other too, and that none still runs on the new layout. One eras
 saga's delete or update is one statement to these checks and to the swap's, on both
 tables or sent to one of them more than once: a refusal or a stop counts it as one and
 its `next:` line names it once for a table, as the last listed of its mutations reads,
-and it is done once each of its mutations is. A later erasure of the same rows is
-another statement, and so is an update sent again that sets another time; an org
-deletion's runs outside a saga, so the rollback names each table's for the other, which
-deletes nothing more there. On the old table it reads those since the new layout's
-metadata time: its creation, or a later `ALTER` of it (an index, a setting, a TTL),
-which leaves a delete on the old table before that `ALTER` uncompared. These times come
-from the replicas' clocks, which it takes to agree.
+and it is done once each of its mutations is. The checks read a statement as listed,
+less the hex after the saga in its tag and nothing else: a value it binds counts as
+written, so a delete or update of the saga that binds another value is another
+statement, and so are a later erasure of the same rows and an update sent again that
+sets another time; an org deletion's runs outside a saga, so the rollback names each
+table's for the other, which deletes nothing more there. On the old table it reads
+those since the new layout's metadata time: its creation, or a later `ALTER` of it (an
+index, a setting, a TTL), which leaves a delete on the old table before that `ALTER`
+uncompared. These times come from the replicas' clocks, which it takes to agree.
 
 A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
 keeps all), so the rollback refuses once the new layout lists that many, or the old table
