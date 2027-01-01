@@ -216,6 +216,7 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     rows = meetings.rows(gone)
     assert rows and all(SHIP not in content and DEMO in content for content in rows), rows
+    assert all(SHIP not in content for content in meetings.kept(gone))
     assert status["unattributed"] == UNATTRIBUTED_CLAUSE
     assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]
 
@@ -286,6 +287,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     assert meetings.rows(gone) == []
+    assert all(SHIP not in content for content in meetings.kept(gone))
 
 
 # A thread of Ana and Ben, as a chat source of the namespace keeps it and as a mirrored
