@@ -38938,8 +38938,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       page that counts such a key reads the erasure ledger on N and not on N-1. A read by
       key and a search answer the same on both builds. N's statement binds one more
       parameter, the statuses the list serves, reads the same rows and up to about 2 MB
-      more bytes of about 305 MB, holds about 40 to 75 MB more memory of about 285 MB and
-      takes about 70 to 115 ms more of about 580 ms (measured in the change). A cursor
+      more bytes of about 310 MB, holds about 5 to 12 MB more memory of about 450 MB and
+      takes about 35 to 90 ms more of about 690 ms (measured in the change). A cursor
       holds the same key position on both builds. The change stores nothing, so a rollback
       needs no step. `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_read.py` check N's side; the mixed-version gate does not
