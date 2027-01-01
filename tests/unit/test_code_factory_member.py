@@ -411,6 +411,29 @@ async def test_an_import_alias_can_replace_dispatch() -> None:
     assert await _place(rows, hidden) is rows
 
 
+@pytest.mark.parametrize("same_module", [True, False])
+@pytest.mark.parametrize("owner", ["Setting", "Check"])
+@pytest.mark.parametrize("patch_first", [False, True])
+async def test_dispatch_aliases_span_snippets_only_within_the_importer(
+    same_module: bool, owner: str, patch_first: bool
+) -> None:
+    rows, hidden = _rows()
+    header = _row("", 1, f"from .model import build, {owner} as Form", module="api")
+    header.unit_id = "api-header"
+    header.symbol, header.kind = "", "file_header"
+    patch = _row("", 63, "Form.__new__ = other", module="api" if same_module else "__init__")
+    patch.symbol, patch.kind = "", "other"
+    rows.append(patch if patch_first else header)
+    hidden.append(header if patch_first else patch)
+    result = await _place(rows, hidden)
+    if not same_module:
+        assert result[1:4] == rows[5:8]
+    elif owner == "Setting":
+        assert result is rows
+    else:
+        assert result == [rows[0], rows[5], *rows[1:5], *rows[6:]]
+
+
 @pytest.mark.parametrize("replacement", [False, True])
 async def test_a_keyword_inside_a_class_call_is_not_a_method_assignment(replacement: bool) -> None:
     rows, hidden = _rows()

@@ -306,27 +306,35 @@ def _target_name(node: ast.AST) -> str:
     return ""
 
 
-def importer_overrides(texts: Iterable[str], *units: CodeUnit) -> bool:
+def importer_overrides(texts: Iterable[tuple[str, str]], *units: CodeUnit) -> bool:
     """A module importing a factory can replace a helper in the defining module."""
     names = {name for u in units for name in u.symbol.split("::")[1:]}
     owner = units[-1].symbol.split("::")[-2]
-    for text in texts:
-        if not any(n in text for n in names):
+    aliases: dict[str, set[str]] = {}
+    hooks: list[tuple[str, ast.Module]] = []
+    for path, text in texts:
+        dispatch = any(n in text for n in _DISPATCH)
+        if not dispatch and not any(n in text for n in names):
             continue
         try:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
             return True
-        aliases = {owner} | {
+        if writes_attribute(ast.walk(tree), names):
+            return True
+        aliases.setdefault(path, {owner}).update(
             alias.asname
-            for stmt in tree.body
+            for stmt in ast.walk(tree)
             if isinstance(stmt, ast.ImportFrom)
             for alias in stmt.names
             if alias.name == owner and alias.asname
-        }
-        # A hook on the composite can invalidate just the supporting hits.
-        targets = (n for n in ast.walk(tree) if _target_name(n) in aliases)
-        if writes_attribute(ast.walk(tree), names) or writes_attribute(targets, _DISPATCH):
+        )
+        if dispatch:
+            hooks.append((path, tree))
+    # The file header can rank below a write to an imported alias.
+    for path, tree in hooks:
+        targets = (n for n in ast.walk(tree) if _target_name(n) in aliases[path])
+        if writes_attribute(targets, _DISPATCH):
             return True
     return False
 
@@ -434,13 +442,13 @@ async def select_decorator(
     candidates = tuple(ranked[i] for i in support)
     if package == owner:
         importers = [
-            u.body
+            (u.path, u.body)
             for u in evidence
             if u.path in {entry, root.path}
             and u.path != source.path
             and u.kind in {"file_header", "other"}
         ]
-        if any(len(t) > MAX_BODY_CHARS for t in importers) or importer_overrides(
+        if any(len(t) > MAX_BODY_CHARS for _, t in importers) or importer_overrides(
             importers, definition, source, method
         ):
             return ()

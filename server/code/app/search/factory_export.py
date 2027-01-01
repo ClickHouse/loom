@@ -210,7 +210,7 @@ async def binds_factory(
             )
             if not spec or first_present_candidate(unit.path, spec, set(texts)) != factory.path:
                 return None
-        importers = [text for path, text in texts.items() if path != factory.path]
+        importers = [(path, text) for path, text in texts.items() if path != factory.path]
         if importer_overrides(importers, method):
             return None
         candidates = () if support and importer_overrides(importers, *support) else support
