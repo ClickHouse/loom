@@ -5303,10 +5303,11 @@
           "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
         },
         "knowledge_content_recount_now_concurrency": {
-          "default": 8,
+          "default": 1,
+          "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Term ranges a restore's, a split's or a cutover's recount of one namespace reads at once; the daily pass reads one at a time. At about 2M postings a second a range, 8 recount the 7.4×10^10 postings of a shard of 10^9 chunks in 77 min, and a restored shard serves in about 2.9 h; serving within 4 h takes at least 5. A range's statement takes 8 threads and up to 1 GB, so 8 keep that rate only on writer replicas of at least 2 x 32 vCPU (docs/architecture/content-shards.md#restore)."
+          "description": "Term ranges a restore's, a split's or a cutover's recount of one namespace reads at once; 1 reads them one after another. Raise it only for a run on writer replicas scaled for it (docs/architecture/content-shards.md#restore)."
         },
         "knowledge_content_recount_pass_seconds": {
           "default": 3600,

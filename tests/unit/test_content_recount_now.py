@@ -3,8 +3,8 @@ split and a cutover run (docs/architecture/content-shards.md#restore), with no C
 the store's reads and inserts faked over a namespace's live postings and a `term_df` that
 takes each inserted delta once a token. Its term ranges run up to
 `knowledge_content_recount_now_concurrency` at a time and write the rows, under the tokens,
-that one range after another writes; a failed range fails the recount and starts nothing
-after it, and a retry of the same run adds nothing."""
+that one range after another writes; a failed range or a stopped pass fails the recount with
+its own error and starts nothing after it, and a retry of the same run adds nothing."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from server.knowledge.app import content_recount
 from server.knowledge.domain.content_postings import LAST_TERM, TermCount, recount_steps
 from server.knowledge.store import content_postings as store
 from server.settings import settings
+from server.workers import pass_context
 
 ORG, NS = 7, 11
 Counts = dict[tuple[int, int], tuple[int, int]]
@@ -284,3 +285,39 @@ async def test_a_retry_of_the_run_adds_nothing(monkeypatch: pytest.MonkeyPatch) 
     once = Shard(live, term_df, plan)
     await _recount(once)
     assert shard.term_df == once.term_df and shard.exact()
+
+
+async def test_a_failure_as_another_range_is_answered_starts_nothing_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 2 at a time, the 2nd range's read fails in the same turn of the loop as the 1st
+    range's insert is answered: the 3rd range does not start."""
+    _ranges(monkeypatch, 2)
+    firsts, live, term_df, plan = _ten_steps()
+    shard = Shard(live, term_df, plan)
+    answered, failed = asyncio.Event(), asyncio.Event()
+    shard.unacked[firsts[0]] = answered
+    shard.holds[firsts[1]] = failed
+    shard.failing.add(firsts[1])
+    run = asyncio.create_task(_recount(shard))
+    await _settle()
+    assert shard.log == [("read", firsts[0]), ("read", firsts[1]), ("insert", firsts[0])]
+    failed.set()
+    answered.set()
+    with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
+        await run
+    assert ("read", firsts[2]) not in shard.log
+
+
+async def test_a_stopped_pass_stops_the_recount_as_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop between a heavy term's slices escapes as `PassStopped` itself, not wrapped in
+    an exception group."""
+    live, term_df, plan = _namespace(1)
+    _ranges(monkeypatch, 8, span=50)
+
+    def stopped() -> None:
+        raise pass_context.PassStopped
+
+    monkeypatch.setattr(pass_context, "check_stop", stopped)
+    with pytest.raises(pass_context.PassStopped):
+        await _recount(Shard(live, term_df, plan))

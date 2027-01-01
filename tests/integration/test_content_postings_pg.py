@@ -4,15 +4,15 @@ a retried delta adds nothing; the marked namespace's recount corrects a delta co
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, clears the mark in the check that ends the sweep, and repeats a pass killed
 before it clears the mark; a restore's recount reads its ranges at once and writes what it
-writes reading them one at a time; the start check finds a mark beside a shard that does
-not answer; a pass whose lease went stale after its reads writes nothing; a pass's reads
-are bounded by half of its time, not the read class's deadline, and a pass without twice
-that deadline left sends none; a batch in flight at a read holds back only the keys its document holds; the
-statistics leave out what a reader of the namespace may not see; and the lexical leg,
-planned from the cell's term statistics, reads a bounded range of a term at any number of
-parts, a stale posting count changes only what it reads, and a narrow reader's leg finds its
-best rows. A retried delta adds no second row of an hour to `term_changes` either, on any
-server profile."""
+writes reading them one at a time; the start check finds a mark beside a shard that does not
+answer; a pass whose lease went stale after its reads writes nothing; a pass's reads are
+bounded by half of its time, not the read class's deadline, and a pass without twice that
+deadline left sends none; a batch in flight at a read holds back only the keys its document
+holds; the statistics leave out what a reader of the namespace may not see; and the lexical
+leg, planned from the cell's term statistics, reads a bounded range of a term at any number
+of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
+its best rows. A retried delta adds no second row of an hour to `term_changes` either, on
+any server profile."""
 
 from __future__ import annotations
 
@@ -249,7 +249,8 @@ async def test_a_recount_now_reads_its_ranges_at_once_and_writes_what_one_at_a_t
     monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 2)
     insert, recount = store.insert_term_counts, store.recount
     sent: dict[int, list[tuple[list[postings.TermCount], str]]] = {}
-    running = [0, 0]
+    # Range statements running now, and the most at once.
+    running = most = 0
 
     async def recorded(
         c: ch.ContentShardClient, rows: Sequence[postings.TermCount], token: str
@@ -258,12 +259,13 @@ async def test_a_recount_now_reads_its_ranges_at_once_and_writes_what_one_at_a_t
         await insert(c, rows, token)
 
     async def counted(*args: Any) -> list[postings.TermCount]:
-        running[0] += 1
-        running[1] = max(running)
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
         try:
             return await recount(*args)
         finally:
-            running[0] -= 1
+            running -= 1
 
     monkeypatch.setattr(store, "recount", counted)
     # Each range's corrections, by its first term, as the same rows of either namespace.
@@ -282,9 +284,9 @@ async def test_a_recount_now_reads_its_ranges_at_once_and_writes_what_one_at_a_t
         )
         monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
         monkeypatch.setattr(store, "insert_term_counts", recorded)
-        running[1] = 0
+        most = 0
         assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") > 0
-        assert running[1] == concurrency
+        assert most == concurrency
         assert await documents.term_df(c, ns) == want
         assert await content_recount.recount_now(c, ns.org_id, ns.ns_id, "it-now") == 0
         monkeypatch.setattr(store, "insert_term_counts", insert)

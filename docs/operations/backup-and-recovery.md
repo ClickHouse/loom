@@ -1047,11 +1047,14 @@ S3 API bucket prefix without which the deployment refuses to start
 ([backups](../architecture/content-shards.md#backups)). `loom content restore` brings back a
 lost shard, or one org's namespaces of a shard, from its backup and the batch logs written
 since ([restore](../architecture/content-shards.md#restore)). A whole shard's restore
-recounts its term counts on the writer replicas of the service it restores into: give them
-at least 2 × 32 vCPU for the run, and scale them back once it ends, so a shard of 10^9
-chunks serves again within about 3 hours. Scale the target of a
+recounts its term counts on the writer replicas of the service it restores into, one term
+range at a time by default. To read 8 ranges at once, scale those replicas up to 2 × 32 vCPU
+or more, run `loom content restore` with `LOOM_KNOWLEDGE_CONTENT_RECOUNT_NOW_CONCURRENCY=8`
+in its environment, and scale them back once it ends: a shard of 10^9 chunks in namespaces
+of 5×10^6 chunks or more then serves again within about 3 hours, and a smaller namespace
+gains less. Scale the target of a
 [split](../architecture/content-shards.md#a-namespace-larger-than-a-shard) the same way
-before its step 4.
+before its step 4, and run its `loom content move` with the same setting.
 
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
