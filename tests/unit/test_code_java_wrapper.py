@@ -366,6 +366,39 @@ async def test_a_source_can_inherit_an_unindexed_factory(parent: str) -> None:
     assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "If source has static type Library, does",
+        "If I use a Library as source, does",
+        "Given a Library, does",
+        "If I borrow the object from Library, does",
+    ],
+)
+async def test_a_question_can_name_another_receiver(prefix: str) -> None:
+    rows, state = _rows(), _state(1, 2)
+    state.java_methods["buffered"] = (rows[7].path, rows[7].symbol)
+    rows[0].body = "class Library extends ExternalFactory {}\n"
+    query = _QUERY.replace("Does", prefix)
+    assert not select_java_wrapper(rows, query, [], state.java_methods)
+    ordered = await _order(state, rows, query)
+    assert rows[4].unit_id in {u.unit_id for u in ordered[:5]}
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("intro", ["With", "After opening", "When I supply"])
+def test_only_a_known_call_input_can_be_an_external_type(intro: str) -> None:
+    rows = _rows()
+    rows[1].body = "class InputKey implements Comparable {}\n"
+    query = (
+        "I set ready = source.buffered(). Does ready.buffered() return the same object? "
+        f"{intro} an InputKey in hand, what happens when I call ready.load(item)?"
+    )
+    assert select_java_wrapper(rows, query, []) == (7, 5)
+    assert not select_java_wrapper(rows, query.replace("InputKey", "OtherKey"), [])
+    assert not select_java_wrapper(rows, query.replace("in hand", "as source"), [])
+
+
 def test_a_no_argument_override_can_also_be_selected() -> None:
     rows = _rows()
     rows[5].body = "@Override public int size() { return 3; }\n"

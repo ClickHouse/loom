@@ -62,9 +62,11 @@ def _assignment_types(text: str, before: str, wrapper: str, source: str) -> set[
     text = text.replace("`", "")
     names.update(re.findall(rf"{typed} *(?=[;.,](?: |$)|(?:and|as|or)\b)", text))
     description = (
-        r"(?: variable)?(?: is (?:an? |of type |an instance of )?| has type | of type | *: *)"
+        r"(?: variable)?(?: is (?:an? |of type |an instance of )?|"
+        r" has (?:static |declared )?type | of type | *: *)"
     )
     names.update(re.findall(rf"\b{variable}{description}([A-Z]\w*)\b", text))
+    names.update(re.findall(rf"\b([A-Z]\w*) as (?:the |my )?{variable}\b", text))
     if not clause or re.fullmatch(r"(?:I|we) (?:set|assign|have)|(?:final )?var", clause, re.I):
         return names
     declared = re.fullmatch(r"(?:final )?([A-Z]\w*)(?:<[\w, ]+>)?", clause)
@@ -184,7 +186,8 @@ def _override(
     outer: CodeUnit,
     inner: CodeUnit,
     declarations: list[CodeUnit],
-) -> bool:
+) -> str | None:
+    """Return the parameter type, an empty string for no argument, or None on ambiguity."""
     declaration = _source(unit, method).partition("{")[0].strip()
     param = r"(?:final )?([\w.<>[\]]+) \w+" if argument else ""
     throws = r"(?: throws [\w., ]+)?"
@@ -193,7 +196,7 @@ def _override(
         declaration,
     )
     if not match or len(declarations) > 1 or not _visible_signatures(outer, inner):
-        return False
+        return None
     # An overload can survive in an outline even if its own body missed
     # the pool. Remove only the declarations verified against source.
     signature = re.compile(rf"\b{re.escape(method)} *\(")
@@ -201,14 +204,15 @@ def _override(
         " ".join(_INERT.sub(" ", u.body).split()).replace(declaration, "", 1)
         for u in (outer, inner)
     ]
-    param = rf"(?:final )?{re.escape(match[1])} \w+" if argument else ""
+    parameter = match[1] if argument else ""
+    param = rf"(?:final )?{re.escape(parameter)} \w+" if argument else ""
     abstract = re.compile(
         rf"\bpublic abstract [\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws} *;"
     )
     if signature.search(outlines[1]) or signature.search(abstract.sub("", outlines[0], count=1)):
-        return False
+        return None
     if not declarations:
-        return True
+        return parameter
     # A subclass can inherit another overload. Keep the original order
     # unless the base declares just the abstract method being overridden.
     base = declarations[0]
@@ -221,12 +225,12 @@ def _override(
         or len(base.body) > MAX_BODY_CHARS
         or not outer.start_line < base.start_line <= base.end_line < outer.end_line
     ):
-        return False
+        return None
     lines = retained_source_lines(
         dict(content=base.body, start_line=base.start_line, end_line=base.end_line)
     )
     declared = " ".join("".join(lines or ()).split())
-    return bool(abstract.fullmatch(declared))
+    return parameter if abstract.fullmatch(declared) else None
 
 
 def _inside(
@@ -273,18 +277,27 @@ def _anchored(ranked: list[CodeUnit], factory: CodeUnit, base: str) -> bool:
     )
 
 
-def _external_owner(rows: list[CodeUnit], query: str) -> bool:
-    # A type in the setup can inherit a factory from outside the index.
-    # A single indexed method cannot rule that out. Require each named
-    # type to have a visible declaration with no superclass or interfaces.
-    setup = " ".join(s for s in re.split(r"(?<=[.;?!])\s+", query) if not s.endswith("?"))
-    setup = re.sub(r"<[\w, ]+>", "", setup)
+def _external_owner(rows: list[CodeUnit], query: str, method: str, parameter: str) -> bool:
+    # A receiver named anywhere in the question can inherit a factory
+    # outside the index. Only exclude an input introduced for the call
+    # whose parameter type we verified in the override.
+    text = re.sub(r"<[\w, ]+>", "", query.replace("; ", ". "))
+    if parameter:
+        sentences = re.split(r"(?<=[.?!])\s+", text)
+        for i, sentence in enumerate(sentences):
+            if sentence.endswith("?") and any(
+                fn == method and arg for _, fn, arg in _CALL.findall(sentence)
+            ):
+                sentences[i] = re.sub(
+                    rf"\ban? {re.escape(parameter)}\b", "an input", sentence, count=1
+                )
+        text = " ".join(sentences)
     owners: dict[str, CodeUnit] = {}
     for u in rows:
         if u.kind != "class_skeleton" or not u.path.endswith(".java"):
             continue
         name = bare_name(unnumbered(u.symbol))
-        if not name or name not in setup:
+        if not name or name not in text:
             continue
         if name in owners and owners[name].path != u.path:
             return True
@@ -293,7 +306,7 @@ def _external_owner(rows: list[CodeUnit], query: str) -> bool:
             u.body[:MAX_BODY_CHARS],
         ):
             owners[name] = u
-    return _unresolved_type(setup, owners)
+    return _unresolved_type(text, owners)
 
 
 def _competing_factory(unit: CodeUnit, factory: str, named: set[str]) -> bool:
@@ -340,7 +353,6 @@ def select_java_wrapper(
     base = f"{module_scope(path)}::{owner}"
     if (
         declared - {owner}
-        or _external_owner(rows, query)
         or found.symbol != f"{base}.{factory}"
         or found.via not in {"vector", "both", "lexical"}
         or _noise_path(path, prose=True)
@@ -396,7 +408,8 @@ def select_java_wrapper(
             or (override.via == "vector" and 0 < override.vector_rank <= _FIRST_PAGE)
         )
         or not _inside(outer, inner, found, override, owner, nested)
-        or not _override(override, method, argument, outer, inner, declarations)
+        or (parameter := _override(override, method, argument, outer, inner, declarations)) is None
+        or _external_owner(rows, query, method, parameter)
     ):
         return ()
     return index, target
