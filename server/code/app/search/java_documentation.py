@@ -159,14 +159,20 @@ def _competing_overload(
                 return True
             types = []
             for param in params.split(",") if params.strip() else []:
-                parsed = re.fullmatch(r"(?:final\s+)?(\w+(?:\.\w+)*)\s+\w+", param.strip())
+                # A simple type argument leaves the parameter count exact.
+                # For matching arities a generic parameter is still ambiguous.
+                parsed = re.fullmatch(
+                    r"(?:final\s+)?(\w+(?:\.\w+)*(?:<[\w.]+>)?)\s+\w+", param.strip()
+                )
                 if not parsed:
                     return True
                 types.append(parsed[1].removeprefix("java.lang."))
             # An outline repeats the method's own signature.
             if u.kind == "class_skeleton" and types == kinds:
                 continue
-            if len(types) == len(kinds) and any(
+            if len(types) != len(kinds):
+                continue
+            if any("<" in kind for kind in types) or any(
                 all(_argument(kind, arg.strip()) for kind, arg in zip(types, args, strict=True))
                 for args in calls
             ):

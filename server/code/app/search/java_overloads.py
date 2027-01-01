@@ -20,7 +20,7 @@ def _literal(text: str, name: str) -> str:
     if len(re.findall(rf"\b{name}\b", text)) != 1:
         return ""
     call = re.search(rf"(?<![\w.$]){name}\s*\(\s*([^()]*)\)", text)
-    if not call:
+    if not call or text[: call.start()].rstrip().endswith((".", "::")):
         return ""
     arg = call[1].strip()
     if arg in {"true", "false"}:
@@ -64,8 +64,11 @@ def _select(pinned: _Row, peers: list[_Row], name: str, kind: str) -> _Row:
     # introduce a new hit. Both complete declarations must already rank.
     if not 2 <= len(peers) <= _MAX_METHODS:
         return pinned
-    same = [row for row in peers if row["chunk_id"] == pinned["chunk_id"]]
-    if len(same) != 1 or same[0].get("content") != pinned.get("content"):
+    same = [row for row in peers if row.get("chunk_id") == pinned.get("chunk_id")]
+    if len(same) != 1 or any(
+        same[0].get(k) != pinned.get(k)
+        for k in ("content", "start_line", "end_line", "symbol_ids", "kind")
+    ):
         return pinned
     current = _signature(pinned, name)
     if not current or current[1] == kind:
@@ -95,6 +98,7 @@ def prefer_literal_overload(st: _SearchState, fused: list[tuple[_Row, float]], q
         or st.constrained
         or st.history_rows
         or st.history_units
+        or st.history_section
         or st.intent
         or st.shape == "symbol"
         or st.result.route != "hybrid"
