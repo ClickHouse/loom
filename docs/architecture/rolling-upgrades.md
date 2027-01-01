@@ -36869,8 +36869,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1379. **A change request's ask carries the label of what its agent read**
-      (`556_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
+1387. **A change request's ask carries the label of what its agent read**
+      (`558_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
       and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
       label an accept stores and the refusals of `memory.suggest_change` and
       `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
@@ -36883,7 +36883,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
       reader of the memory and accept it under the person's label alone. So N files an ask
       whose label names a namespace, a removal or an item only once every live process runs
-      migration 556 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
+      migration 558 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
       whose label names nothing is filed at once, and both builds show and accept it alike.
       An ask N-1 files leaves the label columns at their defaults, `label_recorded` 0: N
       lists it as N-1 does and refuses its accept, 422 `label_not_recorded`, since its text
@@ -36893,7 +36893,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       erasure the asks its reach takes; N-1's, which takes and counts none, never meets one,
       since none is filed while it serves. N's decision move records the label of each
       labelled ask it copies under the other store of the collection; N-1 never moves one,
-      since none is filed while it serves. A rollback below migration 556 is refused by
+      since none is filed while it serves. A rollback below migration 558 is refused by
       `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
       carries a label that names something (`rollback_change_request_labels`): a decision
       keeps its asks, so only a roll-forward clears the check.

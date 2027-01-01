@@ -691,7 +691,7 @@ def test_the_journal_files() -> None:
         "555_label_reach_turns_gate.sql",
         "556_document_label_heads.sql",
         "557_document_label_heads_copy.sql",
-        "556_change_request_labels.sql",
+        "558_change_request_labels.sql",
     ]
 
 

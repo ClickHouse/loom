@@ -5042,14 +5042,14 @@ reads in its thread's derived shadow (migration 499), the release that erases th
 capture stores with its facts in a derived shadow (migration 507), the release that erases
 the chunks an evidence import stores with no user in a derived shadow (migration 533) and
 the release whose change request asks carry the label of what their agent read
-(migration 556). A build below migration 427 serves a row whose label carries items to
+(migration 558). A build below migration 427 serves a row whose label carries items to
 every reader its other entries admit; a build below the derived release serves a thread
 title, a link, a facet or a derivation record that carries removals to every reader of its
 namespace; a build below the block release reads a block under its namespace alone; a
 build below the writing release stores a bot's write without the label its reads call for;
 a build below the reading release serves labelled rows to every reader of the namespace.
 The lines below say what a build below each later release does. A target at or above
-migration 556 gets the target line alone. Before any rollback, run the check on the build
+migration 558 gets the target line alone. Before any rollback, run the check on the build
 you roll back from, with the target build's schema version: the number of its last
 migration, the highest-numbered file in that release's `schemas/migrations/`, which its
 processes write into `loom.instances` as `schema_version`:
@@ -5192,7 +5192,7 @@ Follow its lines:
   session and index, so a chunk a removal hides names and holds the one beside it. Its
   read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead.
 - `rollback_change_request_labels`, below the release whose change request asks carry the
-  label of what their agent read (migration 556), fails while any change request, waiting
+  label of what their agent read (migration 558), fails while any change request, waiting
   or decided, holds an ask whose label names a namespace, a removal or an item: the older
   build reads no ask's label, so it shows the asked text to every reader of the memory and
   accepts a waiting one under the deciding person's label alone. Its read waits up to
