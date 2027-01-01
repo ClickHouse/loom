@@ -1,20 +1,20 @@
 """bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
-rung refused before anything is created, rung H3 refused on a generator whose rows are
-lighter than real ones or of another spec, rung L refused without a rig or a spec and run as
-load on a generator whose check failed or never ran, its results saved after each row and
-kept by a resumed run of the same draw, the vector-growth leg on small real and generated
-vectors over its calibration grid, its measurements kept and read back only by a run of the
-same queries, seed and settings, its check alone, and the generator's filtered check on the
-held-out vectors alone, rung H1's results and points saved as it measures them, kept
-services dropped with their hours in the spend, the growth fit over every file's points
-with the generator section rung H3 reads, its checkpoints' bytes among it, refused over
-generator points of another spec than the rig's, the judge's exit codes on merged results
-files and sections read whole, and rung L's share grants, truth chunks, result rows from
-stubbed searches, its scheduled writer, its timed writes of one document beside the batches,
-the documents of both drawn off the loop, each timed write and step and the write-chain
-section from them, the rate it reached and the process it runs in, and its readers' warm
-gets. The results saver makes its file's directory when it is made. No server and no
-spend."""
+rung refused before anything is created, and on a build without its needs before its corpus
+is read, rung H3 refused on a generator whose rows are lighter than real ones or of another
+spec, rung L refused without a rig or a spec and run as load on a generator whose check
+failed or never ran, its results saved after each row and kept by a resumed run of the same
+draw, the vector-growth leg on small real and generated vectors over its calibration grid,
+its measurements kept and read back only by a run of the same queries, seed and settings,
+its check alone, and the generator's filtered check on the held-out vectors alone, rung
+H1's results and points saved as it measures them, kept services dropped with their hours
+in the spend, the growth fit over every file's points with the generator section rung H3
+reads, its checkpoints' bytes among it, refused over generator points of another spec than
+the rig's, the judge's exit codes on merged results files and sections read whole, and rung
+L's share grants, truth chunks, result rows from stubbed searches, its scheduled writer, its
+timed writes of one document beside the batches, the documents of both drawn off the loop,
+each timed write and step and the write-chain section from them, the rate it reached and
+the process it runs in, and its readers' warm gets. The results saver makes its file's
+directory when it is made. No server and no spend."""
 
 from __future__ import annotations
 
@@ -100,12 +100,21 @@ def test_a_hosted_rung_is_refused_before_anything_is_created(
     monkeypatch.setattr(run, "rung_l", no_run)
     monkeypatch.setattr(hosted, "rung", no_run)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The build holds every rung's needs: each refusal is the run's own.
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
     out = tmp_path / "h1.json"
 
     assert cli.main(["run", "--rung", "H1", "--out", str(out), *extra]) == 2
 
     assert why in capsys.readouterr().err
     assert not out.exists()
+
+
+def _texts(tmp_path: Any) -> str:
+    """A real corpus of one document, with the path the directory layout deals it by."""
+    path = tmp_path / "c.jsonl"
+    path.write_text(json.dumps({"text": "a b", "path": "repo/a.md"}) + "\n")
+    return str(path)
 
 
 def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
@@ -116,7 +125,12 @@ def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
 
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, "key")
+
+    def unread(path: Any) -> Any:
+        raise AssertionError("the build's needs refuse before the corpus is read")
+
     monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(hosted, "texts", unread)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
     out = tmp_path / "h2.json"
@@ -125,7 +139,7 @@ def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
     argv = [
         *("run", "--rung", "H2", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model), "--peak-rate", "300"),
+        *("--texts", _texts(tmp_path), "--model", str(model), "--peak-rate", "300"),
     ]
 
     assert cli.main(argv) == 2
@@ -453,7 +467,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model)),
+        *("--texts", _texts(tmp_path), "--model", str(model)),
     ]
 
     assert cli.main(argv) == 0

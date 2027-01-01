@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
@@ -100,6 +101,18 @@ def _run_row(**over: Any) -> dict[str, Any]:
     return row
 
 
+def _every_row(keys: Any, hidden: AbstractSet[str] = frozenset()) -> dict[tuple[str, str], bool]:
+    """`HiddenKeys.whole` of `keys`, each stored in the namespace: the caller reads every
+    row of each but those of `hidden`."""
+    return {("n", k): k not in hidden for k in keys}
+
+
+def _traced(*keys: str) -> list[dict[str, str]]:
+    """A run's trace page that lists `keys`, each a hit no row is named for, as an older
+    build logs it."""
+    return [{"memory_key": k, "row_namespace": "", "row_id": ""} for k in keys]
+
+
 @pytest.fixture
 def env(monkeypatch):
     from server.memory import store as memory_repo
@@ -122,11 +135,12 @@ def env(monkeypatch):
         return []
 
     async def none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-        return memory_repo.HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
+        read = {k: [{"memory_key": k}] for k in keys}
+        return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
 
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
-    # The caller's labels read a row at every key a run's searches served, unless a case
-    # says otherwise.
+    # The caller's labels read every row at every key a run's searches served, unless a
+    # case says otherwise.
     monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
@@ -390,13 +404,14 @@ def test_run_get_of_no_per_item_decision_reads_no_holder(env, monkeypatch) -> No
 def _labels_hide(
     monkeypatch: pytest.MonkeyPatch, hidden: set[str], traced: list[str] | None = None
 ) -> list[list[str]]:
-    """The caller's labels read a row at every key but `hidden`, whose rows they read none
-    of; with `traced`, the log is on and the trace log holds those keys under the run,
-    each page read noting one statement, as the client notes each statement's summary,
-    which counts on the request only when the read runs outside private work. Each label
-    read's keys are kept."""
+    """The caller's labels read every row at every key but `hidden`, whose rows they read
+    none of; with `traced`, the log is on and the trace log holds those keys under the
+    run, each a hit no row is named for, each page read noting one statement, as the
+    client notes each statement's summary, which counts on the request only when the read
+    runs outside private work. Each label read's keys are kept."""
     from server.core import request_work
     from server.memory import store as memory_repo
+    from server.memory.domain.search_types import TraceHit
     from server.memory.store import HiddenKeys
     from server.settings import settings
 
@@ -405,17 +420,17 @@ def _labels_hide(
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
         asked.append(sorted(keys))
         read = {k: [{"memory_key": k}] for k in keys if k not in hidden}
-        return HiddenKeys(hidden & set(keys), set(keys), read)
+        return HiddenKeys(hidden & set(keys), set(keys), read, _every_row(keys, hidden))
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     if traced is not None:
         monkeypatch.setattr(settings, "search_trace_log_enabled", True)
 
         async def traced_keys(
-            org: str, ns: str, run_id: str, after: str, limit: int, **_: Any
-        ) -> list[str]:
+            org: str, ns: str, run_id: str, after: TraceHit, limit: int, **_: Any
+        ) -> list[TraceHit]:
             request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 500})
-            return [k for k in traced if k > after][:limit]
+            return [TraceHit(k) for k in sorted(traced) if TraceHit(k) > after][:limit]
 
         monkeypatch.setattr(memory_repo, "run_trace_keys", traced_keys)
     return asked
@@ -438,6 +453,37 @@ def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) 
     assert out.recalled == 3
     assert out.run is not None and out.run.metadata["recalled_keys"] == ["ci:stashed"]
     assert asked == [["ci:flaky", "ci:retry", "ci:stashed", "secret", "stashed-secret"]]
+
+
+def test_run_get_judges_a_traced_hit_by_the_row_it_came_from(env, monkeypatch) -> None:
+    """Fails when run.get judges a trace hit that names its row by the key's name alone: a
+    key whose only hit came from a row hidden from the caller is served because the caller
+    reads every other row at the key, or a hit of a row of another namespace is served.
+    The named rows are judged in one read."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.search_types import TraceHit
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    read = TraceHit("ci:flaky", "n", "id-read")
+    hidden = TraceHit("ci:secret", "n~derived", "id-hidden")
+    elsewhere = TraceHit("ci:other", "m", "id-m")
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def traced(org: str, ns: str, run_id: str, after: TraceHit, limit: int, **_: Any):
+        return [t for t in sorted([read, hidden, elsewhere]) if t > after][:limit]
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        asked.append(sorted(rows))
+        return {("n", "id-read", "ci:flaky")} & set(rows)
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", traced)
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    fake.one.append(_run_row())
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert (out.recalled_keys, out.recalled) == (["ci:flaky"], 1)
+    assert asked == [[("n", "id-read", "ci:flaky"), ("n~derived", "id-hidden", "ci:secret")]]
 
 
 @pytest.mark.parametrize("fields", [None, ["run_id", "metadata"]], ids=["whole", "metadata"])
@@ -632,11 +678,12 @@ def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
         if "loom.search_trace_log" not in sql:
             return await answered(sql, params)
         bound = params or {}
-        assert "ORDER BY memory_key" in sql and "k > {after:String}" in sql
+        assert "ORDER BY memory_key, row_namespace, row_id" in sql
+        assert "(k, r.1, r.2) > ({after:String}, {after_ns:String}, {after_id:String})" in sql
         # From a minute before the run's start, so the read skips the rows logged earlier.
         assert "ts >= {since:DateTime}" in sql and bound["since"] == T0 - timedelta(minutes=1)
         reads.append((bound["after"], bound["lim"]))
-        return [{"memory_key": k} for k in ordered if k > bound["after"]][: bound["lim"]]
+        return _traced(*[k for k in ordered if k > bound["after"]][: bound["lim"]])
 
     monkeypatch.setattr(fake, "query_all", query_all)
     fake.one.append(_run_row())
@@ -662,10 +709,10 @@ def test_a_client_close_whose_recalled_count_fails_writes_nothing(env, monkeypat
     fake, events, h = env
     _labels_hide(monkeypatch, set(), ["ci:flaky"])
 
-    async def keys_read(org: str, namespace: str, keys: Any, **_: Any) -> set[str]:
+    async def trace_hits_read(org: str, namespace: str, hits: Any, **_: Any) -> set[Any]:
         raise RuntimeError("the label read failed")
 
-    monkeypatch.setattr(key_holders, "keys_read", keys_read)
+    monkeypatch.setattr(key_holders, "trace_hits_read", trace_hits_read)
     fake.one.append(_run_row())
     # key -> id
     fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky", "namespace": "n"}])
@@ -691,7 +738,7 @@ def test_a_server_close_counts_no_recalled_key(env, monkeypatch) -> None:
     async def refused(*_: Any, **__: Any) -> Any:
         raise AssertionError("a server close counts no recalled key")
 
-    monkeypatch.setattr(key_holders, "keys_read", refused)
+    monkeypatch.setattr(key_holders, "trace_hits_read", refused)
     monkeypatch.setattr(memory_repo, "run_trace_keys", refused)
     fake.one.append(_run_row())
     picked = {"org": "o", "namespace": "n", "run_id": "r1", "version": 7}
@@ -720,7 +767,7 @@ def _counted_judgment(monkeypatch: pytest.MonkeyPatch, hidden: set[str]) -> list
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> Any:
         note("hidden_keys")
         read = {k: [{"memory_key": k}] for k in keys if k not in hidden}
-        return memory_repo.HiddenKeys(hidden & set(keys), set(keys), read)
+        return memory_repo.HiddenKeys(hidden & set(keys), set(keys), read, _every_row(keys, hidden))
 
     async def rows_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
         note("rows_at_keys")
@@ -826,7 +873,7 @@ def test_run_complete_counts_no_traced_key_the_callers_labels_hide(env, monkeypa
     cut = WriterKey("a", "-", "secret")
 
     async def read_chunks(org: str, namespace: str, chunks: Any, **_: Any) -> list[ReadChunk]:
-        return [ReadChunk("memory.set:secret", 0, cut)]
+        return [ReadChunk("memory.set:secret", 0, cut, "n", True)]
 
     async def withheld_writer_keys(org: str, namespace: str, writers: Any, **_: Any) -> set:
         return set()
@@ -1194,7 +1241,7 @@ def test_complete_credits_used_memories_and_positive_evidence(env, monkeypatch) 
     fake, events, h = env
     fake.one.append(_run_row())  # existing run
     # The recalled keys, read before any write, then what the run wrote, before the credit.
-    fake.all.append([{"memory_key": "ci:flaky"}, {"memory_key": "x"}])
+    fake.all.append(_traced("ci:flaky", "x"))
     fake.all.append([{"memory_key": "ci:fix:2026-09-11"}])  # written under run
     fake.all.append(
         [  # key -> id (dup id)
@@ -2790,3 +2837,21 @@ def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
     cut = json.loads(h._metadata_json({"closed_by": "idle", "notes": "x" * h._METADATA_LIMIT}))
     assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
     assert cut == {"closed_by": "idle"}
+
+
+@pytest.fixture(autouse=True)
+def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shadow's live label sets, read past the scope's copy when a hit is judged by its
+    name (`namespace_labels.live_set_ids`), and its rows of any other set
+    (`shadow_holds_other_sets`): none, as no test here stores a set."""
+    from server.auth import namespace_labels
+    from server.memory import store
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset()
+
+    async def no_other_sets(*_a: object, **_kw: object) -> bool:
+        return False
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)

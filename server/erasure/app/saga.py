@@ -1602,7 +1602,7 @@ async def _saga_namespace(
     await _step(
         "verify.residue",
         _marked,
-        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify),
+        lambda o, ns: _step_verify_residue(o, "namespace", ns, verify, row),
     )
     return results
 

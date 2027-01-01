@@ -6,8 +6,11 @@ live versions and the statuses. A newer row under either name answers before an 
 and an undeleted one before a deleted one where the read serves both. A newer row of the
 shadow under a label set the reader does not hold answers only where the read tests no
 label condition and its caller judges the row: the key of an id, a declared list's heads.
-An id under two keys of the namespace, one of them deleted since, answers by its live key.
-`test_corrections.py` holds the picked entries the newest live versions leave out."""
+An id under two keys of the namespace, one of them deleted since, answers by its live key,
+and is a conflict peer its reader may be named while the scope admits that key. A deleted
+id stays such a peer while the scope admits a key's tombstone: that check tests no deleted
+flag. `test_corrections.py` holds the picked entries the newest live versions leave
+out."""
 
 from __future__ import annotations
 
@@ -34,19 +37,32 @@ UNHELD_SET, UNHELD_ENTRY = 8, f"{TARGET}#2"
 # `UNREAD`: the shadow holds the newer version, under the set the reader does not hold.
 # `MOVED`: the namespace holds it under two keys, as its restore into itself under another
 # agent leaves an id, and the key it was first written under is deleted since: that key's
-# tombstone is the id's newest version.
-TIED, AHEAD, GONE, UNREAD, MOVED = (str(uuid.UUID(int=i)) for i in (1, 2, 3, 12, 13))
+# tombstone is the id's newest version, and carries a removal entry its live key does not.
+# `HIDDEN`: the namespace holds it under one key, whose row carries that removal entry.
+# `DROPPED`: the namespace holds it under two keys, both deleted, and the tombstone of the
+# key it was first written under alone carries that removal entry.
+TIED, AHEAD, GONE, UNREAD, MOVED, HIDDEN, DROPPED = (
+    str(uuid.UUID(int=i)) for i in (1, 2, 3, 12, 13, 14, 15)
+)
+# The removal entry, which a reader of the namespace holds or not.
+REMOVAL = "finance#0:default_label"
 # Each at one version under both names, the namespace's own a `high` row past its
 # retention. Eight of them: a statement that names no order for an id's two rows returns
 # them in the engine's own, which differs from one id to the next.
 LAPSED = tuple(str(uuid.UUID(int=i)) for i in range(4, 12))
 # Each id under a key of its own: the table keeps one row a key.
-_KEY = {TIED: "tied", AHEAD: "ahead", GONE: "gone", UNREAD: "unread", MOVED: "moved"} | {
-    mid: f"lapsed-{n}" for n, mid in enumerate(LAPSED)
-}
+_KEY = {
+    TIED: "tied",
+    AHEAD: "ahead",
+    GONE: "gone",
+    UNREAD: "unread",
+    MOVED: "moved",
+    HIDDEN: "hidden",
+    DROPPED: "dropped",
+} | {mid: f"lapsed-{n}" for n, mid in enumerate(LAPSED)}
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
-    " status, version, label_set_id, sensitivity, expires_at, tombstoned_at"
+    " status, version, label_set_id, sensitivity, expires_at, tombstoned_at, reach_removed"
 )
 # A document of each kind of id, by its source.
 TIED_URI, AHEAD_URI, UNREAD_URI = "kb://tied", "kb://ahead", "kb://unread"
@@ -62,18 +78,20 @@ def _values(
     deleted: bool = False,
     label_set: int = LABEL_SET,
     agent: str = "",
+    removed: str = "",
 ) -> str:
     """One version of the id as SQL values: the namespace's own row under agent `a` with
     the status `conflicted`, its shadow's under agent `b` with the status `active` and
     `label_set`, by default the set the reader reads. `agent` names another agent, so
-    another key."""
+    another key; `removed` is a removal entry the version carries."""
     own = namespace == TARGET
     writer, status = ("a", "conflicted") if own else ("b", "active")
     retention = "'high', now() - INTERVAL 1 HOUR" if lapsed else "'', NULL"
+    removals = f"['{removed}']" if removed else "[]"
     return (
         f"('{ORG}', '{namespace}', '{agent or writer}', '-', '-', '{_KEY[mid]}', '{mid}',"
         f" 'fact', 'v', '{status}', {version}, {0 if own else label_set}, {retention},"
-        f" {'now()' if deleted else 'NULL'})"
+        f" {'now()' if deleted else 'NULL'}, {removals})"
     )
 
 
@@ -99,8 +117,11 @@ _ROWS = {
         _values(AHEAD, TARGET, 4),
         _values(GONE, TARGET, 6, deleted=True),
         _values(UNREAD, TARGET, 4),
-        _values(MOVED, TARGET, 9, deleted=True),
+        _values(MOVED, TARGET, 9, deleted=True, removed=REMOVAL),
         _values(MOVED, TARGET, 5, agent="c"),
+        _values(HIDDEN, TARGET, 4, removed=REMOVAL),
+        _values(DROPPED, TARGET, 9, deleted=True, removed=REMOVAL),
+        _values(DROPPED, TARGET, 5, agent="c", deleted=True),
         *(_values(mid, TARGET, 3, lapsed=True) for mid in LAPSED),
     ],
 }
@@ -121,8 +142,8 @@ _DOCUMENTS = {
 @pytest.fixture(scope="module", params=["shadow first", "namespace first"])
 def db(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
     """The rows of each name in an insert of their own, in either order, so the two rows of
-    an id or of a source sit in two parts, except `MOVED`'s, both the namespace's, which
-    share one; the history holds the same versions."""
+    an id or of a source sit in two parts, except those of `MOVED` and of `DROPPED`, all
+    the namespace's, which share one; the history holds the same versions."""
     kept = KeptCH(
         tmp_path_factory.mktemp("version-tie"),
         ddl("memory"),
@@ -390,3 +411,68 @@ async def test_the_newest_live_version_is_that_of_the_live_key_of_an_id_under_tw
         ch=db,  # type: ignore[arg-type]
     )
     assert found == {MOVED: 5}
+
+
+async def test_a_conflict_peer_under_two_keys_is_in_scope_by_the_key_the_scope_admits(
+    db: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader does not hold the removal entry the tombstone of `MOVED` carries. A read
+    by id finds the id under its live key, which carries none, and the scope check of a
+    conflict's peers keeps it; `HIDDEN`, whose one key carries the entry, is left out.
+    Fails when the statement judges an id by its newest version under any key of a name:
+    that version is the tombstone, which the label condition leaves out, and `MOVED` is
+    reported as a peer the reader may not be named."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=(TARGET,), unheld={TARGET: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    row = await reads.get_by_id(
+        MOVED,
+        scope=WHOLE_NAMESPACE,
+        org=ORG,
+        namespace=TARGET,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert row is not None and (row.agent, row.version) == ("c", 5)
+    visible = await conflicts.ids_in_scope(
+        db,  # type: ignore[arg-type]
+        ORG,
+        TARGET,
+        [MOVED, HIDDEN],
+        WHOLE_NAMESPACE,
+    )
+    assert visible == {MOVED}
+
+
+async def test_a_deleted_conflict_peer_is_in_scope_by_a_tombstone_the_scope_admits(
+    db: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scope check of a conflict's peers tests no deleted flag. The reader does not
+    hold the removal entry, and each key of `DROPPED` is deleted: the tombstone under its
+    second key carries no entry, so the label condition admits it and the check keeps the
+    id, as it keeps `GONE`, deleted under its one key of the namespace. A read by id
+    serves no deleted row and finds neither. Fails when the check leaves a deleted row
+    out: a deleted peer is then reported as one the reader may not be named."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=(TARGET,), unheld={TARGET: (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    for mid in (DROPPED, GONE):
+        row = await reads.get_by_id(
+            mid,
+            scope=WHOLE_NAMESPACE,
+            org=ORG,
+            namespace=TARGET,
+            ch=db,  # type: ignore[arg-type]
+        )
+        assert row is None
+    visible = await conflicts.ids_in_scope(
+        db,  # type: ignore[arg-type]
+        ORG,
+        TARGET,
+        [DROPPED, GONE, HIDDEN],
+        WHOLE_NAMESPACE,
+    )
+    assert visible == {DROPPED, GONE}
