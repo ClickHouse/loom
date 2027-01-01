@@ -1028,11 +1028,12 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   [label scope](../architecture/labels.md#reading-labelled-rows) of no principal: beside
   only the rows every reader of the target reads. A row that carries a removal entry
   whose rule lapsed neither declines a memory as a close pinned peer nor takes it in as a
-  restatement. A pinned row that holds the memory's key under another agent or session,
-  or under the shared user, still declines a memory of another text whatever it carries,
-  as it declines any write, and a memory whose key a row of its own agent, user and
-  session holds is still left out and counted `memories_the_target_holds`: the import
-  never writes over a version of the target.
+  restatement. A pinned row that holds the memory's key under another agent, user or
+  session declines a memory of another text. One that carries a removal entry whose rule
+  lapsed declines a memory of its own text too, as it declines any writer who cannot
+  read it, so the receipt tells nothing of the row's text. A memory whose key a row of its
+  own agent, user and session holds is still left out and counted
+  `memories_the_target_holds`: the import never writes over a version of the target.
   A memory whose key a
   [required regression suite](../architecture/regression-suites.md#a-batch-write) of the
   target covers is not written until the suite holds passing results for its text: the
