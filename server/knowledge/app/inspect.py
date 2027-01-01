@@ -780,7 +780,8 @@ class _Inspect:
     def down(self, error: pg.PostgresUnavailableError | pg.PgPoolBusyError) -> None:
         """The Postgres authority could not answer (`error`): said, and not asked again in
         this call (every later Postgres read of the report reads `pg_not_answered`, and a
-        section that judges a moved document's tombstone fails with an error of its class,
+        later section that judges a moved document's tombstone and has no list of the
+        moved addresses yet fails with an error of its class,
         `documents.authority_unanswered`)."""
         code = error.code
         self.documents_whole = False

@@ -37352,11 +37352,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request and as private work, and leaves a moved document's tombstone out where a
       caller who does not read the moved row finds the address empty; N-1 counts that
       tombstone as a deleted document until the moved row reaches ClickHouse. While
-      Postgres does not answer, in an org that may hold labelled rows, N names the
-      sections that judge such a tombstone in `skipped`, and N-1 answers them from
-      ClickHouse. Where the caller reads one row at each address, no moved row waits on
-      its publication and Postgres answers, both builds answer the same. Rows either
-      build wrote stay as written, so a rollback
+      Postgres does not answer, or more than 1,000 heads of the derived shadow wait on
+      their publication, in an org that may hold labelled rows, N names the sections
+      that judge such a tombstone in `skipped`, and N-1 answers them from ClickHouse.
+      Where the caller reads one row at each address, no moved row waits on its
+      publication and Postgres answers, both builds answer the same. Rows either build
+      wrote stay as written, so a rollback
       needs no step. `tests/unit/test_knowledge_inspect_sql.py` and
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.

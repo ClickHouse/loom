@@ -443,64 +443,6 @@ async def test_owed_heads_names_only_the_sources_own_heads(
             await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
-async def test_owed_heads_in_pages_a_namespaces_owed_heads_in_byte_order_past_after(
-    pg_conn: Any, org: str, ns: str
-) -> None:
-    """Fails when the read of a namespace's owed heads (`owed_heads_in`) misses an owed or
-    parked head, names one whose delivery settled or is older than its head, or one of
-    another namespace, or pages them out of the addresses' byte order: a page holds at most
-    `limit` heads past `after`, an `after` no head holds included, and pages read each past
-    the last address of the one before name each owed head once and end."""
-    from server.knowledge.store import pg_documents
-
-    shadow = f"{ns}~derived"
-    # (deleted, the delivery's state) by address: the capital sorts before the small
-    # letters by bytes, and after them in a linguistic order.
-    seeded = {
-        "doc/A": (False, "owed"),
-        "doc/a": (True, "owed"),
-        "doc/b": (False, "parked"),
-        "doc/c": (False, "settled"),
-        "doc/d": (False, "older"),
-        "doc/\u00e9": (False, "owed"),
-    }
-    try:
-        for uri, (deleted, state) in seeded.items():
-            await _seed_head(pg_conn, org, ns, uri, 2, deleted=deleted, actor="ann")
-            version = 1 if state == "older" else 2
-            await _seed_delivery(pg_conn, org, ns, uri, version, parked=state == "parked")
-        await pg_conn.execute(
-            "UPDATE loom.knowledge_deliveries SET settled = true "
-            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
-            org,
-            ns,
-            "doc/c",
-        )
-        await _seed_head(pg_conn, org, shadow, "doc/B", 1, deleted=False, actor="ann")
-        await _seed_delivery(pg_conn, org, shadow, "doc/B", 1)
-
-        whole = await pg_documents.owed_heads_in(org, ns, limit=100)
-        assert whole == [
-            ("doc/A", 1, False),
-            ("doc/a", 1, True),
-            ("doc/b", 1, False),
-            ("doc/\u00e9", 1, False),
-        ]
-        pages: list[list[tuple[str, int, bool]]] = []
-        after = ""
-        while page := await pg_documents.owed_heads_in(org, ns, limit=2, after=after):
-            assert len(pages) < len(whole), pages
-            pages.append(page)
-            after = page[-1][0]
-        assert pages == [whole[:2], whole[2:]]
-        assert await pg_documents.owed_heads_in(org, ns, limit=100, after="doc/B") == whole[1:]
-        assert await pg_documents.owed_heads_in(org, ns, limit=100, after="doc/\u00e9") == []
-        assert await pg_documents.owed_heads_in(org, shadow, limit=100) == [("doc/B", 1, False)]
-    finally:
-        for table in ("knowledge_deliveries", "knowledge_heads"):
-            await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
-
-
 async def test_owed_prefixes_names_each_range_with_a_live_copy_owed_reading_only_its_own(
     pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

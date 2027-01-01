@@ -23,6 +23,7 @@ import pytest
 from server.core import naming, pg, request_work
 from server.knowledge.app import inspect as ki
 from server.knowledge.store import inspect as store
+from server.knowledge.store.documents import MAX_SHADOW_OWED, ShadowOwedTooMany
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
@@ -120,17 +121,21 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     too when the report reads other statements, or carries other `Server-Timing` or
     ledger figures, than the same report where the address never held a document. So it
     does under the Postgres authority while the moved row waits on its publication to
-    ClickHouse after the tombstone landed (`_moved_row_owed`): the shadow's owed heads
-    are read once, for the namespace by page and for one document at its address, as in
-    the world where nothing is owed, and judged as private work, so the statements the
-    request counts match too. A reader of the set is reported the moved document, its
-    chunks and the write that replaced the job."""
+    ClickHouse after the tombstone landed (`_moved_row_owed`, the report's other reads of
+    the authority answering nothing owed): the shadow's owed heads are read once, for the
+    namespace up to the cap and for one document at its address, as in the world where
+    nothing is owed, and judged as private work, so the statements the request counts
+    match too. A reader of the set is reported the moved document, its chunks and the
+    write that replaced the job."""
     _reads(monkeypatch, 8)
     fields = {"source_uri": URI} if one else {}
     reports, reads = [], []
     for moved in (False, True):
         stubs.calls.clear()
-        owed = None if published else _moved_row_owed(monkeypatch, [URI] if moved else [])
+        owed = None
+        if not published:
+            _Authority(monkeypatch)
+            owed = _moved_row_owed(monkeypatch, [URI] if moved else [])
         _on_local(monkeypatch, stubs, moved, published=published)
         out, timing, counted = await _report(**fields)
         # Each read the report sent, by how many times: its arguments hold the run's objects.
@@ -138,7 +143,7 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
         reads.append(None if owed is None else (owed.pages, owed.at))
     assert reports[0] == reports[1]
     shadow = naming.shadow_of("ns")
-    once = ([], [(shadow, (URI,))]) if one else ([(shadow, "")], [])
+    once = ([], [(shadow, (URI,))]) if one else ([(shadow, MAX_SHADOW_OWED + 1)], [])
     assert reads == [None, None] if published else reads == [once, once]
     _, timing, counted, calls = reports[0]
     assert timing == "app;dur=0"
@@ -184,3 +189,25 @@ async def test_an_authority_found_down_first_is_not_asked_by_the_sections_that_j
         s.removesuffix(f": {name}") for s in out["skipped"] if s.endswith(f": {name}")
     }
     assert len([s for s in out["skipped"] if s.startswith("documents.projection: ")]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_backlog_past_the_cap_names_the_sections_that_judge_a_move_in_skipped(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the derived shadow owes ClickHouse more heads than
+    the moved addresses are judged over (`MAX_SHADOW_OWED`). Fails when a section that
+    judges a moved document's tombstone answers from a part of them, which could count a
+    moved document's tombstone, or reads them again: each such section is named in
+    `skipped` with `ShadowOwedTooMany`, a reason of its own, and no head is judged."""
+    _reads(monkeypatch, 8)
+    _Authority(monkeypatch)
+    backlog = [URI, *(f"docs/owed/{n:05d}.md" for n in range(MAX_SHADOW_OWED))]
+    asked = _moved_row_owed(monkeypatch, backlog)
+    _on_local(monkeypatch, stubs, True, published=False)
+    out, _, _ = await _report()
+    reason = ShadowOwedTooMany.__name__
+    assert {"documents", "documents.retired_versions", "chunks", "ingestions"} <= {
+        s.removesuffix(f": {reason}") for s in out["skipped"] if s.endswith(f": {reason}")
+    }
+    assert (len(asked.pages), asked.judged) == (1, [])
