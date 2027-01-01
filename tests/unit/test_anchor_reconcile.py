@@ -1223,7 +1223,7 @@ def wave_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(anchor_reconcile, "_plan", plan)
     monkeypatch.setattr(document_links, "of_documents", none)
     monkeypatch.setattr(link_targets, "heads", heads)
-    monkeypatch.setattr(link_targets, "_not_withheld", served)
+    monkeypatch.setattr(link_targets, "not_withheld", served)
     monkeypatch.setattr(anchoring, "write_plans", write_plans)
     monkeypatch.setattr(link_effects, "write_effects", write_effects)
     return state

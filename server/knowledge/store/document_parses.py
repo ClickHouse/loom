@@ -505,13 +505,15 @@ async def repos_of_namespaces(
     not the caller reads the repository: the first `limit` by id, so a cut list is the
     same at every read. A record holds no label column and is stored under the name its
     document is, a labelled one's under the target's shadow, so the records are read
-    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
-    scope that leaves rows out, only those of the documents its condition admits: no
-    repository, nor the cut, depends on a document the caller cannot read. That read of
-    the documents is bounded by the addresses of the records scoped to a repository.
-    Both reads take the rows of a hidden document in the granules they read, so the
-    request's store figures are decided by the scope and the org before the statement
-    (`request_work.decided_scope`), whatever it finds."""
+    under every name the request's label scope reads (`label_scope.key_sql`), and only
+    those of a live document its condition admits at their namespace and address, under a
+    scope that keeps every row too: the record a document left where it was deleted or
+    moved into the shadow, which stays live until that tombstone's effects tombstone it,
+    names no repository, so no repository, nor the cut, depends on a document the caller
+    cannot read. That read of the documents is bounded by the addresses of the records
+    scoped to a repository. Both reads take the rows of a hidden document in the granules
+    they read, so the request's store figures are decided by the scope and the org before
+    the statement (`request_work.decided_scope`), whatever it finds."""
     if not namespaces:
         return []
     scope = await request_work.decided_scope(org, namespaces)
@@ -520,16 +522,14 @@ async def repos_of_namespaces(
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
         " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
     )
-    admitted = ""
-    if not scope.plain:
-        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
-        admitted = (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri {scoped}))"
-        )
+    admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+    live = (
+        " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admits} AND superseded_at IS NULL"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri {scoped}))"
+    )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{live}"
         " ORDER BY repo_id LIMIT {limit:UInt32}",
         params,
     )
@@ -708,9 +708,11 @@ async def warned(
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
-) -> list[tuple[str, str]]:
-    """(source_uri, anchor_warnings) of each document whose current record holds a
-    warning, from `after_uri` on, in order, at most `limit`."""
+) -> list[tuple[str, str, str]]:
+    """(namespace, source_uri, anchor_warnings) of each document whose current record holds
+    a warning, from `after_uri` on, in order, at most `limit`: the name that stores the
+    record (the report's namespace, or its derived shadow) tells a kept pair's two records
+    at one address apart."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -720,20 +722,21 @@ async def warned(
     names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
+        SELECT p.namespace AS namespace, p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
         WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
-        ORDER BY p.source_uri
+        ORDER BY p.source_uri, p.namespace
         LIMIT {{limit:UInt32}}
         """,
         params,
     )
-    return [(str(r["uri"]), str(r["warnings"])) for r in rows]
+    return [(str(r["namespace"]), str(r["uri"]), str(r["warnings"])) for r in rows]
 
 
 class MdLinkRow(TypedDict):
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     ordinal: int  # 1-based in the record's `md_links`, which are in text order
     section_key: str
@@ -746,6 +749,7 @@ class MdLinkRow(TypedDict):
 def _link_rows(rows: Sequence[dict[str, Any]]) -> list[MdLinkRow]:
     return [
         MdLinkRow(
+            namespace=str(r["namespace"]),
             source_uri=str(r["uri"]),
             ordinal=int(r["ordinal"]),
             section_key=str(r["section_key"]),
@@ -770,9 +774,10 @@ def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
     of a deleted document)."""
     names, keys = scoped
     return f"""
-        SELECT p.source_uri AS uri, i AS ordinal, l.section_key AS section_key, l.line AS line,
-               l.raw AS raw, l.target_namespace AS target_namespace, l.target_uri AS target_uri
-        FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
+        SELECT p.namespace AS namespace, p.source_uri AS uri, i AS ordinal,
+               l.section_key AS section_key, l.line AS line, l.raw AS raw,
+               l.target_namespace AS target_namespace, l.target_uri AS target_uri
+        FROM (SELECT namespace, source_uri, md_links FROM {TABLE} AS p FINAL
               WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
                 AND {current_of_live(source_uri, names)}) AS p
@@ -785,16 +790,18 @@ async def unresolved_links(
     namespace: str,
     *,
     links_since: int,
-    after: tuple[str, int] | None,
+    after: tuple[str, str, int] | None,
     limit: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into their own namespace
     whose address and second address are both no live document, after `after` (source_uri,
-    ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
-    document exists for every reader of the namespace, as knowledge.get serves it."""
-    since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
+    the name that stores the record, ordinal) in that order, at most `limit`. The anti-join
+    runs in ClickHouse; a one-user document exists for every reader of the namespace, as
+    knowledge.get serves it."""
+    by, types = ("p.source_uri", "p.namespace", "i"), ("String", "String", "UInt32")
+    since = f" AND {after_key_sql(by, types)}" if after else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -811,7 +818,7 @@ async def unresolved_links(
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, _OWN_NAMESPACE, scoped)} AND l.target_uri NOT IN ({live})
           AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
-        ORDER BY uri, ordinal
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -829,8 +836,8 @@ async def cross_links(
     ch: _CHClient | None = None,
 ) -> list[MdLinkRow]:
     """The links of current records (at `links_since` or later) into other namespaces, in
-    (source_uri, ordinal) order, at most `limit`: whether each target exists for the caller
-    is decided by its reader."""
+    (source_uri, the name that stores the record, ordinal) order, at most `limit`: whether
+    each target exists for the caller is decided by its reader."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -841,7 +848,7 @@ async def cross_links(
     scoped = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", scoped)}
-        ORDER BY uri, ordinal
+        ORDER BY uri, namespace, ordinal
         LIMIT {{limit:UInt32}}
         """,
         params,
@@ -854,6 +861,7 @@ class OverBudgetRow(TypedDict):
     section budget (their keys, heading paths, sizes and 0-based indexes), and what says
     where its text is owned."""
 
+    namespace: str  # the name that stores the record: the report's namespace, or its derived shadow
     source_uri: str
     content_bytes: int
     big_keys: list[str]
@@ -897,7 +905,8 @@ async def over_budget(
     names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT p.source_uri AS source_uri, p.content_bytes AS content_bytes,
+        SELECT p.namespace AS namespace, p.source_uri AS source_uri,
+               p.content_bytes AS content_bytes,
                arrayFilter((k, b) -> b > {{sec:UInt32}}, p.sections.key, p.section_bytes)
                    AS big_keys,
                arrayFilter((s, b) -> b > {{sec:UInt32}}, p.sections.path, p.section_bytes)
@@ -920,13 +929,14 @@ async def over_budget(
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
                                                                p.section_bytes))
           AND p.source_uri >= {{after:String}}{_one("p.source_uri", source_uri)}
-        ORDER BY p.source_uri
+        ORDER BY p.source_uri, p.namespace
         LIMIT {{limit:UInt32}}
         """,
         params,
     )
     return [
         OverBudgetRow(
+            namespace=str(r["namespace"]),
             source_uri=str(r["source_uri"]),
             content_bytes=int(r["content_bytes"]),
             big_keys=[str(k) for k in r["big_keys"]],
