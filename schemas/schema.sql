@@ -6376,7 +6376,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `writer` LowCardinality(String) DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
-    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX evidence_id_bloom evidence_id TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)

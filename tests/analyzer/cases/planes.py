@@ -2828,6 +2828,7 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await records.decision_record_history(ORG, NS, keys, ch=ch)
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
+    await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, labelled=True, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
     since = 1_700_000_000_000_000_000
@@ -2887,6 +2888,24 @@ async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await run.handle_run_list(RunListInput(org=ORG, namespace=NS, grade="ungraded"))
     await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
+
+
+async def _run_list_orders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.list's page in each order, for a caller served the curator passes' figures and
+    for one not served them, whose order by duration sorts a pass as 0."""
+    from server.tasks.store import runs as runs_store
+
+    await runs_store.list_runs(
+        ch,
+        ORG,
+        NS,
+        where=[runs_store.NOT_A_REQUEST],
+        params={},
+        limit=50,
+        offset=0,
+        order_by=c["order_by"],
+        pass_figures=c["pass_figures"],
+    )
 
 
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4567,6 +4586,27 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+async def _declassified_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The declassify writer's retirement of a memory's links in the shadow to turns stored
+    there: the memory's live links, then which of their turns the shadow holds."""
+    from server.memory.store import apart_turns
+
+    await apart_turns.retire_links(ORG, shadow_of(NS), "k", _UUID, ch=ch)  # type: ignore[arg-type]
+
+
+# A live link of the memory, so the read of its turns renders.
+_LIVE_LINK = {
+    "key": "k",
+    "mid": _UUID,
+    "eid": _UUID,
+    "support_type": "window",
+    "char_start": 0,
+    "char_end": 0,
+    "at": _DT,
+    "live": 1,
+}
+
+
 async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A declassification's selection of each labelled table that holds tags, under a
     filter by tags: tags that name no person, then tags that name a people tag of a
@@ -5800,6 +5840,16 @@ def cases() -> list[Case]:
             rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
         )
     )
+    from server.tasks.store.runs import LIST_ORDERS
+
+    out.append(
+        Case(
+            "runs.list_orders",
+            "server.tasks.store.runs",
+            _run_list_orders,
+            {"order_by": tuple(LIST_ORDERS), "pass_figures": (True, False)},
+        )
+    )
     out.append(
         Case(
             "inbox_notices.events",
@@ -6166,6 +6216,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(
+        Case(
+            "declassified_links",
+            "server.memory.store.apart_turns",
+            _declassified_links,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_LIVE_LINK]}),
+        )
+    )
     out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(
         Case("labelled_list_heads", "server.memory.store.declassify", _labelled_list_heads, {})

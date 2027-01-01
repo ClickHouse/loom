@@ -19973,9 +19973,9 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) name
-    the legal holds that kept documents from it, their counts withheld from a signed-in
-    caller (`counts_withheld`) and kept in its waiting rows. An org admin reads them (the
-    positive control). A viewer and a writer of the held namespaces, and a writer and an
+    the legal holds that kept documents from it. An org admin reads them with their
+    document counts (the positive control), and an admin of a held namespace without them
+    (`counts_withheld`). A viewer and a writer of the held namespaces, and a writer and an
     admin of another, read none of them on `erasure.status` or `erasure.list`, nor a hold
     that confirms one exists. A reader of both held namespaces a list erasure reached who
     administers one reads that namespace's hold only, with `holds_partial` set."""
@@ -20039,8 +20039,9 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         assert r.status_code == 200, r.text[:300]
         return r.json()
 
-    # Each answer names the holds a reader of their namespaces is shown and withholds the
-    # counts (`counts_withheld`); the erasure's waiting rows keep them.
+    # Each answer names the holds a reader of their namespaces is shown. The org admin is
+    # told the held documents, which lie in the erased namespaces; a namespace's admin is
+    # not, and the erasure's waiting rows keep them.
     waits_a = {"hold_id": "H-1", "namespace": a, "documents": 0, "turns": 0}
     waits_c = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     assert erasure_counts.held_documents(None, org, erasures["one"]) == (1, {(a, "H-1"): 1})
@@ -20048,10 +20049,11 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         2,
         {(a, "H-1"): 1, (c, "H-1"): 1},
     )
+    counted_a, counted_c = waits_a | {"documents": 1}, waits_c | {"documents": 1}
     one, both = status(boss, "one"), status(boss, "both")
     assert one["counts_withheld"] is True and both["counts_withheld"] is True
-    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (None, [waits_a]), one
-    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (None, [waits_a, waits_c])
+    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (1, [counted_a]), one
+    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (2, [counted_a, counted_c])
     assert one["holds_partial"] is False and both["holds_partial"] is False
 
     outsiders = {

@@ -23,6 +23,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import pg
+from server.core.ch_params import folded_names
 from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
@@ -58,7 +59,7 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read.sql
         # No request names the trace, and a version that holds another text drops it.
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
-        assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
+        assert f" AND has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     # No spelling, no read.
     none = asyncio.run(steps_proven.proven_query_rows(ORG, [], ch=ch))  # type: ignore[arg-type]
     assert none == {"loom.memory": {}, "loom.memory_versions": {}}
@@ -71,7 +72,7 @@ def test_a_key_another_writer_wrote_a_version_at_is_shared() -> None:
     assert shared == {B}
     (read,) = ch.calls
     assert read.params == {"org": ORG, "spellings": SPELLINGS, "keys": [A, B]}
-    assert f"{ACTOR_SUBJECT} NOT IN {{spellings:Array(String)}}" in read.sql
+    assert f" AND NOT has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in read.sql
     # No key, no read.
     assert asyncio.run(steps_proven.shared_keys(ORG, SPELLINGS, set(), ch=ch)) == set()  # type: ignore[arg-type]

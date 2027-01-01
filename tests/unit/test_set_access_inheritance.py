@@ -10,7 +10,7 @@ import asyncio
 import dataclasses
 import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -51,6 +51,7 @@ from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
 from server.observability.event_args import bounded_error
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
 TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
@@ -102,7 +103,7 @@ class World:
     `refusing` what asking for a namespace's account claim raises; `removed` the branches
     whose registry row is gone; `steps` the schedule that runs several calls one step at
     a time (`_Steps`), none for a call run alone; `own_reads` how many times a caller's
-    own admin grant was read."""
+    own admin grant was read; `writers` the writer each registry write names, in order."""
 
     classes: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys((TRUNK, B1, B3), "standard")
@@ -114,6 +115,7 @@ class World:
     directory: dict[str, tuple[str, str]] = field(default_factory=dict)
     grants: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     writes: list[tuple[str, str, str, int | None]] = field(default_factory=list)
+    writers: list[str] = field(default_factory=list)
     events: list[Any] = field(default_factory=list)
     hidden: set[str] = field(default_factory=set)
     on_read: dict[str, Callable[[], object]] = field(default_factory=dict)
@@ -248,12 +250,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def sync(_org: str, ns: str, **_k: Any) -> None:
         w.events.append(("sync", ns))
 
-    async def upsert(cfg: Any, *, classification: str, join_policy: str, **k: Any) -> None:
+    async def upsert(
+        cfg: Any, *, classification: str, join_policy: str, created_by: str, **k: Any
+    ) -> None:
         if w.fail_on == cfg.namespace:
             raise BackendUnavailableError("the registry write failed")
         await w.step()
         value = k.get("inherits_trunk_access")
         w.writes.append((cfg.namespace, classification, join_policy, value))
+        w.writers.append(created_by)
         w.events.append(("write", cfg.namespace))
         w.classes[cfg.namespace], w.policies[cfg.namespace] = classification, join_policy
         w.directory.pop(cfg.namespace, None)
@@ -283,7 +288,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "account_change", account_claimed)
     monkeypatch.setattr(h, "accounts_change", accounts_claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
-    monkeypatch.setattr(h, "current_auth", lambda: None)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     monkeypatch.setattr(h, "_directory_row", directory_row)
     monkeypatch.setattr(h, "_write_directory_access", none)
@@ -315,15 +319,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return w
 
 
-def _signed_in(monkeypatch: pytest.MonkeyPatch, refused: Exception | None = None) -> None:
+@pytest.fixture
+def signed_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """`alice` of ORG calls on her own token, which `current_auth()` and `caller_in()` both
+    read, and the restricted gate lets her through (`_refusing`)."""
+    _refusing(monkeypatch, None)
+    with acting_as(principal("writer", org=ORG, subject="alice", service_account=False)):
+        yield
+
+
+def _refusing(monkeypatch: pytest.MonkeyPatch, refused: Exception | None) -> None:
+    """The restricted gate answers `refused` for every caller (None: it lets them in)."""
+
     async def restricted_refusal(*_a: Any, **_k: Any) -> Exception | None:
         return refused
 
-    monkeypatch.setattr(
-        h,
-        "current_auth",
-        lambda: SimpleNamespace(subject="alice", org=ORG, wields_platform_admin=False),
-    )
     monkeypatch.setattr(authz, "restricted_refusal", restricted_refusal)
 
 
@@ -1281,11 +1291,13 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("signed_in")
 async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_preview(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World,
 ) -> None:
-    """Fails when the dry run writes, when it counts a holder the branch already has, or
-    when a confirm lands with a hash taken before a grant on the trunk changed."""
+    """Fails when the dry run writes, when it counts a holder the branch already has, when
+    a confirm lands with a hash taken before a grant on the trunk changed, or when the
+    confirmed write names anyone but the caller as its writer."""
     world.classify("restricted")
     world.grants = {
         TRUNK: [
@@ -1295,7 +1307,6 @@ async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_p
         ],
         B1: [("alice@example.com", "admin")],
     }
-    _signed_in(monkeypatch)
     dry = await _call(B1, inherits_trunk_access=True, dry_run=True)
     assert world.writes == [] and dry.preview is not None
     assert (dry.preview.trunk, dry.preview.direct_grant_holders) == (TRUNK, 1)
@@ -1316,15 +1327,16 @@ async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_p
     assert fresh.preview is not None
     out = await _call(B1, inherits_trunk_access=True, preview_sha256=fresh.preview.preview_sha256)
     assert world.writes == [(B1, "restricted", "approval", inheritance.YES)]
+    assert world.writers == ["alice"]
     assert out.inherits_trunk_access is True and out.preview == fresh.preview
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("signed_in")
 async def test_only_an_org_admin_with_an_own_admin_grant_turns_it_on_when_restricted(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.classify("restricted")
-    _signed_in(monkeypatch)
     world.org_admin = False
     with pytest.raises(AuthInsufficientError, match="org admin"):
         await _call(B1, inherits_trunk_access=True, dry_run=True)
@@ -1332,7 +1344,7 @@ async def test_only_an_org_admin_with_an_own_admin_grant_turns_it_on_when_restri
     with pytest.raises(AuthInsufficientError, match="admin grant of your own"):
         await _call(B1, inherits_trunk_access=True, dry_run=True)
     # One the restricted gate keeps out is refused in the gate's words.
-    _signed_in(monkeypatch, refused=PermissionError("no namespace code-app-1-0 here"))
+    _refusing(monkeypatch, PermissionError("no namespace code-app-1-0 here"))
     world.own_admin = True
     with pytest.raises(AuthInsufficientError, match="no namespace code-app-1-0 here"):
         await _call(B1, inherits_trunk_access=True, dry_run=True)
@@ -1375,14 +1387,12 @@ async def test_the_listing_asks_the_ops_rule_without_marking_the_request(
 
 
 @pytest.mark.asyncio
-async def test_a_preview_past_its_bound_is_refused(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("signed_in")
+async def test_a_preview_past_its_bound_is_refused(world: World) -> None:
     world.classify("restricted")
     world.grants = {
         TRUNK: [(f"p{i}@example.com", "viewer") for i in range(h._PREVIEW_MAX_GRANTS + 1)]
     }
-    _signed_in(monkeypatch)
     detail = await _refused(B1, inherits_trunk_access=True, dry_run=True)
     assert detail["reason"] == "preview_too_large" and world.writes == []
 
@@ -2305,14 +2315,14 @@ async def test_each_audience_refusal_names_its_reason_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("signed_in")
 async def test_only_an_org_admin_with_a_direct_grant_names_a_group_on_a_restricted_repository(
-    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+    world: World, audiences: Audiences
 ) -> None:
     """Fails when a group is added to a restricted repository by anyone but an org admin
     with an admin grant of their own on it, or when that grant is read for a call it
     cannot decide: a caller who is no org admin, or a removal."""
     world.classify("restricted")
-    _signed_in(monkeypatch)
     for org_admin, own_admin, reads in ((False, True, 0), (True, False, 1)):
         world.org_admin, world.own_admin, world.own_reads = org_admin, own_admin, 0
         with pytest.raises(AuthInsufficientError):
@@ -2330,13 +2340,12 @@ async def test_only_an_org_admin_with_a_direct_grant_names_a_group_on_a_restrict
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("public_grants_on")
+@pytest.mark.usefixtures("public_grants_on", "signed_in")
 async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
-    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+    world: World, audiences: Audiences
 ) -> None:
     """Fails when `public` is stored without the hash of a dry run taken again, by
     anyone but an org admin, or when a stale hash is taken."""
-    _signed_in(monkeypatch)
     world.org_admin = False
     with pytest.raises(AuthInsufficientError):
         await _call(TRUNK, audience_grants=["public"])
@@ -2389,6 +2398,7 @@ async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("signed_in")
 async def test_public_is_refused_while_the_org_s_public_grants_are_off(
     world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2401,7 +2411,6 @@ async def test_public_is_refused_while_the_org_s_public_grants_are_off(
         return False
 
     monkeypatch.setattr(public_grants, "_enabled", off)
-    _signed_in(monkeypatch)
     world.org_admin = False
     with pytest.raises(AuthInsufficientError) as e:
         await _call(TRUNK, audience_grants=["public"])
