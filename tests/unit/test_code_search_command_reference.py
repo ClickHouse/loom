@@ -140,6 +140,8 @@ async def test_a_lookup_or_a_different_invocation_keeps_the_order(query: str) ->
         "ship export --compact 2> outputs.log",
         "ship export --compact; ship report prints a summary.",
         "ship export --compact or ship report --compact prints an empty line.",
+        "With `-n`, ship export --compact prints an empty line.",
+        "With ``--dry-run``, ship export --compact prints an empty line.",
     ],
 )
 async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> None:
@@ -166,6 +168,10 @@ async def test_the_output_rule_must_belong_to_the_same_invocation(text: str) -> 
             "I run ship create /tmp/report.zip. What output is created?",
             "Usage: ship create <input>.zip",
         ),
+        (
+            "I run ship /tmp/report.zip. What output is created?",
+            "With `--dry-run`, ship data.zip prints one line.",
+        ),
     ],
 )
 async def test_argument_values_and_usage_lines_are_not_output_rules(query: str, text: str) -> None:
@@ -188,12 +194,28 @@ async def test_a_bare_command_needs_an_example_with_the_input_type() -> None:
         "ship -p data --dry-run prints a summary for .pack.zip archives.",
         f"Usage: ship -p data --dry-run INPUT\n\n{_RULE}",
         "Usage: ship -p data INPUT\n\nWith --dry-run a .pack.zip archive prints a summary.",
+        "Usage: ship -p data INPUT\n\nWith `--dry-run` a .pack.zip archive prints a summary.",
+        "Usage: ship -p data INPUT\n\nWith ``--dry-run`` a .pack.zip archive prints a summary.",
+        "Usage: ship -p data INPUT\n\nAccepts .pack.zip as input. A .tar input writes a report.",
+        "Usage: ship -p data INPUT\n\nAccepts .pack.zip as input. With -n the report is written first.",
+        "Usage: ship -p data INPUT\n\nAccepts .pack.zip as input. The default for .tar is a table.",
+        "Usage: ship -p data INPUT\n\nReads .pack.zip or .tar and writes reports for .tar only.",
         "Usage: ship -p data INPUT\n\nship -p data --dry-run prints a summary for .pack.zip archives.",
     ],
 )
 async def test_a_neighboring_rule_cannot_describe_a_different_invocation(guide: str) -> None:
     result = await _find(_Commands(text=guide), _ARCHIVE)
     assert "command_reference" not in result.score_explanation
+
+
+async def test_a_default_for_the_input_can_name_the_output_setting() -> None:
+    guide = (
+        "A .pack.zip input contains the data. The command reads the archive. "
+        "The default ``--destination`` is the directory of the archive. "
+        "``--verify`` checks the archive first.\n\n:prog: ship -p data"
+    )
+    result = await _find(_Commands(text=guide), _ARCHIVE)
+    assert "command_reference" in result.score_explanation
 
 
 async def test_a_command_example_alone_or_a_single_strong_leg_is_insufficient() -> None:

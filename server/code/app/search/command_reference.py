@@ -37,10 +37,11 @@ _OUTPUT_QUESTION = re.compile(
 )
 _PREDICATE = re.compile(
     r"\b(?:prints|outputs|writes|saves|creates|produces|returns|exits|"
-    r"(?:is|are|will be) (?:written|saved|created|printed|returned|produced)|"
-    r"the default\b[^.?!\n]{0,64}\b(?:is|are))\b",
+    r"(?:is|are|will be) (?:written|saved|created|printed|returned|produced))\b",
     re.I,
 )
+_OPTION = re.compile(r"(?<![\w-])--?\w")
+_DEFAULT = re.compile(r"the default `{0,2}--[\w-]+`{0,2} is\b", re.I)
 _DESTINATION = re.compile(
     r"\bwhere(?= (?:is|are|will) (?:\w+ ){1,4}(?:written|saved|created)\b)", re.I
 )
@@ -100,6 +101,38 @@ def command_request(query: str) -> CommandRequest | None:
     return CommandRequest(prose, call["command"], call["suffix"] or call["input"])
 
 
+def _example(body: str, pattern: re.Pattern[str], other: re.Pattern[str]) -> bool:
+    # The complete invocation must be followed by its output rule on the
+    # same line. A modifier elsewhere on that line can change its meaning.
+    for line in body.splitlines():
+        if not (match := pattern.search(line)):
+            continue
+        rest = line[: match.start()] + " " + line[match.end() :]
+        if _OPTION.search(rest) or re.search(r"[<>;&|]", rest) or other.search(rest):
+            continue
+        if _PREDICATE.match(line[match.end() :].lstrip(" `:*-")):
+            return True
+    return False
+
+
+def _input_rule(paragraph: str, argument: re.Pattern[str]) -> bool:
+    # A general rule must describe a single input type. A distinct
+    # sentence can name its default setting before any mode overrides.
+    if re.search(r"\.[a-zA-Z]\w*", argument.sub(" ", paragraph)):
+        return False
+    seen = False
+    for sentence in re.split(r"(?<=[.!?])\s+", " ".join(paragraph.split())):
+        if seen and (setting := _DEFAULT.match(sentence)):
+            return not _OPTION.search(sentence[setting.end() :])
+        if _OPTION.search(sentence):
+            return False
+        if argument.search(sentence):
+            if _PREDICATE.search(argument.sub(" ", sentence)):
+                return True
+            seen = True
+    return False
+
+
 def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest) -> bool:
     if (
         unit.via != "both"
@@ -114,34 +147,17 @@ def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest)
         or len(unit.body) > MAX_BODY_CHARS
     ):
         return False
-    # Adjacent list entries or table rows can use the same switch for
-    # different commands. Require the output rule on the invocation's line.
     executable = request.command.partition(" ")[0]
     other = re.compile(rf"(?<![\w./-]){re.escape(executable)}(?![\w./-])")
     if request.argument.startswith("--"):
-        for line in unit.body.splitlines():
-            invocation = argument.search(line)
-            if (
-                invocation
-                and not re.search(r"--|[<>;&|]", argument.sub(" ", line))
-                and not other.search(argument.sub(" ", line))
-                and _PREDICATE.match(line[invocation.end() :].lstrip(" `:*-"))
-            ):
-                return True
-        return False
-    # A filename suffix can be explained beside the usage example. The
-    # example alone says nothing about the result of an invocation.
+        return _example(unit.body, argument, other)
     # Without a subcommand the executable alone cannot distinguish the
     # requested usage from another one. Require a literal input example.
     if request.command == executable:
         example = re.compile(
             rf"(?<![\w./-]){re.escape(executable)} [\w./-]+{re.escape(request.argument)}(?![\w./-])"
         )
-        return any(
-            _PREDICATE.match(line[m.end() :].lstrip(" `:*-"))
-            for line in unit.body.splitlines()
-            if (m := example.search(line))
-        )
+        return _example(unit.body, example, other)
     # Bind a general input rule to a neighboring usage heading. A command
     # line with additional options can have different output.
     heading = re.compile(
@@ -150,9 +166,9 @@ def _matches(unit: CodeUnit, argument: re.Pattern[str], request: CommandRequest)
     )
     paragraphs = re.split(r"\n\s*\n", unit.body)
     for i, p in enumerate(paragraphs):
-        if other.search(p) or re.search(r"(?<![\w`-])--?\w", p):
+        if other.search(p) or not argument.search(p):
             continue
-        if argument.search(p) and _PREDICATE.search(argument.sub(" ", p)):
+        if _input_rule(p, argument):
             if any(heading.search(text) for text in paragraphs[max(0, i - 1) : i + 2]):
                 return True
     return False
