@@ -39,7 +39,8 @@ it is left out by the shape of its statement, so another read of the same table 
 line. So is a delete a request sends only while ClickHouse has not merged a row away
 (`_UNMERGED_PURGES`): the count before it is a line of every request. A read an erasure
 repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
-count: the count is the mutation's time.
+count: the count is the mutation's time. An erasure that sends no statement of that
+shape is refused, since its step then repeats another one (`_require_poll`).
 
 A request that retires an orphan row or reads a shared row's consent replaces its query
 tag for the rest of the request, and a user erasure's email alias step replaces it for
@@ -1162,6 +1163,23 @@ def _require_reader_user(op: str, rows: list[dict[str, Any]]) -> None:
     )
 
 
+# The op whose step repeats a read until ClickHouse has finished its mutation.
+_POLLING_OP = "erasure.request.user_id"
+
+
+def _require_poll(op: str, counts: Counter[str]) -> None:
+    """Fail when `_POLLING_OP` sent no statement of `_POLL`'s shape: its step then repeats
+    another statement, and that one's count, the mutation's time, would be in the file."""
+    if op != _POLLING_OP or any(line.rpartition(" shape=")[2] == _POLL for line in counts):
+        return
+    pytest.fail(
+        f"{op} sent no statement of `_POLL`'s shape, so the read its step repeats until the "
+        "mutation ends is another statement, counted as many times as it ran: put the "
+        "statement the step sends now in `_POLL`",
+        pytrace=False,
+    )
+
+
 async def _check(
     op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
 ) -> None:
@@ -1180,6 +1198,7 @@ async def _check(
     sent: Targets = {}
     rows, common, earlier = await _sent_once(op, http, ch_client, authority)
     _require_reader_user(op, rows)
+    _require_poll(op, common)
     _flag(sent, op, rows, earlier, keepermap)
     text = "\n".join(shape_lines(common)) + "\n"
     for _ in range((_UPDATE_REPEATS if update else _REPEATS) - 1):
@@ -1306,3 +1325,27 @@ async def test_a_record_query_not_sent_as_the_reader_user_is_refused(
     assert os.listdir(tmp_path) == []
     _require_reader_user("memory.search", [own_user])
     _require_reader_user(_READER_OP, [own_user, reader])
+
+
+async def test_an_erasure_that_repeats_another_read_than_the_poll_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a rewrite writes the erasure's file with the count of a read its step
+    # repeats until the mutation ends, or the check refuses another op or an erasure that
+    # sent the poll.
+    other = Counter({"Select tables=[system.mutations] shape=sql:000000000000": 7})
+    poll = Counter({f"Select tables=[system.mutations] shape={_POLL}": 1})
+
+    async def sent_once(*_: Any) -> tuple[list[dict[str, Any]], Counter[str], Earlier]:
+        return [], Counter(other), []
+
+    monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
+    monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
+    monkeypatch.setitem(globals(), "_keepermap_tables", lambda _ch: set())
+    monkeypatch.setitem(globals(), "_sent_once", sent_once)
+    async with _stub_server([], 200, {"repos": [{"namespace": _NS}]}) as client:
+        with pytest.raises(pytest.fail.Exception, match="in `_POLL`"):
+            await _check(_POLLING_OP, client, None, {})
+    assert os.listdir(tmp_path) == []
+    _require_poll("memory.set", other)
+    _require_poll(_POLLING_OP, other + poll)
