@@ -590,12 +590,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
-            "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search_bm25:_read",
