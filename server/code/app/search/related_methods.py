@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 
+from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.script_evidence import select_script
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.units import CodeUnit
 
 
@@ -71,11 +74,36 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     return order
 
 
+def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit]) -> bool:
+    # A large method or factory can span several search chunks. One run of
+    # continuation lines is not a second definition with the same name.
+    parts = [unit, *(u for u in duplicates if u.path == unit.path and u.symbol == unit.symbol)]
+    if len(parts) == 1:
+        return True
+    if len(parts) > 4 or not unit.path.endswith(_SCRIPT):
+        return False
+    parts.sort(key=lambda u: u.start_line)
+    prefixes = continuation_prefixes()
+    return (
+        not parts[0].body.startswith(prefixes)
+        and len({u.unit_id for u in parts if u.unit_id}) == len(parts)
+        and all(u.kind == "function" and 0 < u.start_line <= u.end_line for u in parts)
+        and all(
+            prev.end_line + 1 == u.start_line and u.body.startswith(prefixes)
+            for prev, u in zip(parts, parts[1:], strict=False)
+        )
+    )
+
+
 def place_related(
     st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
-    if not ranked or not ranked[0].path.endswith(".go") or not _eligible(st, ranked, query):
+    if (
+        not ranked
+        or not ranked[0].path.endswith((".go", *_SCRIPT))
+        or not _eligible(st, ranked, query)
+    ):
         return ranked
     # Resolve the shared question parser here because it imports search.
     from server.code.app.answer_excerpts import asks_for_named_callers
@@ -84,16 +112,18 @@ def place_related(
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
-    selected = select_go(ranked, query, duplicates)
+    if ranked[0].path.endswith(".go"):
+        selected = select_go(ranked, query, duplicates)
+    else:
+        selected = select_script(ranked, query)
     if not selected:
         return ranked
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
             return ranked
-    keys = {(ranked[i].path, ranked[i].symbol) for i in selected}
     if (
-        any((u.path, u.symbol) in keys for u in duplicates)
+        not all(_one_definition(ranked[i], duplicates) for i in selected)
         or len({u.unit_id for u in ranked}) != len(ranked)
         or any(not ranked[i].unit_id for i in selected)
     ):

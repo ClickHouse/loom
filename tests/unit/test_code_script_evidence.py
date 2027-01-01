@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from server.code.app.search.related_methods import place_related
 from server.code.app.search.script_evidence import select_script
+from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.units import CodeUnit
 
 
@@ -170,6 +172,51 @@ _ACTION = _unit(
 }""",
 )
 _TOGGLE_QUERY = "I call Job.notify(true). What happens if the job is already complete?"
+
+
+@pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])
+def test_search_can_use_one_contiguous_part_of_a_factory(case: str) -> None:
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    lead = _TOGGLE.model_copy(update={"via": "both", "score": 0.6})
+    noise = _ENTRY.model_copy(update={"score": 0.5})
+    guard = _GUARD.model_copy(update={"start_line": 9, "end_line": 13, "score": 0.4})
+    rest = _ACTION.model_copy(update={"score": 0.3})
+    duplicates = []
+    if case != "chain":
+        head = _ACTION.model_copy(
+            update={
+                "end_line": 8,
+                "body": "export function sender() {\n  const api = {};\n",
+                "unit_id": "head",
+            }
+        )
+        rest.body = "// … continued from export function sender(\n" + rest.body.split("\n", 2)[2]
+        rest.start_line = 9
+        if case == "gap":
+            head.end_line = 7
+        if case == "overlap":
+            head.end_line = 9
+        if case == "another":
+            head.body = "// … continued from export function other(\n" + head.body
+        if case == "duplicate":
+            head.unit_id = rest.unit_id
+        duplicates.append(head)
+    ranked = [lead, noise, guard, rest]
+    result = place_related(st, ranked, _TOGGLE_QUERY, duplicates)
+    if case in ("chain", "split"):
+        assert [u.unit_id for u in result] == [
+            lead.unit_id,
+            rest.unit_id,
+            guard.unit_id,
+            noise.unit_id,
+        ]
+        assert st.body_group == (lead.unit_id, rest.unit_id, guard.unit_id)
+        assert [u.score for u in result] == [u.score for u in ranked]
+    else:
+        assert result is ranked
+        assert not st.body_group
 
 
 def test_state_guard_and_factory_method_belong_together() -> None:
