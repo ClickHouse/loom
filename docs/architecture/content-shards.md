@@ -2716,9 +2716,9 @@ keeps its count until the daily recount corrects it
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces
 that count chunks in its `coverage`: the knowledge leg's `partial` entry, reason
-`unembedded` ("some text has no vector"), with those namespaces: a hybrid search finds their
-unembedded chunks by their words alone, a vector-only search not at all. The search reads no
-`embed_queue` row and adds nothing to its candidate statement.
+`unembedded` ("some text searched by its words alone"), with those namespaces: a hybrid
+search finds their unembedded chunks by their words alone, a vector-only search not at all.
+The search reads no `embed_queue` row and adds nothing to its candidate statement.
 
 ## Metering
 
