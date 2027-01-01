@@ -4169,20 +4169,23 @@ async def handle_knowledge_delete(
     so a protected one refuses the call, and one left once the served one is deleted
     fails it, since reads would serve it next: a hold placed since the check (423),
     holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
-    (409). With none served it removes the ones it is not served, a hold on one of those
-    keeping it, and then runs as for a missing document: the namespace's orphan chunks at
-    the address go, unless a hidden document there holds them, a case whose statements
-    differ from a missing document's. The removal of a document the caller is not served
-    runs as private work (`_remove_hidden`), and a failure removing one is logged and
-    leaves it, so no answer tells it from none and its removal counts in no figure of the
-    request. A head the caller is not served that a writer taking no claim stored since the
-    address was read is left, and the delete runs as for a deleted one: it answers as none
-    and removes the other name's document. The namespace's legal holds cover the address
-    under both names. They are checked before the claim on the address and the namespace's
-    own head, read through the request's label scope, so a head the caller is not served
-    reads as none and no refusal says more of it than of none; a served document under the
-    shadow, deleted or removed with the one deleted, is checked again under the claim on
-    its own source tags.
+    (409). With none served it runs as for a missing document, where a head under the
+    namespace that the caller is not served, live or deleted, reads as none and holds the
+    address's chunks (`_delete`): the namespace's orphan chunks at the address go only when
+    no such head holds them. Once the delete's own steps answered, still under the claim and
+    before the answer goes out, it removes the documents the caller is not served, unless it
+    kept the served one: each as private work (`_remove_hidden`), a hold on it keeping it
+    and a failure logged and leaving it. So the answer, the audit row and every figure the
+    request counts are those of the same delete with none of them; only its time grows: by
+    the removals and, under Postgres, by the confirm reads of a head in its state
+    (`documents._confirm`, uncounted). A head the caller is not served that a writer taking
+    no claim stored since the address was read is left, and the delete runs as for no
+    document there: it answers as none and removes the other name's document. The
+    namespace's legal holds cover the address under both names. They are checked before the
+    claim on the address and the namespace's own head, read through the request's label
+    scope, so a head the caller is not served reads as none and no refusal says more of it
+    than of none; a served document under the shadow, deleted or removed with the one
+    deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -4192,31 +4195,25 @@ async def handle_knowledge_delete(
         async with source_claims.holding_source(org, input.namespace, uri):
             pair = await source_claims.document_pair(org, input.namespace, uri)
             served = pair.served
+            removed: Sequence[DocumentRow] = ()
             if served is None:
-                await _remove_hidden(org, pair.unserved())
-                if any(doc.namespace == input.namespace for doc in pair.hidden):
-                    # The address's chunks there are the hidden document's, not orphans.
-                    return _nothing_served()
                 out = await _delete(input, review_route, input.namespace, scope=scope)
-                return out or _nothing_served()
-            # A delete served a kept document removes that one alone, and none removes one.
-            others = pair.others(served.namespace, kept=pair.serves_kept)
-            removed = pair.admitted(others)
-            # The check before the claim read the target's head alone. A served document
-            # under the shadow, deleted or removed with the one deleted, is checked on its
-            # own source tags too: a removed one a hold kept would be served next.
-            if shadowed := [d for d in (served, *removed) if d.namespace != input.namespace]:
-                names = {uri: frozenset(n for d in shadowed for n in source_names_of(d.tags))}
-                await legal_holds.assert_not_held(
-                    org, input.namespace, [uri], verb="delete", prior_names=names, scope=scope
-                )
-            await _judge_removed(org, removed, review_route)
-            # A head the caller is not served that took the served one's place is left, and
-            # the delete runs as for a deleted head.
-            out = await _delete(input, review_route, served.namespace, scope=scope)
-            out = out or _nothing_served()
+            else:
+                # A delete served a kept document removes that one alone, and none removes
+                # one.
+                removed = pair.admitted(pair.others(served.namespace, kept=pair.serves_kept))
+                # The check before the claim read the target's head alone. A served document
+                # under the shadow, deleted or removed with the one deleted, is checked on
+                # its own source tags too: a removed one a hold kept would be served next.
+                if shadowed := [d for d in (served, *removed) if d.namespace != input.namespace]:
+                    names = {uri: frozenset(n for d in shadowed for n in source_names_of(d.tags))}
+                    await legal_holds.assert_not_held(
+                        org, input.namespace, [uri], verb="delete", prior_names=names, scope=scope
+                    )
+                await _judge_removed(org, removed, review_route)
+                out = await _delete(input, review_route, served.namespace, scope=scope)
             if out.outcome != "conflict":
-                # The delete has landed: a failure over a document the caller is not served
+                # The delete has answered: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
                 await _remove_hidden(org, [] if pair.serves_kept else pair.unserved())
                 for doc in removed:
@@ -4226,12 +4223,12 @@ async def handle_knowledge_delete(
 
 async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
     """`_remove_unserved` of `docs`, documents a delete's caller is not served, each on its
-    own, on the request and before the answer, as private work (`labels.remove_unserved`),
-    so the delete sends and counts what it does over none of them: a failure leaves the
-    document and is logged for the operator from no request, never raised, since an error
-    would tell the caller the address holds a document it cannot read. What stays goes
-    with the next delete or write of the address; reads resolve the two names by the
-    served one."""
+    own, once the delete's own steps decided its answer, under the address's claim and
+    before the answer goes out, as private work (`labels.remove_unserved`), so the delete
+    sends and counts what it does over none of them: a failure leaves the document and is
+    logged for the operator from no request, never raised, since an error would tell the
+    caller the address holds a document it cannot read. What stays goes with the next
+    delete or write of the address; reads resolve the two names by the served one."""
     for doc in docs:
         await write_labels.remove_unserved(
             "knowledge.delete", 1, partial(_remove_unserved, org, doc)
@@ -4348,16 +4345,6 @@ def _delete_answer(
     )
 
 
-def _nothing_served() -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer where the caller is served no document to delete, as
-    for a deleted document with no chunks: a hidden document under the name the delete
-    addresses holds the address's chunks, which are no orphans; or the head `_delete`
-    read is one the caller is not served (`_delete` answers None), stored since the
-    address was read under both names, whether the caller was served a document there or
-    none."""
-    return _delete_answer(None, deleted=False, chunks=0)
-
-
 def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
     named: the document is kept."""
@@ -4374,12 +4361,26 @@ def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteO
 
 async def _delete(
     input: KnowledgeDeleteInput, review_route: str, namespace: str, *, scope: LabelScope
-) -> KnowledgeDeleteOutput | None:
+) -> KnowledgeDeleteOutput:
     """The delete of `input`'s address as the document is stored under `namespace`, the
     input's own or its derived shadow, judged by the rules of that namespace's target.
-    None, with nothing judged or deleted, when the live head read here is one the request
-    is not served under `scope`, its label scope of the target (`_seen`): a writer that
-    takes no claim stored it since the address was read under both names."""
+    A head read here, live or deleted, that the request is not served under `scope`, its
+    label scope of the target (`_seen`), reads as no document, and the address's chunks
+    there as its own, not orphans: the delete sends, judges, deletes and answers what it
+    does over an address with nothing there, the head check under Postgres included, but for
+    the confirm reads the Postgres authority sends for a head in its state
+    (`documents._newest_rows`). A live one is the address's document the caller is not
+    served, which the caller removes apart once this answered (`_remove_hidden`), or one a
+    writer that takes no claim stored since the address was read under both names, which
+    stays; a deleted one stays as it is. Under Postgres a head above the row read
+    (`_heads_above`), one ClickHouse does not hold, is judged only where no live row is
+    served: it refuses the delete when the request may be served it (`_may_serve_head`), and
+    otherwise reads as none, so the delete runs over what ClickHouse holds below it as with
+    no head there, but for the address's chunks, which it counts and retires none of: they
+    may be that head's own at any version, as a metadata edit keeps an older version's and a
+    deleted head can leave some below its tombstone, and stay for whoever is served it. Over
+    a served live row the tombstone's commit refuses over any head above, one the request is
+    not served too (`head_refusal`, or a `conflict` when guarded)."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -4389,16 +4390,22 @@ async def _delete(
     # The doc row regardless of chunk count: a doc whose chunks were never embedded still
     # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(org, namespace, uri, include_superseded=True, own_write=True)
+    read = {uri: doc.version if doc else 0}
+    if doc is not None and await _seen(doc, scope) is None:
+        doc, active = None, 0
     live = write_outcome.live_of(doc)
-    if live.exists and await _seen(doc, scope) is None:
-        return None
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
-    if not live.exists and await unpublished_head(org, namespace, {uri: doc.version if doc else 0}):
+    above = None if live.exists else (await _heads_above(org, namespace, read)).get(uri)
+    if above is not None and _may_serve_head(above, namespace, scope):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
             raise await head_refusal(org, namespace, uri)
         return _delete_conflict(live.current())
+    if above is not None:
+        # The address's newest head is one the caller is not served: the chunks there are
+        # counted as none, so none is retired.
+        active = 0
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
     if doc is not None and doc.superseded_at is None:
