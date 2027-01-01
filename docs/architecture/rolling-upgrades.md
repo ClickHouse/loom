@@ -39600,7 +39600,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/lib/historyChange.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1464. **The Catalogue and `loom sources catalog` say a catalogue card's withheld document
+1466. **The Catalogue and `loom sources catalog` say a catalogue card's withheld document
       count is withheld** (no migration, no setting, no stored form, no wire field;
       `CatalogueCard`, `loom.cli_catalog.card_lines`). Both builds answer a card whose
       counts are withheld with `documents` null and `counts_withheld: true`. The dashboard
