@@ -1771,13 +1771,15 @@ async def test_a_search_under_a_read_scope_reads_the_gap_of_its_callers_revision
     """A search's gap under a narrowed read scope (`pg_memory.gap`'s `read`), on
     self-managed replicas. "r1" holds an owed, a parked and a marked revision of the
     caller's user "u" in session "s", the same of another user "v", and an owed one of "u"
-    in session "s2"; "r5" a direct write's marker and one of "v". "r2" holds 1,001 owed
-    deliveries of "v" before one of "u", "r3" 1,001 parked ones of "v", and "r4" 1,001
-    markers of "v" below one of "u". Fails when Postgres refuses the read scope's
-    statement, when it keeps a revision of another user (under `own_session`, of another
-    session) or leaves out one of the caller's or the direct write's marker, or when a
-    namespace holding more than `UNPUBLISHED_MAX` of a kind is overlaid rather than past
-    the cap, parked or confirmed."""
+    in session "s2"; "r5" a direct write's marker and one of "v"; "r6" an owed delivery
+    whose journal row is absent. "r2" holds 1,001 owed deliveries of "v" before one of "u",
+    "r3" 1,001 parked ones of "v", "r4" 1,001 markers of "v" below one of "u", and "r7"
+    1,001 markers of "v" alone. Fails when Postgres refuses the read scope's statement,
+    when it keeps a revision of another user (under `own_session`, of another session) or
+    leaves out one of the caller's, the delivery with no journal row or the direct write's
+    marker, when a namespace holding more than `UNPUBLISHED_MAX` of a kind is overlaid
+    rather than past the cap, parked or confirmed, or when markers past the bound are
+    confirmed short of the newest."""
     import asyncpg
 
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -1904,8 +1906,19 @@ async def test_a_search_under_a_read_scope_reads_the_gap_of_its_callers_revision
             await revision("r4", most + 2, "u", "s")
             newest = await marker("r4", most + 2, "u")
             await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                f"lease_until, fenced_until, committed_at) VALUES ($1, 'r6', 1, {doc | row}, "
+                f"{leased}, now(), now())",
+                ORG,
+            )
+            await theirs("r7", None)
+            newest_of_theirs = await conn.fetchval(
+                "SELECT max(id) FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = 'r7'",
+                ORG,
+            )
+            await conn.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) "
-                "SELECT $1, 'r' || i, 5000 FROM generate_series(1, 5) i",
+                "SELECT $1, 'r' || i, 5000 FROM generate_series(1, 7) i",
                 ORG,
             )
             await conn.execute("ANALYZE loom.memory_deliveries")
@@ -1919,7 +1932,7 @@ async def test_a_search_under_a_read_scope_reads_the_gap_of_its_callers_revision
 
             monkeypatch.setattr(pg, "fetch", fetch)
             managed = unconfirmed.Listing("c", False, {})
-            namespaces = ["r1", "r2", "r3", "r4", "r5"]
+            namespaces = ["r1", "r2", "r3", "r4", "r5", "r6", "r7"]
             own_user = ReadFilters("own_user", "u", None)
             own_session = ReadFilters("own_session", "u", "s")
             for read, seqs in ((own_user, [1, 3, 5, 8]), (own_session, [1, 3, 5])):
@@ -1936,15 +1949,20 @@ async def test_a_search_under_a_read_scope_reads_the_gap_of_its_callers_revision
                 assert (most + 2, "marker", False) in kept["r4"], read
                 assert sorted(past for _, _, past in kept["r4"]) == [False, True], read
                 assert kept["r5"] == [(None, "marker", False)], read
+                assert kept["r6"] == [(1, "delivery", False)], read
+                assert [(kind, past) for _, kind, past in kept["r7"]] == [("marker", True)]
                 # The caller's marked revision fits the cap beside its deliveries and is
                 # overlaid; past the bound a namespace is over the cap, parked, or
                 # confirmed, as is one holding a direct write's marker.
                 assert [g.seq for g in gap.rows["r1"]] == seqs, read
                 assert {g.row["user_id"] for g in gap.rows["r1"]} == {"u"}
                 assert (gap.over, gap.parked) == ({"r2": 5000}, ["r3"]), read
-                assert gap.unread == {"r4", "r5"}, read
+                assert gap.unread == {"r4", "r5", "r7"}, read
                 assert (gap.markers["r1"], gap.markers["r5"]) == (mine, direct), read
-                assert gap.markers["r4"] == newest, read
+                # Past the bound the markers are confirmed up to the newest, whoever's.
+                assert (gap.markers["r4"], gap.markers["r7"]) == (newest, newest_of_theirs)
+                # A delivery with no journal row counts as the caller's and has no gap row.
+                assert "r6" not in gap.rows, read
             # The whole namespace's gap overlays every revision of "r1", and its newest
             # marker is another user's.
             whole = await pg_memory.gap(ORG, ["r1"], 10, managed, read=WHOLE_NAMESPACE)

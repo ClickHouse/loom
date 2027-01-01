@@ -3028,7 +3028,8 @@ async def gap(
     `UNPUBLISHED_MAX` deliveries of a kind and markers in a namespace, whoever's, neither
     the cap, `over`, `parked`, the markers nor the rows follow a revision outside it; past
     that bound the namespace is in `over` or `parked`, where a search waits for the
-    revisions its caller reads (`pg_validation.admit_readable`)."""
+    revisions its caller reads (`pg_validation.admit_readable`), or its markers are
+    confirmed up to the newest the first statement read, whoever's."""
     held = [n for n in namespaces if not pg.unstorable(n)]
     if pg.unstorable(org) or not held:
         return Gap({}, {}, [])  # Postgres holds no such scope, so none of it is owed
@@ -3041,7 +3042,7 @@ async def gap(
     if listing is not None:
         marker_leg = _GAP_MARKERS
         args.append(markers_read)
-    records = await pg.fetch(_SEARCH_GAP.format(markers=marker_leg), *args)
+    records = probed = await pg.fetch(_SEARCH_GAP.format(markers=marker_leg), *args)
     if read.narrowed:
         records = await _read_gap(records, args, read, markers=listing is not None)
     deliveries_of: dict[str, list[Mapping[str, Any]]] = {}
@@ -3082,6 +3083,13 @@ async def gap(
         else:
             parked.append(namespace)
     newest = {n: max(int(m["marker"]) for m in found) for n, found in markers_of.items()}
+    # Markers read past the bound (`_read_gap`) are confirmed up to the newest the probe
+    # read, whoever's: up to the newest kept, the confirm would leave as many as the wait
+    # over the caller's revisions reads (`unpublished`), and one marker more would hold it.
+    past = {n for n, found in markers_of.items() if any(m.get("past") for m in found)}
+    for r in probed if past else ():
+        if r["namespace"] in past and r["marker"] is not None:
+            newest[r["namespace"]] = max(newest[r["namespace"]], int(r["marker"]))
     if not within:
         return Gap({}, over, parked, newest, frozenset(unread))
     rows, doc_markers, missing = await _gap_journal(org, within, probe=listing is not None)

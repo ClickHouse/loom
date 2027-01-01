@@ -2106,14 +2106,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `UNPUBLISHED_MAX` deliveries of a kind, is waited for as a namespace the label scope may
   leave out is (`admit_readable`'s `read`), and a parked live head is named only through
   that wait. On self-managed replicas the search first confirms the markers of the
-  namespaces it does not overlay, on the same deadline, so a namespace holding more markers
-  than that wait reads does not hold it. Those statements pass over every delivery of the
-  namespace, so they run as private work, and the request withholds its store figures, as
-  every request under a narrowed read scope does. So below `UNPUBLISHED_MAX` (1,000) pending
-  deliveries of each kind and markers in a namespace, another user's or session's writes
-  neither push it past the cap, nor make the search wait, nor name `writes_parked`. Past
-  that bound the wait reads the namespace again until its backlog, whoever's, drops below
-  the bound, and answers 503 `PROJECTION_BEHIND` past its deadline, and more than 1,000
+  namespaces it does not overlay, on the same deadline, and those of a namespace holding
+  more than the second statement reads up to the newest the gap statement read, whoever's,
+  so a namespace holding more markers than that wait reads does not hold it. Those
+  statements pass over every delivery of the namespace, so they run as private work, and
+  the request withholds its store figures, as every request under a narrowed read scope
+  does. So below `UNPUBLISHED_MAX` (1,000) pending deliveries of each kind and markers in a
+  namespace, another user's or session's writes neither push it past the cap, nor make the
+  search wait, nor name `writes_parked`. Past that bound the wait reads the namespace again
+  until its owed deliveries, whoever's, drop below the bound, and answers 503
+  `PROJECTION_BEHIND` past its deadline; on SharedMergeTree, where a search confirms no
+  marker, more than 1,000 markers, whoever's, hold that wait the same way until the lanes'
+  sweep confirms them, where a wait at the barrier counts no marker there. More than 1,000
   parked deliveries, whoever's, name `writes_parked`
   ([waiting for publication](labels.md#waiting-for-publication)). Another user's revision
   whose journal row is not found, such as one whose marker outlived the journal's horizon,

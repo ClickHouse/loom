@@ -289,27 +289,39 @@ async def test_a_parked_head_of_the_caller_past_the_cap_is_named(
 
 
 class _Backlog(_Scoped):
-    """`_Scoped` over "n" holding more unconfirmed markers than a read takes, whoever's:
-    the read scope's statement returns the marker past the bound, and the wait over the
-    caller's revisions reads none of them (`unpublished` returns None) until a confirm of
-    "n" deletes them."""
+    """`_Scoped` over "n" holding more unconfirmed markers than a read takes, all another
+    user's with their journal rows. The probe reads the newest of them; the read scope's
+    statement keeps none of the newest `UNPUBLISHED_MAX` and returns the oldest it read,
+    the row past the bound; and a lane's clear lands one marker more once the gap is read.
+    A confirm deletes those up to the id it confirms, and the wait over the caller's
+    revisions reads none of them (`unpublished` returns None) while more than
+    `UNPUBLISHED_MAX` stand."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, read: ReadFilters) -> None:
         super().__init__(monkeypatch, read)
-        self.backlog = True
+        self.backlog = set(range(4000, 4001 + pg_memory.UNPUBLISHED_MAX))
+
+    def _theirs(self, marker: int) -> dict[str, Any]:
+        return _marker("n", marker, marker, pg_memory.SEARCH_DOC, self.theirs(f"b{marker}", 1))
 
     async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         rows = await super()._fetch(sql, *args)
-        if "AS past" in sql and self.backlog:
-            rows.append({**_marker("n", 5000, 1, pg_memory.SEARCH_DOC), "past": True})
+        newest = sorted(self.backlog, reverse=True)
+        if "AS past" in sql:
+            rows.append({**self._theirs(newest[pg_memory.UNPUBLISHED_MAX]), "past": True})
+            self.backlog.add(newest[0] + 1)
+        elif "ORDER BY u.id DESC LIMIT $5" in sql:
+            rows += [self._theirs(m) for m in newest[: args[4]]]
         return rows
 
     async def _confirm(self, org: str, namespaces: Any, marked: int, *_: Any, **__: Any) -> None:
         await super()._confirm(org, namespaces, marked)
-        self.backlog = False
+        self.backlog = {m for m in self.backlog if m > marked}
 
     async def _unpublished(self, *args: Any, **kwargs: Any) -> pg_memory.Pending | None:
-        return None if self.backlog else await super()._unpublished(*args, **kwargs)
+        if len(self.backlog) > pg_memory.UNPUBLISHED_MAX:
+            return None
+        return await super()._unpublished(*args, **kwargs)
 
 
 @pytest.mark.parametrize("read", _READS)
@@ -317,10 +329,12 @@ async def test_a_namespace_past_the_cap_holding_more_markers_than_a_read_takes_a
     monkeypatch: pytest.MonkeyPatch, read: ReadFilters
 ) -> None:
     """On self-managed replicas, three of the caller's owed writes pass the cap in "n",
-    which holds more unconfirmed markers than a read takes. The search confirms the
-    markers first, then waits for the caller's writes alone, on one deadline. Fails when
-    the wait over the caller's writes runs before the confirm, where it reads the markers
-    again and again until its deadline and answers 503 PROJECTION_BEHIND."""
+    which holds 1,001 unconfirmed markers of another user, and one more lands after the gap
+    read. The search confirms the markers first, up to the newest the probe read, then waits
+    for the caller's writes alone, on one deadline. Fails when the wait runs before the
+    confirm, or the confirm stops at the oldest marker the read scope's statement read,
+    where the wait reads more markers than it takes until its deadline and answers 503
+    PROJECTION_BEHIND."""
     monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 200)
     search = _Backlog(monkeypatch, read)
@@ -328,7 +342,26 @@ async def test_a_namespace_past_the_cap_holding_more_markers_than_a_read_takes_a
         search.owe(seq, search.mine(f"mine{seq}", seq))
     overlays, sequential, waited, confirmed, *_ = await search.outcome()
     assert (overlays, sequential, waited) == ({}, True, [("n", 11, [9, 10, 11])])
-    assert confirmed[0] == ("confirm", ["n"], 5000)
+    newest = 4000 + pg_memory.UNPUBLISHED_MAX
+    assert confirmed == [("confirm", ["n"], newest), ("kept", {}, {"n": frozenset({9, 10, 11})})]
+
+
+@pytest.mark.parametrize("read", _READS)
+async def test_on_shared_merge_tree_past_the_cap_the_search_waits_for_the_callers_revisions(
+    monkeypatch: pytest.MonkeyPatch, read: ReadFilters
+) -> None:
+    """On SharedMergeTree, three of the caller's owed writes pass the cap beside three of
+    another's and that other's published write whose marker stands. The search waits for
+    the caller's revisions alone and reads sequentially; it confirms no marker, as no
+    search there does. Fails when it waits at the namespace's barrier, for another's
+    revision, or asks for a confirm."""
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
+    search = _Scoped(monkeypatch, read)
+    _owed_past_the_cap(search)
+    search.mark(20, 20, search.theirs("h20", 20))
+    for seq in (9, 10, 11):
+        search.owe(seq, search.mine(f"mine{seq}", seq))
+    assert await search.outcome() == ({}, True, [("n", 11, [9, 10, 11])], [], [], 0)
 
 
 @pytest.mark.parametrize("read", _READS)

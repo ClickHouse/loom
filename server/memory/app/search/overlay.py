@@ -134,8 +134,7 @@ async def _overlaid(
             overlays[namespace] = overlay
     behind = {} if read.narrowed else gap.over
     apart = sorted(gap.over.keys() | set(gap.parked)) if read.narrowed else []
-    if apart:
-        deadline = pg_validation.wait_deadline(deadline, cap_s)
+    deadline = pg_validation.wait_deadline(deadline, cap_s)
     # The confirm goes first: the wait over the caller's revisions reads the markers again,
     # and a namespace holding more than it reads, which this confirm deletes, holds it.
     seen = pg_memory.Barrier(behind, marked=max((gap.markers[n] for n in confirm), default=0))
@@ -153,7 +152,7 @@ async def _overlaid(
         apart,
         owed=pg_memory.SEARCHED,
         scope=scope,
-        deadline=pg_validation.wait_deadline(deadline, cap_s),  # the one taken above
+        deadline=deadline,
         parked="heads",
         read=read,
     )

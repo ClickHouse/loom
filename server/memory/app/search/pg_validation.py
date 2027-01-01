@@ -5,16 +5,17 @@ ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed; one made for a cal
 in a name whose rows the caller's label scope may leave out, for the revisions it reads
 alone (`admit_readable`). A `memory.search` reads from Postgres instead the gap of each
 namespace its caller reads whole (`server.memory.app.search.overlay`) and waits here only
-for a namespace past the overlay's cap that holds an owed delivery and the markers its
-overlay does not stand for (`admit_seen`), and, in a namespace whose rows the caller's
-scope may leave out, which it does not overlay, for the revisions the caller reads
-(`admit_readable`). Each memory hit is served only while the head of its own key still shows
-what its document was built from (`validate`, `stale_flags`); a page is refilled once from
-the ranked remainder and counts what it dropped (`stale_dropped`). A hit whose key's head
-the caller's label scope leaves out answers as one of a key with no head, as a read by key
-answers it: it is dropped and counted nowhere, and a page reads on for its place only as
-private work. What is checked and what is not: docs/architecture/storage-authority.md,
-"Search".
+for the markers its overlay does not stand for (`admit_seen`); for a namespace past the
+overlay's cap that holds an owed delivery, at its barrier (`admit_seen`) or, under a read
+scope narrowed to a user or a session, by the revisions the caller reads
+(`admit_readable`); and, in a namespace whose rows the caller's scope may leave out, which
+it does not overlay, for the revisions the caller reads (`admit_readable`). Each memory
+hit is served only while the head of its own key still shows what its document was built
+from (`validate`, `stale_flags`); a page is refilled once from the ranked remainder and
+counts what it dropped (`stale_dropped`). A hit whose key's head the caller's label scope
+leaves out answers as one of a key with no head, as a read by key answers it: it is
+dropped and counted nowhere, and a page reads on for its place only as private work.
+What is checked and what is not: docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
@@ -595,8 +596,10 @@ async def admit_seen(
     """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
     read under `listing`), and whether the rest of the read goes sequentially. The search
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
-    namespaces past its cap that hold an owed delivery, and confirms the markers of
-    `namespaces`, those it does not overlay, up to `seen.marked`.
+    namespaces past its cap that hold an owed delivery, but under a read scope narrowed to
+    a user or a session, where it waits for the revisions the caller reads there
+    (`admit_readable`), and confirms the markers of `namespaces`, those it does not overlay,
+    up to `seen.marked`.
     With `require_published_history`, which `admit_review_rows` passes, every delivery
     through that generation must be published, including any that parked while the wait
     ran. `deadline`, as `admit` takes it."""
