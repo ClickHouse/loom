@@ -1410,9 +1410,15 @@ key's newest row under the other name first, under the decision's review lease, 
 there only a served row a person or a process stands behind, judged as the cascade judges
 the row beside a head (a pin, an attestation, a person's edit, a recorded outcome or a
 restore, or an author not read, which the frozen rule never guesses), so the key is
-confirmed with that row left whole, as the cascade's delete leaves one; the history under
+confirmed with that row left served, as the cascade's delete leaves one; the history under
 a move back's tombstone, another hand's tombstone, a row in a status no verdict judges and
-a served row no one stands behind go (`decision_moves._apart`). The steps under the other
+a served row no one stands behind go (`decision_moves._apart`). Before the purge takes the
+namespace's name under a row it keeps, that row's history there loses the texts a delete
+of the whole decision takes, its own text kept in either stage form, as before the
+cascade's delete under a row kept beside (`decision_moves._redacted_there`, over
+`decision_purge.whole_texts`), so the decision's words leave the source with the move.
+While a version is left, nothing of the key is deleted and it stays unconfirmed for a
+later call; a version refused as the row's live head ends the wait, logged. The steps under the other
 name run only while the row there stands at the version read, checked before the prune and
 again inside the fence there (`purge_keys`' `held_there`): a pin written there since, which
 takes no review lease, keeps the row and leaves the key unconfirmed with its edges standing,

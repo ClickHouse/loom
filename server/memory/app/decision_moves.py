@@ -43,7 +43,8 @@ there finds the copy as it finds the ask. The lineage link set is then sent unde
 decision's new owner, with the scope links it held, and the decision purge removes every
 row of the key in the source namespace, under its derived shadow's name too (where a
 labelled write of an earlier build stored a decision), all but a served row there a person
-or a process stands behind, which stays, as the cascade's delete leaves one (`_apart`); a
+or a process stands behind, which stays, as the cascade's delete leaves one (`_apart`),
+once its history there lost the decision's texts but its own (`_redacted_there`); a
 row there written since the move read it stays too, the key `purging` with its edges
 standing until a later call judges it again (`_finish_gone`). Its deletes run only while
 the source's head
@@ -1309,10 +1310,10 @@ async def _link(
 
 class _Apart(NamedTuple):
     """What the derived shadow of a move's source holds of its keys (`_apart`): the version
-    of each key's newest row there, and the keys whose row there stays."""
+    of each key's newest row there, and the row there that stays, by its key."""
 
     held: dict[str, int]
-    kept: frozenset[str]
+    kept: dict[str, MemoryRow]
 
 
 async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apart:
@@ -1324,14 +1325,16 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
     the author of its content, an author not read keeping it and the orphaned purge's mark
     keeping none). Read before any of the purge's deletes: the author is read from the
     versions under `namespace` first. A move's purge takes every other row there, as the
-    cascade's delete of a decision takes both names, so no text of the decision stays
-    where no later erasure of it, which works on its key at the target, reaches."""
+    cascade's delete of a decision takes both names, and the history of a row it keeps
+    loses the decision's texts first (`_redacted_there`), so no text of the decision but
+    the words a person stands behind stays where no later erasure of it, which works on
+    its key at the target, reaches."""
     keys = {(org, *extractor_key(namespace, k)): k for k in memory_keys}
     found = {
         keys[i]: row for i, row in (await decision_purge.rows_under_other_name(list(keys))).items()
     }
     standing = {k: row for k, row in found.items() if served(row)}
-    kept: set[str] = set()
+    kept: dict[str, MemoryRow] = {}
     if standing:
         with decision_reads(), own_write_reads():
             edges = await decision_sources.edges_of_decisions(
@@ -1346,8 +1349,36 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
             edge = next((e for e in own if e.state == "kept"), None)
             author = authors.get(k)
             if author is None or frozen_by(row, edge, content_author=author):
-                kept.add(k)
-    return _Apart({k: int(row.version) for k, row in found.items()}, frozenset(kept))
+                kept[k] = row
+    return _Apart({k: int(row.version) for k, row in found.items()}, kept)
+
+
+async def _redacted_there(org: str, namespace: str, memory_key: str, row: MemoryRow) -> bool:
+    """Whether a move's purge may take the source's name alone under `row`, the row a person
+    or a process keeps under the key's other name (`_apart`): the memory versions of that
+    row's history that state a text the move takes from the source, each of the decision's
+    records' statements and its memory versions' texts there, redacted, the row's own text
+    kept in either stage form (`decision_purge.whole_texts`), none left. So, as under the
+    cascade's delete, the decision's texts go with it to the target, where a later erasure
+    of it reaches them. A version the redaction refuses as the row's live head, which only a
+    head written there since the read can be, ends the wait, logged."""
+    key = extractor_key(namespace, memory_key)
+    texts = await decision_purge.whole_texts(org, key, row)
+    found = await decision_purge.stating_under_other_name(
+        org, key, texts.goes, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    out = await decision_purge.redact_other_name(
+        org, key, texts.goes, found=found, scrubbed=texts.scrubbed, keeping=texts.keeping
+    )
+    if out.refused:
+        log.warning(
+            "decision %s/%s: %d version(s) refused under the other name",
+            namespace,
+            memory_key,
+            out.refused,
+        )
+        return True
+    return not out.left
 
 
 async def _purge(
@@ -1368,8 +1399,10 @@ async def _purge(
     mutations are never awaited), until `until`. `both_names`, a move's source side: the
     rows under each key's other name go too, but those a person or a process stands behind,
     judged first (`_apart`) and passed with the version read there
-    (`decision_purge.purge_keys`' `both_names`); a copy is written under the target's name
-    alone, so its removal takes that name alone. `moved_to`: the store that holds each
+    (`decision_purge.purge_keys`' `both_names`), and a key whose kept row's history there
+    still states a text of the decision (`_redacted_there`) is left unconfirmed, nothing of
+    it deleted; a copy is written under the target's name alone, so its removal takes that
+    name alone. `moved_to`: the store that holds each
     decision once its rows here are gone, at the key `renamed` names for it (its own for
     none), where a link another decision holds to it names it again (None for none: the link
     is dropped). `held`: the head version of each key the caller read under the review
@@ -1379,9 +1412,15 @@ async def _purge(
     confirmed, and those whose head moved before any of their deletes ran: a write since
     the read."""
     left = sorted(memory_keys)
-    apart = _Apart({}, frozenset())
+    apart = _Apart({}, {})
     if both_names and left:
         apart = await _apart(org, namespace, left)
+        # A key whose kept row there still states a text the move takes waits for a later
+        # call, its source whole.
+        waiting = {
+            k for k, row in apart.kept.items() if not await _redacted_there(org, namespace, k, row)
+        }
+        left = [k for k in left if k not in waiting]
     confirmed: set[str] = set()
     stale: set[str] = set()
     # A call returned, so its deletes may have run: a head found moved after it is no

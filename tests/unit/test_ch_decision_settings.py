@@ -2892,7 +2892,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
         # No author read: the frozen rule is never guessed, so the row stays.
-        assert await m._apart("acme", "team-items", ["k"]) == m._Apart({"k": 3}, frozenset({"k"}))
+        assert await m._apart("acme", "team-items", ["k"]) == m._Apart({"k": 3}, {"k": there})
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any

@@ -1162,7 +1162,37 @@ _PLAIN = {
     "verified_sha256": "",
     "tags": [],
     "content_sha256": "sha-a",
+    "value": "Decided.",
 }
+
+
+def _history_there(world: _World, monkeypatch: pytest.MonkeyPatch, *, left: bool = False) -> None:
+    """The decision `decision:a` of `team` states `sha-old` in a record and holds memory
+    versions 5 and 6 under `team` (`stated_by_key`), and the history of its row under the
+    shadow's name holds version 3, stating `sha-old`, until a redaction takes it: every
+    redaction leaves it with `left`. Each redaction is logged with the versions it took."""
+    shadow = shadow_of("team")
+    there = {3: "sha-old"}
+
+    async def stated(org: str, key: Any) -> Any:
+        world.log.append("stated")
+        return app.Stated([frozenset({"sha-old"})], [5, 6])
+
+    async def stating(org: str, key: Any, texts: Any, **kw: Any) -> dict[int, str]:
+        assert key == (shadow, EXTRACTOR_AGENT, "-", "-", "decision:a")
+        assert set(texts) == {"sha-old"} and set(kw["keeping"]) == {"sha-a"}
+        assert kw["scrubbed"] == [5, 6] and kw["scrubbed_in"] == "team"
+        return dict(there)
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> Any:
+        world.log.append(f"redacted:{sorted(versions)}")
+        if not left:
+            there.clear()
+        return app._Redacted(0, 0)
+
+    monkeypatch.setattr(app, "stated_by_key", stated)
+    monkeypatch.setattr(app.store, "versions_stating", stating)
+    monkeypatch.setattr(app, "_redact_versions", redact)
 
 
 @pytest.mark.parametrize("storage", ["clickhouse", "postgres"])
@@ -1215,9 +1245,13 @@ async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_throug
     stands behind, as the cascade judges such a row (a pin, a person's edit, or an author
     not read, which the frozen rule never guesses). Fails when the move's purge takes it,
     a row its writer never asked to delete, or leaves the key unconfirmed for it: the
-    rows under the source's name go, the key is confirmed, and that row stays whole, as
-    the cascade's delete leaves such a row."""
+    rows under the source's name go, the key is confirmed, and that row stays, as the
+    cascade's delete leaves such a row. Fails too when that row's history keeps a version
+    stating a text of the decision, which the move takes to its target, or when that
+    version is redacted after the purge under `team`, which deletes the records and
+    memory versions the redaction reads its texts from: the row's own text stays."""
     _authors(monkeypatch, author)
+    _history_there(world, monkeypatch)
     shadow = shadow_of("team")
     head = _moved_with_a_row_apart(world, **there)
     assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == {"decision:a"}
@@ -1225,6 +1259,26 @@ async def test_a_served_row_a_person_stands_behind_under_the_shadow_stays_throug
     assert world.shadow_left == {"decision:a"} and len(world.fences) == 1
     assert (ORG, shadow, *_key("team", "decision:a")[1:]) in world.heads
     assert len(world.edge_writes) == 1
+    log = world.log
+    assert log.index("stated") < log.index("redacted:[3]") < log.index("rows@fence")
+
+
+async def test_a_kept_row_whose_history_still_states_a_text_of_the_decision_holds_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person pinned the row under the source's derived shadow, and the redaction of the
+    decision's texts from that row's history left a version (a mutation that ran past its
+    call). Fails when the move's purge runs all the same: it deletes the records and
+    memory versions under `team` the redaction reads its texts from, so no later call
+    could find that version again. Nothing under either name is deleted, the key is not
+    confirmed, and a later call redacts again."""
+    _authors(monkeypatch, SYNC_WORKER_ACTOR)
+    _history_there(world, monkeypatch, left=True)
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.0)
+    head = _moved_with_a_row_apart(world, **{**_PLAIN, "pinned": True})
+    assert await decision_moves.purge_moved(ORG, "team", {"decision:a": head}) == set()
+    assert world.deleted_under == [] and world.fences == [] and world.edge_writes == []
+    assert "redacted:[3]" in world.log
 
 
 async def test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed(
