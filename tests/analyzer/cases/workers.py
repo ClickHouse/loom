@@ -76,6 +76,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row
+            sweep_sql.high_with_embedding_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
         folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
@@ -158,6 +164,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store

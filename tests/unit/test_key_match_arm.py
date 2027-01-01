@@ -442,7 +442,7 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
 
 
 def test_precheck_statement_reads_keys_only_without_final() -> None:
-    sql = key_match_precheck_sql(_NAMES)
+    sql = key_match_precheck_sql(_NAMES, [])
     assert "FROM loom.memory_embeddings\n" in sql and "FINAL" not in sql
     assert "embedding" not in sql.replace("memory_embeddings", "")  # no vector column
     assert "WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)" in sql

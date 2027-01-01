@@ -10599,7 +10599,7 @@
         "sensitivity_sweep_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`."
+          "description": "Daily sweep: re-label live rows written `sensitivity = ''` by a path that skipped the detector, as a new version per row; `high` rows' embeddings are tombstoned, never ALTER UPDATE. Covers the trailing window; the backlog is `loom sensitivity-sweep --apply`. A pass also retires the embedding rows and chunks under live `high` rows, whatever the window; off turns that off too."
         },
         "sensitivity_sweep_interval_seconds": {
           "default": 86400,
@@ -10610,7 +10610,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows one sensitivity sweep pass re-labels, and the keys per page it reads (at least 1)."
+          "description": "Rows one sensitivity sweep pass re-labels, the keys per page it reads, and the keys of live `high` rows one pass retires embedding rows and chunks for; also the page size of that retire in `loom sensitivity-sweep --apply` (at least 1)."
         },
         "sensitivity_sweep_pages_per_pass": {
           "default": 10,
