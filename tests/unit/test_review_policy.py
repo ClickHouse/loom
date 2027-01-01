@@ -851,11 +851,15 @@ def test_only_a_dry_run_honours_the_judging_permit() -> None:
 
 
 def test_only_the_plans_dry_run_enters_the_judging_permit() -> None:
-    """Fails when another module enters the permit: its dry runs would skip the rule."""
+    """Fails when another module enters the permit: its dry runs would skip the rule.
+    `label_scope.judging` only asks whether a write is judged as no principal."""
     callers = [
         str(path.relative_to(ROOT))
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if _calls(ast.parse(path.read_text()), "judging")
+        if any(
+            ast.unparse(call.func) != "label_scope.judging"
+            for call in _calls(ast.parse(path.read_text()), "judging")
+        )
     ]
     assert callers == ["server/knowledge/app/correction_plan.py"]
 

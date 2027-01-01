@@ -139,9 +139,12 @@ class CodeDraftDocOutput(AudienceEcho):
     # Why the call stopped before its bound: a drafts cap; '' none.
     stopped: Stopped = ""
     # Parts left out: purpose_model_skipped, files_truncated, called_by_unread,
-    # calls_into_unread, tests_unread, decisions_truncated, protected_skipped and
-    # paths_refused_skipped. A tree passes over a document a person protected against
-    # agents' writes, and a module whose path a document's `paths` entry cannot hold.
+    # calls_into_unread, tests_unread, decisions_truncated, protected_skipped,
+    # row_key_held_skipped, labels_past_bound_skipped and paths_refused_skipped. A tree
+    # passes over a document a person protected against agents' writes, one stored where
+    # a version you do not read is held, one whose label sets carry more labelled items
+    # than one request checks, and a module whose path a document's `paths` entry cannot
+    # hold.
     degraded: list[str] = Field(default_factory=list)
     # Model spend of the call, USD.
     cost_usd: float = 0.0
