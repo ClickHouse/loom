@@ -733,14 +733,27 @@ async def _definition_leg(
             ),
         )
         rows: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
         for key, found in (
             ("frame_definitions", frames),
             ("named_definitions", named),
             ("literal_definitions", held),
         ):
-            seen = {str(row["chunk_id"]) for row in rows}
-            fresh = [row for row in found if str(row["chunk_id"]) not in seen]
-            fresh = fresh[: _MAX_PLACES - len(rows)]
+            role = "frame" if key == "frame_definitions" else "named"
+            fresh: list[dict[str, Any]] = []
+            for row in found:
+                cid = str(row["chunk_id"])
+                # A name the text spells outranks a frame that lands on the same chunk.
+                if cid in by_id:
+                    if role == "named":
+                        by_id[cid]["_role"] = "named"
+                    continue
+                if len(rows) + len(fresh) >= _MAX_PLACES:
+                    break
+                copied = dict(row)
+                copied["_role"] = role
+                by_id[cid] = copied
+                fresh.append(copied)
             if fresh:
                 work[key] = len(fresh)
             rows += fresh
@@ -762,19 +775,22 @@ def _held_definitions(rows: list[dict[str, Any]], ranked: list[CodeUnit]) -> lis
 def _place_definitions(
     ranked: list[CodeUnit], held: list[CodeUnit], rows: list[dict[str, Any]]
 ) -> list[CodeUnit]:
-    """Serve the named definitions directly after the first unit of `ranked`, at its
-    score: those the ranking holds in its order, then `held`. A definition says what
-    the query names, not what it asks about, so it is level with the best answer and
-    never above it; one that is already first stays first. Run last in the ranking:
-    the priors, the outcome boost, the reranker and the personal tie-break each order
-    units by a score gap, and would move a definition placed before them past the
-    first unit. So they order the ranking as they do without the leg, and a held
-    definition is not read by them."""
-    named = {str(row["chunk_id"]) for row in rows}
+    """Serve a definition the text spells directly after the first unit of `ranked`,
+    at its score: those the ranking holds in its order, then `held`. A definition
+    says what the query names, not what it asks about, so it is level with the best
+    answer and never above it; one that is already first stays first. A traceback
+    frame stays where the other legs ranked it. It is where the fault showed, often
+    the crash site in a vendored dependency, and tying it to the winner would put
+    that site next. Run last in the ranking: the priors, the outcome boost, the
+    reranker and the personal tie-break each order units by a score gap, and would
+    move a definition placed before them past the first unit. So they order the
+    ranking as they do without the leg, and a held definition is not read by them."""
+    # A row with no role is a name: the placement tests build rows that way.
+    named = {str(row["chunk_id"]) for row in rows if row.get("_role") != "frame"}
     if not named or not ranked:
         return ranked
     top, rest = ranked[0], ranked[1:]
-    level = [u for u in rest if u.unit_id in named] + held
+    level = [u for u in rest if u.unit_id in named] + [u for u in held if u.unit_id in named]
     return [
         top,
         *(u.model_copy(update={"score": top.score}) for u in level),

@@ -21,6 +21,7 @@ from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
 from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.query_trim import text_outside_citations
 from server.code.domain.index.test_conventions import (
     TS_TEST_VARIANT,
     in_type_test_dir,
@@ -383,7 +384,13 @@ def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
         rest = code_tokens(query[: end - 2] + query[end:])
         if not any(_CI_TOPIC.match(word) for word in rest):
             return frozenset(tokens) - {"ci"}
-    return _intent_head(tokens)
+    head = _intent_head(tokens)
+    # A documentation word that a long report only writes inside a link is a
+    # citation of a page, which is where the fault was described.
+    if _is_long(tokens) and head & _DOC_INTENT_TOKENS:
+        outside = frozenset(code_tokens(text_outside_citations(query)))
+        head = frozenset(t for t in head if t not in _DOC_INTENT_TOKENS or t in outside)
+    return head
 
 
 def asks_for_tests(query: str) -> bool:

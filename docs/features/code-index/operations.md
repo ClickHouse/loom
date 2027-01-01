@@ -827,7 +827,9 @@ file keeps the penalty for test filenames. For example, if a long bug report
 names both `test_requests.py` and `requests/sessions.py` in a traceback,
 search lowers the test file's score unless the opening asks for tests.
 Naming only `test_requests.py` keeps its usual score.
-
+A long report is searched by its rarest words. A documentation word that occurs
+only inside a link does not ask for documentation. A traceback frame stays at the
+rank the other legs gave it.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
 directory matches the repository name. A tour also ranks licenses, locale

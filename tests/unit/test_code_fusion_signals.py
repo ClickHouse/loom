@@ -215,6 +215,24 @@ def test_a_question_up_to_the_issue_body_length_is_read_whole(monkeypatch) -> No
     assert not asks_for_tests(_question(cap, "docs", cap - 1))
 
 
+def test_a_documentation_word_only_inside_a_link_does_not_ask_for_docs(monkeypatch) -> None:
+    """A link titled docs cites a page. The word asks for documentation when the
+    report writes it in prose."""
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    filler = " ".join(_WORDS[:40])
+    linked = (
+        "Removing a default header of a session "
+        "[The docs](http://docs.example.org/en/latest/user/advanced/) say none " + filler
+    )
+    assert not asks_for_docs(linked)
+    notes = _u("docs/user/advanced.rst", 0.031)
+    impl = _u("requests/sessions.py", 0.030)
+    out = _apply_fusion_signals([notes, impl], linked, prose_penalty=0.25)
+    assert out[0].path == impl.path
+    prose = "Read the documentation for the session header " + filler
+    assert asks_for_docs(prose)
+
+
 def test_an_issue_body_asks_for_tests_or_docs_only_in_its_opening(monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
     longer = 49
