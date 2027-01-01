@@ -12,13 +12,16 @@ from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
 from server.code.app.search.called_helpers import place_called
+from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
+from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
-from server.code.app.search.related_methods import place_related
+from server.code.app.search.related_methods import place_java_context, place_related
 from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -192,6 +195,12 @@ def _spread_files(
     decay = float(settings.code_search_file_saturation)
     saturation_explain = ""
     resolved: list[CodeUnit] = []
+    # Decide a Java evidence group on the distinct pool. File decay can
+    # otherwise split the group, or change when a cursor reaches an enum.
+    if allow_forwarded and not path_prefix and not refillable:
+        grouped = place_java_context(st, ranked, query, duplicates)
+        if grouped is not ranked:
+            return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
         if allow_forwarded and not refillable:
             resolved = _resolved_units(st, distinct, query)
@@ -312,7 +321,10 @@ async def _focus_window(
             ),
         )
         if related is ranked:
-            return ranked
+            calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
+            return place_command_reference(st, calls, query) if calls is original else calls
+        if related[0].path.endswith(".go"):
+            return await place_go_effect(repo, org, ns, st, related, query, duplicates)
         return await place_registration(repo, org, ns, st, related, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.

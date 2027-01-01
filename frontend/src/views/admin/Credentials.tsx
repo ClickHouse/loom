@@ -1,10 +1,10 @@
 /**
  * Users → Credentials: every stored credential the caller answers for, cut to its view,
  * with each one's owner, holder, verified scope, last verification, age and uses, and how
- * it goes. The org's list is an admin's (`credentials.list` asks admin); a platform admin
- * lists the deployment's own (`/v1/admin/credentials.list`), and one with no admin role
- * that alone. Mounted only while its tab is open, so the Users page's first paint reads
- * nothing more.
+ * it goes. The org's list is an admin's on a token of that org (`credentials.list` asks
+ * admin); a platform admin lists the deployment's own (`/v1/admin/credentials.list`), and
+ * one with no admin role, or in an org it opened, that alone. Mounted only while its tab is
+ * open, so the Users page's first paint reads nothing more.
  */
 import { useRef, useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -30,8 +30,9 @@ export const NOT_SERVED = "This server does not list stored credentials yet.";
 
 export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
   const platform = hasPlatformAdminClaim(whoami);
-  // platform_admin counts at no tenant check: without an admin role the org's list refuses.
-  const orgList = hasAdminClaim(whoami);
+  // credentials.list takes ADMIN on a token of this org; platform_admin counts at no tenant
+  // check, so a platform admin in an org it opened lists the deployment's alone.
+  const orgList = hasAdminClaim(whoami) && whoami?.org === org;
   const [scope, setScope] = useState<Scope>(orgList ? "org" : "deployment");
   const [kind, setKind] = useState<string>(ALL);
   const [overdueOnly, setOverdueOnly] = useState(false);

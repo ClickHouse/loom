@@ -101,6 +101,22 @@ def unreadable_message(verb: str) -> str:
     return UNREADABLE[verb]
 
 
+# LegalHoldError's message for one held document, to a caller who may not see the hold, by
+# what the call would have done: delete or move it (`delete`), or drop its source tags
+# (`retag`).
+PRESERVED: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "delete": (
+            "A namespace admin has preserved this document, so it can't be deleted or moved now."
+        ),
+        "retag": (
+            "A namespace admin has preserved this document, so its source:* tags can't be "
+            "changed now. Keep them in the write."
+        ),
+    }
+)
+
+
 class HoldsUnreadable(Exception):
     """The namespace's holds could not be read: every document of it is held until a read
     succeeds."""

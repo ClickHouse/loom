@@ -16493,6 +16493,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Copies            *string                                       `json:"copies,omitempty"`
 	CopiesWithheldAt  *string                                       `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt    *string                                       `json:"copies_delete_at,omitempty"`
+	CountsWithheld    *bool                                         `json:"counts_withheld,omitempty"`
 	Channels          *[]KnowledgeSourceChannel                     `json:"channels,omitempty"`
 	BackfillDays      Optional[int64]                               `json:"backfill_days,omitempty"`
 	ReadFloorDays     Optional[int64]                               `json:"read_floor_days,omitempty"`

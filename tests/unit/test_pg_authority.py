@@ -3691,7 +3691,16 @@ async def test_a_tier_row_the_authority_no_longer_serves_is_left_out_and_counted
     monkeypatch.setattr(pg_validation, "stale_flags", _flags)
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
     inp = SimpleNamespace(
-        org="o", namespace="n", top_k=5, run_id="", anchor_first=2, recent_first=0
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        top_k=5,
+        run_id="",
+        anchor_first=2,
+        recent_first=0,
     )
     out, stale = await tiers._prepend_tier([], inp, "anchor_first", {}, work={})
     assert [h.memory_key for h in out] == ["kept"] and stale == 1
@@ -4299,7 +4308,16 @@ async def test_a_tier_does_not_count_again_a_key_the_page_dropped(
     monkeypatch.setattr(pg_validation, "stale_flags", _flags)
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
     inp = SimpleNamespace(
-        org="o", namespace="n", top_k=5, run_id="", anchor_first=0, recent_first=3
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        top_k=5,
+        run_id="",
+        anchor_first=0,
+        recent_first=3,
     )
     # The page dropped `dropped` at version 7 and `newer` at 6 (a stale passage, say):
     # every tier row is checked; `newer` is served, `dropped` is refused and not counted
@@ -4352,7 +4370,16 @@ async def test_a_tier_row_whose_head_the_scope_leaves_out_is_dropped_uncounted(
     monkeypatch.setattr(pg_validation, "stale_flags", _flags)
     monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
     inp = SimpleNamespace(
-        org="o", namespace="n", top_k=5, run_id="", anchor_first=0, recent_first=3
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        top_k=5,
+        run_id="",
+        anchor_first=0,
+        recent_first=3,
     )
     skip: dict[Any, int] = {}
     out, stale = await tiers._prepend_recent([], inp, skip, work={})
@@ -8768,9 +8795,17 @@ async def test_a_tier_whose_check_fails_is_left_out(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(memory_repo, "list_by_namespace", _rows)
     degradations.begin()
     hits = [SimpleNamespace(memory_key="h")]
-    got, stale = await tiers._prepend_tier(
-        hits, SimpleNamespace(anchor_first=1, org="o", namespace="n"), "anchor_first", {}, work={}
+    asked = SimpleNamespace(
+        anchor_first=1,
+        org="o",
+        namespace="n",
+        agent="*",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id="",
     )
+    got, stale = await tiers._prepend_tier(hits, asked, "anchor_first", {}, work={})
     assert checked and got == hits and stale == 0
     assert degradations.current() == [
         "memory.search: anchor_first_unchecked (RuntimeError)"  # a summary, not the text

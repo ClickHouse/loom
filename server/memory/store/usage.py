@@ -25,7 +25,8 @@ from server.core.label_scope import LabelScope
 from server.core.naming import every_key_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.search_sql import run_bound, user_session_bounds
 from server.memory.domain.session_memory import OUTCOMES, Signal
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -432,6 +433,12 @@ async def record_usage_for_keys(
     event_type: str,
     agent: str = "",
     consumer: str | None = None,
+    scope: ReadFilters,
+    read_agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
@@ -441,14 +448,34 @@ async def record_usage_for_keys(
     reader's label condition (`recall_credit.reader_label`), keeps each pick on a
     copy the reader's labels admit (`newest_key_ids`).
 
+    `scope` is the request's read scope and `read_agent`, `user_id`, `session_id`,
+    `session_ids` and `run_id` the agent, user, session, session set and run the read was
+    bounded to (None, and an empty set, for a read bounded to none): the pick is made
+    among the rows the read could serve, so a read bounded to one agent, user, session or
+    run credits no other's row of a key. `read_agent` bounds the pick; `agent` is the
+    reader the event is written for. The six are required, so no caller credits the
+    newest row of a key under any identity by leaving them out.
+
     One funnel for key-addressed usage credit: the search handler's recall
     auto-touch and memory.ask's cited-key `used` credit and `contradicted` mark
-    resolve keys the same way, so a tombstoned or unknown key is silently skipped
-    in each rather than raising in one."""
+    resolve keys the same way, so a tombstoned or unknown key, and a key with no live
+    row inside the scope and the bounds, is silently skipped in each rather than raising
+    in one."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, label=label, ch=ch)
+    rows = await newest_key_ids(
+        org,
+        ns_keys,
+        scope=scope,
+        agent=read_agent,
+        user_id=user_id,
+        session_id=session_id,
+        session_ids=session_ids,
+        run_id=run_id,
+        label=label,
+        ch=ch,
+    )
     return await record_usage_for_rows(
         org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
     )
@@ -480,11 +507,41 @@ async def record_usage_for_rows(
     return credited
 
 
+def _in_reach(
+    scope: ReadFilters,
+    params: dict[str, Any],
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
+) -> str:
+    """The ` AND` terms that keep a pick over `loom.memory` inside the reader's scope
+    (`scope_and`) and the read's agent, user, session, session set and run, as the fact
+    leg spells them (`user_session_bounds`, `run_bound`), their values bound in `params`;
+    '' for a read bounded to none. `loom.memory` holds no shared row, so the agent term
+    is the agent's own rows."""
+    terms: list[str] = []
+    if agent is not None:
+        terms.append("agent = {agent:String}")
+        params["agent"] = agent
+    terms += user_session_bounds(
+        user_id, session_id, [str(s) for s in session_ids], params, alias=""
+    )
+    terms += run_bound(run_id, params, alias="")
+    return scope_and(scope, params) + "".join(f" AND {term}" for term in terms)
+
+
 async def newest_key_ids(
     org: str,
     ns_keys: Mapping[str, Iterable[str]],
     *,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
+    agent: str | None,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
+    run_id: str | None,
     label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -495,8 +552,13 @@ async def newest_key_ids(
     row carries it, resolved when the credit is written so that it lands on a row the key
     still holds live (a revision keeps the row's id; a key deleted and set again takes a
     new one). `scope` keeps the pick inside a narrowed reader's rows, the ones it could have
-    been served. `label`, the reader's label condition over the pairs' targets, keeps it
-    inside the rows that reader's labels admit, as its point lookup renders them
+    been served, and `agent`, `user_id`, `session_id`, `session_ids` and `run_id` inside
+    the agent, user, session, session set and run a read was bounded to (`_in_reach`): a
+    usage credit passes its read's, and a served row and the usage fold's acted credit
+    pass None and an empty set, which name every one. The scope and the five are required,
+    so no caller picks across the namespace or across every agent, user, session or run by
+    leaving one out. `label`, the reader's label condition over the pairs' targets, keeps
+    it inside the rows that reader's labels admit, as its point lookup renders them
     (`loom.memory`), so a read of a copy another reader may not see never lands on one that
     reader sees: the served reads and the usage credits of a request with a caller pass it.
     None for a request with no caller (auth off), which has no reader to hide a row from,
@@ -518,20 +580,32 @@ async def newest_key_ids(
     if label is not None:
         await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
-        return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
+        return await pg_memory.newest_live_ids(
+            org,
+            pairs,
+            scope=scope,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            session_ids=session_ids,
+            run_id=run_id,
+            label=label,
+        )
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    reach = _in_reach(scope, params, agent, user_id, session_id, session_ids, run_id)
     if label is None:
-        return await _newest_ids(ch, org, pairs, scope)
-    return await _newest_admitted_ids(ch, org, pairs, scope, label)
+        return await _newest_ids(ch, pairs, reach, params)
+    return await _newest_admitted_ids(ch, pairs, reach, params, label)
 
 
 async def _newest_ids(
-    ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
+    ch: _CHClient, pairs: set[tuple[str, str]], reach: str, params: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` with no label condition, for the usage fold's acted credit and a
-    request with no caller (auth off): the newest live row of each pair asked."""
-    params: dict[str, Any] = {
-        "org": org,
+    request with no caller (auth off): the newest live row of each pair asked, inside
+    `reach` (`_in_reach`), whose values `params` holds beside the org."""
+    params |= {
         "namespaces": sorted({ns for ns, _k in pairs}),
         "keys": sorted({k for _ns, k in pairs}),
     }
@@ -543,7 +617,7 @@ async def _newest_ids(
           AND namespace IN {namespaces:Array(String)}
           AND memory_key IN {keys:Array(String)}
           AND tombstoned_at IS NULL"""
-        + scope_and(scope, params)
+        + reach
         + """
         GROUP BY namespace, memory_key
         """,
@@ -555,17 +629,18 @@ async def _newest_ids(
 
 async def _newest_admitted_ids(
     ch: _CHClient,
-    org: str,
     pairs: set[tuple[str, str]],
-    scope: ReadFilters,
+    reach: str,
+    params: dict[str, Any],
     label: LabelScope,
 ) -> list[dict[str, Any]]:
     """`newest_key_ids` under the reader's label condition `label`, rendered as its point
-    lookup renders it: the newest live row of each pair among the rows it admits. The
-    pairs bound the read to the names asked, as the Postgres pick reads each pair alone.
-    The condition names the table's columns through its alias (`m.memory_id` of a
-    requested version), which the output's `memory_id` would otherwise shadow."""
-    params: dict[str, Any] = {"org": org, "pairs": sorted(pairs)}
+    lookup renders it: the newest live row of each pair among the rows it admits, inside
+    `reach` (`_in_reach`), whose values `params` holds beside the org. The pairs bound
+    the read to the names asked, as the Postgres pick reads each pair alone. The
+    condition names the table's columns through its alias (`m.memory_id` of a requested
+    version), which the output's `memory_id` would otherwise shadow."""
+    params["pairs"] = sorted(pairs)
     admitted = label_scope.namespaces_sql(label, params, table="loom.memory", alias="m")
     return await ch.query_all(
         f"""
@@ -573,7 +648,7 @@ async def _newest_admitted_ids(
         FROM loom.memory AS m FINAL
         WHERE org = {{org:String}} AND {admitted}
           AND (namespace, memory_key) IN {{pairs:Array(Tuple(String, String))}}
-          AND tombstoned_at IS NULL{scope_and(scope, params)}
+          AND tombstoned_at IS NULL{reach}
         GROUP BY namespace, memory_key
         """,
         params=params,
