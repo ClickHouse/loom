@@ -242,6 +242,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "insert_many",
             "insert_one",
             "judged_scope",  # a target's label scope and the store-figure hold, no document
+            "judges_deleted_heads",  # the names and the org's label gate, no document
             "list_filters_sql",
             "new_source",
             "not_replaced_sql",

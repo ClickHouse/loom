@@ -36811,6 +36811,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1385. **A read that keeps deleted documents judges a moved tombstone by the row in the
+      derived shadow** (no migration, no setting, no wire field; no stored row changes
+      shape; `source_claims.served_document`, `served_heads`,
+      `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
+      `knowledge.get` with `include_superseded` (at a past time too), the read of a
+      run's served passages and `knowledge.list` with `include_superseded`, by time and
+      by folder, judge an address by its newest rows under the namespace and the derived
+      shadow, so for every caller N no longer answers or lists a deleted row that a live
+      or newer row under the other name outranks. A decision sample's item check judges
+      an item's document as `documents.known_uris` does. For a caller who does not read
+      the set of a row a labelled write moved into the shadow, N answers the address as
+      one that holds nothing, at every time, lists no deleted document there, counts none
+      under a folder prefix and counts the item in `hidden_items`, where N-1 serves the
+      tombstone and its older passages, lists it and lists the item. For a reader of the
+      set, N lists the live row alone where N-1 lists the tombstone beside it, and a get
+      whose scope hides a live row under one name serves nothing where N-1 serves a
+      deleted row under the other name that the live row outranks. An address whose
+      shadow holds no row is answered the same on both builds, except that under the
+      Postgres memory authority N's item check also judges the namespace's committed
+      heads. In an org that may hold a labelled row, N's reads of deleted heads also read
+      the shadow, uncounted, and N's list statement with `include_superseded` carries the
+      judged term and holds the request's store figures back. Nothing is written
+      differently, so a rollback needs no step.
+      `tests/unit/test_label_one_document.py`, `tests/unit/test_deleted_list_labels.py`
+      and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1386. **A search trace row names the row each key came from, and a read judges each hit by
+      that row** (`533_search_trace_returned_rows.sql` adds
+      `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
+      writes, for each key of `returned_keys` and in its order, the namespace the hit's row
+      is stored in (a labelled row's derived shadow) and the memory id the search's head
+      read found, or for a current-state hit the id of the live head of the row it quotes,
+      read after the answer; the id '' where the hit names no memory row, and the namespace
+      '' where the search read none. N-1 writes no value, so its rows hold `[]`.
+      `memory.search_trace_log`, `run.get`, `run.complete` and `memory.outcome_run` on N
+      judge a hit by the row its trace row names (`key_holders.trace_hits_read`), serve no
+      hit of a row stored in another namespace, and serve a hit with no row named, such as
+      each hit of a row N-1 or a build before 533 logged and each recalled key a run's row
+      stores, only to a reader whose labels hide no row of the namespace and its shadow
+      (`LabelScope.hides_none_of`, with the shadow's label sets read again past the
+      replica's copy, and no shadow row of a set no longer stored), and then, for a memory
+      key, a chunk or a summary, while its rows are still stored: a labelled reader is
+      served none, whichever rows are stored there. A row whose `returned_rows` does not
+      match its keys one for one is read as naming none. N-1 reads no `returned_rows` and
+      judges each key by its name, serving it while the reader reads any row at it, so
+      while both builds serve, a reader can be listed a key, or a key twice, on N-1 that N
+      leaves out, until N-1 stops serving. On N, `memory.outcome_run` credits only the
+      namespace's own rows the served hits came from, as their trace rows name them, and
+      counts in `keys_matched` only the keys of such hits, so a run whose hits N-1 logged
+      credits and counts none; N-1 credits every row of the namespace at each served key.
+      The column holds opaque ids and namespace names and is erased with its row. A
+      rollback leaves the column in place, N-1 ignores it, and no step is needed.
+      `tests/unit/test_search_trace_row_identity.py`,
+      `tests/unit/test_search_trace_log_read.py`, `tests/unit/test_hidden_keys_sql.py`,
+      `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
