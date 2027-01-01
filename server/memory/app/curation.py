@@ -600,9 +600,8 @@ async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str])
 # not a setting: it is the largest `limit` the wire model admits for one page.
 _HISTORY_READ_MAX = 500
 # The characters of a redaction's reason and of its actor its mark keeps (`reason|actor`).
-# not settings: `loom restore-carry` splits a mark by them, which a change would misread
-REASON_MAX = 512
-REDACTED_BY_MAX = 128
+REASON_MAX = 512  # not a setting: `loom restore-carry` splits a stored mark by it
+REDACTED_BY_MAX = 128  # not a setting: as `REASON_MAX`
 
 
 def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
@@ -1387,6 +1386,7 @@ async def redact_version(
         reason=reason,
         redacted_by=redacted_by,
         gated=gated,
+        announce=announce,
         stated_only=stated_only,
     )
     return out

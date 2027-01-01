@@ -2593,12 +2593,13 @@ A key has one current version across a namespace and its derived shadow
 ([labels](../architecture/labels.md#one-current-version-per-key)), and a backup taken while
 both names held a live version, as a rollback can leave them, holds both. A
 `memory.delete` tombstoned the version it was served under either name and the same
-identity's version under the other name with it, which records no refusal and so has no
-entry in the file. The apply tombstones the copy's live version of the key under the
-other name below the newest such delete's version, before the key's own, retiring what
-was derived from it as the carry of a delete retires it, with a trace a later export of
-the copy reads as a delete of that key of its own. A version written there since, above
-the delete's version, stays. Where the copy holds no row of that version, the store's
+identity's version under the other name with it, which records no refusal: the file holds
+that tombstone as an `unserved_delete` entry. Where it holds one, the apply tombstones the
+copy's live version of the key under the other name below the newest such delete's version,
+before the key's own, retiring what was derived from it as the carry of a delete retires
+it, with a trace a later export of the copy reads as a delete of that key of its own. A
+version the delete left there, such as a protected one its caller may not remove, has no
+such entry and stays, and so does one written there since, above the delete's version. Where the copy holds no row of that version, the store's
 tombstone of it, or such a later version, the search rows and `memory.set` chunks of it
 that a backup copied before the delete are retired within the delete's version and
 time, as the delete retired them, and a later version keeps its own. A version the file
@@ -2620,13 +2621,16 @@ call answered with or as the kept one it removed beside it.
 
 A blacklist sweep closes the records of a swept row's kind under the key's target,
 whichever name the row is stored under, and so does its carry. A `memory.delete` that
-served the caller no version tombstoned each one it did not serve, with neither a
-refusal nor a call that names it: the file holds none of them, and the copy serves such
-a version again to a reader of its label. List those deletes before stopping the
-deployment: `audit.list` with `event_type` `memory.delete` and `since` the backup's
-start names each call, and a row whose `tombstoned` is false one that served none; once
-the deployment serves, delete each such key again with a token that reads its labelled
-version.
+served the caller no version tombstoned each one it did not serve, and
+`memory.delete_unreadable` a version that reads for nobody, with neither a refusal nor a
+call that names it. The file holds the newest such tombstone of each key as an
+`unserved_delete` entry. Which of the summaries built from the key went with it depends on
+what its caller read, which no row says, so the apply deletes none of them: it names each
+such key the copy serves again and exits 3. Once the deployment serves, delete each one
+again, with `memory.delete` and a token that reads its labelled version, or with
+`memory.delete_unreadable` when nobody reads it. Where the copy serves no such version and
+holds search rows or `memory.set` chunks of it, which a backup copied before the delete,
+the apply retires those within the tombstone's version and time.
 
 A revocation that would leave a namespace no admin whose grant does not expire is refused
 when its other lasting admin was granted after the backup: start the server with its

@@ -428,6 +428,7 @@ const RESERVED_TRACES = [
   "copy_rule:",
   "correction:",
   "amend:",
+  "restore-carry:",
   "decision_cascade:",
   "live.proven:",
 ];

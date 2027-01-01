@@ -34,10 +34,10 @@ ANONYMIZED_STORED = json.dumps(ANONYMIZED_VALUE)
 
 def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:
     """A version the sweep anonymized: its marker value's hash and the sweep's redaction
-    reason. A write of the marker text has no reason, unless a caller redacts it with one
-    that starts with the prefix: that redaction keeps the hash, and stores the redaction
-    placeholder where the sweep stores the marker (`loom restore-carry export` reads
-    it)."""
+    reason. A write of the marker text has no reason. `memory.redact` refuses a reason that
+    starts with the prefix (`redaction_lineage.caller_redaction_reason`), which an earlier
+    build stored: such a redaction kept the hash, and stored the redaction placeholder where
+    the sweep stores the marker (`loom restore-carry export` reads it)."""
     return content_sha256 == ANONYMIZED_SHA and redaction_reason.startswith(ANONYMIZED_REASON)
 
 

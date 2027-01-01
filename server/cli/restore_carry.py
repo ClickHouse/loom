@@ -73,6 +73,9 @@ if TYPE_CHECKING:
 FORMAT = "loom-restore-carry"
 VERSION = 1
 END = "end"
+# The record's kind of a key a delete removed with no refusal and no call that names it
+# (`_UNSERVED_DELETES`).
+UNSERVED = "unserved_delete"
 WOULD = "would issue"
 ISSUED = "issued"
 # The guide's steps for a user erasure whose spellings the copy's directory ties otherwise.
@@ -161,6 +164,16 @@ _DELETE_MATCH = (
     "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
     "user_id, session_id, digest FROM loom.memory_refusals WHERE org = {org:String} "
     "AND scope_kind = 'identity' AND kind = 'value')) "
+)
+# The tombstone of the newest version of each key a delete removed with no refusal and no
+# call that names it, told by its trace (`handlers.DELETED_LABEL_TRACE`): a version under
+# the other name of the key a `memory.delete` removed, one its caller is not served, and
+# one that reads for nobody (`memory.delete_unreadable`).
+_UNSERVED_DELETES = (
+    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
+    "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
+    "AND tombstoned_at IS NOT NULL AND source_trace = {unserved:String} "
+    "ORDER BY version DESC LIMIT 1 BY namespace, agent, user_id, session_id, memory_key"
 )
 # A tombstone that names another row (`duplicate_of`), as a move's does, and that no
 # sweep or apply wrote.
@@ -387,9 +400,9 @@ _UNHASHED_IDENTITY = ("namespace", "agent", "user_id", "session_id")
 _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
-# redaction: its marker's hash under the reason's prefix, which a caller's `memory.redact`
-# reason may also start with (`is_anonymized` reads those two), and the marker value it
-# stores: a caller may write the marker text, whose redaction keeps its hash. With it,
+# redaction: its marker's hash under the reason's prefix, which an older build took as a
+# caller's `memory.redact` reason too (`is_anonymized` reads those two), and the marker
+# value it stores: a caller may write the marker text, whose redaction keeps its hash. With it,
 # the hash and served value of the live head of the version's key in the store, and the
 # digests of what that head holds beside the value, its quotes and its terms: a
 # redaction leaves the live head (`redaction_lineage.later_copies`), so a copy whose head
@@ -724,8 +737,8 @@ _HEADLESS_CHUNKS = (
 )
 # And of those keys, the oldest active typed record of each writer, and the first run of
 # each procedure key, under the key's target, which a row under its derived shadow writes
-# them under too, and a sweep's records under the name its row is stored under: what
-# `retire_headless` closes and deletes of a kind's or a procedure's key.
+# them under too: what `retire_headless` closes and deletes of a kind's or a procedure's
+# key.
 _HEADLESS_RECORDS = (
     "SELECT namespace, identity_agent AS agent, user_id, session_id, memory_key, "
     "min(version) AS lowest FROM loom.memory_records FINAL PREWHERE org = {org:String} "
@@ -1234,6 +1247,7 @@ async def _entries(
         pinned_person_hashes,
         pinned_spelling_hashes,
     )
+    from server.memory.app.handlers import DELETED_LABEL_TRACE as unserved
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -1254,6 +1268,8 @@ async def _entries(
                 yield entry
         async for entry in _proofs(ch, org, _unhashed(ch, org)):
             yield entry
+        async for r in stream_rows(ch, _UNSERVED_DELETES, {"org": org, "unserved": unserved}):
+            yield {"kind": UNSERVED, "at": _when(r.pop("tombstoned_at")), "org": org, **r}
         async for entry in _redaction_entries(ch, org):
             yield entry
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -2762,6 +2778,7 @@ async def apply_record(
             newest=newest,
             newest_rows=newest_rows,
             whole=_whole_deletes(path),
+            unserved=_unserved_deletes(path),
             kept=_kept_keys(path),
             deleted=_deletes_of_keys(path),
             swept=_swept_of_keys(path),
@@ -2852,6 +2869,13 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "line says",
             file=sys.stderr,
         )
+    if run.unserved_left:
+        print(
+            f"loom restore-carry: {len(run.unserved_left)} keys are left that a delete removed "
+            "without serving its caller the version: delete each one named again, as its line "
+            "says",
+            file=sys.stderr,
+        )
     if run.summaries_left:
         print(
             f"loom restore-carry: {len(run.summaries_left)} summaries of deleted keys are "
@@ -2871,6 +2895,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
         or run.respelled
         or sessions_left
         or run.deletes_left
+        or run.unserved_left
         or run.unkept
         or run.summaries_left
     )
@@ -2897,7 +2922,7 @@ async def _steps(path: Path, run: _Apply) -> int:
     for step in _STEPS:
         for batch in batched(_numbered(path, step.kind), _BATCH):
             entries = [e for _, e in batch]
-            if step.kind == "memory_delete":
+            if step.kind in ("memory_delete", UNSERVED):
                 run.lines.clear()  # the batch's own
                 run.lines.update(((*identity_key(e), int(e["version"])), n) for n, e in batch)
             if step.kind == "erasure":
@@ -3260,6 +3285,10 @@ class _Apply:
     # The version and time of each key's newest memory.delete, which tombstoned the key's
     # version under the other name too (`_whole_deletes`).
     whole: dict[tuple[str, ...], tuple[int, datetime]] = field(default_factory=dict)
+    # The version of the newest tombstone of each key a delete wrote with no refusal and no
+    # call that names it (`_unserved_deletes`), and the keys it left of those.
+    unserved: dict[tuple[str, ...], int] = field(default_factory=dict)
+    unserved_left: set[tuple[str, ...]] = field(default_factory=set)
     # The keys whose every memory.delete removed a person's kept version alone
     # (`_kept_keys`), and those of them another live version of which the copy holds, whose
     # run ledger and summaries stay (`_read_apart`).
@@ -3336,7 +3365,7 @@ def _ids(e: dict[str, Any]) -> str:
     kind = e["kind"]
     if kind == "refusal":
         return f"{e['org']}/{e['namespace']} {e['scope_kind']} ({len(e['fingerprints'])})"
-    if kind in ("memory_delete", "redaction"):
+    if kind in ("memory_delete", UNSERVED, "redaction"):
         return f"{e['org']}/{e['namespace']} {e['memory_id']} v{e['version']}"
     if kind == "blacklist":
         return f"{e['pattern_id']} ({e['scope']})"
@@ -3377,13 +3406,14 @@ def _removing(
     """The governed removal path a delete entry's carry writes under, as its op wrote: its
     record, filed under the entry's identity by the writing principal, is written before
     the block's first write, a refused one failing the entry (`governance_journal.removal`).
-    A backup from before the removal holds none of it. It names what the carry removes,
-    the record's newest proven delete of the key, whose tombstone it writes
-    (`_newest_deletes`): its memory id, under memory.delete_version with the version it
-    checked, else under memory.delete, a clear's too, whose tables that path's hold, and
-    `also`, the id of the key's version under the other name its carry tombstones beside
-    it, as the delete's record named both (`handlers._retire_other_names`). Only a proven
-    entry's carry writes. The dry run writes nothing, and no record."""
+    A backup from before the removal holds none of it. It names what the carry removes: an
+    unserved delete's own memory id, else the record's newest proven delete of the key,
+    whose tombstone it writes (`_newest_deletes`): its memory id, under
+    memory.delete_version with the version it checked, else under memory.delete, a clear's
+    too, whose tables that path's hold, and `also`, the id of the key's version under the
+    other name its carry tombstones beside it, as the delete's record named both
+    (`handlers._retire_other_names`). Only a proven entry's carry writes. The dry run
+    writes nothing, and no record."""
     from server.core import governance_journal
     from server.memory.app.provenance import writer_actor
     from server.memory.store.rows import identity_key
@@ -3391,7 +3421,10 @@ def _removing(
     if not run.apply:
         return nullcontext()
     key = identity_key(e)
-    memory_id, checked = run.newest_rows[key].memory_id, run.newest[key][1]
+    if e["kind"] == UNSERVED:
+        memory_id, checked = str(e["memory_id"]), None
+    else:
+        memory_id, checked = run.newest_rows[key].memory_id, run.newest[key][1]
     body: dict[str, Any] = {"ids": list(dict.fromkeys(i for i in (memory_id, also) if i))}
     path = "memory.delete"
     if checked is not None:
@@ -4396,8 +4429,8 @@ def _whole_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, datetime]]:
     """The version and time (naive UTC) of the record's newest memory.delete of each key it
     proves, by that delete's own tombstone: the op tombstones the key's version under the
     other name of its namespace's two with the one it is served
-    (`handlers._retire_other_names`), unannounced and with no refusal, so the record holds
-    no entry of it (`_other_name`).
+    (`handlers._retire_other_names`), unannounced and with no refusal: an entry of its own
+    kind (`_UNSERVED_DELETES`), carried with this one (`_other_name`).
     A memory.delete_version, a clear, a sweep and a memory.delete of a kept version
     (`_removes_kept`) tombstone their own row alone. An apply's
     tombstone stands for none: the one an earlier apply wrote under the other name is an
@@ -4413,6 +4446,80 @@ def _whole_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, datetime]]:
         key, made = identity_key(e), (int(e["version"]), to_naive_utc(_at(e["at"])))
         whole[key] = max(whole.get(key, made), made)
     return whole
+
+
+def _unserved_deletes(path: Path) -> dict[tuple[str, ...], int]:
+    """The version of the record's tombstone of each key a delete wrote with no refusal and
+    no call that names it (`_UNSERVED_DELETES`)."""
+    from server.memory.store.rows import identity_key
+
+    return {identity_key(e): int(e["version"]) for e in _read(path, UNSERVED)}
+
+
+async def _unserved_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
+    """The copy's head of each entry's key, tombstoned ones included, or None, and the bound
+    of the search rows and memory.set chunks its delete retired when the copy may hold any
+    of them (`_derived_held`)."""
+    import server.memory.store as memory_repo
+
+    keys = [memory_repo.identity_key(e) for e in entries]
+    by_key = await memory_repo.memory_rows_by_identity_keys(
+        keys, ch=run.ch, sequential=True, include_tombstoned=True
+    )
+    bounds = [_Bound(int(e["version"]), False, to_naive_utc(_at(e["at"])), {}) for e in entries]
+    # Its summaries are not judged here, as under the other name of a memory.delete's key.
+    bounded = [({**e, "other_name": True}, b) for e, b in zip(entries, bounds, strict=True)]
+    held, _, _ = await _derived_held(run, bounded)
+    return [
+        (by_key.get(k), b if _entry_at(e) in held else None)
+        for k, e, b in zip(keys, entries, bounds, strict=True)
+    ]
+
+
+async def _unserved_delete(run: _Apply, e: dict[str, Any], held: tuple[Any, _Bound | None]) -> str:
+    """Name a key the copy serves again at a version a delete removed without serving it
+    (`_UNSERVED_DELETES`), once the delete step carried those that went with a version the
+    record names (`_other_name`). Which of the key's summaries went with it, those its
+    caller was not served, no row tells, so the key is left to the operator. Where the copy
+    serves no such version, the search rows and chunks of it that a backup copied before
+    the delete, which search serves without a head, are retired as the delete retired them,
+    a later head keeping its own (`retire_headless`)."""
+    from server.memory.app import handlers
+    from server.memory.store.rows import identity_key
+
+    key, (head, derived) = identity_key(e), held
+    if key in run.tombstoned:
+        return "skipped: deleted in the copy"
+    live = head is not None and head.tombstoned_at is None
+    if not live or int(head.version) >= int(e["version"]):
+        left, rows = "skipped: the copy holds a later version", _REMOVED_ROWS
+        if not live:
+            left, rows = "skipped: deleted in the copy", _DELETED_ROWS
+        if head is None:
+            left, rows = "skipped: the copy does not hold the key", _DERIVED_ROWS
+        if derived is None:
+            return left
+        async with _removing(run, e):
+            found = await handlers.retire_headless(
+                key,
+                {},
+                version=derived.version,
+                before=derived.before,
+                checked=False,
+                apply=run.apply,
+                head=head if live else None,
+                summaries=False,
+            )
+        return f"{ISSUED if run.apply else WOULD}, {rows}" if found else left
+    if key in run.deletes_left:
+        return "not carried: an earlier line names the key"
+    run.unserved_left.add(key)
+    return (
+        "not carried: a delete removed this version without serving it to its caller, and "
+        "the key is left: once the deployment serves, delete the key line "
+        f"{run.lines[_entry_at(e)]} of the record names, with `memory.delete` as a caller "
+        "that is served it, or with `memory.delete_unreadable` when nobody is"
+    )
 
 
 def _removes_kept(e: dict[str, Any]) -> bool:
@@ -4449,18 +4556,20 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     """For a key a memory.delete removed (`_whole_deletes`), the copy's live version of the
     same identity's key under the other name, below the delete's version (a later one is
     a later write's), tombstoned as the delete tombstoned it with the version it served
-    (`handlers._retire_other_names`): a backup taken while both names held a live version,
-    as a rollback leaves them, holds it, and once the entry's own version is carried reads
-    would serve it (`labels.pair_of`). Once a key, by an entry the record proves; with the
-    apply's trace over that version (`_trace`), so an export of the copy reads it as a
-    delete of its own key, and what was derived from it retired strictly, as the carry of a
-    delete retires it (`carry_tombstone`), the summaries built from the key judged here
-    only when the entry's own carry judges none (`_judges_summaries`). A person's kept
-    version there stays, as the delete left it (`labels.Pair.others`). One an earlier apply
-    of the record tombstoned for the entry is finished while the entry's carry is not. When
-    the copy holds no row there, the store's tombstone, or a later write's live head, the
-    rows derived from that version a backup that copied them before the delete holds are
-    retired within its bound, as the delete retired them, a later head keeping its own
+    (`handlers._retire_other_names`), when the record holds the store's tombstone of it: a
+    version the delete kept, a protected one its caller may not remove, stays. A backup
+    taken while both names held a live version, as a rollback leaves them, holds it, and
+    once the entry's own version is carried reads would serve it (`labels.pair_of`). Once a
+    key, by an entry the record proves; with the apply's trace over that version
+    (`_trace`), so an export of the copy reads it as a delete of its own key, and what was
+    derived from it retired strictly, as the carry of a delete retires it
+    (`carry_tombstone`), the summaries built from the key judged here only when the entry's
+    own carry judges none (`_judges_summaries`). A person's kept version there stays, as
+    the delete left it (`labels.Pair.others`). One an earlier apply of the record
+    tombstoned for the entry is finished while the entry's carry is not. When the copy
+    holds no row there, the store's tombstone, or a later write's live head, the rows
+    derived from that version a backup that copied them before the delete holds are retired
+    within its bound, as the delete retired them, a later head keeping its own
     (`_paired_bound`, `retire_headless`). The other key is left to its own carry once this
     run tombstoned it, or when the record proves a delete of it as late as this one, or one
     that removes a live head there below it (`_carries_own`). Returns what it removed, for
@@ -4499,6 +4608,8 @@ async def _other_name(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     copied = int(other.version) if live else restore_carry_copied(other.source_trace)
     if copied is None or (live and (copied >= run.whole[key][0] or holds_kept(other))):
         return ""
+    if live and run.unserved.get(paired, 0) <= copied:
+        return ""  # the store wrote no tombstone of it: it kept the version
     if live and paired in run.tombstoned:
         return ""  # this run tombstoned it since the batch's read
     if not live and (held.carried or other.source_trace != _trace(run, e, copied)):
@@ -6382,6 +6493,7 @@ class _Step:
 _STEPS: tuple[_Step, ...] = (
     _Step("erasure", _no_read, _erasure),
     _Step("memory_delete", _heads, _memory_delete, _delete_failed, _sweeps_audited),
+    _Step(UNSERVED, _unserved_heads, _unserved_delete),
     _Step("redaction", _versions, _redaction),
     _Step("refusal", _held_fingerprints, _refusal_rows),
     _Step("blacklist", _held_patterns, _blacklist),

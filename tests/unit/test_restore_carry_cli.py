@@ -159,6 +159,7 @@ def _store(
     redactions: list[dict[str, Any]] | None = None,
     history: Answer | None = None,
     applied: Answer | None = None,
+    unserved: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -176,8 +177,9 @@ def _store(
     `shared` the shared copies that hold the scrubbed value (`_scrubbed_shared`) and
     `unscrubbed` those of a redacted key that do not (`_KEPT_SHARED`), `redactions`
     the redacted versions, each as columns over the one's by default, `history` the
-    versions of their key (`key_versions`), and `applied` the history rows an apply wrote
-    of versions its copy lacked."""
+    versions of their key (`key_versions`), `applied` the history rows an apply wrote
+    of versions its copy lacked, and `unserved` the tombstones of versions a delete did not
+    serve its caller (`_UNSERVED_DELETES`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
@@ -237,6 +239,7 @@ def _store(
         ],
     )
     ch.on("content_sha256 IN ('', '0')", [])
+    ch.on("source_trace = {unserved:String}", unserved or [])
     ch.on("duplicate_of AS moved_to FROM loom.memory_versions", [])
     # The calls that asked for the tombstones: a `memory.delete` of the store's one.
     deleted = [{"namespace": "n", "user_id": "u1", "memory_key": "k1"}]
@@ -339,7 +342,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     from server.memory.domain.expire_reasons import ANONYMIZED_SHA, ANONYMIZED_VALUE
 
     out = tmp_path / "carry.jsonl"
-    ch = _store()
+    hidden = {"namespace": "n~derived", "agent": "a", "user_id": "u1", "session_id": "-"}
+    hidden |= {"memory_key": "k2", "memory_id": "m-2", "version": 9}
+    ch = _store(unserved=[hidden | {"tombstoned_at": "2000-01-01T00:00:00Z"}])
     assert asyncio.run(restore_carry.export(ch, out)) == 0
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     header, *entries = (json.loads(line) for line in out.read_text().splitlines())
@@ -348,17 +353,22 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     # The ledger's window on the server's clock, read once the scans ended.
     assert datetime.fromisoformat(header["erasures_from"]) == NOW - timedelta(days=89)
     *entries, end = entries
-    assert end == {"kind": "end", "entries": 6}
+    assert end == {"kind": "end", "entries": 7}
     assert [e["kind"] for e in entries] == [
         "refusal",
         "memory_delete",
+        "unserved_delete",
         "redaction",
         "blacklist",
         "erasure",
         "grant_revoke",
     ]
     assert all(e["at"] == "2000-01-01T00:00:00+00:00" for e in entries)
-    refusal, delete, redaction, pattern, erasure, revoke = entries
+    refusal, delete, unserved, redaction, pattern, erasure, revoke = entries
+    # A version a delete removed without serving it, by the trace its tombstone carries.
+    assert unserved == {"kind": "unserved_delete", "at": delete["at"], "org": "o", **hidden}
+    (read,) = ch.statements("source_trace = {unserved:String}")
+    assert read.params["unserved"] == "deleted:label"
     assert redaction["memory_id"] == "m-0" and redaction["redaction_reason"] == "leak|human:erin"
     # The store's head serves the version's text, by its real hash.
     assert (redaction["head_keeps"], redaction["head_value"]) == (1, "")
@@ -420,7 +430,8 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out.strip().endswith(
-        "erasure 1, memory_delete 1, redaction 1, refusal 1, blacklist 1, grant_revoke 1, late_erasure 0"
+        "erasure 1, memory_delete 1, unserved_delete 1, redaction 1, refusal 1, blacklist 1, "
+        "grant_revoke 1, late_erasure 0"
     )
 
 
@@ -600,6 +611,16 @@ def _delete(at: datetime, key: str = "k1", version: int = 10) -> dict[str, Any]:
         "actor": "human:alice",
         "source_class": "asserted",
     }
+
+
+def _unserved(
+    at: datetime, key: str = "k1", version: int = 9, namespace: str = "n~derived"
+) -> dict[str, Any]:
+    """An entry of the tombstone of a version a delete did not serve its caller."""
+    who = ("org", "agent", "user_id", "session_id", "memory_key", "memory_id")
+    delete = _delete(at, key, version)
+    entry = {"kind": "unserved_delete", "at": delete["at"], "namespace": namespace}
+    return entry | {c: delete[c] for c in who} | {"version": version}
 
 
 def _refusal(at: datetime) -> dict[str, Any]:
@@ -3374,7 +3395,7 @@ def test_a_memory_delete_carries_the_key_s_version_under_the_other_name(
 ) -> None:
     """A memory.delete tombstones the key's version under the other name of a namespace
     and its derived shadow with the one it is served (`handlers._retire_other_names`),
-    and the record holds no entry of it. The copy's live head of the key under the shadow,
+    and the record holds its tombstone as an unserved delete. The copy's live head of the key under the shadow,
     below the delete's version, is tombstoned first, with the trace an apply's tombstone
     of the key carries over it, and judges no summary: the carry of the key's own head
     after it does. One above the delete's version is a later write's and stays, and so
@@ -3398,7 +3419,8 @@ def test_a_memory_delete_carries_the_key_s_version_under_the_other_name(
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     monkeypatch.setattr(governance_journal, "removal", recorded)
     copy.heads, copy.shadowed = {"k1": main}, {"k1": shadow}
-    path = _record(tmp_path, _delete(AFTER, "k1", 10) | {"checked": checked})
+    gone = [_unserved(AFTER)] if paired else []
+    path = _record(tmp_path, _delete(AFTER, "k1", 10) | {"checked": checked}, *gone)
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert [head for head, _, _ in written] == ([shadow, main] if paired else [main]), out
@@ -3756,6 +3778,145 @@ def test_an_earlier_apply_s_tombstone_under_the_other_name_is_finished(
     assert copy.names() == ["memory.delete"], out  # the namespace's head, tombstoned
 
 
+@pytest.mark.parametrize("gone", [None, 5])
+def test_a_version_the_store_s_delete_kept_under_the_other_name_stays(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    gone: int | None,
+) -> None:
+    """The store's memory.delete left the key's version under the other name, one a person
+    protects that its caller may not remove, so the record holds no tombstone of it, or an
+    earlier version's alone: the copy's live head there stays, and only the key's own goes."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    main, shadow = _head(1), _head(5)
+    written: list[Any] = []
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> None:
+        written.append(head)
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads, copy.shadowed = {"k1": main}, {"k1": shadow}
+    earlier = [] if gone is None else [_unserved(AFTER, version=gone)]
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), *earlier)
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert written == [main], out
+    assert f"v10 at {_iso(AFTER)}: issued\n" in out
+
+
+_NAMED_AGAIN = "not carried: a delete removed this version without serving it to its caller"
+
+
+@pytest.mark.parametrize("apply", [True, False])
+@pytest.mark.parametrize(
+    ("head", "status"),
+    [
+        (_head(5), _NAMED_AGAIN),
+        (_head(15), "skipped: the copy holds a later version"),
+        (_head(9, tombstoned=True), "skipped: deleted in the copy"),
+        (None, "skipped: the copy does not hold the key"),
+    ],
+    ids=["served again", "a later head", "deleted", "no row"],
+)
+def test_a_version_a_delete_did_not_serve_its_caller_is_named_when_the_copy_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    head: Any,
+    status: str,
+    apply: bool,
+) -> None:
+    """A delete tombstones the versions of its key its caller is not served with no refusal
+    and no call that names them. One the copy serves again is named, by its line of the
+    record, for the operator to delete again, and the run exits 3: no row tells which
+    summaries went with it. Nothing is written."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.shadowed = {} if head is None else {"k1": head}
+    path = _record(tmp_path, _unserved(AFTER))
+    named = status == _NAMED_AGAIN
+    assert _run(path, apply=apply, ch=copy.ch) == (3 if named else 0)
+    out, err = capsys.readouterr()
+    (line,) = (x for x in out.splitlines() if "m-k1 v9 " in x)
+    assert f"o/n~derived m-k1 v9 at {_iso(AFTER)}: {status}" in line
+    assert ("delete the key line 2 of the record names" in line) is named
+    assert ("1 keys are left that a delete removed without serving" in err) is named
+    assert copy.names() == []
+
+
+def test_a_key_an_earlier_line_leaves_is_named_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A delete the record does not prove leaves the key and names its line: the version a
+    later delete did not serve its caller adds no second advice for the same key."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.heads = {"k1": _head(5)}
+    unproven = _delete(AFTER, "k1", 10) | {"unproven": True}
+    path = _record(tmp_path, unproven, _unserved(AFTER, version=12, namespace="n"))
+    assert _run(path, apply=True, ch=copy.ch) == 3
+    out, err = capsys.readouterr()
+    assert "v12 at " + _iso(AFTER) + ": not carried: an earlier line names the key\n" in out
+    assert "without serving" not in err
+
+
+@pytest.mark.parametrize("held", ["no row", "the store's tombstone", "a later head"])
+@pytest.mark.parametrize("apply", [True, False])
+def test_the_search_rows_of_a_version_a_delete_did_not_serve_are_retired(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    held: str,
+    apply: bool,
+) -> None:
+    """Search serves a live search row whose key has no live head. A backup that copied the
+    search rows before the delete and the heads after, or the heads before the write, holds
+    such a row: it goes, with the version's chunks, within the tombstone's version and time,
+    under a removal of the version's id. A later head keeps its own rows, and the key's
+    records, runs and summaries stay."""
+    from server.core import governance_journal
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _other_name_search_rows())
+    retired: list[tuple[Any, ...]] = []
+    bodies: list[Any] = []
+    removal = governance_journal.removal
+
+    async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
+        retired.append((key, types, kwargs))
+        return 2
+
+    def recorded(path: str, **kwargs: Any) -> Any:
+        bodies.append((path, kwargs["namespace"], kwargs["body"]))
+        return removal(path, **kwargs)
+
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    monkeypatch.setattr(governance_journal, "removal", recorded)
+    heads = {
+        "no row": (None, restore_carry._DERIVED_ROWS),
+        "the store's tombstone": (_head(9, tombstoned=True), restore_carry._DELETED_ROWS),
+        "a later head": (_head(15), restore_carry._REMOVED_ROWS),
+    }
+    head, rows = heads[held]
+    copy.shadowed = {} if head is None else {"k1": head}
+    path = _record(tmp_path, _unserved(AFTER))
+    assert _run(path, apply=apply, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v9 at {_iso(AFTER)}: {'issued' if apply else 'would issue'}, {rows}\n" in out
+    ((key, types, kwargs),) = retired
+    assert (key, types) == (("o", "n~derived", "a", "u1", "-", "k1"), {})
+    assert kwargs == {
+        "version": 9,
+        "before": AFTER.replace(tzinfo=None),
+        "checked": False,
+        "apply": apply,
+        "head": head if held == "a later head" else None,
+        "summaries": False,
+    }
+    assert bodies == ([("memory.delete", "n~derived", {"ids": ["m-k1"]})] if apply else [])
+
+
 def test_a_failed_tombstone_under_the_other_name_fails_that_key_s_entry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3774,7 +3935,7 @@ def test_a_failed_tombstone_under_the_other_name_fails_that_key_s_entry(
     monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     copy.heads, copy.shadowed = {"k1": main}, {"k1": shadow}
     own = _delete(AFTER, "k1", 5) | {"namespace": "n~derived"}
-    path = _record(tmp_path, _delete(AFTER, "k1", 10), own)
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), own, _unserved(AFTER))
     assert _run(path, apply=True, ch=copy.ch) == 1
     out = capsys.readouterr().out
     line = next(x for x in out.splitlines() if "n~derived m-k1 v5 " in x)

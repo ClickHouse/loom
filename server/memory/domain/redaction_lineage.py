@@ -30,9 +30,7 @@ REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string 
 # The content hash of a memory that holds that text as its own, and of its copies: a
 # redacted row keeps the hash of the text it held.
 REDACTED_SHA256 = sha256_value(json.loads(REDACTED_VALUE))
-# The reason a person erasure's scrub of a version of a decision it keeps stores. A caller
-# of `memory.redact` may not send it (`caller_redaction_reason`), so no other redaction is
-# replayed by the rule below.
+# The reason a person erasure's scrub of a version of a decision it keeps stores.
 ERASURE_SCRUB_REASON: Final = "person erasure"
 # The reason the decision cascade's scrub of a version stores when a removal of one of the
 # decision's sources purges that version and keeps others.
