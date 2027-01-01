@@ -1103,8 +1103,6 @@ async def _flush(b: Bucket) -> None:
         async with b.lock:
             queued, b.queue = b.queue, []
             returned, b.vectors = b.vectors, []
-            if not queued and not returned:
-                return
             try:
                 results, landed = await _batch(b, [e for e, _ in queued], [v for v, _ in returned])
             except Exception as e:  # noqa: BLE001 — every queued caller gets the batch's error

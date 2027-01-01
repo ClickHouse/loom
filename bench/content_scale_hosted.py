@@ -987,7 +987,7 @@ async def load_corpus(
     pending = sorted(marks)
     in_flight: int | None = run.args.in_flight
     batch_cpu_s: float | None = None
-    copies_cpu_s = 0.0  # the loop's CPU while a batch's copies were written
+    copies_cpu_s = 0.0  # the loop's CPU while the first batch's copies were written
     done, started = load.Loaded(), time.monotonic()
     shown = started
     # Each namespace's rows in the batches sent, from the rows the run holds already: a
@@ -1021,7 +1021,8 @@ async def load_corpus(
         run.chunks = done.chunks
         cpu = time.thread_time()
         await mirror(run, [d for d in docs if d.index < run.copy_below])
-        copies_cpu_s += time.thread_time() - cpu
+        if in_flight is None:  # the first batch, written alone
+            copies_cpu_s = time.thread_time() - cpu
         await batch.landed()
         done.seconds = time.monotonic() - started
         if time.monotonic() - shown > PROGRESS_S:
@@ -1041,15 +1042,11 @@ async def load_corpus(
                 return
         ended = True
 
-    def own_cpu() -> float:
-        """The loop's CPU so far, the copies' left out."""
-        return time.thread_time() - copies_cpu_s
-
     while not ended:
-        cpu = own_cpu()
+        cpu = time.thread_time()
         await load.bounded(writes(), in_flight or 1)
         if in_flight is None and not ended:
-            batch_cpu_s = own_cpu() - cpu
+            batch_cpu_s = time.thread_time() - cpu - copies_cpu_s
             in_flight = in_flight_for(batch_cpu_s)
         while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))

@@ -3773,6 +3773,35 @@ async def test_vectors_queued_while_the_batch_runs_land_in_the_next_with_no_late
     assert inserted == [0, 1]
 
 
+async def test_vectors_queued_while_a_batch_fails_land_in_the_next(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    b = _bucket(VECTORS)
+    running, go_on = asyncio.Event(), asyncio.Event()
+    calls: list[int] = []
+
+    async def failing_first(bucket: cw.Bucket, entries: Any, vectors: list[Any]) -> Any:
+        calls.append(len(vectors))
+        if len(calls) > 1:
+            return [], [True] * len(vectors)
+        running.set()
+        await go_on.wait()
+        raise RuntimeError("batch log not written")
+
+    monkeypatch.setattr(cw, "_batch", failing_first)
+    first = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)]))
+    await running.wait()
+    later = asyncio.create_task(cw._vectors_on(b, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0)
+    go_on.set()
+
+    with pytest.raises(RuntimeError):
+        await asyncio.wait_for(first, 5)
+    assert await asyncio.wait_for(later, 5) == [True]
+    assert calls == [1, 1] and not b.vectors
+
+
 async def test_a_change_to_a_document_of_another_bucket_is_refused(fakes: _Fakes) -> None:
     b = _bucket(VECTORS_TWO, 0)
     own, other = _two_buckets()
