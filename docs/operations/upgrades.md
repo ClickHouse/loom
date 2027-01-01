@@ -3212,7 +3212,7 @@ Upgrading to the first release after 1.4 does not roll: it is
     it, so it verifies clean while a delivery or marker the newer build wrote keeps the
     user's name there until the delivery lands, the marker is confirmed, or an operator
     releases or deletes a parked delivery
-    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1401). As in step 10, a
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1402). As in step 10, a
     user erasure requested again also erases what the user wrote since. These are the user
     erasures completed since `<start>`, the time in UTC the newer build first served (the
     `user_id` rows of `loom.erasure_requests`, kept 90 days). A row does not name the build
@@ -4520,7 +4520,7 @@ as in step 29 (rule 1343).
 
 Under the Postgres authority, a user erasure the previous build runs leaves the user's
 name as the writer of the memory deliveries and delivery markers the newer build wrote;
-run it again once the newer build serves alone, as in step 30 (rule 1401).
+run it again once the newer build serves alone, as in step 30 (rule 1402).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

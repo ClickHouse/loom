@@ -37379,7 +37379,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1401. **Under the Postgres authority a read made for a caller waits for its caller's own
+1402. **Under the Postgres authority a read made for a caller waits for its caller's own
       writes in a derived shadow it serves** (Postgres migration `214_delivery_writer.sql`
       adds `actor`, default '', to `loom.memory_deliveries` and `loom.memory_unconfirmed`;
       `215_memory_deliveries_owed_writer.sql`, `216_memory_deliveries_parked_writer.sql` and
