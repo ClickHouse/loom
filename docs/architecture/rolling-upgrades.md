@@ -37664,7 +37664,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_served_open_mark_counts.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1408. **A conflict count the count cache answers, and every part of `memory.health`, hold
+1412. **A conflict count the count cache answers, and every part of `memory.health`, hold
       the request's store figures back** (no migration, no setting, no stored form, no wire
       field; `conflicts_ops._review_counts_cached`, `health.handle_memory_health`,
       `request_work.withhold_store_parts_under`). The conflict counts are kept per scope,
