@@ -51,6 +51,7 @@ async def test_empty_entity_filter_returns_empty() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=[],
+        run_id=None,
     )
     assert hits == []
     # No CH call when there's no entity to restrict on.
@@ -80,6 +81,7 @@ async def test_returns_observation_hit_with_current_and_as_of() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     assert len(hits) == 1
     h = hits[0]
@@ -109,6 +111,7 @@ async def test_sql_uses_row_number_window_latest_dated() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     sql, params = ch.calls[0]
     assert "row_number() OVER" in sql
@@ -136,6 +139,7 @@ async def test_sql_keeps_to_the_reads_user_session_and_session_set() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     sql, params = ch.calls[0]
     assert "user_id = {user_id:String}" in sql and params["user_id"] == "u"
@@ -155,6 +159,7 @@ async def test_sql_keeps_to_the_reads_user_session_and_session_set() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     sql, params = unbounded.calls[0]
     assert "user_id = {user_id:String}" in sql and params["user_id"] == "-"
@@ -176,6 +181,7 @@ async def test_fail_open_empty_on_ch_error() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     assert hits == []
 
@@ -194,6 +200,7 @@ async def test_no_dated_row_returns_empty() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     )
     assert hits == []
 
@@ -222,6 +229,7 @@ async def test_undated_event_omits_as_of_label() -> None:
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["city"],
+        run_id=None,
     )
     assert hits[0].valid_at == ""
     assert "as of" not in hits[0].content_excerpt
@@ -272,6 +280,7 @@ async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestat
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["vendor"],
+        run_id=None,
     )
     ((sql, _),) = ch.calls
     assert "source_class, verified, event_date" in sql
@@ -322,6 +331,7 @@ async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> N
             query_vec=[0.1],
             embedding_model="m",
             entity_filter=["acme"],
+            run_id=None,
         )
     assert hit.source == "observation"
     assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}

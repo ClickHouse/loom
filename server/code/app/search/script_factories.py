@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from server.code.app.search.priors import _noise_path, is_generated_file
@@ -12,11 +13,14 @@ from server.code.app.search.script_evidence import (
     _LOOKUP,
     _MAX_BODY,
     _MAX_UNITS,
+    _children,
     _code,
+    _only,
     _production,
     _production_path,
     parse_script,
 )
+from server.code.app.search.script_options import option_fields, select_options
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -32,15 +36,6 @@ from server.observability import degradations
 # Only shortlist calls that could populate the returned object. The grammar
 # checks the assignment and the binding before search can move a result.
 _ITEM = re.compile(r"\[\s*\w+\s*\]\s*=\s*(\w+)\s*(?:<[^;(){}]{1,128}>)?\s*\(")
-
-
-def _children(node: Any) -> list[Any]:
-    return [c for c in node.named_children if not c.is_extra] if node else []
-
-
-def _only(node: Any) -> Any:
-    items = _children(node)
-    return items[0] if len(items) == 1 else None
 
 
 class _Function(NamedTuple):
@@ -333,11 +328,21 @@ async def select_factory(
         or not query.endswith("?")
         or "~~~" in query
         or "```" in query
-        or _LOOKUP.search(query)
         or is_generated_file(ranked[0].path)
         or not (asks_about_behavior(query) or question._RESULT_QUESTION.search(query))
         or not question._implementation_request(query)
     ):
+        return ()
+    if not st.definition_rows and "(" not in query:
+        fields = option_fields(ranked[0], query)
+        if not fields:
+            return ()
+        return await _checked(
+            st,
+            lambda: select_options(ranked, duplicates, fields, query, st.result.budget),
+            "script options",
+        )
+    if _LOOKUP.search(query):
         return ()
     selected: tuple[int, ...] = ()
     method = None
@@ -381,18 +386,25 @@ async def select_factory(
             and value.type in {"function_expression", "arrow_function", "function"}
         )
 
+    return await _checked(st, lambda: selected if verify() else (), "script factory")
+
+
+async def _checked(
+    st: _SearchState, select: Callable[[], tuple[int, ...]], stage: str
+) -> tuple[int, ...]:
+    deadline = st.result.budget
     if deadline and not deadline.left_ms():
-        deadline.drop("script factory")
+        deadline.drop(stage)
         return ()
     try:
         async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
-            verified = await asyncio.to_thread(verify)
+            verified = await asyncio.to_thread(select)
     except TimeoutError:
         if deadline:
-            deadline.drop("script factory")
+            deadline.drop(stage)
         degradations.partial("code_index", "script_factory_unread")
         return ()
     if deadline and not deadline.left_ms():
-        deadline.drop("script factory")
+        deadline.drop(stage)
         return ()
-    return selected if verified else ()
+    return verified

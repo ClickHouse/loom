@@ -285,7 +285,8 @@ async def _past_named(ch: WorldCH) -> Any:
 async def _past_heads(ch: WorldCH, *, listed: bool) -> Any:
     """The statement that reads the heads the history lacks, a list's (`listed`) or a
     search's."""
-    asked = past_store.Listed(None, None, datetime.now(UTC)) if listed else None
+    served = list_served_statuses()
+    asked = past_store.Listed(None, None, datetime.now(UTC), served) if listed else None
     return await past_store.heads_behind(
         _past_scope(),
         time.time_ns(),
@@ -405,6 +406,7 @@ READERS: dict[str, Read] = {
         query_vec=VECTOR,
         embedding_model="m",
         entity_filter=["employer"],
+        run_id=None,
     ),
     "date difference operand": lambda ch: derived._resolve_operand_event_date(
         ch,
@@ -418,7 +420,15 @@ READERS: dict[str, Read] = {
         embedding_model="m",
     ),
     "derived aggregate": lambda ch: derived.fetch_derived_aggregate(
-        ch, org=ORG, namespace=NS, predicate="spent", session_id=None, session_ids=[]
+        ch,
+        org=ORG,
+        namespace=NS,
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     ),
     "recent graph seeds": lambda ch: recent_seeds.recent_seed_entities(
         org=ORG, namespace=NS, ch=ch

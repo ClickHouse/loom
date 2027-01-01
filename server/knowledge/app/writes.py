@@ -174,6 +174,7 @@ from server.knowledge.domain.drafts import drafted_evidence, publish_label
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.legal_holds import (
     EMPTY,
+    PRESERVED,
     HeldSet,
     HoldsUnreadable,
     source_names_of,
@@ -4543,7 +4544,7 @@ async def _remove_document(
         held = await _holds_for_delete(org, target)
     if _covers(held, doc):
         raise LegalHoldError(
-            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            PRESERVED["delete"],
             namespace=target,
             source_uri=doc.source_uri,
             held=[doc.source_uri],

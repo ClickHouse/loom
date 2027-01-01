@@ -53,6 +53,13 @@ def _body(unit: CodeUnit, name: str) -> bool:
     declaration, opening, body = code.partition("{")
     if not opening or not re.search(rf"\b{re.escape(name)}\s*\(", declaration):
         return False
+    return _closes_block(body)
+
+
+def _closes_block(body: str) -> bool:
+    """The last brace must close the opening brace just before this text."""
+    if not body.endswith("}"):
+        return False
     depth = 1
     for char in body[:-1]:
         if char == "{":

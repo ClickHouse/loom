@@ -1529,7 +1529,7 @@ async def _ids_at(change: _Change, at: Sequence[str]) -> dict[str, set[str]]:
     org, mirror = change.org, change.mirror
     ids = await purge_store.incarnations(org, mirror, at)
     if pg.enabled():
-        for agent, user_id, session_id, k, _, memory_id in await pg_memory.identities_at_keys(
+        for agent, user_id, session_id, k, _, memory_id, _ in await pg_memory.identities_at_keys(
             org, mirror, at
         ):
             if (agent, user_id, session_id) == purge_store.EXTRACTOR:

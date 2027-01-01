@@ -12,6 +12,7 @@ import {
   isWorkerSource,
   type KnowledgeSourceDetail,
   type SourceExtractor,
+  syncCountsWithheld,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -27,6 +28,14 @@ import type { RowActionControl } from "./view";
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
 export const CONTENT_EMPTY = "No file of this source waits for a regression suite.";
+/** What it says where the server withheld an assigned source's held files from the caller
+ *  (`syncCountsWithheld`): the empty list it answers is no count. */
+export const CONTENT_HELD_WITHHELD =
+  "Your labels may hide a document of this namespace, or could not be read, so the files a required regression suite holds are not shown.";
+/** What it says for a mirrored source, a mirrored assignment included, whose held files the
+ *  server shows no reader. */
+export const CONTENT_HELD_MIRRORED =
+  "This source's copies are mirrored, so the files a required regression suite holds are not shown.";
 
 /** The heading over an extractor's counters. */
 export const EXTRACTORS_SINCE = "Since this version first ran";
@@ -234,8 +243,10 @@ function Extractors({
 
 /**
  * What the source's copies hold back: the files a required regression suite holds, as the
- * server listed them to the place's administrator, each with the cases of its text. A
- * source whose copies are in a mirror, and an older server, answer none.
+ * server listed them to the place's administrator, each with the cases of its text. An
+ * older server answers none. An assigned source whose counts are withheld, and a mirrored
+ * source, answer none too, which says nothing of what is held, so the section says the
+ * files are not shown.
  */
 function HeldFiles({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
   const held = detail.sync.checks_held ?? [];
@@ -250,6 +261,12 @@ function HeldFiles({ org, namespace, detail }: { org: string; namespace: string;
       else next.delete(uri);
       return next;
     });
+  const notShown = syncCountsWithheld(detail)
+    ? CONTENT_HELD_WITHHELD
+    : detail.access === "mirrored"
+      ? CONTENT_HELD_MIRRORED
+      : null;
+  if (notShown) return <p className="text-sm text-text-muted">{notShown}</p>;
   if (heldTotal === 0) return <p className="text-sm text-text-muted">{CONTENT_EMPTY}</p>;
   return (
     <section>

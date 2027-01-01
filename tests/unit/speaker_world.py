@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -411,8 +412,13 @@ class World:
     outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
+    # key -> (the namespace its served row is stored in, that row's label set) of a
+    # decision a labelled write stored in the derived shadow, whose texts and versions only
+    # a read with `apart` reaches; any other is stored under its own namespace with none
+    decision_stored: dict[MemoryKey, tuple[str, int]] = field(default_factory=dict)
     # key -> its judgement over its versions; otherwise judged over `decision_versions`,
-    # else as its pages found it, else as a decision with no record version
+    # else as its pages found it, else as a decision with no record version (a read that
+    # does not reach a decision stored in the shadow judges it as its pages found it)
     judged: dict[MemoryKey, Judged] = field(default_factory=dict)
     # key -> its record versions, as the version reader answers them
     decision_versions: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
@@ -929,18 +935,24 @@ class World:
             ]
             return out
 
+        def reached(k: MemoryKey, kw: Mapping[str, Any]) -> bool:
+            """Whether a read reaches the decision's rows: one a labelled write stored in
+            the derived shadow only with `apart`, as the erasure reads, not as the
+            namespace's reader is served."""
+            return kw.get("apart") is True or w.decision_stored.get(k, (k[0], 0))[0] == k[0]
+
         async def judge_keys(
             org: str, keys: Any, quoted_of: Any, **kw: Any
         ) -> dict[MemoryKey, Judged]:
             w.calls.append("judge_keys")
-            read = {k: w.decision_versions.get(k, []) for k in keys}
+            read = {k: w.decision_versions.get(k, []) if reached(k, kw) else [] for k in keys}
             quoted = set(await quoted_of(read))
             found = [f for fs in w.quoting.values() for f in fs]
             found += [f for mined in w.mined.values() for f, _r, _t in mined]
             out: dict[MemoryKey, Judged] = {}
             for k in keys:
                 mine = [f for f in found if f.key == k]
-                if k in w.judged:
+                if k in w.judged and reached(k, kw):
                     out[k] = w.judged[k]
                 elif read[k]:
                     out[k] = judged_versions(
@@ -1079,18 +1091,37 @@ class World:
                 w.people_rows.pop(k, None)
             return sorted(set(keys) & w.unconfirmed)
 
-        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def decision_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
+            # The served row of each decision with texts or versions, where it is stored.
+            return {
+                k: SimpleNamespace(
+                    namespace=w.decision_stored.get(k, (k[0], 0))[0],
+                    label_set_id=w.decision_stored.get(k, (k[0], 0))[1],
+                )
+                for k in keys
+                if k in w.decision_texts or w.decision_versions.get(k)
+            }
+
+        def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
 
-        async def every_text_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+        async def texts_of(
+            org: str, keys: Sequence[MemoryKey], **kw: Any
+        ) -> dict[MemoryKey, list[str]]:
+            return texts([k for k in keys if reached(k, kw)])
+
+        async def every_text_of(
+            org: str, rows: Mapping[MemoryKey, Any]
+        ) -> dict[MemoryKey, list[str]]:
             # Over every record version, as `texts_of` answers one with none.
+            keys = list(rows)
             whole = [k for k in keys if not w.decision_versions.get(k)]
             out = {
                 k: [t for v in w.decision_versions[k] for t in version_texts(v)]
                 for k in keys
                 if k not in whole
             }
-            return out | await texts_of(org, whole)
+            return out | texts(whole)
 
         async def record_outside(
             org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
@@ -1327,6 +1358,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
         monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
+        monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

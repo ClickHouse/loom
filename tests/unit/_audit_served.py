@@ -37,3 +37,19 @@ async def served_with_and_without(
         mp.setattr(label_scope, "_loader", load)
         answers.extend(await audit_label.served(org, [stored]))
     return answers
+
+
+async def served_plain(
+    mp: pytest.MonkeyPatch, event: str, org: str, namespace: str, subject: dict[str, Any]
+) -> bool:
+    """Whether the audit row of `event` that `subject` is stored as under `namespace` is
+    served to a reader of that namespace that reads none of its shadow's label sets."""
+    stored = audit_row(event, org, namespace, "a", subject)["subject"]
+    plain = LabelScope(targets=(naming.target_of(namespace),))
+
+    async def load(org: str, targets: Any, scope: LabelScope = plain) -> LabelScope:
+        return scope
+
+    mp.setattr(label_scope, "_loader", load)
+    (served,) = await audit_label.served(org, [stored])
+    return served
