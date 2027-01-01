@@ -1678,9 +1678,10 @@ refused: a field row that holds it is written again as stored, and with no field
 value is written `absent` and null in the record's JSON, so one such value never leaves a
 key's records unwritten. A field the record stores `unknown` or `rejected` is written
 again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. A field the record stores `absent`
-beside a value in the record's JSON is written as that value: a rewrite whose record row
-is written and whose field rows are not leaves an `absent` row beside the value it
+value the change brings to it is written as a value. A field the record stores `absent` is
+written `absent` again, with its evidence id, while its value is empty. Beside a value in
+the record's JSON it is written as that value, with no evidence id: a rewrite whose record
+row is written and whose field rows are not leaves an `absent` row beside the value it
 brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
 or `rejected` is not repaired: the next rewrite finds the value in the stored record and
 keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
