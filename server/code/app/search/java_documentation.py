@@ -1,0 +1,414 @@
+"""Keep Java behavior evidence with the ranked Javadoc that describes it."""
+
+from __future__ import annotations
+
+import re
+from itertools import chain
+
+from server.code.app.search.java_context import (
+    _CONSTANT,
+    _LOCAL,
+    _Method,
+    _method,
+    _production,
+    _receiver,
+)
+from server.code.app.search.java_members import _INERT, _LITERAL, _owners, _request
+from server.code.app.search.java_wrapper import _assignment_types
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import asks_for_implementation
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
+from server.code.domain.extract.chunker import _ELIDE_DEFAULT, continuation_prefix
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit, budget_units
+
+_LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
+_METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
+_TYPE = re.compile(r"\b[A-Z]\w*\b")
+
+
+def _physical(u: CodeUnit, prefix: str = "") -> str:
+    # A class outline also contains comments, but its line offsets skip method bodies.
+    if (
+        u.kind != "other"
+        or u.symbol
+        or u.elided
+        or u.granularity != "unit"
+        or u.start_line < 1
+        or len(u.body) > MAX_BODY_CHARS
+        or r"\u" in u.body
+    ):
+        return ""
+    lines = retained_source_lines(
+        dict(content=u.body, kind=u.kind, start_line=u.start_line, end_line=u.end_line)
+    )
+    body = "".join(lines or ())
+    return body if prefix + body == u.body else ""
+
+
+def _javadoc(u: CodeUnit) -> str:
+    return _physical(u).strip() if u.body.lstrip().startswith("/**") else ""
+
+
+def _class_doc(u: CodeUnit, ranked: list[CodeUnit]) -> str:
+    """Check the declaration even when the comment crosses a chunk boundary."""
+    doc = _javadoc(u)
+    if not doc or u.via != "both" or not _production(u.path):
+        return ""
+    head, close, after = doc.partition("*/")
+    if not close:
+        following = [
+            v
+            for v in ranked[:_POOL_KEEP]
+            if v.path == u.path and v.start_line == u.end_line + 1 and v.kind == "other"
+        ]
+        prefix = continuation_prefix("//") + doc.partition("\n")[0].strip() + "\n"
+        if len(following) != 1:
+            return ""
+        after = _physical(following[0], prefix).partition("*/")[2]
+    owner = u.path.rsplit("/", 1)[-1].removesuffix(".java")
+    if not re.match(rf"\s*(?:public )?(?:final |abstract )?class {re.escape(owner)}\b", after):
+        return ""
+    return head
+
+
+def _adjacent(ranked: list[CodeUnit], method: CodeUnit, parameter: str) -> tuple[int, ...]:
+    # A name alone cannot distinguish overloads. A physical block ending on
+    # the preceding line must also name the declaration's parameter.
+    return tuple(
+        i
+        for i, u in enumerate(ranked)
+        if u.path == method.path
+        and u.end_line + 1 == method.start_line
+        and (doc := _javadoc(u))
+        and doc.endswith("*/")
+        and doc.count("*/") == 1
+        and re.search(rf"@param\s+{re.escape(parameter)}\b", doc)
+    )
+
+
+def _forwarded(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], seed: _Method, types: set[str]
+) -> tuple[int, ...]:
+    # Keep a unique private helper that receives an unchanged argument of
+    # the type in the question. Other overloads must stay out of the group.
+    params = {
+        name: kind
+        for kind, name in re.findall(
+            r"[(,] *(?:final )?([A-Z]\w*) (\w+) *(?=[,)])", seed.declaration
+        )
+        if kind in types
+    }
+    matches = []
+    path = ranked[seed.index].path
+    for name, arg in _LOCAL.findall(seed.body):
+        arg = arg.strip()
+        if arg not in params or re.search(rf"\b{arg} *=(?!=)", seed.body):
+            continue
+        symbol = f"{module_scope(path)}::{seed.owner}.{name}"
+        targets = [
+            i
+            for i, u in enumerate(chain(ranked, duplicates))
+            if u.path == path and u.symbol == symbol
+        ]
+        if len(targets) != 1 or targets[0] >= min(len(ranked), _POOL_KEEP):
+            continue
+        i = targets[0]
+        if (
+            ranked[i].via == "both"
+            and (target := _method(i, ranked[i]))
+            and "private" in target.declaration.split()
+            and re.search(rf"\b{name} *\( *(?:final )?{params[arg]} \w+ *\)", target.declaration)
+            and len(docs := _adjacent(ranked, ranked[seed.index], arg)) == 1
+        ):
+            matches.append((seed.index, *docs, i))
+    return matches[0] if len(matches) == 1 else ()
+
+
+def _policy(
+    ranked: list[CodeUnit], doc: str, text: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    # A boolean argument can select an enum policy. Require the same constant in
+    # a forwarded argument, a link in the class comment and the linked method.
+    flags = re.findall(r"\b(\w+)(?: set to | *= *)(true|false)\b", text)
+    if len(flags) != 1:
+        return ()
+    flag, value = flags[0]
+    links = set(_LINK.findall(doc))
+    methods = [
+        m
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if u.path == ranked[0].path and u.via == "both" and (m := _method(i, u))
+    ]
+    choices: list[tuple[_Method, str]] = []
+    for seed in methods:
+        if not re.search(rf"\bboolean {flag}\b", seed.declaration) or re.search(
+            rf"\b{flag} *=(?!=)", seed.body
+        ):
+            continue
+        choices.extend(
+            (seed, c[1 if value == "true" else 2])
+            for name, args in _LOCAL.findall(seed.body)
+            if name == seed.name
+            for arg in args.split(",")
+            if (c := re.fullmatch(rf"{flag} *\? *(\w+\.\w+) *: *(\w+\.\w+)", arg.strip()))
+        )
+    if len(choices) != 1:
+        return ()
+    source, constant = choices[0]
+    if tuple(constant.split(".")) not in links:
+        return ()
+    local = set(_METHOD_LINK.findall(doc))
+    targets = [
+        m.index
+        for m in methods
+        if m.name != source.name
+        and (param := re.search(rf"\b{m.name} *\( *(?:final )?(\w+) \w+ *\)", m.declaration))
+        and (m.name, param[1]) in local
+        and re.search(rf"(?<![\w$.]){re.escape(constant)}\b", m.body)
+    ]
+    if len(targets) != 1:
+        return ()
+    unit = ranked[targets[0]]
+    if any(u.path == unit.path and u.symbol == unit.symbol for u in duplicates):
+        return ()
+    return source.index, targets[0]
+
+
+def _string_calls(
+    ranked: list[CodeUnit], duplicates: list[CodeUnit], request: str, calls: set[str], path: str
+) -> tuple[int, ...]:
+    # Bare calls in a comparison need a common owner. Inspect the duplicate
+    # pool too, since another overload can win the single result slot.
+    literals = re.findall(r'(?<![\w.])([a-z]\w*) *\( *"" *\)', request)
+    if len(calls) < 2 or set(literals) != calls or request.count("(") != len(literals):
+        return ()
+    found: set[str] = set()
+    docs: list[int] = []
+    for u in chain(ranked, duplicates):
+        name = u.symbol.rpartition(".")[2]
+        if u.kind != "function" or name not in calls or not _production(u.path):
+            continue
+        if u.path != path or not (m := _method(-1, u)):
+            return ()
+        match = re.search(
+            rf"\b{name} *\( *(?:final )?(?:java\.lang\.)?String (\w+) *\)", m.declaration
+        )
+        if match:
+            if name in found:
+                return ()
+            found.add(name)
+            docs.extend(_adjacent(ranked, u, match[1]))
+    return tuple(docs) if found == calls and len(docs) == 1 else ()
+
+
+def _linked_peer(
+    page: list[CodeUnit],
+    owners: dict[str, CodeUnit],
+    text: str,
+    request: str,
+    calls: set[str],
+    links: set[tuple[str, str]],
+) -> tuple[int, ...]:
+    # Each receiver must have one plausible class and an explicit link on
+    # that class. A shared method name cannot identify the other receiver.
+    pairs = re.findall(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(", request)
+    if len(pairs) != len(calls) or {name for _, name in pairs} != calls:
+        return ()
+    seen: set[int] = set()
+    for receiver, method in pairs:
+        matches = {t for t in _TYPE.findall(text) if _receiver(receiver, t)}
+        matches.update(_assignment_types(text, "", receiver, receiver) or ())
+        matches.update(re.findall(rf"\b([A-Z]\w*) (?:named|called) {receiver}\b", text))
+        if len(matches) != 1 or (owner := matches.pop()) not in owners:
+            return ()
+        slot = page.index(owners[owner])
+        if (owner if slot else "", method) not in links:
+            return ()
+        seen.add(slot)
+    return tuple(seen - {0}) if 0 in seen and len(seen) == 2 else ()
+
+
+def _group(
+    ranked: list[CodeUnit],
+    duplicates: list[CodeUnit],
+    reserved: tuple[int, ...],
+    text: str,
+    request: str,
+    calls: set[str],
+) -> tuple[int, ...]:
+    page = ranked[:_FIRST_PAGE]
+    root = page[0]
+    types = set(_TYPE.findall(text))
+    owners = _owners(page, text)
+    if root not in owners.values():
+        return ()
+    direct = [i for i in reserved if page[i].kind == "function"]
+    names = {page[i].symbol.rpartition(".")[2] for i in direct}
+    if calls <= names and not re.search(r"\.\w+ *\(", request):
+        for i in direct:
+            u = page[i]
+            if (
+                u.path == root.path
+                and u.via == "both"
+                and (m := _method(i, u))
+                and re.search(rf"\b{m.owner}\.{m.name}\b(?! *\()", text)
+                and (extra := _forwarded(ranked, duplicates, m, types))
+            ):
+                return (
+                    *extra,
+                    *(j for j in direct if j != i and page[j].symbol.rpartition(".")[2] in calls),
+                )
+
+    # A fluent setup can name a different type than the queried getters.
+    configured = set(re.findall(r"\b([A-Z]\w*\.\w+) *\([^()]*\)\.\w+ *\(", text))
+    paths = {page[k].path for k in direct if page[k].symbol.rpartition("::")[2] in configured}
+    for i, u in enumerate(page):
+        if not (doc := _class_doc(u, ranked)):
+            continue
+        if u.path == root.path:
+            links = set(_LINK.findall(doc))
+            if peer := _linked_peer(page, owners, text, request, calls, links):
+                return (*peer, i)
+            if (
+                links
+                and len(calls) == 1
+                and not re.search(r"\.\w+ *\(", request)
+                and (pair := _policy(ranked, doc, text, duplicates))
+            ):
+                return (*pair, i)
+        elif paths:
+            outlines = [
+                j
+                for j, v in enumerate(page)
+                if v.path in paths
+                and v.path != root.path
+                and v in owners.values()
+                and v.via == "both"
+            ]
+            if len(outlines) == 1 and (
+                docs := _string_calls(ranked, duplicates, request, calls, u.path)
+            ):
+                return (*outlines, *docs)
+    return ()
+
+
+def select_documentation(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], reserved: tuple[int, ...]
+) -> tuple[tuple[int, ...], str]:
+    """Use physical evidence from the same bounded ranking, before file decay."""
+    from server.code.app.answer_excerpts import called_names
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+
+    page = ranked[:_FIRST_PAGE]
+    if (
+        len(page) < _FIRST_PAGE
+        or len(ranked) + len(duplicates) > 3 * _POOL
+        or page[0].kind != "class_skeleton"
+        or not _production(page[0].path)
+        or len(query) > MAX_BODY_CHARS
+        or not query.endswith("?")
+        or not asks_for_implementation(query)
+        or not asks_for_behavior_source(query)
+    ):
+        return (), ""
+    text = _LITERAL.sub(lambda m: m[0][0] * 2, query)
+    request = _request(text)
+    calls = called_names(request)
+    if not calls or len(calls) > 3:
+        return (), ""
+    paths = {u.path.rsplit("/", 1)[-1]: u.path for u in page}
+    for u in chain(ranked, duplicates):
+        if u.namespace or (
+            u.path.endswith(".java") and paths.get(u.path.rsplit("/", 1)[-1], u.path) != u.path
+        ):
+            return (), ""
+    selected = _group(ranked, duplicates, reserved, text, request, calls)
+    if not selected:
+        return (), ""
+    ids = tuple(ranked[i].unit_id for i in selected)
+    if not group_subject(request, page + [ranked[i] for i in selected], ids):
+        return (), ""
+    return selected, request
+
+
+def _short_outline(u: CodeUnit) -> CodeUnit | None:
+    # Keep the full explanation once, then one marker per hidden body. No
+    # source line is removed, so the original outline span still applies.
+    if (
+        u.kind != "class_skeleton"
+        or u.elided
+        or u.granularity != "unit"
+        or len(u.body) > MAX_BODY_CHARS
+        or '"""' in u.body
+        or r"\u" in u.body
+    ):
+        return None
+    marker = "\n" + _ELIDE_DEFAULT
+    first, found, rest = u.body.partition(marker)
+    code = _INERT.sub("", u.body)
+    if (
+        not found
+        or marker not in rest
+        or "/*" in code
+        or "*/" in code
+        or code.count(marker) != u.body.count(marker)
+    ):
+        return None
+    return u.model_copy(update={"body": first + found + rest.replace(marker, "\n# …\n")})
+
+
+def _linked_prefix(doc: CodeUnit, methods: list[CodeUnit]) -> CodeUnit | None:
+    # End on a paragraph boundary after both supporting links. Only the
+    # physical, unprefixed comment can provide line numbers for this window.
+    if len(methods) != 2 or any(m.path != doc.path for m in methods):
+        return None
+    pair = [m for u in methods if (m := _method(-1, u))]
+    if len(pair) != 2:
+        return None
+    names = {m.name for m in pair}
+    shared = set.intersection(*(set(_CONSTANT.findall(m.body)) for m in pair))
+    text = doc.body.partition("*/")[0]
+    matches = [link for link in _LINK.finditer(text) if not link[1] and link[2] in names]
+    modes = [link for link in _LINK.finditer(text) if f"{link[1]}.{link[2]}" in shared]
+    if not matches or len({link.groups() for link in modes}) != 1:
+        return None
+    anchor = max(matches[-1].end(), modes[0].end())
+    end = re.search(r"</(?:p|dd)>[ \t]*\r?\n", text[anchor:])
+    if not end:
+        return None
+    body = text[: anchor + end.end()]
+    return doc.model_copy(
+        update={
+            "body": body,
+            "end_line": doc.start_line + body.count("\n") - 1,
+            "signature": "",
+            "description": "",
+            "granularity": "window",
+        }
+    )
+
+
+def fit_documentation(
+    page: list[CodeUnit], group: tuple[int, ...], budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    """Only replace the served page when the whole group fits beside every card."""
+    docs = [i for i in group if _javadoc(page[i])]
+    if len(docs) != 1:
+        return None
+    index = docs[0]
+    rest = [i for i in group if i != index]
+    trial = page.copy()
+    if len(rest) == 1:
+        index = rest[0]
+        replacement = _short_outline(page[index])
+    else:
+        replacement = _linked_prefix(page[index], [page[i] for i in rest])
+    if replacement is None:
+        return None
+    trial[index] = replacement
+    units, used = budget_units(trial, budget, body_group=group)
+    if len(units) != len(page) or not all(units[i].body and not units[i].elided for i in group):
+        return None
+    return units, used
