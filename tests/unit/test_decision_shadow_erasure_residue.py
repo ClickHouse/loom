@@ -14,6 +14,7 @@ head there is a label move's tombstone stay."""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ from server.core import pg
 from server.erasure.app import ledger_reads
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.app import decision_residue
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
@@ -96,9 +98,11 @@ def _reversal(erasure_id: str) -> str:
     )
 
 
-def _cascade_audit(memory_id: str, *, cause: str = "erasure", action: str = "deleted") -> str:
+def _cascade_audit(
+    memory_id: str, *, cause: str = "erasure", action: str = "deleted", at: datetime = COMPLETED
+) -> str:
     """The audit row the cascade writes for a key its purge confirmed
-    (`decision_cascade_acts.Batch.audit`), built by the audit's own row builder."""
+    (`decision_cascade_acts.Batch.audit`) at `at`, built by the audit's own row builder."""
     subject = {
         "memory_id": memory_id,
         "action": action,
@@ -108,13 +112,11 @@ def _cascade_audit(memory_id: str, *, cause: str = "erasure", action: str = "del
         "doc_namespace": "docs",
         "pass_id": "p1",
     }
-    row = audit.audit_row(
-        "decision.cascade", ORG, NS, CASCADE_ACTOR, subject, request_id="", ts=COMPLETED
-    )
+    row = audit.audit_row("decision.cascade", ORG, NS, CASCADE_ACTOR, subject, request_id="", ts=at)
     text = str(row["subject"]).replace("\\", "\\\\").replace("'", "\\'")
     return (
         "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
-        f" VALUES ('{COMPLETED:%Y-%m-%d %H:%M:%S}', 'decision.cascade', '{ORG}', '{NS}',"
+        f" VALUES ('{at:%Y-%m-%d %H:%M:%S}', 'decision.cascade', '{ORG}', '{NS}',"
         f" '{CASCADE_ACTOR}', '{text}', '')"
     )
 
@@ -280,6 +282,43 @@ async def test_a_label_move_s_tombstone_stays(
     )
     await world.run()
     assert world.purged == [] and world.audited == []
+
+
+async def test_a_later_turn_reads_the_audit_since_the_last_read_and_no_key_it_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first turn reads the audit for both keys with no edge from the older one's
+    version: it names k2, whose pinned row stays. The cascade then audits its purge of k1,
+    an hour before the next turn. Fails when the next turn reads the audit from the keys'
+    versions again (the whole of the namespace's cascade rows at each turn), when it reads
+    it again for k2, which the audit named, or when it misses k1's audit row."""
+    world = _world(
+        monkeypatch,
+        _version("decision:k1", M1, version=OLD - 1, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR),
+        records=[_cascade_audit(M2)],
+    )
+    world.head("decision:k1", M1, version=OLD - 1)
+    world.head("decision:k2", M2, pinned=True)
+    reads: list[tuple[list[str], int]] = []
+    read = decision_sources.erasure_purges_audited
+
+    async def spy(org: str, ns: str, ids: Any, since_ns: int, **kw: Any) -> dict[str, int]:
+        reads.append((sorted(ids), since_ns))
+        return await read(org, ns, ids, since_ns, **kw)
+
+    monkeypatch.setattr(decision_sources, "erasure_purges_audited", spy)
+    first = time.time_ns()
+    await world.run()
+    assert world.purged == [] and reads == [([M1, M2], OLD - 1)]
+    at = datetime.now(UTC).replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    world.local.setup.append(_cascade_audit(M1, at=at))
+    world.clock.wall += 7 * 3600  # past the leg's six hours
+    await world.run()
+    [(ids, since)] = reads[1:]
+    assert ids == [M1]
+    assert first - decision_residue.AUDIT_MARGIN_NS <= since <= time.time_ns()
+    assert world.purged == [["decision:k1"]] and "decision:k2" in world.heads
 
 
 async def test_a_key_with_an_edge_is_judged_by_its_edges_alone(

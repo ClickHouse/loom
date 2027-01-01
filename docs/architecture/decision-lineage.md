@@ -1711,10 +1711,13 @@ while that version is at or before it:
 - The cascade's audit of its purge: a `decision.cascade` row under the namespace, action
   `deleted`, cause `erasure`, naming the memory id of the key's newest version in the
   shadow (`decision_sources.erasure_purges_audited`, which binds the audit's sort key from
-  the oldest such version on). The key is judged as a residue key of a privacy cause. The
-  record of a restore went with the edges, so a served row with a version there that
-  neither the extractor nor a worker wrote (`decision_sources.written_by_people`) reads as
-  restored and stays, its history redacted.
+  the oldest such version on). A process remembers each key's read, so its next read of
+  the key starts a day before the last one, and an audit row readable more than a day
+  after its time is found only by a process that had not read the key. The key is judged
+  as a residue key of a privacy cause. The record of a restore went with the edges, so a
+  served row with a version there that neither the extractor nor a worker wrote
+  (`decision_sources.written_by_people`) reads as restored and stays, its history
+  redacted.
 
 A key written since its record, one with no record, and one whose head in the shadow is a
 move's tombstone (its line lives under the namespace's name) are left. The records have

@@ -38804,8 +38804,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (no migration, no setting, no wire field; `decision_residue.erased`,
       `ledger_reads.decisions_erased`, `ledger.speaker_erasures`,
       `pg_ledger.speaker_erasures`, `speaker_items.recorded_decisions`,
-      `decision_sources.erasure_purges_audited`, `decision_sources.written_by_people`).
-      A build whose decision purge takes the namespace's name alone (one before rule 1437)
+      `decision_sources.erasure_purges_audited`, `decision_sources.written_by_people`). A
+      build whose decision purge takes the namespace's name alone (one before rule 1437)
       purges under the erasure cause, in the speaker saga and in the cascade after an
       erasure removed a document, by deleting every edge of the key, with no address-less
       row, and leaves the rows a labelled write stored in the shadow. While such an N-1
@@ -38818,19 +38818,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restore in `loom.erasure_reversals` reversed; under the Postgres authority also
       `loom.erasure_ledger` and its copy of the items, an erasure either ledger holds
       unfinished counting for none), and takes the key whole, frozen rows included, as the
-      saga's purge does; else the cascade's `decision.cascade` audit of its purge under the
-      erasure cause naming the memory id of the key's newest version there, and judges the
-      key as a residue key of a privacy cause, a served row with a version there that
+      saga's purge does; else the cascade's `decision.cascade` audit of its purge under
+      the erasure cause naming the memory id of the key's newest version there, and judges
+      the key as a residue key of a privacy cause, a served row with a version there that
       neither the extractor nor a worker wrote kept as restored, its history redacted.
       Either record counts only while that version is at or before it (the erasure's
       completion, the audit's time); a key written since, one with no record, and one
       whose head there is a label move's tombstone are left. So N takes an N-1 replica's
       leftovers at its first reading of the namespace after the erasure completed, or
-      after the cascade audited the purge. The records have limits: a saga's lives as long
-      as the erasure's ledger row, about 90 days after the request, and an audit write
-      fails open and the audit's retention drops rows, so N finds nothing of a purge past
-      those. A rollback needs no step: N-1 reads no such record, and N takes the rows once
-      it serves again, while their records last.
+      after the cascade audited the purge. Each process remembers, in its memory alone,
+      the keys whose audit it read, and reads a key again from a day before its last read;
+      a replica that never read a key reads from its version. The records have limits: a
+      saga's lives as long as the erasure's ledger row, about 90 days after the request,
+      and an audit write fails open and the audit's retention drops rows, so N finds
+      nothing of a purge past those. A rollback needs no step: N-1 reads no such record,
+      and N takes the rows once it serves again, while their records last.
       `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
       mixed-version gate does not check this rule.
 

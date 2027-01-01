@@ -274,6 +274,7 @@ class _Pass:
         monkeypatch.setattr(dc, "backfill_namespace", backfill)
         monkeypatch.setattr(dc, "cascade_namespace", cascade)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
+        monkeypatch.setattr(decision_residue, "_AUDITED", OrderedDict())
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(leases, "cluster_lease", lease)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
