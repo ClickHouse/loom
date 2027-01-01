@@ -66,7 +66,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
-from server.knowledge.domain.content_postings import CORPUS_TERM
+from server.knowledge.domain.content_postings import CORPUS_TERM, Posting, term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.segments import Segment
@@ -141,6 +141,18 @@ async def _rows(entry: content_directory.Entry, table: str, version: int) -> int
     return int(rows[0]["n"])
 
 
+async def _pairs(entry: content_directory.Entry, version: int) -> list[Posting]:
+    """The `pair_postings` rows of a version, every column."""
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    rows = await shard.query_all(
+        f"SELECT {', '.join(Posting._fields)} FROM pair_postings "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND content_version = {version:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id, "version": version},
+    )
+    return [Posting(*(int(r[c]) for c in Posting._fields)) for r in rows]
+
+
 async def _logs(entry: content_directory.Entry) -> list[batch_logs.Log]:
     return await batch_logs.page(
         ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START, None, 10_000, 1 << 40
@@ -173,8 +185,13 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert (log.kind, log.head_version, log.prev_landed) == ("batch", head.head_version, True)
     logged = cb.rows_of(log.payload)
     assert [bytes(h["doc_key"]) for h in logged["heads"]] == [KEY]
-    for table in ("segments", "postings", "chunk_terms"):
+    for table in ("segments", "postings", "pair_postings", "chunk_terms"):
         assert logged[table] and await _rows(entry, table, version) == len(logged[table])
+    # Its pair rows read back as the batch logged them, every column: "up" is no term, so
+    # "quarterly numbers went up" pairs its first three words.
+    pairs = await _pairs(entry, version)
+    assert sorted(pairs) == sorted(Posting(**r) for r in logged["pair_postings"])
+    assert {p.term for p in pairs} == {term_id("quarterly numbers"), term_id("numbers went")}
     # Each `term_df` delta is logged with the token a replay inserts it under.
     assert logged["term_df"] and all(
         r[cb.TERM_DF_TOKEN].startswith(f"term_df:{entry.org_id}:") for r in logged["term_df"]

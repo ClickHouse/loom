@@ -1,11 +1,12 @@
-"""The postings and term counts of a content namespace, as a writer's batch, a restore and a
-move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts),
-and the lexical leg's plan from a scope's term statistics
-(docs/architecture/content-shards.md#the-lexical-leg).
+"""The postings, pairs and term counts of a content namespace, as a writer's batch, a
+restore and the cutover copy build them
+(docs/architecture/content-shards.md#postings-and-term-counts), and the lexical leg's plan
+from a scope's term statistics (docs/architecture/content-shards.md#the-lexical-leg).
 
 A posting's level depends on its own chunk alone, so it never changes after the write. Each
 chunk with a term also has a posting of `CORPUS_TERM`, which carries its length into the
-corpus row, so every `term_df` row, the corpus row among them, is a count of postings.
+corpus row, so every `term_df` row, the corpus row among them, is a count of postings. A
+pair is a posting of two adjacent terms, with no corpus row and no count in `term_df`.
 
 Pure: no I/O."""
 
@@ -118,7 +119,7 @@ class Chunk:
 
 
 class Posting(NamedTuple):
-    """A `postings` row, its fields named as the table's columns."""
+    """A `postings` or `pair_postings` row, its fields named as the tables' columns."""
 
     org_id: int
     ns_id: int
@@ -159,18 +160,48 @@ def postings(
     posting, at level 0 with a count of 0, for each chunk that has a term. A chunk that
     holds a held value's placeholder writes none, as the cell never embeds or indexes it,
     and so does one with no text."""
-    key = doc_key8(doc_key)
+    version = (org_id, ns_id, doc_key8(doc_key), content_version, group_index)
+    return _rows(version, chunks, paired=False)
+
+
+def pairs(
+    *,
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    content_version: int,
+    group_index: int,
+    chunks: Iterable[Chunk],
+) -> list[Posting]:
+    """The `pair_postings` rows of one version's chunks, from the chunks and words
+    `postings` takes: a row a distinct pair of adjacent terms, context then text, with the
+    words that are no term dropped first. A pair's id is the `term_id` of its two terms
+    joined by one space, which no word holds, so no pair's id is a word's; its count, level
+    and chunk length are as a term's. No corpus row."""
+    version = (org_id, ns_id, doc_key8(doc_key), content_version, group_index)
+    return _rows(version, chunks, paired=True)
+
+
+def _rows(
+    version: tuple[int, int, int, int, int], chunks: Iterable[Chunk], *, paired: bool
+) -> list[Posting]:
+    """The postings or, `paired`, the pairs of the chunks of `version`, its (org_id, ns_id,
+    doc_key8, content_version, group_index)."""
+    org_id, ns_id, key, content_version, group_index = version
     rows: list[Posting] = []
     for c in chunks:
         if c.mark.reason == HELD or not c.content:
             continue
         found = [*words(c.context), *words(c.content)]
         length = len(found)
-        counts = Counter(w for w in found if is_term(w))
+        kept = [w for w in found if is_term(w)]
+        tokens = [f"{a} {b}" for a, b in itertools.pairwise(kept)] if paired else kept
+        counts = Counter(tokens)
         if not counts:
             continue
         hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
-        terms = [(CORPUS_TERM, 0, 0)] + [
+        terms = [] if paired else [(CORPUS_TERM, 0, 0)]
+        terms += [
             (term_id(token), level(n, length), min(n, _TERM_COUNT_MAX))
             for token, n in counts.items()
         ]
@@ -552,6 +583,7 @@ __all__ = [
     "key_slices",
     "level",
     "merged",
+    "pairs",
     "passage_id",
     "plan",
     "postings",
