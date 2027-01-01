@@ -29,6 +29,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES, TURN_MAP_RETRYING
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.media import Waits
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
 # The most format and scheme pairs the grouping returns.
@@ -97,9 +98,13 @@ async def document_groups(
     """(doc_format, source_scheme, live, deleted, newest live ingest, earlier revisions,
     unnumbered rows) per pair, at most MAX_GROUPS + 1: one more than MAX_GROUPS means the
     pairs were cut. A row's `revision` numbers its published revisions (1, 2, ...), so
-    `revision - 1` earlier ones were published; a row no write numbered reads 0."""
+    `revision - 1` earlier ones were published; a row no write numbered reads 0. A
+    tombstone a labelled write left when it moved its document into the derived shadow
+    counts nowhere for a request that does not read the moved row
+    (`documents.moved_and`)."""
     params: dict[str, Any] = {"org": org, "cap": MAX_GROUPS + 1}
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
@@ -131,12 +136,15 @@ async def _retired_chunks(
     readable shadow included (`label_scope.read_names`), bound as `nss`; `narrowed` is a
     further term both sides take. The chunks are matched on the retirement's whole key,
     whose first three columns are the chunks' sort key after `org`, so the primary index
-    prunes by address."""
+    prunes by address. The chunks of a document a labelled write moved into the derived
+    shadow, at the address of the tombstone it left under the namespace, count nowhere for
+    a request that does not read the moved row (`documents.moved_and`)."""
     scope = await label_scope.scope(org, [namespace])
     params["nss"] = label_scope.read_names(scope)
     names = label_scope.namespaces_sql(scope, params, prefix="lr")
+    moved = await documents_store.moved_and(params, org, namespace, where=narrowed, deleted="1")
     return (
-        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}"
+        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}{moved}"
         " AND (namespace, embedding_model, source_uri, doc_version) IN ("
         "SELECT namespace, embedding_model, source_uri, doc_version"
         " FROM loom.chunk_supersessions"
@@ -164,9 +172,13 @@ async def chunk_models(
 ) -> list[dict[str, Any]]:
     """(model, live, embedded, held) over the namespace's live chunks, most first: one row
     per embedding model the namespace was written under; `held` the chunks with no vector
-    on purpose (`_HELD`)."""
+    on purpose (`_HELD`). The chunks left live below a tombstone a labelled write left
+    when it moved its document into the derived shadow count nowhere for a request that
+    does not read the moved row (`documents.moved_and`), as at an address that never held
+    a document."""
     params: dict[str, Any] = {"org": org, "held": HELD_UNEMBEDDED}
     chunks = await _live_chunks(params, org, namespace)
+    chunks += await documents_store.moved_and(params, org, namespace, deleted="1")
     return await (ch or _default_client()).query_all(
         f"""
         SELECT toString(embedding_model) AS model, count() AS live,
@@ -378,11 +390,16 @@ async def one_document(
     The label condition may admit a row under the target and one under its derived shadow
     (a labelled write over an unlabelled document leaves the target's tombstone beside
     the shadow's live row): of the rows it admits, the newest live one answers, else the
-    newest deleted one. This differs from `source_claims.served_document`, which judges
-    the address by both names' rows before the condition: a tombstone whose live or newer
-    row under the other name the condition hides answers here as a deleted document."""
+    newest deleted one. A tombstone of the target answers no request whose condition hides
+    the address's newest row under the shadow, live or deleted at its version or past it,
+    other than another person's kept version the request does not read, which decides
+    nothing there (`documents.moved_and`): the address holds nothing, as
+    `source_claims.served_document` judges it by both names' rows before the condition."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(
+        params, org, namespace, where=" AND source_uri = {uri:String}"
+    )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, title, toString(source_class) AS source_class, version,
@@ -509,15 +526,18 @@ async def longer_document_uris(
     """The documents, live or deleted, whose source_uri extends one of `source_uris` with
     `#` (`doc#v2` for `doc`), at most MAX_LONGER + 1 (one more means cut): a citation of
     `doc#v2#Intro` names `doc#v2`, not `doc`, as `loom decisions extract` reads it. Reads
-    the sort-key column."""
+    the sort-key column. A tombstone a labelled write left when it moved its document into
+    the derived shadow names none for a request that does not read the moved row
+    (`documents.moved_and`)."""
     if not source_uris:
         return []
     params: dict[str, Any] = {"org": org, "uris": source_uris, "cap": MAX_LONGER + 1}
+    longer = " AND arrayExists(u -> startsWith(source_uri, concat(u, '#')), {uris:Array(String)})"
     docs = await _docs(params, org, namespace)
+    docs += await documents_store.moved_and(params, org, namespace, where=longer)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT source_uri {docs}
-          AND arrayExists(u -> startsWith(source_uri, concat(u, '#')), {{uris:Array(String)}})
+        SELECT DISTINCT source_uri {docs}{longer}
         ORDER BY source_uri
         LIMIT {{cap:UInt32}}
         """,
@@ -645,15 +665,26 @@ def _jobs(where: str, cancels: Sequence[str] | None) -> str:
     """
 
 
+async def _job_docs(params: dict[str, Any], org: str, namespace: str, where: str = "") -> str:
+    """`_docs` for the job sections of the namespace's report, over the sources `where`
+    names: a tombstone a labelled write left when it moved its document into the derived
+    shadow is no document row of its source for a request that does not read the moved
+    row (`documents.moved_and`), so its jobs read as those of a source with no document
+    that no write replaced, as a hidden document's do."""
+    docs = await _docs(params, org, namespace)
+    return docs + await documents_store.moved_and(params, org, namespace, where=where)
+
+
 def _per_source(where: str, cancels: Sequence[str] | None, docs: str) -> str:
     """One row per source_uri with jobs in the namespace: its job counts, its newest job and
     its oldest open one (the one a worker runs next; empty fields when none is open);
     whether it has a live document; and whether a write replaced its jobs (`replaced`: none
     is open, and the source's document row was written or deleted after the newest ended).
     A text write and a delete write no job row, so only the document row tells a failure a
-    later write made moot. A metadata edit, with or without reindex, and a write of the
-    text the document holds with no new original keep `ingested_at` and replace nothing;
-    a draft's publish stores its own time, whatever its text.
+    later write made moot; `docs` reads those rows (`_job_docs`). A metadata edit, with or
+    without reindex, and a write of the text the document holds with no new original keep
+    `ingested_at` and replace nothing; a draft's publish stores its own time, whatever its
+    text.
     `ingested_at` and `superseded_at` count seconds: a write in the second the job ended
     does not replace it."""
     latest = ", ".join(f"argMax({e}, {_JOB_KEY}) AS latest_{n}" for n, e in _JOB_FIELDS.items())
@@ -745,7 +776,7 @@ async def ingestion_health(
     )
     states = ", ".join(f"sum(j.{s}) AS {s}" for s in (*_STATES, "stalled"))
     params = _job_params(org, namespace, lease_s, cancels)
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_one(
         f"""
         SELECT count() AS sources, countIf({no_doc} AND NOT j.replaced) AS without_document,
@@ -772,9 +803,10 @@ async def source_jobs(
     if not source_uris:
         return []
     params: dict[str, Any] = {**_job_params(org, namespace, lease_s, cancels), "uris": source_uris}
-    docs = await _docs(params, org, namespace)
+    listed = " AND source_uri IN {uris:Array(String)}"
+    docs = await _job_docs(params, org, namespace, listed)
     return await (ch or _default_client()).query_all(
-        _per_source(" AND source_uri IN {uris:Array(String)}", cancels, docs),
+        _per_source(listed, cancels, docs),
         params=params,
     )
 
@@ -792,7 +824,7 @@ async def sources_without_document(
     or one after a delete, queued, running or failed), newest job first, at most
     `limit`."""
     params: dict[str, Any] = {**_job_params(org, namespace, lease_s, cancels), "lim": limit}
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT * FROM ({_per_source("", cancels, docs)}) WHERE has_document = 0 AND NOT replaced
@@ -829,7 +861,7 @@ async def format_unavailable_sources(
         **_job_params(org, namespace, lease_s, cancels),
         "cap": MAX_FORMAT_SOURCES + 1,
     }
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT j.source_uri AS source_uri, {current["ingestion_id"]} AS ingestion_id,

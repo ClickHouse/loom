@@ -38,7 +38,8 @@ async def memory_steps(rows: SessionRows, served: Sequence[Serving]) -> list[Ser
     if not served:
         return []
     namespaces = sorted({s.namespace for s in served})
-    async with pg_validation.published_reads(rows.org, namespaces, skip=_unpublished):
+    scope = await pg_validation.caller_scope(rows.org, namespaces)
+    async with pg_validation.published_reads(rows.org, namespaces, skip=_unpublished, scope=scope):
         heads = await reads.heads_at_keys(rows.org, namespaces, [s.memory_key for s in served])
     ids = [head.memory_id for held in heads.values() for head in held]
     runs = {*rows.runs, *(run for s in served for run in s.runs)}.difference(ANONYMOUS_IDS)
