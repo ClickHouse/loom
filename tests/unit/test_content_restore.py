@@ -607,10 +607,15 @@ class _Steps:
 
 
 def _at_once(
-    monkeypatch: pytest.MonkeyPatch, count: int, concurrency: int, pool: int = 64
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    concurrency: int,
+    pool: int = 64,
+    pg_pool: int = 20,
 ) -> tuple[_Steps, list[Entry], restore._Leases]:
     """`count` namespaces on shard 5, `n0` the smallest, each holding its writer leases,
-    brought back `concurrency` statements at once within a pool of `pool`."""
+    brought back `concurrency` statements at once within a ClickHouse pool of `pool` and a
+    Postgres pool of `pg_pool`."""
     entries = [
         Entry("acme", f"n{i}", 7, 100 + i, (ShardRange(0, 1, 5),), "restoring", 3, 2)
         for i in range(count)
@@ -622,6 +627,7 @@ def _at_once(
     monkeypatch.setattr(settings, "knowledge_content_recount_now_concurrency", concurrency)
     monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 100)
     monkeypatch.setattr(settings, "ch_pool_maxsize", pool)
+    monkeypatch.setattr(settings, "pg_pool_max_size", pg_pool)
     for name in ("plan", "recount", "insert_term_counts"):
         monkeypatch.setattr(postings_store, name, getattr(_Steps, name))
 
@@ -731,6 +737,44 @@ async def test_a_namespaces_steps_hold_slots_another_namespaces_ranges_wait_for(
     await run
     assert steps.most == at_once and steps.seen("read").count("n0") == ranges
     assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+@pytest.mark.parametrize(("pg_pool", "under_way"), [(3, 3), (20, 8)])
+async def test_a_restore_has_no_more_namespaces_under_way_than_the_postgres_pool(
+    monkeypatch: pytest.MonkeyPatch, pg_pool: int, under_way: int
+) -> None:
+    """At 8 statements at once, 10 namespaces' held replays run as many at a time as the
+    Postgres pool holds, up to the 8, since each namespace's steps hold a pooled connection
+    one at a time."""
+    steps, entries, leases = _at_once(monkeypatch, 10, 8, pg_pool=pg_pool)
+    release = asyncio.Event()
+    steps.holds = {("replay", e.namespace): release for e in entries}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == under_way
+    assert sorted(steps.seen("replay")) == [e.namespace for e in entries[:under_way]]
+    release.set()
+    await run
+    assert steps.most == under_way
+    assert sorted(steps.seen("serves")) == sorted(e.namespace for e in entries)
+
+
+async def test_the_postgres_pool_leaves_a_namespaces_ranges_every_statement_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 8 statements at once and a Postgres pool of 3, one namespace's 8 held range reads
+    still run at once: the pool bounds the namespaces, not the statements."""
+    steps, entries, leases = _at_once(monkeypatch, 1, 8, pg_pool=3)
+    steps.ranges["n0"] = 8
+    release = asyncio.Event()
+    steps.holds = {("read", "n0"): release}
+    run = _bring_back_all(steps, entries, leases)
+    await _settle()
+    assert steps.running == 8
+    release.set()
+    await run
+    assert steps.most == 8 and steps.seen("read").count("n0") == 8
+    assert steps.seen("serves") == ["n0"]
 
 
 async def test_a_namespace_serves_once_its_own_steps_end_while_others_go_on(
@@ -1287,6 +1331,58 @@ def source_read(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
     monkeypatch.setattr(content_directory, "restore_runs_on", no)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     return failure
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_set_back_of_a_renumbered_namespace_only_ends_its_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """An erasure that gave the namespace a fresh id after the flip ended the move in that
+    transaction: a set-back that read the move before it commits finds the fresh id and the
+    move ended. One an older build's erasure left open it ends `dropped`. Either way it
+    writes nothing on either copy."""
+    calls: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        return [dataclasses.replace(_entry(state="active"), ns_id=10, generation=1)]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        calls.append(f"finish:{step}")
+        if ended:
+            raise content_moves.MoveEnded("the move ended meanwhile")
+        return move
+
+    async def writer_client(shard_id: int) -> str:
+        calls.append(f"client:{shard_id}")
+        return f"shard{shard_id}"
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    assert not await restore._set_back(_move())
+    assert calls == ["finish:dropped"]
+
+
+async def test_a_set_back_whose_move_ended_meanwhile_still_counts_the_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace an earlier set-back placed back on its source, whose move an erasure
+    ended after this set-back read the namespace's row: the `reverted` end finds the move
+    ended and leaves it so, and the namespace counts as set back."""
+    ends: list[str] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        # Back on the move's source, shard 4.
+        return [dataclasses.replace(_entry(state="active"), shards=(ShardRange(0, 1, 4),))]
+
+    async def finish(move: content_moves.Move, step: str, **_kw: Any) -> content_moves.Move:
+        ends.append(step)
+        raise content_moves.MoveEnded("the move ended meanwhile")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_moves, "finish", finish)
+    assert await restore._set_back(_move())
+    assert ends == ["reverted"]
 
 
 def _connect_failed(cause: BaseException) -> BackendUnavailableError:

@@ -3,9 +3,10 @@ made reads its own scope through the sql_v1_* views its grant names and
 nothing else (no other tenant's rows, no base table, no scope table, no view
 it was not granted), never a `high` or redacted value, a rejected or deleted
 memory or a deleted turn, and an erased user's rows leave every view with the
-tables erasure deletes from. The runs view serves a run's identity, status,
-times and grade and no text of it. The views are read in-process; the erasure
-runs on the server. Skips without LOOM_CH_HOST."""
+tables erasure deletes from. The history serves no value of a key at or below
+the version an `anonymize` expiry wrote. The runs view serves a run's identity,
+status, times and grade and no text of it. The views are read in-process; the
+erasure runs on the server. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +32,7 @@ from server.insights.app import sql_access
 from server.insights.domain import sql_surface as surface
 from server.insights.domain.sql_surface import EARLIER_VIEWS, VIEWS, Scope
 from server.insights.store import sql_access as store
+from server.memory.app import expiry
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env, unique_org
 
@@ -330,6 +333,58 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
     finally:
         for user in (user_a, user_b, user_n, user_all):
             await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_the_history_withholds_a_key_up_to_the_version_an_expiry_anonymized(ch: Any) -> None:
+    """The history view serves no value and no hash of the version an `anonymize` expiry
+    wrote or of any version of its key below it, each `redacted`, under a filter on one of
+    them too. It serves the version written after the expiry and a key no expiry reached.
+    The expiry's version holds the value, the time and the reason the sweep plans for it
+    (`expiry.plan`)."""
+    raw = ch_client_from_env()
+    org = unique_org("sqlexp")
+    due = SimpleNamespace(on_expire="anonymize", expire_reason="retention")
+    shell = expiry.plan(due, now=_T, cfg=expiry.ExpiryConfig())
+
+    def version(key: str, number: int, value: str, at: Any = None, reason: str = "") -> list[Any]:
+        """A version of `key`, redacted at `at` under `reason` when given."""
+        row = [org, "ns", "a", "alice", "-", key, "fact", value, number]
+        return [*row, "", "active", None, at, reason]
+
+    raw.insert(
+        "loom.memory",
+        [
+            version("kept", 1, "kept text"),
+            version("lapsed", 1, "first text"),
+            version("lapsed", 2, "second text"),
+            version("lapsed", 3, shell["value"], shell["redacted_at"], shell["redaction_reason"]),
+            version("lapsed", 4, "written again"),
+        ],
+        column_names=[*_MEMORY, "redaction_reason"],
+    )
+    user = f"it_sql_exp_{uuid.uuid4().hex[:8]}"
+    try:
+        granted = await sql_access.grant(user, Scope(org, ("ns",)), login_check=_login_check, ch=ch)
+        assert granted.password
+        reader = _as(user, granted.password)
+        history = "SELECT memory_key, version, value, value_withheld, content_sha256 IS NULL "
+        history += "FROM loom.sql_v1_memory_history"
+        assert _rows(reader, history) == [
+            ("kept", 1, "kept text", "", 0),
+            ("lapsed", 1, None, "redacted", 1),
+            ("lapsed", 2, None, "redacted", 1),
+            ("lapsed", 3, None, "redacted", 1),
+            ("lapsed", 4, "written again", "", 0),
+        ]
+        # A filter on one version below the expiry's sees the expiry above it.
+        first = history + " WHERE memory_key = 'lapsed' AND version = 1"
+        assert _rows(reader, first) == [("lapsed", 1, None, "redacted", 1)]
+        # The current view serves the version written after the expiry.
+        current = "SELECT memory_key, version, value FROM loom.sql_v1_memories"
+        assert _rows(reader, current) == [("kept", 1, "kept text"), ("lapsed", 4, "written again")]
+    finally:
+        await sql_access.revoke(user, ch=ch)
         raw.close()
 
 

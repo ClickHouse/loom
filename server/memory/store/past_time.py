@@ -406,7 +406,7 @@ _BOUNDS_SQL = (
 # key is dropped under that name, as the live read leaves out a head it may not read
 # before it picks one of the rest. A request that reads a set of the shadow reads the
 # heads of `_HEADS_TAKEN_LEG_SQL` instead.
-_HEADS_LEG_COLUMNS = (
+_HEADS_LEG_SELECT = (
     """
         UNION ALL
         SELECT 1 AS head, namespace, agent, user_id, session_id, memory_key,
@@ -423,7 +423,7 @@ _ASKED_HEADS = """org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/"""
 _HEADS_LEG_SQL = (
-    _HEADS_LEG_COLUMNS
+    _HEADS_LEG_SELECT
     + f"""
         FROM loom.memory FINAL
         PREWHERE {_ASKED_HEADS}
@@ -502,7 +502,7 @@ def _heads_taken(
 # The heads leg of a request that reads a set of the shadow, where a row key's stored head
 # can be another person's kept version: its heads are `_heads_taken`'s.
 _HEADS_TAKEN_LEG_SQL = (
-    _HEADS_LEG_COLUMNS
+    _HEADS_LEG_SELECT
     + f"""
         FROM ({_heads_taken(_ASKED_HEADS, _ASKED_HEADS, _UNKEPT)}
         )
@@ -1832,11 +1832,11 @@ async def heads_behind(
     # (`/*label*/`): the live ones alone, but for the list's form under a scope that
     # reads label columns, which reads every one.
     alive = "" if listed is not None and label.reads_labels else "tombstoned_at IS NULL AND "
-    head = f"""
+    head_select = f"""
             SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
                    tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
                    ('', toString(status)) AS newest_state, namespace, label_set_id, actor"""
-    heads = f"""{head}
+    heads = f"""{head_select}
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND /*key*/
             WHERE {alive}/*label*/{where}{_UNFENCED}"""
@@ -1860,7 +1860,7 @@ async def heads_behind(
         taken = _heads_taken(
             keyed + _UNFENCED, keyed, unkept, (*_HEAD_COLS, "label_set_id", "actor")
         )
-        heads = f"""{head}
+        heads = f"""{head_select}
             FROM ({taken}
             )"""
     sql = _with_hidden_keys(
@@ -1885,10 +1885,8 @@ def _with_hidden_keys(
     unkept: str,
 ) -> str:
     """`heads_behind`'s statement for a list under a scope that reads label columns, over
-    its key filters `where`, its heads statement `heads`, its test `unread` that the
-    history holds no readable row of a head and the request's term that leaves out
-    another person's kept versions (`unkept`, `label_scope.unkept_and`); its parameters are
-    set in `params`. Beside
+    its key filters `where`, its heads statement `heads` and its test `unread` that the
+    history holds no readable row of a head; its parameters are set in `params`. Beside
     the heads the history holds no readable row of, it returns the keys `scope_reduction`
     leaves out because no name passes it where, under a name, the version that decides
     at the bound is hidden and the versions the request may read there alone pass, so a
@@ -1903,7 +1901,8 @@ def _with_hidden_keys(
     above every history row the request may read under its name (`pending`), or one the
     retention window removes (`_WINDOW_DUE`), deleted or not. Its heads carry
     `Head.consolidated`. Under a head tag filter that names a people tag a key `high` in
-    any version under a name passes under no name, as in the naming statement.
+    any version under a name passes under no name, as in the naming statement. The term
+    `unkept` (`label_scope.unkept_and`) leaves out another person's kept versions.
 
     It groups by name and key only the keys of the range that hold a hidden version
     counted at the bound, which `created_at` finds in the partitions written by the

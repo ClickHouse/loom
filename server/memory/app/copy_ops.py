@@ -50,7 +50,7 @@ from server.memory.domain.copy_outcome import (
     source_exclusion,
     without_hidden_rows,
 )
-from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS
+from server.memory.domain.copy_rules import UNATTENDED_TRIGGERS, LabelBound, LabelKey, label_key
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -296,6 +296,90 @@ async def caller_served(org: str, namespace: str) -> Callable[[Any], bool]:
     return partial(label_scope.admits, scope=scope, table="loom.memory")
 
 
+def bound_of(namespace: str, label: LabelSet) -> LabelKey | None:
+    """The label whose bound of undecided proposals holds a copy of `label` into
+    `namespace` (`LabelBound`): the name the copy is stored under and its label columns.
+    None for a copy every reader of `namespace` reads, stored under its own name with no
+    label set and no removal entry, which the evaluation's bound holds."""
+    store = labels.store_namespace(namespace, label)
+    if store == namespace and not label.label_set_id and not label.reach_removed:
+        return None
+    return label_key(store, label.label_set_id, label.entries, label.reach_removed)
+
+
+def waits_for_label(read: MemoryRow, label_bound: LabelBound, replaces: str) -> bool:
+    """Whether a run's copy of the candidate `read`, judged beside the copy `replaces`,
+    waits with no write: the label a write of the run computed for a source of `read`'s
+    name and label columns (`LabelBound.copy_of`) holds its bound (`LabelBound.waits`),
+    and does not store `read` apart as a kind's or a decision's row, which the write
+    refuses (`labels.kind_row_apart`). False when the write decides."""
+    copy = label_bound.copy_of(read)
+    if copy is None:
+        return False
+    key, label = copy
+    if key is None or not label_bound.waits(key, replaces):
+        return False
+    return not labels.kind_row_apart(label, read.memory_type, read.tags)
+
+
+async def refuse_blacklisted(read: MemoryRow, namespace: str) -> None:
+    """Refuse a copy of the candidate `read` into `namespace` whose value the
+    destination's blacklist matches (422 `BLACKLISTED`). The blacklist reads only the
+    destination and the value, never a row some reader does not read or the copy's label,
+    so a run judges it before any label's bound: first in `copy_one` (`_source_again`),
+    and for a match that would wait with no write (`waits_for_label`), alike. A source
+    whose text changed since the evaluation is refused as changed before it is written."""
+    from server.memory.app.blacklist_guard import enforce_on_insert
+
+    await enforce_on_insert(org=read.org, namespace=namespace, value=json.dumps(read.value))
+
+
+async def _source_again(
+    read: MemoryRow,
+    *,
+    namespace: str,
+    selects: Callable[[MemoryRow], bool],
+    scope: ReadFilters,
+    source_label: LabelScope,
+    now: datetime,
+) -> MemoryRow | None:
+    """The source of a run's copy of the candidate `read` into `namespace`, judged again
+    before the copy's label is computed, or None for a write `refused: changed`. The
+    destination's blacklist judges the candidate's value first (`refuse_blacklisted`),
+    and refuses by raising. The source is then read again in `scope`, under the request's
+    label scope as every key read is (`memory_repo.get_by_key`): one that is gone, is
+    another row than the one evaluated (another id, or the same id in another namespace),
+    is a row `source_label` leaves out, holds another text or other label columns, is
+    excluded or that `selects` no longer selects is None."""
+    import server.memory.store as memory_repo
+
+    await refuse_blacklisted(read, namespace)
+    at = memory_repo.Identity(
+        org=read.org,
+        namespace=read.namespace,
+        agent=read.agent,
+        user_id=read.user_id,
+        session_id=read.session_id,
+    )
+    src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=scope)
+    # The key's head may be another row than the one evaluated: a row of the source's
+    # derived shadow at the same identity, which the read picks over the namespace's
+    # own. That row was never this proposal's source.
+    if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
+        return None
+    if (
+        not label_scope.admits(src, source_label)
+        or src.content_sha256 != read.content_sha256
+        # Another label: its copy's label is not the one the evaluation placed it by, nor
+        # the one the run keeps for the candidate's label (`LabelBound.copy_of`).
+        or label_rules.row_label(src) != label_rules.row_label(read)
+        or source_exclusion(src, now=now) is not None
+        or not selects(src)
+    ):
+        return None
+    return src
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -304,6 +388,8 @@ async def copy_one(
     selects: Callable[[MemoryRow], bool],
     scope: ReadFilters,
     source_label: LabelScope,
+    label_bound: LabelBound,
+    replaces: str,
     actor: str,
     audit_actor: str,
     trigger: str,
@@ -321,64 +407,57 @@ async def copy_one(
     started it. The label scope of the destination the run's evaluation read
     (`caller_served`) says whether the caller is served a copy at the key.
 
-    The source is read again in that scope, under the request's label scope as every key
-    read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
-    evaluated (another id, or the same id in another namespace), is a row `source_label`
-    leaves out, holds another text, is excluded or that `selects` no longer selects is
+    The destination's blacklist judges the candidate's value first, and the source is then
+    read again in that scope (`_source_again`): one that changed since the evaluation is
     `refused: changed`. The copy's label is computed from the source as the owner's copy
-    (`labels.label_for_copy`): a copy that names a namespace is stored in the
-    destination's derived shadow, its label entries first. The heads at the copy's
-    identity under both names are read with sequential consistency and judged again
-    (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not
-    served (`judged_as_served`), and the insert holds the key to the head under the name
-    it is stored in, so two runs at once write one copy. A write replaces only the
-    source's copy: a head under that name that is another memory refuses it as a
-    collision whether or not the caller is served it, as a served one written there
-    since the evaluation does. The copy keeps the id of the source's undecided or
-    rejected copy it replaces when the caller is served that copy, and otherwise takes a
-    new one, so no answer or audit row names a copy the caller is not served. A live
-    version of the source's copy under the other name is superseded, as private work
-    when the caller is not served it (`labels.supersede_unserved`), so the run sends and
-    counts what it does with no such version; a run with no caller supersedes it as its
-    own work. An accepted one, and another memory, either of which the judgement leaves
-    only when the caller is not served it, stay live beside the copy: a proposal retires
-    no fact and no other memory. A label that cannot be stored, or that stores a kind's
-    or a decision's row apart, refuses before the destination is read. A copy stored in
-    the shadow over a deleted head, a head of another id, or a live head under a label
-    that leaves out an entry, a removal or an item of the head's, or with its copy's id
-    from the other name over no head there and wider than every live head of that id at
-    another identity, or than none (`labels.landings_wider`), has its id's links to the
-    turns stored there retired before its insert and again once it was sent. A lock or a
-    pin on a row the copy would replace or supersede answers `refused` with `held`
-    beside that row. The destination's blacklist, a retirement that fails before the
-    insert and the fences of the insert funnel refuse by raising."""
+    (`labels.label_for_copy`), and the run keeps it by the source's name and label
+    columns: a copy that names a namespace is stored in the destination's derived shadow,
+    its label entries first. A copy some reader of the destination would not read waits,
+    `noop` with `deferred`, when the rule holds its bound of undecided proposals of that
+    label (`label_bound`) and `replaces`, the copy the evaluation judged it beside, is no
+    undecided proposal every reader reads, before the destination is read; one it writes
+    counts there once its insert is sent. The heads at the copy's identity under both
+    names are read with sequential consistency and judged again
+    (`copy_outcome.outcome_with`), the owner's run less the rows its caller is not served
+    (`judged_as_served`), and the insert holds the key to the head under the name it is
+    stored in, so two runs at once write one copy. A write replaces only the source's
+    copy: a head under that name that is another memory refuses it as a collision whether
+    or not the caller is served it, as a served one written there since the evaluation
+    does. The copy keeps the id of the source's undecided or rejected copy it replaces
+    when the caller is served that copy, and otherwise takes a new one, so no answer or
+    audit row names a copy the caller is not served. A live version of the source's copy
+    under the other name is superseded, as private work when the caller is not served it
+    (`labels.supersede_unserved`), so the run sends and counts what it does with no such
+    version; a run with no caller supersedes it as its own work. An accepted one, and
+    another memory, either of which the judgement leaves only when the caller is not
+    served it, stay live beside the copy: a proposal retires no fact and no other memory.
+    A label that cannot be stored, or that stores a kind's or a decision's row apart,
+    refuses before the destination is read. A copy stored in the shadow over a deleted
+    head, a head of another id, or a live head under a label that leaves out an entry, a
+    removal or an item of the head's, or with its copy's id from the other name over no
+    head there and wider than every live head of that id at another identity, or than none
+    (`labels.landings_wider`), has its id's links to the turns stored there retired before
+    its insert and again once it was sent. A lock or a pin on a row the copy would replace
+    or supersede answers `refused` with `held` beside that row. The destination's
+    blacklist, a retirement that fails before the insert and the fences of the insert
+    funnel refuse by raising."""
     import server.memory.store as memory_repo
-    from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
     from server.observability import audit
 
-    at = memory_repo.Identity(
-        org=read.org,
-        namespace=read.namespace,
-        agent=read.agent,
-        user_id=read.user_id,
-        session_id=read.session_id,
+    src = await _source_again(
+        read, namespace=namespace, selects=selects, scope=scope, source_label=source_label, now=now
     )
-    src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=scope)
-    # The key's head may be another row than the one evaluated: a row of the source's
-    # derived shadow at the same identity, which the read picks over the namespace's
-    # own. That row was never this proposal's source.
-    if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
-        return Proposed(Outcome("refused", "changed", ""))
-    if (
-        not label_scope.admits(src, source_label)
-        or src.content_sha256 != read.content_sha256
-        or source_exclusion(src, now=now) is not None
-        or not selects(src)
-    ):
+    if src is None:
         return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
+    # A copy every reader reads took its place under the evaluation's bound.
+    bounded = bound_of(namespace, label)
+    everyone = bounded is None
+    label_bound.keep_label(src, bounded, label)
+    if bounded is not None and label_bound.waits(bounded, replaces):
+        return Proposed(Outcome("noop", "deferred", ""))
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
     heads = await copy_heads(keys, ch=ch)
@@ -392,8 +471,6 @@ async def copy_one(
     outcome = outcome_with(src, at_key, copy)
     if outcome.status != "would_apply":
         return Proposed(outcome, copy)
-    value = json.dumps(src.value)
-    await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A proposal retires no fact and no other memory: a live accepted version under the
     # other name, or another memory there, which a judgement above leaves only when the
     # caller is not served it, stays beside the copy.
@@ -430,7 +507,7 @@ async def copy_one(
         memory_key=src.memory_key,
         memory_id=memory_id,
         version=version_over(head) if head is not None else next_version(),
-        value=value,
+        value=json.dumps(src.value),
         from_memory_id=src.memory_id,
         from_namespace=src.namespace,
         actor=actor,
@@ -451,16 +528,23 @@ async def copy_one(
             (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
     wider = [row] if shadowed else []
     async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
+
+        def sending() -> None:
+            # Counted once the row may land: a write that raises after this still holds a
+            # place of its label. On ClickHouse this is past every refusal before the
+            # insert, so one the retirement or the fences refused holds none; under
+            # Postgres the commit's admission can still refuse it, which holds the label's
+            # bound one proposal early, never late.
+            if bounded is not None:
+                label_bound.took(bounded)
+            landing.send()
+
         # `exact`: the key is held to the head read, under the fences every memory insert
         # takes (a deleted value's refusal, an unfinished erasure, the review fence).
         await memory_repo.insert_versions_over_heads(
-            [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
+            [row], [head], ch=ch, exact=True, on_send=sending, on_commit=landing.confirm
         )
-    superseded = [] if beside else _superseded(label, other)
-    if superseded and served(other):
-        await labels.supersede_other_name(superseded, "memory.copy_rule.run")
-    else:
-        await labels.supersede_unserved(superseded, "memory.copy_rule.run")
+    await _supersede_beyond(label, other, beside=beside, served=served)
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
     await audit.emit(
@@ -485,7 +569,6 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    everyone = store == namespace and not label.label_set_id and not label.reach_removed
     return Proposed(Outcome("applied", "", memory_id), everyone=everyone)
 
 
@@ -915,6 +998,21 @@ async def _shared_row(
     )
     await _refuse_held(row, pair, [r for r in (under, *superseded) if r is not None], op, ch=ch)
     return _Shared(row, superseded, pair)
+
+
+async def _supersede_beyond(
+    label: LabelSet, other: MemoryRow | None, *, beside: bool, served: Callable[[Any], bool]
+) -> None:
+    """Supersede what a run's copy of `label` leaves of the source's copy under the other
+    name (`_superseded`), unless the copy stays `beside` it: as the request's own work when
+    the caller is served `other`, and otherwise as private work
+    (`labels.supersede_unserved`), so the run sends and counts what it does with no such
+    version."""
+    superseded = [] if beside else _superseded(label, other)
+    if superseded and served(other):
+        await labels.supersede_other_name(superseded, "memory.copy_rule.run")
+    else:
+        await labels.supersede_unserved(superseded, "memory.copy_rule.run")
 
 
 def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryRow]:
