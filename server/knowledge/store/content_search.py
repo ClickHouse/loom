@@ -796,6 +796,8 @@ _HEAD_COLUMNS = (
     "key_no",
     "wrapped_key",
     "access_checked_at",
+    "source_class",
+    "revision",
 )
 _KEYS = ("org_id", "ns_id", "doc_key", "content_version")
 _CANDIDATE_TYPE = "Array(Tuple(UInt64, FixedString(16), UInt64, UInt32, UInt8, UInt64, UInt8))"
