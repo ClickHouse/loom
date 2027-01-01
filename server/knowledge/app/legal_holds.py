@@ -29,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, label_scope, leases, pg, request_work
+from server.core import ch, ch_params, label_scope, leases, pg, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -110,6 +110,7 @@ from server.knowledge.domain.sources import (
     source_tag,
     source_tags,
 )
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
@@ -236,6 +237,26 @@ async def held_set(org: str, namespace: str) -> HeldSet:
 def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | None:
     """The label condition of one stored head under `scope`; None without a scope."""
     return None if scope is None else functools.partial(label_scope.admits, scope=scope)
+
+
+async def _label_hidden(
+    org: str, namespace: str, uris: Sequence[str], scope: LabelScope
+) -> set[str]:
+    """The addresses among `uris` that answer as holding nothing to the caller whose label
+    scope of the namespace is `scope` (`documents.label_hidden` with `moved`): a newest
+    row the scope leaves out, and a tombstone a labelled write left under the namespace
+    when it moved the document into the derived shadow under a set the scope does not
+    read, which the shadow's row outranks. The labels are read under both names whatever
+    the addresses hold, one statement for each list a parameter carries under each, and
+    under neither in an org that may hold no labelled row while the scope leaves no row of
+    the namespace out."""
+    hidden: set[str] = set()
+    with sequential_reads():  # where the last write is, as the heads are read
+        for part in ch_params.chunks(list(dict.fromkeys(uris))):
+            hidden |= await documents_repo.label_hidden(
+                org, namespace, part, scope=scope, moved=True
+            )
+    return hidden
 
 
 async def _stored_heads(
@@ -755,13 +776,16 @@ async def coverage(
     """What holds of one namespace, stored or not, cover: one combination read over their
     source targets and one count over their repository targets where `counted` answers
     the namespace's counts, one presence read over their document targets, which names
-    their titles from the heads the caller is served, and one source list."""
+    their titles from the heads the caller is served (`_hidden_targets`), and one source
+    list."""
     names = sorted({t.value for h in holds for t in h.targets if t.kind == "source"})
     docs = list(dict.fromkeys(t.value for h in holds for t in h.targets if t.kind == "document"))
     rids = sorted({t.value for h in holds for t in h.targets if t.kind == "repository"})
     whole = namespace in counted.whole
     combos = await store.source_combos(org, namespace, names) if whole else {}
     presence = await store.source_tags_of(org, namespace, docs, admits=counted.admits([namespace]))
+    hidden = await _hidden_targets(org, holds, counted)
+    presence = {u: p for u, p in presence.items() if (namespace, u) not in hidden}
     repos = await store.repository_counts(org, namespace, rids) if whole else {}
     sources = _Sources.of(await sources_store.list_sources(org, namespace))
     return {h.hold_no: _coverage_of(h, combos, presence, repos, sources) for h in holds}
@@ -773,8 +797,8 @@ async def page_coverage(
     """What stored holds of any namespaces cover, their targets read inside: one
     combination read and one repository count (when a hold names a repository) over the
     holds of the namespaces `counted` answers the counts of, one presence read, which
-    names titles from the heads the caller is served, and one source list for the whole
-    page."""
+    names titles from the heads the caller is served (`_hidden_targets`), and one source
+    list for the whole page."""
     if not holds:
         return {}
     pairs = [(h.namespace, h.hold_no) for h in holds]
@@ -784,6 +808,8 @@ async def page_coverage(
     presence = await store.page_document_presence(
         org, pairs, admits=counted.admits(h.namespace for h in holds)
     )
+    hidden = await _hidden_targets(org, holds, counted)
+    presence = {k: p for k, p in presence.items() if k not in hidden}
     repos = (
         await store.page_repository_counts(org, countable)
         if any(t.kind == "repository" for h in whole for t in h.targets)
@@ -801,6 +827,29 @@ async def page_coverage(
             h, combos.get(h.namespace, {}), mine, counts, _Sources.of(by_ns[h.namespace])
         )
     return out
+
+
+async def _hidden_targets(
+    org: str, holds: Sequence[Hold], counted: _Counted
+) -> set[tuple[str, str]]:
+    """The document targets of `holds`, by namespace and address, that answer as an
+    address holding nothing to the caller (`_label_hidden`): beside a head the presence
+    read leaves out, the tombstone a labelled write left under the namespace when it moved
+    the document into the derived shadow under a set the caller does not read, which that
+    read would title. Read for each namespace whose counts `counted` withholds, under its
+    scope, whatever the addresses hold; none for one whose counts it answers, whose caller
+    reads every row there and in its shadow."""
+    docs: dict[str, list[str]] = {}
+    for h in holds:
+        if h.namespace not in counted.whole:
+            named = [t.value for t in h.targets if t.kind == "document"]
+            docs.setdefault(h.namespace, []).extend(named)
+    hidden: set[tuple[str, str]] = set()
+    for namespace, uris in sorted(docs.items()):
+        if uris:
+            found = await _label_hidden(org, namespace, uris, counted.scope)
+            hidden |= {(namespace, u) for u in found}
+    return hidden
 
 
 async def _titles_hidden(
@@ -1094,14 +1143,20 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
     return normalized_targets([(t.kind, t.value) for t in raw])
 
 
-async def _addresses(org: str, namespace: str, values: Sequence[str]) -> dict[str, str | None]:
+async def _addresses(
+    org: str, namespace: str, values: Sequence[str], scope: LabelScope
+) -> dict[str, str | None]:
     """The address of the stored document each of `values` names (a Slack or Drive link,
-    another form of its address), or None (`sources.document_addresses_in`), every row
-    read: only for a caller who reads every row of the namespace."""
+    another form of its address), or None (`sources.document_addresses_in`), for a
+    caller whose label scope `scope` leaves no row of the namespace out: a form whose
+    document a labelled write moved into the derived shadow under a set the scope does not
+    read holds nothing, so a link moves on to its next form."""
     # in-body: sources imports this module
     from server.knowledge.app import sources
 
-    return await sources.document_addresses_in(org, namespace, values) if values else {}
+    if not values:
+        return {}
+    return await sources.document_addresses_in(org, namespace, values, scope=scope)
 
 
 async def _forms(org: str, namespace: str, values: Sequence[str]) -> dict[str, list[str]]:
@@ -1144,17 +1199,18 @@ async def _of_hold(
     org: str, namespace: str, hold: Hold, targets: Sequence[Target], scope: LabelScope
 ) -> tuple[Target, ...]:
     """Targets to remove from `hold` (or asked what removing them lets go). A document
-    value the hold names is that target alone. For a caller who reads every row of the
-    namespace, each other document value is taken as the address of the stored document
-    it names (`_addresses`). For a caller whose label scope `scope` leaves rows of it
-    out, each other document value is taken as every form of it the hold names (`_forms`),
-    as placing it held every form, less any form a document target the removal keeps also
-    gives, so a channel-day two links share stays held; no document is read. A value that
-    names none stays as given, and is refused as no target of the hold."""
+    value the hold names is that target alone. For a caller whose label scope `scope`
+    leaves no row of the namespace out, each other document value is taken as the address
+    of the stored document it names that the caller is served (`_addresses`). For a caller
+    whose scope leaves rows of it out, each other document value is taken as every form of
+    it the hold names (`_forms`), as placing it held every form, less any form a document
+    target the removal keeps also gives, so a channel-day two links share stays held; no
+    document is read. A value that names none stays as given, and is refused as no target
+    of the hold."""
     named = {t.value for t in hold.targets if t.kind == "document"}
     asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
     if not scope.leaves_out(namespace):
-        return _readdressed(targets, await _addresses(org, namespace, asked))
+        return _readdressed(targets, await _addresses(org, namespace, asked, scope))
     if not asked:
         return tuple(targets)
     forms = await _forms(org, namespace, [*asked, *sorted(named)])
@@ -1179,17 +1235,21 @@ async def _validated(
     every repository has a document in the namespace. A `write` naming a mirrored source
     or a repository waits until every server of the fleet keeps what such a hold covers.
 
-    For a caller who reads every row of the namespace, every document names a stored one
-    of the namespace: an address with a row, or a link or another form of a stored
-    document's address, taken as that address; an address with no row is refused
-    (`unknown_document`, the refusal a mistyped address gets). For a caller whose label
-    scope `scope` leaves rows of the namespace out (`_counting`), each document value is
-    taken as every address it may name a document by (`_forms`: the value as typed, then
-    its other forms, among them any address it resolves to), and no document is read: a
-    copy at any form is held whether or not the caller is served it, and the answer does
-    not depend on what is stored. `taken` when the documents are the targets an earlier
-    pass took (an update under its lease): a narrowed caller's documents are kept as
-    given, since a form of a link can have forms of its own."""
+    For a caller whose label scope `scope` leaves no row of the namespace out, every
+    document names a stored one of the namespace the caller is served: an address with a
+    row, or a link or another form of a stored document's address, taken as that address;
+    an address with no row is refused (`unknown_document`, the refusal a mistyped address
+    gets). An address whose row the caller is not served, the tombstone a labelled write
+    left when it moved the document into the derived shadow under a set the caller does
+    not read among them (`_label_hidden`), is taken as one with no row, and the labels are
+    read for every document whatever it holds. For a caller whose label scope `scope`
+    leaves rows of the namespace out (`_counting`), each document value is taken as every
+    address it may name a document by (`_forms`: the value as typed, then its other forms,
+    among them any address it resolves to), and no document is read: a copy at any form
+    is held whether or not the caller is served it, and the answer does not depend on what
+    is stored. `taken` when the documents are the targets an earlier pass took (an update
+    under its lease): a narrowed caller's documents are kept as given, since a form of a
+    link can have forms of its own."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     repos = await store.repository_counts(
         org, namespace, [t.value for t in targets if t.kind == "repository"]
@@ -1228,8 +1288,9 @@ async def _validated(
     if scope.leaves_out(namespace):
         return tuple(out) if taken else _every_form(out, await _forms(org, namespace, docs))
     present = await store.source_tags_of(org, namespace, docs)
-    found = await _addresses(org, namespace, [u for u in docs if u not in present])
-    if missing := [u for u in docs if u not in present and found.get(u) is None]:
+    held = present.keys() - await _label_hidden(org, namespace, docs, scope)
+    found = await _addresses(org, namespace, [u for u in docs if u not in held], scope)
+    if missing := [u for u in docs if u not in held and found.get(u) is None]:
         raise BadConfigError(
             f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",

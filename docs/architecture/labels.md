@@ -5176,7 +5176,8 @@ leaves it out when either judgement hides it (`documents.label_hidden` with `mov
 `document` rule's address and a removal request's link (`sources.document_addresses_in`),
 `knowledge.source.locate`'s heads, the facts a decision's other documents are counted
 by (`document_state.admitted_head_facts`), a held item's release or purge, a links
-read's replacers and the email thread parts an exclusion retires. For such a reader a
+read's replacers, the email thread parts an exclusion retires and a legal hold's
+document targets (`legal_holds._label_hidden`). For such a reader a
 form whose document was moved holds nothing, as a form that never held one, and a link
 moves on to its next form. A reader of the set still finds the tombstone. Each of those
 reads sends the label read under the namespace and under its shadow whatever the
@@ -5197,8 +5198,15 @@ caller's hold answers carry no count ([legal hold counts](#legal-hold-counts)), 
 document target's title is read as the caller is served its head, so a hidden copy
 answers as an address that holds nothing. A caller whose scope leaves no row of the
 namespace out has a link taken as the one address it resolves to and is refused a value
-that names no document with `unknown_document` ([who sees a
-hold](legal-holds.md#who-sees-a-hold)).
+that names no document with `unknown_document`. An address whose document a labelled
+write moved into the derived shadow under a set that caller does not read holds nothing
+for them, though the move left a tombstone under the namespace: the value is refused as
+one at an empty address and a link moves on to its next form, in a placement, an added
+or removed target and get's `if_removed`. A document target of a hold whose counts the
+caller is not answered is judged the same way for its title. Each of those reads sends
+the label read under the namespace and its shadow whatever the addresses hold, and, in
+an org that holds no labelled row, a caller whose scope leaves no row of the namespace
+out sends neither ([who sees a hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

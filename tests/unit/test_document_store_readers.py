@@ -561,6 +561,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
+    # the label check of a hold's document targets: an address whose newest row the
+    # request's scope leaves out, or whose tombstone a shadow row it leaves out outranks,
+    # answers as one with no stored copy
+    "knowledge.app.legal_holds._label_hidden": "bound",
     "knowledge.app.ingest._recheck": "writer",
     # a retry compares the stored head's times with the job's, so an older file never
     # overwrites the document or brings a deleted one back; no text reaches the caller

@@ -17,9 +17,10 @@ import pytest
 
 from server.auth import machines, reach
 from server.code.domain.index.repo_documents import address, repo_id
-from server.core import label_scope, leases, request_work
+from server.core import label_scope, leases, naming, request_work
 from server.core.ch import sequential_reads_active
 from server.core.cursors import encode_bound_key
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
@@ -2254,6 +2255,135 @@ def test_a_whole_reader_is_refused_an_empty_address_and_holds_a_link_as_its_addr
     corpus.doc(_THREAD.readable, "c", title="Readable")
     out = place(_doc(_THREAD.value), dry_run=True)
     assert [(t.value, t.title) for t in out.hold.targets] == [(_THREAD.hidden, "Thread")]
+
+
+SHADOW = naming.shadow_of(NS)
+# The label set a labelled write moved a document into the derived shadow under, and a set
+# of that shadow the admin reads.
+MOVED_SET, READ_SET = 7, 3
+
+
+def _moved_heads(
+    monkeypatch: pytest.MonkeyPatch, w: HoldsWorld, *, sets: tuple[int, ...] = (READ_SET,)
+) -> None:
+    """`_hidden_heads` for an admin whose labels hide no row of the namespace itself and who
+    reads the shadow sets `sets` of the two the process loaded, in an org that may hold a
+    labelled row. The label rows are read under either name from `w`'s documents, a
+    shadow's under `MOVED_SET`, each read noted with its name; a deleted head is a day old,
+    in its restore window."""
+    _hidden_heads(monkeypatch, w, hiding=False)
+    moved_at = naive_utc_now() - timedelta(days=1)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loaded = {SHADOW: frozenset({READ_SET, MOVED_SET})}
+        return LabelScope(targets=targets, shadows={SHADOW: sets}, loaded=loaded)
+
+    async def labelled(org: str) -> bool:
+        return True
+
+    async def heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
+        w.statements.append("head_facts")
+        docs = w.docs.get((ORG, ns), {})
+        return {
+            k: document_state.HeadFacts(
+                1, d.deleted, moved_at if d.deleted else None, "-", "", 1, {}, tuple(d.tags)
+            )
+            for k in sorted(keys)
+            if (d := docs.get(k)) is not None
+        }
+
+    async def newest(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        w.statements.append(f"label_rows {ns}")
+        shadow = naming.is_shadow(ns)
+        return {
+            u: {
+                "source_uri": u,
+                "version": 2 if shadow else 1,
+                "superseded_at": moved_at if d.deleted else None,
+                "reach_removed": d.reach_removed,
+                "label_set_id": MOVED_SET if shadow else 0,
+                "input_namespaces": ["elsewhere"] if shadow else [],
+            }
+            for u in uris
+            if (d := w.docs.get((ORG, ns), {}).get(u)) is not None
+        }
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", labelled)
+    monkeypatch.setattr(document_state, "head_facts", heads)
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+
+
+def _move(w: HoldsWorld, uri: str) -> None:
+    """A labelled write over the namespace's document at `uri`: stored in the derived shadow
+    under `MOVED_SET`, its tombstone left under the namespace with no label."""
+    w.doc(uri, "a", title="Moved", deleted=True)
+    w.doc(uri, "a", title="Moved", ns=SHADOW)
+
+
+@_NAMED
+def test_a_target_a_labelled_write_moved_into_the_shadow_answers_as_an_empty_address(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch, named: _Named
+) -> None:
+    """Fails when, to an admin whose labels hide no row of the namespace itself but who
+    does not read the label set a labelled write moved a document into the derived shadow
+    under, a hold op answers otherwise than with nothing stored at that document's address:
+    the tombstone the move left under the namespace carries no label, and judged alone it
+    holds a document, so a placement or an added target was held at the address instead of
+    refused or taken at the link's next form, a removal of a link resolved to it, and a
+    hold naming it titled it. Compared across the two worlds: the answer or the refusal,
+    the targets written, the statements sent and the store figures held back. The
+    addresses are resolved by the real `document_addresses_in` and judged by the real
+    `documents.label_hidden`, over faked keyed reads."""
+    _moved_heads(monkeypatch, corpus)
+    _seeded(corpus, named)
+    gone: list[Any] = []
+
+    async def documents_page(*_: Any, **kw: Any) -> list[Any]:
+        gone.append(kw["gone"])
+        return []
+
+    monkeypatch.setattr(legal_holds.store, "documents_page", documents_page)
+    if named.readable:
+        corpus.doc(named.readable, "c", title="Readable")
+
+    def calls() -> list[Callable[[], Any]]:
+        return [
+            *_hold_calls(named.value)(),
+            _get_of("H-8"),
+            _get_of("H-9", if_removed=[_doc(named.value)]),
+        ]
+
+    empty = [_told(corpus, call) for call in calls()]
+    sent = list(gone)
+    gone.clear()
+    _move(corpus, named.hidden)
+    assert [_told(corpus, call) for call in calls()] == empty
+    assert gone == sent
+    placed = empty[0]
+    if named.readable is None:
+        assert (placed[0], placed[1]["reason"]) == (422, "unknown_document")
+    else:
+        assert [t["value"] for t in placed[0]["hold"]["targets"]] == [named.readable]
+    held = {t["value"]: t["title"] for t in empty[-2][0]["hold"]["targets"]}
+    assert held[named.hidden] is None  # H-8 names it: an empty address's title
+    assert all(told[-3] for told in empty)  # store figures held back in every call
+
+
+def test_a_reader_of_the_moved_set_is_held_the_tombstone_and_a_plain_org_sends_no_label_read(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin who reads the set a labelled write moved a document under is
+    refused a hold at its address or is not told its title, or when an admin in an org
+    that may hold no labelled row sends a label read to take a document target."""
+    _moved_heads(monkeypatch, corpus, sets=(READ_SET, MOVED_SET))
+    _move(corpus, _TYPED.hidden)
+    out = place(_doc(_TYPED.value), dry_run=True)
+    assert [(t.value, t.title) for t in out.hold.targets] == [(_TYPED.value, "Moved")]
+    _hidden_heads(monkeypatch, corpus, hiding=False)
+    corpus.statements.clear()
+    place(_doc(_TYPED.value), dry_run=True)
+    assert not [s for s in corpus.statements if s.startswith("label_rows")]
 
 
 # A top-level message in the reply's channel and day, stored in that channel-day alone.
