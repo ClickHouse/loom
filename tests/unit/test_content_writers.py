@@ -4425,7 +4425,7 @@ async def test_a_restore_that_indexes_again_names_the_writers_bucket(fakes: _Fak
     assert (head["state"], head["writer_bucket"], head["access_group"]) == ("live", 1, GROUP.id)
     for table in ("postings", "pair_postings"):
         found = _inserted(fakes)[table]
-        assert found and {p["group_index"] for p in found} <= set(index_range(1)), table
+        assert found and all(p["group_index"] in index_range(1) for p in found), table
 
 
 def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:

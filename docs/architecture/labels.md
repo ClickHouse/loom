@@ -1581,7 +1581,12 @@ key under the request's scope of the hits' targets, and then reads their links t
 `memory_id` index. Under the Postgres memory authority the ids are those of the authority's
 heads at those identities under the same scope (`pg_memory.served_ids_at`), the heads of the
 hits that hold a link are the authority's too, inside the read scope
-(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. The link table
+(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. There the memory
+heads by which a code answer's lessons, `memory.for_file` and the out-of-date marks judge a
+link or a mark, and those a path hint is judged by, are the authority's as well, each at the
+identity its row is stored at while it holds the id named there, under the request's scope
+of the targets of the names they are stored under and once the request has decided the same
+way (`pg_memory.heads_holding_at` and `pg_memory.listed_heads_holding_at`). The link table
 carries no label column, and the read takes the link of another namespace's memory stored
 under a hit's key only when that memory shares the id or links code beside a hit's link: a
 derived shadow's kept version and a copy restored into another namespace keep the memory id,
@@ -7008,7 +7013,8 @@ A per-item decision is stored in its collection's mirror with no label, and only
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
 `memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
-without a time field, `memory.history`) is filed under the collection. So that row's
+without a time field, `memory.history`) and the `decision.review` row of its review are
+filed under the collection. So each such row names the decision's key, and its
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
@@ -7031,7 +7037,12 @@ item as served, so the reader's run records no read of the item. A decision purg
 out of the mirror, one that governs from another item now, a mirror the collection's reads
 no longer fold in, a check that fails, and a row written before a rotation of the root
 secret, which gives every item another value, or brought by an absorb from a deployment
-under another root secret, serve the row to nobody.
+under another root secret, serve the row to nobody. So does a `decision.review` row that
+names its `review_rule` (`audit_label.PER_ITEM_REVIEW`), which only the review of a
+per-item decision sets, and carries no item entry, as a build that wrote none stored it:
+it cannot be judged against the item's list, so `served` serves it to no caller,
+`LABELS_SQL` reads its labels as `null`, which no count counts, and the evidence pack's
+estimate leaves out every row whose subject names `review_rule`.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

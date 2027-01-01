@@ -12,7 +12,7 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
-from server.code.app.search.called_helpers import place_called
+from server.code.app.search.called_helpers import _SCRIPT, place_called
 from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
@@ -20,6 +20,7 @@ from server.code.app.search.go_effect import place_go_effect
 from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.public_import import place_imported
 from server.code.app.search.python_behavior import place_python_behavior
+from server.code.app.search.python_callback import place_python_callback
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import (
@@ -169,6 +170,15 @@ async def _order_window(
         duplicates=duplicates,
     )
 
+    if (
+        allow_forwarded
+        and not refillable
+        and not path_prefix
+        and ranked
+        and ranked[0].path.endswith(_SCRIPT)
+    ):
+        st.script_parts = duplicates
+
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain
@@ -205,6 +215,8 @@ def _spread_files(
         grouped = place_java_context(st, ranked, query, duplicates)
         if grouped is ranked:
             grouped = place_python_operations(st, ranked, query, duplicates)
+        if grouped is ranked:
+            grouped = place_python_callback(st, ranked, query, duplicates)
         if grouped is not ranked:
             return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:

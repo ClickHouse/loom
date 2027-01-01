@@ -39188,6 +39188,96 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1452. **The decision purge deletes the conflict rows that name a record it deletes** (no
+      migration, no setting, no stored form, no wire field; `decision_purge.delete_rows`).
+      N's decision purge, of extractor decisions and of derived rows alike, sends one more
+      lightweight `DELETE` for each part of a group that holds a record: the rows of
+      `loom.memory_record_conflicts` at the part's keys that name one of its records as
+      their prior or incoming record, by the record ids the purge read. N sends it after
+      the delete of the part's rows of `loom.memory_records` and before that of
+      `loom.memory_record_versions`, which N-1 sends first of the two. A row that pairs
+      such a record with another writer's record goes too, and one between two other
+      writers' records at the key stays. Then N sends the statement both builds send,
+      which deletes the conflict rows that name one of the keys' memory ids. N-1's purge
+      deletes a decision's conflict rows by memory id only. N's purge reads its record ids
+      from `loom.memory_record_versions`, so it does not reach a conflict row whose record
+      a purge of N-1 already deleted; such a row goes with its namespace's erasure. N
+      stores nothing N-1 does not and both builds send the same statements otherwise, so
+      an upgrade and a rollback need no step.
+      `tests/unit/test_decision_purge_record_conflicts.py` and
+      `tests/integration/test_decision_purge.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1453. **Under the Postgres memory authority the memory heads that a code link, an
+      out-of-date mark and a code answer's path hint are judged by are the authority's, and
+      the code link reports of `namespace.validate` and `curator.status` list a memory only
+      while the authority serves it at the version read** (no migration, no setting, no
+      stored form, no wire field; `code_links.heads_by_identity` reads the heads at the
+      identities its links and marks are stored at that hold the id named there with
+      `pg_memory.heads_holding_at`, under the request's label scope and the read scope, and
+      `code_links.path_hint_heads` the served heads a file listing shows at the identities
+      its candidates are stored at that hold the id named there with
+      `pg_memory.listed_heads_holding_at`, under that label scope, each in place of a FINAL
+      read of `loom.memory` in ClickHouse; `code_links.stale_of_served` and
+      `linkable_of_namespace` send ClickHouse the statement N-1 sends and keep a row only
+      while `pg_memory.served_versions_at` answers the version ClickHouse read for its
+      key). Both builds read N's schema and write the same rows. N-1 reads the heads from
+      ClickHouse's copy, which follows the authority's, so the two builds can answer a
+      lesson, an out-of-date mark or a path hint differently until ClickHouse has applied
+      the memory's last write. N-1 lists every row the reports' statements answer. On both
+      builds the two ops wait for publication before they read, so in `namespace.validate`
+      N leaves out a stale link, a rename edit or an unlinked memory N-1 lists for a write
+      made while the request runs or for an earlier one its wait does not cover: a parked
+      delivery among them, and any write not yet published when its wait runs out.
+      `curator.status` lists a fact only with its live revision on both builds: a stale
+      link of such a memory takes one of the section's places under `limit` on N-1 and none
+      on N. The stale links' `total` is ClickHouse's count on both builds. Where every row
+      ClickHouse listed for one of the reports has left, N names the checks that report
+      feeds (`code_links_stale`, `code_rename_edits` or the unlinked-memory checks) in
+      `skipped` of `namespace.validate`, where N-1 counts and lists ClickHouse's. N reads
+      the text of a memory the authority holds redacted as the redaction leaves it, where
+      N-1 judges an unlinked memory by the text ClickHouse holds until its scrub lands.
+      While the authority does not answer, N names `code_links_stale`, `code_rename_edits`
+      and the unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse
+      answered their read a row, where N-1 lists ClickHouse's rows unless a Postgres read
+      of its own fails. The statements and bytes N reports for ClickHouse in
+      `Server-Timing`, and the ledger row's ClickHouse figures (`out_ch_statements`,
+      `out_ch_read_rows`, `out_ch_read_bytes`), hold neither heads read, where N-1's hold
+      both; N's Postgres figures (`out_pg_statements`) hold one statement for each heads
+      read and one for each report whose ClickHouse statement answered a row. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
+      `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_namespace_validate.py`,
+      `tests/unit/test_pg_memory_reads.py`,
+      `tests/unit/test_code_link_heads_store_figures.py` and
+      `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1454. **The audit row of a `decision.review` of a per-item decision names the decision's
+      key and carries the entry of the item it governs from, and N serves such a row
+      with no entry to nobody** (no migration, no setting, no wire field;
+      `decision_review._note_per_item_audit`, `review_audit_subject`,
+      `audit_label.PER_ITEM_REVIEW`). N's row, filed under the collection, holds
+      `memory_key` and, in `row_labels`, the item's entry by the keyed hash of its address
+      (`audit_label.item_entry`). The audit readers of either build judge that entry by
+      the key, as they judge the `memory.sensitive_read` row of a read of such a decision,
+      so they list N's row only to a caller the decision's own check admits through that
+      item. A review N-1 serves writes its row with neither, as every earlier build did;
+      such a row names the rule that let the caller review it (`review_rule`), which only
+      a per-item decision's review row sets. N's readers serve a row that names
+      `review_rule` and carries no item entry to no caller, since it cannot be judged
+      against the item's list: `audit.list`, the evidence pack's audit file,
+      `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+      `memory.lineage` leave it out (`audit_label.served`), the counts that judge audit
+      rows by their labels count none (`audit_label.LABELS_SQL` reads them as `null`), and
+      the evidence pack's estimate leaves out every row whose subject names
+      `review_rule`. N-1's readers list such a row to every viewer of the collection while
+      they serve, a writer the item's list leaves out included. An earlier row of a
+      confirm by a person who took part only in an item a later version quotes names no
+      rule, so N lists it as before. A rollback needs no step: N-1 lists the rows without
+      an entry again.
+      `tests/unit/test_decision_review_op.py` and `tests/unit/test_audit_label.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

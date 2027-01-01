@@ -416,11 +416,17 @@ async def test_a_count_judges_each_audit_row_as_its_readers_serve_it(
     """A statement that counts audit rows reads each row's labels with `LABELS_SQL`, and
     `served_labels` judges them. Fails when a count would count a row `served` does not
     serve the reader, or leave out one it does, for any stored subject without an item
-    entry: one with no label, one that only mentions the word, labelled ones, and ones
-    whose labels cannot be read."""
+    entry: one with no label, one that only mentions the word, labelled ones, ones whose
+    labels cannot be read, and the rows of reviews: of a per-item decision that carry no
+    item entry, which no reader is served, and of any other decision."""
     subjects = [
         _subject(k="plain"),
         _subject(note="row_labels"),
+        _review_subject("participant"),
+        _review_subject(""),
+        _subject(note="review_rule"),
+        _subject(review_rule="writer", row_labels=[LABEL]),
+        _subject(review_rule="", k="plain"),
         _subject(k="plan", row_labels=[LABEL]),
         _subject(k="old", row_labels=[REMOVED]),
         _subject(k="two", row_labels=[LABEL, REMOVED]),
@@ -1000,6 +1006,100 @@ async def test_audit_list_names_a_per_item_read_only_to_a_caller_the_decision_ad
     ordinary = await handler._caller_rows(ORG, _reads_page(ORDINARY_READ))
     assert [r.subject for r in ordinary] == [ORDINARY_READ]
     assert calls == []
+
+
+def _review_subject(rule: str, *items: str) -> str:
+    """The subject of a `decision.review` row filed under the collection, as stored: of a
+    per-item decision's review when `rule` names what let the caller review it, with the
+    decision's key and the entry of each of `items`, or with neither, as a build that
+    wrote no entry stored it; of a review of any other decision when `rule` is ''."""
+    fields: dict[str, Any] = {
+        "memory_id": DECISION_ID,
+        "action": "confirm",
+        "via": "decision.review",
+        "participant": True,
+        "review_id": "r1",
+        "changed": True,
+    }
+    if rule:
+        fields["review_rule"] = rule
+    if items:
+        entries = [audit_label.item_entry(COLLECTION, MIRROR, _hmac(i)) for i in items]
+        fields |= {"memory_key": DECISION_KEY, audit_label.FIELD: entries}
+    stored = audit_row("decision.review", ORG, COLLECTION, "human:ana@acme.com", fields)
+    return str(stored["subject"])
+
+
+async def test_a_per_item_review_row_that_names_no_item_is_listed_to_no_caller(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """Fails when `audit.list` or `erasure.export` serves the row of a review of a per-item
+    decision that names its `review_rule` and no item, as a build that wrote no item entry
+    stored it, to any caller on a token: a viewer of the collection the item's list leaves
+    out, the participant who reviewed it, or an admin of the collection whose label scope
+    reads every set, though the decision's own check admits the last two. Such a row cannot
+    be judged against the item's list, so it is served to nobody, as a row whose entry no
+    longer admits anyone. A row that carries the entry is served to the callers the check
+    admits, and the review row of any other decision, which names no rule, to all three."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.erasure.app import handlers
+    from server.insights.app import audit as handler
+    from server.operations.base import Role
+
+    monkeypatch.setattr(handlers, "readable_names", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(handlers, "listed_namespaces", AsyncMock(return_value=frozenset()))
+    old, entered, other = (
+        _review_subject("participant"),
+        _review_subject("participant", ITEM),
+        _review_subject(""),
+    )
+    page = [
+        AuditRow(
+            ts=datetime(2030, 1, 1, tzinfo=UTC),
+            event_type="decision.review",
+            org=ORG,
+            namespace=COLLECTION,
+            actor="human:ana@acme.com",
+            subject=s,
+            request_id=f"r{i}",
+            row_hash=f"{i}" * 64,
+        )
+        for i, s in enumerate((old, entered, other))
+    ]
+    exported: list[dict[str, object]] = [
+        {
+            "event_type": "decision.review",
+            "namespace": COLLECTION,
+            "subject": s,
+            "request_id": r.request_id,
+        }
+        for s, r in zip((old, entered, other), page, strict=True)
+    ]
+    callers = (
+        ("viewer@acme.com", Role.VIEWER, NO_SHADOW, {}),
+        ("ana@acme.com", Role.VIEWER, NO_SHADOW, {DECISION_KEY: ITEM}),
+        ("admin@acme.com", Role.ADMIN, READS_EVERY_SET, {DECISION_KEY: ITEM}),
+    )
+    try:
+        for subject, role, scope, governs in callers:
+            auth = AuthInfo(
+                subject=subject,
+                org=ORG,
+                namespaces=(COLLECTION,),
+                roles=(role,),
+                is_service_account=False,
+            )
+            set_current_auth(auth)
+            _scope(monkeypatch, scope)
+            _decisions(monkeypatch, governs)
+            served = ["r1", "r2"] if governs else ["r2"]  # the entered row, the other
+            listed = await handler._caller_rows(ORG, page)
+            assert [r.request_id for r in listed] == served, subject
+            sent = await handlers._label_served(ORG, exported)
+            assert [r["request_id"] for r in sent] == served, subject
+    finally:
+        set_current_auth(None)
 
 
 async def test_a_page_marks_a_mirror_read_only_for_the_rows_it_answers(

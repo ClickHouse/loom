@@ -13,12 +13,15 @@ from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_context import select_go_context
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
+from server.code.app.search.go_observations import select_go_observations
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.private_result import private_result
 from server.code.app.search.python_branches import select_python_branch
+from server.code.app.search.python_local_helpers import select_local_helpers
 from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_evidence import select_rust
@@ -234,6 +237,15 @@ def _place_path(
         if order is not ranked:
             st.group_question = subject
         return order
+    if _eligible(st, ranked, query, fixed=2) and (
+        observations := select_go_observations(ranked, query, duplicates)
+    ):
+        selected, placement, subject = observations
+        reserved = tuple(i for i in selected if i < _FIRST_PAGE)
+        order = _place(st, ranked, placement, duplicates, selected, fixed=2, reserved=reserved)
+        if order is not ranked:
+            st.group_question = subject
+        return order
     if not (path := select_go_path(ranked, query, duplicates)) or not _eligible(
         st, ranked, query, fixed=path.fixed
     ):
@@ -303,6 +315,11 @@ def place_java_context(
         documented, request = select_documentation(ranked, query, duplicates, reserved)
         if not documented:
             return ranked
+        if len(documented) == 1:
+            # A single outline needs no change to file decay or cursor order.
+            if st.result.budget is None or st.result.budget.left_ms():
+                st.body_group = (ranked[documented[0]].unit_id,)
+            return ranked
         # Evidence already on the page needs a body, not a new position.
         keep = reserved + tuple(i for i in documented if i < _FIRST_PAGE)
         order = _place(st, ranked, query, [], documented, reserved=keep)
@@ -312,6 +329,38 @@ def place_java_context(
     # This selector checked every competing chunk, including overloads
     # that cannot accept the literal supplied by the caller.
     return _place(st, ranked, query, [], selected, reserved=reserved)
+
+
+async def _place_private(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    pair, subject = await private_result(st, ranked, query, duplicates)
+    if not pair:
+        return ranked
+    # Keep other named hits in their original slots. A query can
+    # also name events whose documentation ranks beside the class.
+    words = set(re.findall(r"\b\w+\b", query))
+    reserved = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if i not in pair and bare_name(unnumbered(u.symbol)) in words
+    )
+    order = _place(st, ranked, subject, duplicates, pair, reserved=reserved)
+    if order is not ranked:
+        st.group_question = subject
+    return order
+
+
+def _place_local(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    if st.definition_rows or not (local := select_local_helpers(ranked, query, duplicates)):
+        return ranked
+    subject, members = local
+    order = _place(st, ranked, query, duplicates, members, entry=0)
+    if order is not ranked:
+        st.group_question = subject
+    return order
 
 
 async def place_related(
@@ -395,6 +444,9 @@ async def place_related(
         return _place(st, ranked, query, duplicates, failure.helpers, entry=failure.entry)
     selected = _select(ranked, query, duplicates)
     if not selected and allow_callback and ranked[0].path.endswith(_SCRIPT):
+        order = await _place_private(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
         selected = await select_factory(st, ranked, query, duplicates)
     if not selected and "@" in query and ranked[0].path.endswith(".py"):
         selected = await select_decorator(ranked, query, duplicates, verify_factory)
@@ -405,7 +457,11 @@ async def place_related(
                 return order
             selected = selected[:1]
     if not selected:
-        return ranked
+        return (
+            _place_local(st, ranked, query, duplicates)
+            if ranked[0].path.endswith(".py")
+            else ranked
+        )
     if allow_callback and ranked[0].path.endswith(".go"):
         extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
         if extended != selected:
