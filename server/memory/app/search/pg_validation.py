@@ -205,28 +205,28 @@ async def admit_readable(
     caller's, which may narrow them to a user or a session), for a read that serves its
     caller what it reads of names holding rows it may not read, and whether the rest of the
     read goes sequentially: one of them still owed, or on a replicated ClickHouse holding a
-    marker. An owed delivery of a revision it leaves out
-    is not waited for, and on self-managed replicas only the delivery markers of the
-    revisions it keeps, those their publication leaves included, are confirmed
-    (`wait_kept`); with `marked` the markers are read without a replicated ClickHouse too,
-    and one makes the read sequential. A revision whose journal row is not found is kept. A
-    probe that stops at the first row of each name (`pg_memory.unpublished_any`) finds
-    whether there is anything to judge, and only then does the read that judges them run
-    (`pg_memory.unpublished`). That read takes at most `pg_memory.UNPUBLISHED_MAX` rows of
-    each name, whoever reads them: a name holding more owed deliveries or markers is read
-    again until the deadline, so past it the read answers 503 for a backlog of that size, as
-    a wait for every revision did, and one holding more parked deliveries holds a parked one
-    it keeps, which no retry changes. The wait runs until `deadline` (monotonic), moved on
-    by the time those reads take, so they are not taken from it, and fails closed: 503
-    PROJECTION_BEHIND past it while one it keeps is owed or unconfirmed. With `parked`, a
-    parked delivery of a revision it keeps, found by that read or parked while the wait ran
-    (of the kind `parked` names), names `memory.search: writes_parked` in `degraded`, as
-    `admit` names one; with `published_history` as well (`admit_review_rows`), either
-    answers 503 instead. Those reads' conditions pass over every revision of `namespaces`,
-    so the wait runs as private work: it counts in no `Server-Timing` and leaves no span,
-    metric or log record of its own until it ends (`diagnostics.private_work`). Once it
-    ends, a wait that waited records its time and outcome in `loom.pg.search_wait_ms`, as
-    `admit_seen` records a wait at the barrier (`_Waited` says when it waited)."""
+    marker. An owed delivery of a revision it leaves out is not waited for, and on
+    self-managed replicas only the delivery markers of the revisions it keeps, those their
+    publication leaves included, are confirmed (`wait_kept`); with `marked` the markers are
+    read without a replicated ClickHouse too, and one makes the read sequential. A revision
+    whose journal row is not found is kept. A probe that stops at the first row of each name
+    (`pg_memory.unpublished_any`) finds whether there is anything to judge, and only then
+    does the read that judges them run (`pg_memory.unpublished`). That read takes at most
+    `pg_memory.UNPUBLISHED_MAX` rows of each name, whoever reads them: a name holding more
+    owed deliveries or markers is read again until the deadline, so past it the read answers
+    503 for a backlog of that size, as a wait for every revision did, and one holding more
+    parked deliveries holds a parked one it keeps, which no retry changes. The wait runs
+    until `deadline` (monotonic), moved on by the time those reads take, so they are not
+    taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps is
+    owed or unconfirmed. With `parked`, a parked delivery of a revision it keeps, found by
+    that read or parked while the wait ran (of the kind `parked` names), names
+    `memory.search: writes_parked` in `degraded`, as `admit` names one; with
+    `published_history` as well (`admit_review_rows`), either answers 503 instead. Those
+    reads' conditions pass over every revision of `namespaces`, so the wait runs as private
+    work: it counts in no `Server-Timing` and leaves no span, metric or log record of its
+    own until it ends (`diagnostics.private_work`). Once it ends, a wait that waited records
+    its time and outcome in `loom.pg.search_wait_ms`, as `admit_seen` records a wait at the
+    barrier (`_Waited` says when it waited)."""
     if not pg.enabled() or not namespaces:
         return False
     waited = _Waited()

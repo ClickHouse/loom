@@ -23,7 +23,15 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
-from tests.unit.test_search_overlay import _SELF_MANAGED, _marker, _record, _row, _Search
+from tests.unit.test_search_overlay import (
+    _HIDES,
+    _MEMORY,
+    _SELF_MANAGED,
+    _marker,
+    _record,
+    _row,
+    _Search,
+)
 
 # The caller reads every row of "n" by its labels; its read scope narrows it.
 _WHOLE = label_scope.LabelScope(targets=("n",))
@@ -43,14 +51,19 @@ def _of(key: str, version: int, user: str, session: str, **over: Any) -> dict[st
 
 class _Scoped(_Search):
     """`_Search` by a caller whose read scope is `read`, over "n", which its label scope
-    reads whole. The gap statement answers every delivery and marker of its namespaces;
-    the read scope's statement (`_read_gap_sql`) those whose revision's journal row lies
-    inside `read` or is not found, and a direct write's marker; the wait over the revisions
-    a caller reads keeps those inside `read`. Counts the statements sent outside private
-    work."""
+    `scope` reads whole unless it is `_HIDES`. The gap statement answers every delivery and
+    marker of its namespaces; the read scope's statement (`_read_gap_sql`) those whose
+    revision's journal row lies inside `read` or is not found, and a direct write's marker;
+    the wait over the revisions a caller reads keeps those `scope` admits inside `read`.
+    Counts the statements sent outside private work."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, read: ReadFilters) -> None:
-        super().__init__(monkeypatch, _WHOLE)
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        read: ReadFilters,
+        scope: label_scope.LabelScope = _WHOLE,
+    ) -> None:
+        super().__init__(monkeypatch, scope)
         self.read = read
         self.public: list[str] = []
         # The identity of a write outside the read scope: another user's under `own_user`,
@@ -123,13 +136,17 @@ class _Scoped(_Search):
         parked: Any = None,
         read: ReadFilters = WHOLE_NAMESPACE,
     ) -> pg_memory.Pending:
-        """The revisions the wait keeps: those inside `read`, or whose row is not found;
-        the caller's label scope reads every row of "n"."""
+        """The revisions the wait keeps: those `scope` admits inside `read`, or whose row
+        is not found."""
         kept = [
             (n, s, row, p, m)
             for n, s, row, p, m in self.revisions
             if n in namespaces
-            and (row is None or row_in_read_scope(read, row["user_id"], row["session_id"]))
+            and (
+                row is None
+                or label_scope.admits(row, scope, table=_MEMORY)
+                and row_in_read_scope(read, row["user_id"], row["session_id"])
+            )
         ]
         found = [
             pg_memory.Unpublished(n, s, m) for n, s, _, p, m in kept if not p and (marked or not m)
@@ -194,9 +211,12 @@ _READS = [
 
 
 async def _world(
-    monkeypatch: pytest.MonkeyPatch, read: ReadFilters, *writes: Write
+    monkeypatch: pytest.MonkeyPatch,
+    read: ReadFilters,
+    *writes: Write,
+    scope: label_scope.LabelScope = _WHOLE,
 ) -> tuple[Any, ...]:
-    search = _Scoped(monkeypatch, read)
+    search = _Scoped(monkeypatch, read, scope)
     for write in writes:
         write(search)
     return await search.outcome()
@@ -219,6 +239,24 @@ async def test_a_revision_outside_the_read_scope_changes_neither_the_cap_nor_the
     expected = await _world(monkeypatch, read, readable)
     assert expected[:2] == (({"n": ["mine"]}, False) if readable is _own_owed else ({}, False))
     assert await _world(monkeypatch, read, readable, outside) == expected
+
+
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize("readable", [_none, _own_owed])
+@pytest.mark.parametrize("outside", _OUTSIDE)
+async def test_a_revision_outside_the_read_scope_holds_no_wait_of_a_name_the_label_scope_narrows(
+    monkeypatch: pytest.MonkeyPatch, read: ReadFilters, readable: Write, outside: Write
+) -> None:
+    """The same two worlds, over "n" whose rows the caller's label scope may leave out
+    (`_HIDES`), which has no gap read and is waited for by the revisions the caller reads
+    (`pg_validation.admit_readable`, with the read scope). Fails when another user's (or
+    another session's) revision there is waited for, makes the search read sequentially,
+    has its marker confirmed or names a parked write in one world and not the other."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    expected = await _world(monkeypatch, read, readable, scope=_HIDES)
+    waits = ({}, True, [("n", 9, [9])]) if readable is _own_owed else ({}, False, [])
+    assert expected[:3] == waits
+    assert await _world(monkeypatch, read, readable, outside, scope=_HIDES) == expected
 
 
 @pytest.mark.parametrize("read", _READS)
@@ -312,9 +350,18 @@ async def test_the_read_scopes_gap_is_read_after_a_probe_each_row_one_journal_pr
     (probe, probed), (again, args), (journal, _) = statements.calls
     assert "memory_journal" not in probe and probed[1] == ["n", "m", "q"]
     assert args == ("o", ["m", "n"], pg_memory.SEARCHED, 65, 129, *binds)
-    assert f"OR ({condition})" in again and again.count(f"OR ({condition})") == 3
+    # Each leg keeps the row past its bound, a revision whose journal row is not found, and
+    # the caller's; the owed leg counts its rows by seq, the parked one in index order, the
+    # markers newest first.
+    kept = f"OR j.seq IS NULL OR ({condition}) ORDER BY"
+    assert again.count(f"WHERE d.past {kept} d.seq LIMIT $4") == 2
+    assert again.count(f"WHERE u.past {kept} u.id DESC LIMIT $5") == 1
+    assert again.count(" OR (") == 3
+    most = pg_memory.UNPUBLISHED_MAX
+    for order in ("ORDER BY d.seq", "", "ORDER BY u.id DESC"):
+        assert again.count(f"row_number() OVER ({order}) > {most} AS past") == 1
     assert again.count("LEFT JOIN LATERAL (SELECT * FROM loom.memory_journal j WHERE") == 3
-    assert again.count(f"LIMIT {pg_memory.UNPUBLISHED_MAX + 1}") == 3
+    assert again.count(f"LIMIT {most + 1}") == 3
     assert f"d.last_error <> '{pg_memory.PAYLOAD_CLEARED}'" in again
     assert "memory_journal" in journal
     assert gap.rows == {} and gap.over == {} and gap.parked == []
@@ -334,6 +381,32 @@ async def test_a_namespace_holding_more_deliveries_than_the_read_takes_is_waited
     monkeypatch.setattr(pg, "fetch", statements.fetch)
     gap = await pg_memory.gap("o", ["n"], 64, None, read=_OWN_USER)
     assert gap.over == {"n": 7} and gap.rows == {} and len(statements.calls) == 2
+
+
+async def test_a_namespace_holding_more_markers_than_the_read_takes_is_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On self-managed replicas the read scope's statement returns one marker of the
+    caller's, which fits the cap, beside the row past the newest `UNPUBLISHED_MAX`
+    markers. The markers older than those it read, the caller's among them, are not stood
+    for, so the namespace's markers are confirmed (`unread`) and none is overlaid. Fails
+    when the markers are overlaid, which the journal statement would then answer."""
+    monkeypatch.setattr(pg, "unstorable", lambda *_: False)
+    mine = _marker("n", 1500, 3, pg_memory.SEARCH_DOC, _row("k", 3))
+    beyond = _marker("n", 499, 2, pg_memory.SEARCH_DOC, _row("j", 2, user_id="v"))
+    statements = _Statements(
+        [mine],
+        [
+            {**_record("n", None, None), "past": None},
+            {**mine, "past": False},
+            {**beyond, "past": True},
+        ],
+        [mine, beyond],
+    )
+    monkeypatch.setattr(pg, "fetch", statements.fetch)
+    gap = await pg_memory.gap("o", ["n"], 64, _SELF_MANAGED, read=_OWN_USER)
+    assert (gap.unread, gap.rows, gap.markers) == ({"n"}, {}, {"n": 1500})
+    assert len(statements.calls) == 2
 
 
 @pytest.mark.parametrize(

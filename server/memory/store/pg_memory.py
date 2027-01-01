@@ -1008,30 +1008,29 @@ async def unpublished(
     read: ReadFilters = WHOLE_NAMESPACE,
 ) -> Pending | None:
     """The revisions of `namespaces` whose journal row `scope` admits, as
-    `label_scope.admits` judges the row a delivery publishes, and lies inside the read
-    scope `read` (`_in_read`), that a read at their barrier waits for: each whose
-    delivery owes ClickHouse one of the `owed` targets, but a document
-    whose vectors follow (`barrier`, `search_backlog`), and with `marked` (a replicated
-    ClickHouse) each delivery marker of them (`unconfirmed.DELIVERED`; a direct write's
-    names no revision). A revision whose journal row is not found is read too. With
-    `parked`, also whether such a revision holds a parked delivery owing one of `owed`, of
-    the kind `Parked` names; a "heads" revision is judged by its journal row, so one whose
-    row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which never sends,
-    does not count. One statement, for a wait over the revisions its caller reads
-    (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It reads
-    the deliveries and markers name by name: each name is one range of
-    memory_deliveries_owed, of memory_deliveries_parked and of the markers' primary key,
-    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones in
-    no order, as their index holds them, so none is sorted, and past those parked with
-    PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
-    the journal's. So no plan scans the deployment's unsettled deliveries through
-    memory_deliveries_due, and a backlog the caller does not read costs at most that many
-    probes a name. None when a name holds more than that many owed deliveries or markers,
-    whoever reads them, or the names hold more than `UNPUBLISHED_MAX` the caller reads in
-    all; a name holding more parked deliveries than that holds a parked one of either kind,
-    whoever reads them. Its condition passes over rows the caller does not read, so that
-    caller runs it as private work. The read scope's condition reads the journal row's own
-    columns, on the probe of the journal each row already makes."""
+    `label_scope.admits` judges the row a delivery publishes, and lies inside the read scope
+    `read` (`_in_read`), that a read at their barrier waits for: each whose delivery owes
+    ClickHouse one of the `owed` targets, but a document whose vectors follow (`barrier`,
+    `search_backlog`), and with `marked` (a replicated ClickHouse) each delivery marker of
+    them (`unconfirmed.DELIVERED`; a direct write's names no revision). A revision whose
+    journal row is not found is read too. With `parked`, also whether such a revision holds
+    a parked delivery owing one of `owed`, of the kind `Parked` names; a "heads" revision is
+    judged by its journal row, so one whose row is not found is not, and a delivery parked
+    with PAYLOAD_CLEARED, which never sends, does not count. One statement, for a wait over
+    the revisions its caller reads (`pg_validation.admit_readable`), sent once
+    `unpublished_any` found something. It reads the deliveries and markers name by name:
+    each name is one range of memory_deliveries_owed, of memory_deliveries_parked and of the
+    markers' primary key, each read no further than `UNPUBLISHED_MAX` rows whoever reads
+    them (the parked ones in no order, as their index holds them, so none is sorted, and
+    past those parked with PAYLOAD_CLEARED, which that index does not tell apart), and each
+    row read one probe of the journal's. So no plan scans the deployment's unsettled
+    deliveries through memory_deliveries_due, and a backlog the caller does not read costs
+    at most that many probes a name. None when a name holds more than that many owed
+    deliveries or markers, whoever reads them, or the names hold more than `UNPUBLISHED_MAX`
+    the caller reads in all; a name holding more parked deliveries than that holds a parked
+    one of either kind, whoever reads them. Its condition passes over rows the caller does
+    not read, so that caller runs it as private work. The read scope's condition reads the
+    journal row's own columns, on the probe of the journal each row already makes."""
     # Each name once: the statement reads the deliveries once for each name listed.
     held = sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or not held:
@@ -3089,7 +3088,13 @@ async def gap(
         rows = {
             namespace: kept
             for namespace, found in rows.items()
-            if (kept := [g for g in found if _in_read_scope(read, g.row)])
+            if (
+                kept := [
+                    g
+                    for g in found
+                    if row_in_read_scope(read, g.row.get("user_id"), g.row.get("session_id"))
+                ]
+            )
         }
     return Gap(rows, over, parked, newest, frozenset(unread | missing))
 
@@ -3115,10 +3120,6 @@ async def _read_gap(
     again: list[Any] = [args[0], found, *args[2:]]
     in_read = _in_read(read, label_scope.binder(again))
     return list(await pg.fetch(_read_gap_sql(in_read, markers=markers), *again))
-
-
-def _in_read_scope(read: ReadFilters, row: Mapping[str, Any]) -> bool:
-    return row_in_read_scope(read, row.get("user_id"), row.get("session_id"))
 
 
 async def _gap_journal(
