@@ -36952,7 +36952,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1389. **The curator's dry run of a drafted answer, `reflection_distill`'s contrast
+1390. **The curator's dry run of a drafted answer, `reflection_distill`'s contrast
       reflection and an instance transfer's import are judged beside only the rows every
       reader of the namespace reads, and no write judged so is told of a pinned row that
       scope leaves out** (no migration, no setting, no stored form, no wire field;
