@@ -3,6 +3,8 @@ made on, and the reads match that definition at the indexed head."""
 
 from __future__ import annotations
 
+import asyncio
+import os
 import subprocess
 import time
 import uuid
@@ -14,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.clients.github import ReviewComment, parse_review_comment
-from server.code.app.index import gitrepo, mirrors, packs, review_placement
+from server.code.app.index import gitrepo, mirror_locks, mirrors, packs, review_placement
 from server.code.app.index.ingest_parse import parse_with_outcome
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.index.pr_reviews import reviews_for
@@ -166,6 +168,97 @@ async def test_a_failed_fetch_keeps_the_comment(
     lost = _comment(2, "c" * 40, 3)
     await review_placement.place_comments(mirror.cfg, {99: [lost], 7: [held]})
     assert mirror.fetches == [[99]]
+    assert (held.symbol, lost.symbol) == ("svc.a::retry", "")
+
+
+def _held_and_lost(mirror: _Mirror) -> tuple[ReviewComment, ReviewComment]:
+    """A comment on a commit the mirror holds and one on a pull head it lacks."""
+    held = _comment(1, _commit(mirror.upstream, FIRST), 7)
+    _git(mirror.upstream, "push", "-q", mirror.git_dir, "main")
+    return held, _comment(2, mirror.pull(7, f"# pull 7\n{FIRST}"), 8)
+
+
+def _fetch_lock(mirror: _Mirror) -> int:
+    """The mirror's fetch lock, taken as another writer of the host takes it."""
+    fd = mirror_locks.try_lock(mirror_locks.fetch_lock_path(mirror.git_dir))
+    assert fd is not None
+    return fd
+
+
+async def test_the_fetch_for_a_comment_holds_the_mirrors_fetch_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, FIRST)
+    held: list[bool] = []
+    fetch = gitrepo.fetch_pull_heads
+
+    async def probe(git_dir: str, remote: str, numbers: Any, **kw: Any) -> int:
+        fd = mirror_locks.try_lock(mirror_locks.fetch_lock_path(git_dir))
+        held.append(fd is None)
+        if fd is not None:
+            os.close(fd)
+        return await fetch(git_dir, remote, numbers, **kw)
+
+    monkeypatch.setattr(gitrepo, "fetch_pull_heads", probe)
+    c = _comment(1, sha, 7)
+    await review_placement.place_comments(mirror.cfg, {7: [c]})
+    assert held == [True] and c.symbol == "svc.a::retry"
+
+
+async def test_a_commit_fetched_while_waiting_for_the_lock_is_not_fetched_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    sha = mirror.pull(7, FIRST)
+    looked = asyncio.Event()
+    missing = gitrepo.missing_commits
+
+    async def seen(git_dir: str, shas: list[str], **kw: Any) -> list[str]:
+        found = await missing(git_dir, shas, **kw)
+        looked.set()
+        return found
+
+    monkeypatch.setattr(gitrepo, "missing_commits", seen)
+    fd = _fetch_lock(mirror)
+    c = _comment(1, sha, 7)
+    try:
+        task = asyncio.create_task(review_placement.place_comments(mirror.cfg, {7: [c]}))
+        await looked.wait()
+        await asyncio.sleep(0.1)
+        assert not task.done() and mirror.fetches == []
+        _git(Path(mirror.git_dir), "fetch", "-q", str(mirror.upstream), "refs/pull/7/head")
+    finally:
+        os.close(fd)
+    await asyncio.wait_for(task, 30)
+    assert mirror.fetches == [] and c.symbol == "svc.a::retry"
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["lock-free", "lock-held"])
+async def test_a_host_that_may_not_fetch_still_places_what_the_mirror_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, busy: bool
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    held, lost = _held_and_lost(mirror)
+    mirror.cfg.github_token_unopened = True  # the host may not reach the remote
+    fd = _fetch_lock(mirror) if busy else None
+    try:
+        await asyncio.wait_for(review_placement.place_comments(mirror.cfg, {7: [held, lost]}), 30)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    assert mirror.fetches == []
+    assert (held.symbol, lost.symbol) == ("svc.a::retry", "")
+
+
+async def test_a_lock_file_that_cannot_be_opened_keeps_the_local_placement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    held, lost = _held_and_lost(mirror)
+    os.mkdir(mirror_locks.fetch_lock_path(mirror.git_dir))
+    await review_placement.place_comments(mirror.cfg, {7: [held, lost]})
+    assert mirror.fetches == []
     assert (held.symbol, lost.symbol) == ("svc.a::retry", "")
 
 

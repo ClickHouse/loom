@@ -33,6 +33,8 @@ from contextlib import nullcontext
 from typing import Any
 
 from server.code.app.index import gitrepo, mirrors
+from server.code.app.index.bootstrap import fetches_into
+from server.code.app.index.mirror_locks import fetch_lock
 from server.code.app.index.pr_overlay import parse_symbols
 from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.resolve import _innermost, definitions_at_lines
@@ -111,19 +113,28 @@ def _tie_broken(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewComment]]) -> None:
-    missing = set(await gitrepo.missing_commits(git_dir, [c.original_commit_id for _, c in wanted]))
-    if not missing or not (settings.code_git_fetch_pr_heads and cfg.git_fetch_pr_heads):
+    """Fetch the pull heads of the comments whose commit the mirror lacks, under the
+    mirror's fetch lock, where this host may reach the remote."""
+    shas = [c.original_commit_id for _, c in wanted]
+    if not await gitrepo.missing_commits(git_dir, shas):
+        return
+    if not (settings.code_git_fetch_pr_heads and cfg.git_fetch_pr_heads and fetches_into(cfg)):
         return
     try:
-        await gitrepo.fetch_pull_heads(
-            git_dir,
-            cfg.git_remote,
-            [n for n, c in wanted if c.original_commit_id in missing],
-            token=cfg.github_token,
-            proxy_identity=cfg.git_proxy_identity,
-            by_path=gitrepo.is_path_entry(cfg),
-        )
-    except gitrepo.GitError as e:
+        async with fetch_lock(git_dir):
+            # another fetch may have brought them while this one waited
+            missing = set(await gitrepo.missing_commits(git_dir, shas))
+            if not missing:
+                return
+            await gitrepo.fetch_pull_heads(
+                git_dir,
+                cfg.git_remote,
+                [n for n, c in wanted if c.original_commit_id in missing],
+                token=cfg.github_token,
+                proxy_identity=cfg.git_proxy_identity,
+                by_path=gitrepo.is_path_entry(cfg),
+            )
+    except (gitrepo.GitError, OSError) as e:
         logger.info("review placement: pr heads of %s not fetched: %s", cfg.label, e)
 
 
