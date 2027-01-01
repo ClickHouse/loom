@@ -1304,14 +1304,16 @@ Loom revokes the subject and every spelling the org's directory pairs with it, i
 verified or not (a grant admits under verified pairs only): an email reaches the login
 handle of each account naming it (an SSO account's subject is its namespace, `u-…`), and a
 handle reaches its email. A stored handle that is the subject in another case is revoked
-too, with or without an email. For each, every token whose subject it is, every token it
-made or that descends from one of its tokens, and every refresh of its sign-in sessions are
-refused at once by the process that took the request, and by every other process at its next
-revocation refresh. Every mint reads revocations from their store (ClickHouse, or Postgres
-under the Postgres authority), so a sign-in, a device approval or an MCP connect for it gets
-no token either. The service accounts and MCP tokens it ends show as revoked in the Tokens
-list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
-accounts, their grants and their data stay; this is not erasure.
+too, with or without an email, a case read as ClickHouse's `lowerUTF8` reads it under
+either storage authority, so U+A7DC and U+019B are one letter in two cases. For each,
+every token whose subject it is, every token it made or that descends from one of its
+tokens, and every refresh of its sign-in sessions are refused at once by the process that
+took the request, and by every other process at its next revocation refresh. Every mint
+reads revocations from their store (ClickHouse, or Postgres under the Postgres authority),
+so a sign-in, a device approval or an MCP connect for it gets no token either. The service
+accounts and MCP tokens it ends show as revoked in the Tokens list, by `admin:<you>`, and
+their names are free again, as after a SCIM deactivation. The accounts, their grants and
+their data stay; this is not erasure.
 
 A subject that more than 1,000 pairs of handle and address name in the org answers 409
 `PRECONDITION_FAILED` with `reason: "too_many_spellings"`. The answer's `subjects` lists

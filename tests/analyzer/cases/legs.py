@@ -1786,6 +1786,21 @@ async def _unlinkable_under_postgres(
         pg_memory.linkable_ids = real  # type: ignore[assignment]
 
 
+async def _live_links_under_postgres(ch: RecordingCH, ident: tuple[str, ...]) -> None:
+    """The links of a hit's memory under Postgres, where the authority serves its id."""
+    from server.memory.store import code_links, pg_memory
+
+    async def served(org: str, idents: Any, label: Any) -> list[str]:
+        return [_REF_MID]
+
+    real = pg_memory.served_ids_at
+    pg_memory.served_ids_at = served  # type: ignore[assignment]
+    try:
+        await code_links._live_links_pg(ch, ORG, [ident])  # type: ignore[list-item]
+    finally:
+        pg_memory.served_ids_at = real  # type: ignore[assignment]
+
+
 async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links
 
@@ -1872,6 +1887,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the links of a hit's memory, by the ids served at its identity, and the heads behind
     # its code state, read by the identity
     await code_links.live_links(ORG, [memory[:5]], ch=ch)
+    await _live_links_under_postgres(ch, memory[:5])
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,

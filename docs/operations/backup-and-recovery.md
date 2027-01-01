@@ -1338,7 +1338,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   that second is a write the erasure did not cover. It runs a user erasure's
   `llm_response_cache.delete` whatever that checkpoint lists too: the step deletes
   cached model responses alone, which the next call stores again, so run again it
-  deletes nothing a user wrote. A replay keeps the documents a legal
+  deletes nothing a user wrote. It runs a `namespace` or `namespace_list` erasure's
+  `ask_precedents.delete` and `llm_response_cache.delete` whatever that checkpoint lists
+  as well: the two steps delete `memory.ask` precedents and cached model responses
+  alone, which the next ask or call stores again. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
   `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of

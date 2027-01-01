@@ -350,6 +350,8 @@ from server.memory.store import (
     record_query,
     refusals,
     review_gate,
+    rows_read,
+    shadow_holds_other_sets,
     withheld_writer_keys,
 )
 from server.memory.store import blacklist as blacklist_store
@@ -5493,12 +5495,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("s1", 0)],
         ch=c,  # type: ignore[arg-type]
     ),
-    # The live summaries of the entities a search hit names decide which of those hits'
-    # keys a read of the searches served lists.
+    # The summaries of the entities a search hit names decide which of those hits' keys a
+    # read of the searches served lists.
     "entity summaries a trace row lists": lambda c: read_entity_summaries(
         "acme",
         "team",
         ["alice"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The rows a search trace row names its hits by decide which of those hits it lists.
+    "rows a trace row names": lambda c: rows_read(
+        "acme",
+        "team",
+        [("team", "00000000-0000-0000-0000-000000000001", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow row of a set no longer stored decides whether a trace's hits that name no
+    # row are listed.
+    "shadow rows of other label sets": lambda c: shadow_holds_other_sets(
+        "acme",
+        "team~derived",
+        [7],
+        ["loom.memory"],
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(

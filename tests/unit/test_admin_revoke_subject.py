@@ -208,11 +208,17 @@ class _Store:
             if "sub" not in p:  # the stored handles that are a name in any case, each once
                 if self.handles_down:  # as the client raises for a server it cannot reach
                     raise BackendUnavailableError("ClickHouse is away")
+                # Both sides folded with lowerUTF8, as `str.lower` folds these names, and the
+                # name's Python fold bound too, which here is the same.
+                assert (
+                    "lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})" in sql
+                ), sql
+                assert p["low"] == p["name"].lower(), p
                 handles = list(
                     dict.fromkeys(
                         a["owner_email"]
                         for a in self.accounts
-                        if a["org"] == p["org"] and a["owner_email"].lower() == p["low"]
+                        if a["org"] == p["org"] and a["owner_email"].lower() == p["name"].lower()
                     )
                 )
                 if "ORDER BY owner_email" in sql:
