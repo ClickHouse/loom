@@ -35432,6 +35432,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bulk_audit_hidden_peers.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1342. **`conflicts.list`, `memory.proposals` and `memory.history` judge a conflict peer
+      held under two keys of one namespace by each key** (no migration, setting or wire
+      field; the answer differs by build). One id has a row under two keys of a namespace
+      after `namespace.restore` writes a snapshot of that namespace into it with
+      `rebind_agent`, which keeps each memory's id under the other agent (rule 1307). The
+      three ops name a peer of a row's `conflict_with` only where the request may read it
+      (`conflicts.ids_in_scope`), which they read from `loom.memory` under either memory
+      authority, with a statement only while the request's read scope is narrowed to a
+      user or a session or its label scope leaves out rows of the namespace. N reads one
+      entry for each key that holds a peer's id, judged by the request's label condition
+      on that key's newest version of it, and names the peer where the condition admits
+      one of them. N-1 reads one entry for each name, judged on the id's newest version
+      under any key of that name. The two differ where the label condition leaves that
+      newest version out and admits another key's newest version; a tombstone carries the
+      label columns of the row it deletes, so that newest version can be a deleted key's
+      tombstone. There N names the peer where N-1 leaves it out of `conflict_with`, and
+      `conflicts.list` on N-1 sets `conflict_with_hidden` on the row that names it.
+      Neither build tests a deleted flag: the version that names a peer can be a tombstone
+      the condition admits, under one key or two, and `memory.get_by_id` serves the peer
+      only where a version the condition admits is undeleted. N names every peer N-1
+      names. In every other state both builds answer alike, an id held under one key among
+      them. Nothing is stored: no fleet gate, and a rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1342. **The curator's failed-run keys and breadth read count only keys the caller is served
       toward their caps, and its reads decide their store figures before they look**
       (no migration, no setting, no wire field; no stored row changes shape;

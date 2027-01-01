@@ -987,10 +987,11 @@ as a row the entry is judged beside (`bulk_set._bulk_identity_dupes` under
 into a row of the batch's own namespace, where the entry is reinforced. A write by
 key that first lists the key's live rows (`memory.update`, `memory.amend`,
 `memory.apply_everywhere`) lists them under the condition, as its read by id does,
-so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals`
-name no conflicting peer the caller may not read, not even by its id, under any read scope
-(`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
-(`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
+so a hidden row makes no key ambiguous. `conflicts.list`, `memory.proposals` and
+`memory.history` name no conflicting peer the caller may not read, not even by its id,
+under any read scope (`conflicts.ids_in_scope`, each key that holds the id judged alone),
+and `conflicts.list` says that one was left out (`conflict_with_hidden`);
+`memory.dedup_list` names no canonical the caller may not read.
 `memory.dedup_resolve` settles a pair that list names, a pair stored in the shadow
 included. It finds both ids under the target and its shadow in one statement under the
 condition less the requested versions, reads in full only the heads that condition
