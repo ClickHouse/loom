@@ -184,9 +184,8 @@ def person_grants(columns: str, condition: str = "true", spellings: str = "$2::t
 )"""
 
 
-# Every row meets the condition (the table's CHECK). It reads a column the primary key lacks:
-# the key holds every other column the read names, and a cached generic plan would answer
-# from the keys of the whole org.
+# `version >= 0` holds on every row (NOT NULL, CHECK). The primary key lacks `version`, so a
+# cached generic plan cannot answer the read from the keys of the whole org.
 _GRANTED_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM {person_grants('namespace', 'version >= 0')} AS g"
     " ORDER BY namespace"
@@ -201,6 +200,17 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     return [str(r["namespace"]) for r in found]
 
 
+# One probe per index, `namespace_grants_by_subject` and `namespace_grants_wide_subjects`: an
+# OR of the two conditions lets a cached generic plan read the whole org instead.
+_SUBJECT_CANDIDATES = """SELECT DISTINCT subject FROM (
+    (SELECT subject FROM loom.namespace_grants
+     WHERE org = $1 AND lower(subject) = $2 AND version >= 0 OFFSET 0)
+    UNION ALL
+    (SELECT subject FROM loom.namespace_grants
+     WHERE org = $1 AND octet_length(subject) > length(subject) AND version >= 0 OFFSET 0)
+) AS g"""
+
+
 async def subject_candidates(
     org: str, lowered: str, *, namespaces: Sequence[str] | None = None
 ) -> list[str]:
@@ -213,16 +223,16 @@ async def subject_candidates(
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(STEP)
-    args: list[Any] = [org, lowered]
-    within = ""
-    if namespaces is not None:
-        args.append(list(namespaces))
-        within = " AND namespace = ANY($3::text[])"
-    found = await pg.fetch_rows(
-        f"SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1{within}"
-        f" AND {folded_or_wide('subject', '$2')}",
-        *args,
-    )
+    if namespaces is None:
+        found = await pg.fetch_rows(_SUBJECT_CANDIDATES, org, lowered)
+    else:
+        found = await pg.fetch_rows(
+            "SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1"
+            f" AND namespace = ANY($3::text[]) AND {folded_or_wide('subject', '$2')}",
+            org,
+            lowered,
+            list(namespaces),
+        )
     return [str(r["subject"]) for r in found]
 
 

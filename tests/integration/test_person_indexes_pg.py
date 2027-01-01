@@ -128,11 +128,11 @@ _SMALL_ORGS = (
 @pytest.fixture
 async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The server's pool on a migrated database of the test's own, the copies of the single
-    sign-on links, the alias rows and the service accounts taken as passed, and a connection
-    to it with the server's JSON codecs."""
+    sign-on links, the alias rows, the service accounts and the grants taken as passed, and a
+    connection to it with the server's JSON codecs."""
     import asyncpg
 
-    passed = {pg_sso_links.STEP, pg_alias_rows.STEP, pg_service_accounts.STEP}
+    passed = {pg_sso_links.STEP, pg_alias_rows.STEP, pg_service_accounts.STEP, pg_grants.STEP}
     monkeypatch.setattr(mode_steps, "_passed", passed)
     async with own_database() as dsn:
         await pg.close_pool()
@@ -238,6 +238,10 @@ def _reads(person: str) -> dict[str, Read]:
             {grants},
         ),
         "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
+        "grant subjects": (
+            lambda: pg_grants.subject_candidates(ORG, person),
+            {grants, "namespace_grants_wide_subjects"},
+        ),
         "administered tokens": (
             lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
