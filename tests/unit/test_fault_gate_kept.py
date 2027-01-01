@@ -1,14 +1,16 @@
 """The fault gate's content profile on the content scale ladder's kept services
 (scripts/gates/testsupport/fault_gate/kept.py): the shards are databases of the run on the
 kept writer service, whose Cloud service backs them up; the gate takes the run's ClickHouse
-user and adds it to its own replicas, which start with the dev user; the servers get a key
-that views the services and never the ladder's key; setup starts no backup store or shard
-container; and the target refuses to start without its services, its key or the run's
-user."""
+user and adds it to its own replicas, which start with the dev user and log in to each other
+as the run's; the servers get a key that views the services and never the ladder's key;
+setup starts no backup store or shard container; and the target refuses to start without its
+services, its key or the run's user."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import sys
 from collections.abc import Iterator
@@ -221,29 +223,79 @@ def test_the_gate_s_own_replicas_get_the_run_s_user_before_its_databases(
     assert ran == expected
 
 
-def test_the_replicas_start_with_the_dev_user_that_every_config_they_mount_names() -> None:
+def _mounted_configs() -> dict[str, ElementTree.Element]:
+    """Each config file the replicas mount, by its path in the compose file."""
     compose = yaml.safe_load(COMPOSE.read_text())
-    env = compose["x-replica-env"]
+    mounts = [v.split(":")[0] for v in compose["x-replica-volumes"]]
+    return {
+        m: ElementTree.parse(COMPOSE.parent / m).getroot() for m in mounts if m.endswith(".xml")
+    }
+
+
+def test_the_replicas_start_with_the_dev_user_a_replicated_database_reads_them_as() -> None:
+    env = yaml.safe_load(COMPOSE.read_text())["x-replica-env"]
     bootstrap = env["CLICKHOUSE_USER"]
     assert (bootstrap, env["CLICKHOUSE_PASSWORD"]) == (CH_USER, CH_PASSWORD)
-    mounts = [v.split(":")[0] for v in compose["x-replica-volumes"]]
-    configs = [m for m in mounts if m.endswith(".xml")]
+    configs = _mounted_configs()
     assert "../deploy/clickhouse-config/nlp_user_settings.xml" in configs
     assert "./clickhouse-replicas/replica.xml" in configs
     logins = []
-    for config in configs:
-        root = ElementTree.parse(COMPOSE.parent / config).getroot()
+    for path, root in configs.items():
         # The image's setup gives its password to CLICKHOUSE_USER alone: a server with
         # another user declared without one refuses to start.
         for user in root.findall("users/*"):
-            assert user.tag == bootstrap or user.find("password") is not None, (config, user.tag)
-        for replica in root.findall("remote_servers/*/shard/replica"):
-            logins.append((replica.findtext("user"), replica.findtext("password")))
+            assert user.tag == bootstrap or user.find("password") is not None, (path, user.tag)
         for collection in root.findall("named_collections/*"):
             login = collection.findtext("cluster_username"), collection.findtext("cluster_password")
             logins.append(login)
-    # The replicas read each other, and a Replicated database reads them, as that user.
-    assert logins and set(logins) == {(CH_USER, CH_PASSWORD)}
+    # A Replicated database reads the replicas as that user, which they have from the start.
+    assert logins == [(CH_USER, CH_PASSWORD)]
+
+
+def _cluster_logins(host_env: dict[str, str]) -> list[tuple[str | None, str | None]]:
+    """The login of each replica of the `default` cluster, as a replica reads it from its
+    config and its environment, the compose file's under `host_env`."""
+    env = yaml.safe_load(COMPOSE.read_text())["x-replica-env"]
+    # ${VAR:-default}, as compose substitutes it.
+    container = {
+        name: re.sub(r"\$\{(\w+):-([^}]*)\}", lambda m: host_env.get(m[1]) or m[2], str(value))
+        for name, value in env.items()
+    }
+
+    def value(element: ElementTree.Element | None) -> str | None:
+        if element is None:
+            return None
+        name = element.get("from_env")
+        return container.get(name) if name else element.text
+
+    return [
+        (value(replica.find("user")), value(replica.find("password")))
+        for root in _mounted_configs().values()
+        for replica in root.findall("remote_servers/default/shard/replica")
+    ]
+
+
+@pytest.mark.parametrize("dev_user", [False, True], ids=["run-user", "dev-user"])
+def test_a_replica_runs_a_read_the_other_sends_it_as_the_run_s_user(
+    dev_user: bool, deployment: KeptDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A replica runs a read the other sends it as the `default` cluster's login, and
+    # `loom cell attach` refuses a host that runs its reads as another user than its own.
+    ran: list[dict[str, str]] = []
+    monkeypatch.setattr(deployment, "run", lambda argv, env, timeout: ran.append(env))
+    if dev_user:
+        deployment.ch_user, deployment.ch_password = CH_USER, CH_PASSWORD
+
+    deployment.compose("up", "-d", "--wait")
+
+    [env] = ran
+    run = (deployment.ch_user, deployment.ch_password)
+    assert _cluster_logins(env) == [run, run]
+    # A stack started without the gate, as the integration cases start it, keeps the dev
+    # user.
+    for name in ("LOOM_REPLICAS_CLUSTER_USER", "LOOM_REPLICAS_CLUSTER_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    assert _cluster_logins(dict(os.environ)) == [(CH_USER, CH_PASSWORD)] * 2
 
 
 def test_the_cell_attaches_with_the_dev_and_the_run_s_user_allowed(

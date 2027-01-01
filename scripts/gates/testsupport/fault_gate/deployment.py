@@ -677,8 +677,17 @@ class ReplicatedDeployment(Deployment):
     # -- ClickHouse -------------------------------------------------------------------------
 
     def compose(self, *args: str, timeout: float = 300) -> None:
+        # The `default` cluster logs in as the run's user, so a replica runs a read the
+        # other sends it as that user: `loom cell attach` refuses a host that runs one as
+        # another.
+        env = {
+            **os.environ,
+            "LOOM_REPLICAS_CLUSTER_USER": self.ch_user,
+            "LOOM_REPLICAS_CLUSTER_PASSWORD": self.ch_password,
+        }
         self.run(
             ["docker", "compose", "-p", self.ch_project, "-f", str(COMPOSE), *args],
+            env=env,
             timeout=timeout,
         )
 

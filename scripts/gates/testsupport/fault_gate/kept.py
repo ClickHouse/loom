@@ -7,11 +7,12 @@ and dropped at teardown.
 
 A server reaches the cell and the shards as one ClickHouse user, so the gate reaches the
 services as the run did, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD`, and adds that user to
-the cell's replicas, which start with the dev user. Cloud backs the services up, so the
-servers read the writer's backup configuration with the key in `LOOM_CONTENT_CLOUD_API_KEY`,
-which only views the services and their backups; the gate finds the writer's service with
-it. The shards hold no backups of Loom's to judge (I5), and the services keep no filesystem
-cache log to judge a cold search by (I4): the local profile's run judges both.
+the cell's replicas, which start with the dev user and log in to each other as the run's.
+Cloud backs the services up, so the servers read the writer's backup configuration with the
+key in `LOOM_CONTENT_CLOUD_API_KEY`, which only views the services and their backups; the
+gate finds the writer's service with it. The shards hold no backups of Loom's to judge (I5),
+and the services keep no filesystem cache log to judge a cold search by (I4): the local
+profile's run judges both.
 """
 
 from __future__ import annotations
