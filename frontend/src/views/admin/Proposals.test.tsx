@@ -592,8 +592,9 @@ describe("ProposalsPanel", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
-  const opinion = (memory_id: string, over: Partial<CuratorOpinion> = {}): CuratorOpinion => ({
-    memory_id,
+  const opinion = (row: MemoryProposal, over: Partial<CuratorOpinion> = {}): CuratorOpinion => ({
+    memory_id: row.memory_id,
+    memory_key: row.memory_key,
     // Titles no client could hold: the words on screen are the server's.
     verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
     reason: { code: "not_durable", title: "True for one task only" },
@@ -605,7 +606,7 @@ describe("ProposalsPanel", () => {
   it("shows the model opinion apart from the advice for an admin", async () => {
     const advised: MemoryProposal = { ...P, advice: "accept", advice_reasons: [READY] };
     const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
-    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion(P)] } });
     await show([advised, plain]);
     // One read, for the opinions on the rows listed.
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
@@ -645,9 +646,20 @@ describe("ProposalsPanel", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  it("shows an opinion beside the copy of an id the server judged alone", async () => {
+    // One id can be listed at two keys, as after a namespace is restored into itself under
+    // another agent, and the copies' texts can differ. Fails when the verdict on one copy
+    // is shown beside the other too.
+    const copy: MemoryProposal = { ...P, memory_key: "deploy_window_copy", content_sha256: "d".repeat(64) };
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion(copy)] } });
+    await show([copy, P]);
+    await waitFor(() => expect(opinionLine("deploy_window_copy")).not.toBeNull());
+    expect(opinionLine("deploy_window")).toBeNull();
+  });
+
   it.each(["viewer", "writer"] as const)("makes no opinions call below admin: %s", async (role) => {
     signIn(role);
-    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1")] } });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion(P)] } });
     await show([P]);
     expect(opinionLine("deploy_window")).toBeNull();
     const dialog = await open();
@@ -660,7 +672,9 @@ describe("ProposalsPanel", () => {
     // asked about, or when the row or the review still shows what the model said.
     const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
     // Words no client could hold: the reason on screen is the server's.
-    const withheld = [{ memory_id: "m1", reason: "proposal_changed", title: "Text changed, the server says" }];
+    const withheld = [
+      { memory_id: "m1", memory_key: P.memory_key, reason: "proposal_changed", title: "Text changed, the server says" },
+    ];
     vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [], withheld } });
     await show([P, plain]);
     await waitFor(() =>
@@ -683,7 +697,7 @@ describe("ProposalsPanel", () => {
     ["unclear", "not_durable"],
     ["does_not_fit", "unclear"],
   ])("asks for a new opinion if the verdict %s disagrees with %s", async (verdict, reason) => {
-    const invalid = opinion("m1", {
+    const invalid = opinion(P, {
       verdict: { code: verdict, title: "Old verdict" },
       reason: { code: reason, title: "Old reason" },
     });
@@ -700,7 +714,7 @@ describe("ProposalsPanel", () => {
     // A server one release behind serves the opinion in `items`, marked `earlier_guide`,
     // and sends no `withheld` list. Fails when its verdict is shown: it answers a guide the
     // namespace no longer has.
-    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion(P, { earlier_guide: true })] } });
     await show([P]);
     await waitFor(() =>
       expect(opinionLine("deploy_window")).toHaveTextContent(/^Needs a new opinion: Guide changed since opinion$/),
@@ -760,7 +774,7 @@ describe("ProposalsPanel", () => {
     let answer: (said: Answer) => void = () => {};
     let fail: (e: Error) => void = () => {};
     vi.mocked(curatorStatus)
-      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockResolvedValueOnce({ opinions: { items: [opinion(P)] } })
       .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
       .mockImplementationOnce(() => new Promise<Answer>((_, reject) => (fail = reject)));
     render(<ProposalsPanel />);
@@ -772,7 +786,7 @@ describe("ProposalsPanel", () => {
     await act(async () => {});
     expect(opinionLine("deploy_window")).not.toBeNull();
     // The answer is what the rows then show.
-    await act(async () => answer({ opinions: { items: [opinion("m2")] } }));
+    await act(async () => answer({ opinions: { items: [opinion(plain)] } }));
     expect(opinionLine("deploy_window")).toBeNull();
     expect(opinionLine("standup_time")).not.toBeNull();
 
@@ -3247,6 +3261,7 @@ describe("more pages of proposals", () => {
   const CUT = "More proposals wait. This deployment lists only the first page for now.";
   const opinion = (memory_id: string, title = "Does not fit, the server says"): CuratorOpinion => ({
     memory_id,
+    memory_key: `key_${memory_id.slice(1)}`,
     verdict: { code: "does_not_fit", title },
     reason: { code: "not_durable", title: "True for one task only" },
   });
@@ -3587,6 +3602,7 @@ describe("a request for opinions on the Proposals tab", () => {
   });
   const opinion: CuratorOpinion = {
     memory_id: "m1",
+    memory_key: P.memory_key,
     verdict: { code: "fits", title: "Fits, the server says" },
     reason: { code: "in_scope", title: "In the guide's scope" },
   };
@@ -3639,6 +3655,8 @@ describe("a request for opinions on the Proposals tab", () => {
 
   describe("with a second page listed", () => {
     const row = (n: number): MemoryProposal => ({ ...P, memory_id: `m${n}`, memory_key: `key_${n}` });
+    /** The opinion on `row(n)`. */
+    const opinionOn = (n: number): CuratorOpinion => ({ ...opinion, memory_id: `m${n}`, memory_key: `key_${n}` });
     const lineAt = (key: string) =>
       within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
     const idsOf = (call: number) => vi.mocked(curatorStatus).mock.calls[call][1].memoryIds;
@@ -3665,9 +3683,7 @@ describe("a request for opinions on the Proposals tab", () => {
         opinions: {
           items:
             state === "done"
-              ? ["m1", "m101"]
-                  .filter((id) => asked.memoryIds?.includes(id))
-                  .map((id) => ({ ...opinion, memory_id: id }))
+              ? ["m1", "m101"].filter((id) => asked.memoryIds?.includes(id)).map((id) => opinionOn(Number(id.slice(1))))
               : [],
           request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
         },
@@ -3709,7 +3725,7 @@ describe("a request for opinions on the Proposals tab", () => {
         if (later && fails) throw new Error("no answer");
         return {
           opinions: {
-            items: later ? [{ ...opinion, memory_id: "m101", verdict: { code: "fits", title } }] : [],
+            items: later ? [{ ...opinionOn(101), verdict: { code: "fits", title } }] : [],
             request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
           },
         };
@@ -3754,7 +3770,7 @@ describe("a request for opinions on the Proposals tab", () => {
         if (later && fails) throw new Error("no answer");
         return {
           opinions: {
-            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            items: later ? [opinionOn(101)] : [],
             request: request({ state: "running", asked: 2 }),
           },
         };
@@ -3802,7 +3818,7 @@ describe("a request for opinions on the Proposals tab", () => {
         if (later && fails) throw new ApiError({ status: 503, message: "no answer", requestId: `r${++answers}` });
         return {
           opinions: {
-            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            items: later ? [opinionOn(101)] : [],
             request: request({ state: "running", asked: 2 }),
           },
         };
@@ -3856,8 +3872,8 @@ describe("a request for opinions on the Proposals tab", () => {
       const done = request({ state: "done", asked: 2, answered: 2, calls: 2 });
       vi.mocked(curatorStatus)
         .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running", asked: 2 }) } })
-        .mockResolvedValueOnce({ opinions: { items: [{ ...opinion, memory_id: "m3" }], request: done } })
-        .mockResolvedValue({ opinions: { items: [opinion, { ...opinion, memory_id: "m3" }], request: done } });
+        .mockResolvedValueOnce({ opinions: { items: [opinionOn(3)], request: done } })
+        .mockResolvedValue({ opinions: { items: [opinionOn(1), opinionOn(3)], request: done } });
       await twoPages([row(1), row(2)], [row(3)]);
       await waitFor(() => expect(lineAt("key_3")).not.toBeNull());
       expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
@@ -3898,7 +3914,7 @@ describe("a request for opinions on the Proposals tab", () => {
       state = "done";
       await pass(POLL_MS);
       expect(out).toHaveLength(2);
-      await act(async () => out[1](said([{ ...opinion, memory_id: "m101" }])));
+      await act(async () => out[1](said([opinionOn(101)])));
       expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
 
       // The read asked first answers last.

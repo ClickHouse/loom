@@ -312,7 +312,11 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
 
 
 async def _chosen(
-    org: str, namespace: str, guide_revision: int, chosen: Sequence[tuple[str, str]]
+    org: str,
+    namespace: str,
+    guide_revision: int,
+    chosen: Sequence[tuple[str, str]],
+    work: ModelWork,
 ) -> list[dict[str, Any]]:
     """The proposals a request names that are still to ask about, in the request's
     order: each `(id, hash prefix)` of `chosen` with a copy that is a pending proposal a
@@ -323,7 +327,11 @@ async def _chosen(
     filer names the copy it reads. An id of another namespace or of a row no model may
     be sent names nothing. The bound is the step's own, whatever the row names: the
     first `OPINIONS_A_PASS` distinct ids, as many as a pass takes up, each with the
-    prefix it is first named with."""
+    prefix it is first named with. The read takes the newest
+    `LOOM_MEMORY_PROPOSALS_SCAN_CAP` rows of those ids, or as many rows as ids when the
+    ids are more. When it comes back full, a named proposal it did not find may lie past
+    the cut: it is left on `work` under `unanswered`, as one the step took up and has no
+    opinion on, and not dropped as a decided one is."""
     first: dict[str, str] = {}
     for memory_id, prefix in chosen:
         first.setdefault(memory_id, prefix)
@@ -331,20 +339,22 @@ async def _chosen(
     ids = [memory_id for memory_id, _ in chosen]
     if not ids:
         return []
-    found = await store.opinion_rows(
-        org, namespace, limit=int(settings.memory_proposals_scan_cap), ids=ids
-    )
+    limit = max(int(settings.memory_proposals_scan_cap), len(ids))
+    found = await store.opinion_rows(org, namespace, limit=limit, ids=ids)
     copies: dict[tuple[str, str], dict[str, Any]] = {}
     for r in _newest(found, "id", "content_sha256"):
         if r["content_sha256"]:
             prefix = hash_prefix(r["content_sha256"])
             copies[(r["id"], prefix)] = {**r, "hash_prefix": prefix}
     asked = await opinion_keys(org, namespace)
-    return [
-        copies[(memory_id, prefix)]
-        for memory_id, prefix in chosen
-        if (memory_id, prefix) in copies and (memory_id, prefix, guide_revision) not in asked
-    ]
+    todo = [key for key in chosen if (*key, guide_revision) not in asked]
+    if len(found) == limit:
+        work.unanswered += [
+            {"memory_id": memory_id, "hash_prefix": prefix, "guide_revision": guide_revision}
+            for memory_id, prefix in todo
+            if (memory_id, prefix) not in copies
+        ]
+    return [copies[key] for key in todo if key in copies]
 
 
 async def _ask(
@@ -441,7 +451,7 @@ async def run_step(
     todo = await (
         _eligible(org, namespace, guide.revision)
         if chosen is None
-        else _chosen(org, namespace, guide.revision, chosen)
+        else _chosen(org, namespace, guide.revision, chosen, work)
     )
     texts = await store.opinion_texts(org, namespace, todo, chars=codes.OPINION_TEXT_MAX)
     capture = await capture_consent.resolve_or_off(org, namespace) if texts else "off"
@@ -496,7 +506,7 @@ async def run_step(
 
 
 async def current_opinions(
-    org: str, namespace: str, lookback: Lookback | None = None
+    org: str, namespace: str, lookback: Lookback | None = None, *, pass_figures: bool
 ) -> CuratorOpinions:
     """The stored opinions of the pending proposals a model may be sent, the newest
     proposal first. A verdict is served only for a proposal's content now at the
@@ -515,6 +525,13 @@ async def current_opinions(
     judged against. The step asks about each copy's text, so the copy a caller reads
     gets an opinion of its own. The cut counts every row read, so each copy and each row
     of the shadow takes a place under it.
+
+    `pass_figures` says whether the caller is served the pass's figures
+    (`codes.pass_figures_served`). A caller who is not is listed no `proposal_changed`
+    entry: an opinion on other text than its copy holds can be one on a copy of the id
+    its label scope leaves out, asked about before its own copy or in its place, as when
+    its own copy's text is empty or reads as `high` and is never sent. Its verdicts and
+    its `evidence_changed` entries are judged on opinions on its own copy's text alone.
 
     The guide is read last and sequentially: a revision saved while the opinions were
     read, or a moment ago on another replica, is the one the comparison uses."""
@@ -563,7 +580,7 @@ async def current_opinions(
                     prompt_version=said.prompt_version,
                 )
             )
-        elif r["id"] in unserved:
+        elif r["id"] in unserved and (unserved[r["id"]] or pass_figures):
             reason = EVIDENCE_CHANGED if unserved[r["id"]] else PROPOSAL_CHANGED
             out.withheld.append(
                 CuratorWithheldOpinion(

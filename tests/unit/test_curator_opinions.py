@@ -638,7 +638,7 @@ async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opin
     metadata = {"prompt_version": version, "opinions": stored}
     await run.close_pass(row, failed=False, metadata=metadata)
     assert opinions.answered(metadata) == 1
-    current = await opinions.current_opinions(ORG, NS)
+    current = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert [o.memory_id for o in current.items] == [_id(2)]
     assert current.items[0].prompt_version == version
     assert not current.withheld
@@ -646,7 +646,7 @@ async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opin
     assist.model.default = '{"reason": "sensitive"}'
     await assist.tick()
     assert assist.model.asked() == [1]
-    after = await opinions.current_opinions(ORG, NS)
+    after = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert [(o.verdict.code, o.reason.code) for o in after.items] == [
         ("does_not_fit", "sensitive"),
         ("fits", "in_scope"),
@@ -866,7 +866,7 @@ async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
     monkeypatch.setattr(curator_gates, "current_guide", current_guide)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     monkeypatch.setattr(run, "request_rows", no_request)
-    served = await opinions.current_opinions(ORG, NS)
+    served = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert [o.memory_id for o in served.items] == order
 
 
@@ -943,7 +943,7 @@ async def test_the_status_judges_an_opinion_against_the_newest_copy_of_an_id(
     )
     # The model read the newest copy of proposal 1 and an older copy of proposal 2.
     _opinions_stored(monkeypatch, ch, (1, _sha(1, 1)), (2, _sha(2)))
-    served = await opinions.current_opinions(ORG, NS)
+    served = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert [(o.memory_id, o.memory_key) for o in served.items] == [(_id(1), "fact-1-copy")]
     assert [(w.memory_id, w.memory_key, w.reason) for w in served.withheld] == [
         (_id(2), "fact-2-copy", prompts.PROPOSAL_CHANGED)
@@ -1031,7 +1031,9 @@ async def test_the_status_judges_the_newest_copy_its_caller_reads_under_the_name
         return reads
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    served = await opinions.current_opinions(ORG, NS)
+    served = await opinions.current_opinions(
+        ORG, NS, pass_figures=codes.pass_figures_served(reads, NS)
+    )
     assert [(o.memory_id, o.memory_key) for o in served.items] == [
         (_id(1), "fact-1"),
         (_id(2), "fact-2"),
@@ -1087,8 +1089,10 @@ async def test_a_copy_the_caller_cannot_read_leaves_the_status_as_without_it(
         ch.statements = 0
         with request_work.http_owner({}):
             work = request_work.begin()
-            await request_work.scope_and_withhold(ORG, [NS])
-            answer = await opinions.current_opinions(ORG, NS)
+            scope = await request_work.scope_and_withhold(ORG, [NS])
+            answer = await opinions.current_opinions(
+                ORG, NS, pass_figures=codes.pass_figures_served(scope, NS)
+            )
             timing = server_timing_header(1, narrowed=False)
             columns = request_work_columns(work)
         return answer.model_dump(), ch.statements, timing, columns
@@ -1140,16 +1144,17 @@ async def test_one_opinion_per_hash_and_guide_revision(assist: _Assist) -> None:
     assert {o["guide_revision"] for o in row["metadata"]["opinions"]} == {4}
 
 
-def _two_copies() -> list[dict[str, Any]]:
-    """Proposal 1 at its key and, newer, at a second key with other content, the text
-    of proposal 11: as a namespace restored into itself under another agent holds it."""
+def _two_copies(n: int = 1) -> list[dict[str, Any]]:
+    """Proposal `n` at its key and, newer, at a second key with other content, the text
+    of proposal `n` followed by 1: as a namespace restored into itself under another
+    agent holds it."""
     copy = {
-        **_proposal(1, text="PROPOSAL-MARK-11 the copy"),
-        "memory_key": "deploy/fact-1-copy",
+        **_proposal(n, text=f"PROPOSAL-MARK-{n}1 the copy"),
+        "memory_key": f"deploy/fact-{n}-copy",
         "version": 2,
-        "content_sha256": _sha(1, 1),
+        "content_sha256": _sha(n, 1),
     }
-    return [copy, _proposal(1)]
+    return [copy, _proposal(n)]
 
 
 @pytest.mark.asyncio
@@ -1246,7 +1251,7 @@ async def test_a_request_asks_only_its_ids(assist: _Assist) -> None:
         assert assist.events[i - 3 : i] == ["mode", "flush", "cap"]
     assert {c.identity["operation"] for c in assist.model.calls} == {"worker.curator"}
     # `curator.status` serves the request's opinions beside the pass's.
-    served = await opinions.current_opinions(ORG, NS)
+    served = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert sorted(o.memory_id for o in served.items) == [_id(n) for n in (1, 2, 3, 4, 5)]
 
     # No call starts 60 s after the take: the third proposal waits for a pass.
@@ -1327,6 +1332,32 @@ async def test_a_request_asks_about_the_copy_whose_content_it_was_filed_on(
     assert assist.model.asked() == [1, 11]
     assert [o["hash_prefix"] for o in row["metadata"]["opinions"]] == [
         opinions.hash_prefix(_sha(1, 1))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_request_reads_each_id_it_names_whatever_the_scan_cap(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the ids a request names is cut at a scan cap below their
+    number, or when a named proposal past the cut of a full read is dropped as a decided
+    one is: the request would close `done` with no opinion and no `unanswered` entry for
+    a proposal its plan counted and priced."""
+    await assist.tick()
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
+    assist.proposals = [_proposal(n) for n in (1, 2, 3)]
+    row = await assist.request((1, 0), (2, 0), (3, 0))
+    assert assist.model.asked() == [1, 2, 3]
+    assert assist.reads_by_id[-1] == ([_id(1), _id(2), _id(3)], 3)
+    assert row["metadata"]["unanswered"] == []
+
+    # Two copies of proposal 4 fill a read of two rows, and proposal 5 lies past the cut.
+    assist.model.calls.clear()
+    assist.proposals = [*_two_copies(4), _proposal(5)]
+    row = await assist.request((4, 0), (5, 0))
+    assert assist.model.asked() == [4]
+    assert row["metadata"]["unanswered"] == [
+        {"memory_id": _id(5), "hash_prefix": opinions.hash_prefix(_sha(5)), "guide_revision": 3}
     ]
 
 
@@ -1685,6 +1716,95 @@ async def test_withheld_obeys_limit_and_memory_ids(
     assert (_counts(cut), _counts(named)) == ((0, 4), (0, 4))
 
 
+def _reads_the_older_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the label scope of a caller who does not hold a removal the newer copy of
+    an id carries, and so is not served the pass's figures."""
+    reads = label_scope.LabelScope(targets=(NS,), unheld={NS: (UNHELD_REMOVAL,)})
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return reads
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_the_caller_cannot_read_lists_no_changed_proposal_before_its_own_is_asked(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `curator.status` lists or counts an id as `proposal_changed` to a caller
+    not served the pass's figures, whose label scope leaves the newer copy of the id out,
+    while the copy it reads has no opinion yet: the pass's bound reached the newer copy
+    and left the older for the next pass. The entry would tell the caller that a copy it
+    cannot read holds other text, where without that copy the id has no entry. Its own
+    copy's verdict, once asked about, and an `evidence_changed` entry on it are served."""
+    _serving(assist, monkeypatch)
+    # Nineteen newer proposals, then the two copies of proposal 1: the pass's twenty
+    # calls reach the newer copy alone.
+    others = [_proposal(n) for n in range(2, 21)]
+    assist.proposals = [*others, *_two_copies()]
+    await assist.tick()
+    assert assist.model.asked() == [*range(2, 21), 11]
+    # The rows the caller reads: every one but the newer copy.
+    _reads_the_older_copy(monkeypatch)
+    assist.proposals = [*others, _proposal(1)]
+    out = await _status(sections=["opinions", "proposals"])
+    assert _lists(out) == ([_id(n) for n in range(2, 21)], [])
+    assert _counts(out) == (19, 0)
+
+    # The next pass asks about the older copy: the caller is served its verdict.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    assist.proposals = [*others, *_two_copies()]
+    assist.model.calls.clear()
+    await assist.tick()
+    assert assist.model.asked() == [1]
+    _reads_the_older_copy(monkeypatch)
+    assist.proposals = [*others, _proposal(1)]
+    out = await _status(sections=["opinions", "proposals"])
+    assert [(o.memory_id, o.memory_key) for o in out.opinions.items][-1] == (
+        _id(1),
+        "deploy/fact-1",
+    )
+    assert _counts(out) == (20, 0)
+    # A new revision of the guide: an opinion on the caller's own copy's text is listed.
+    assist.guide = (4, GUIDE)
+    out = await _status(sections=["opinions", "proposals"])
+    assert _lists(out) == ([], [_withheld(n, "evidence_changed") for n in [*range(2, 21), 1]])
+    assert _counts(out) == (0, 20)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["", "PROPOSAL-MARK-1 the deploy user's password=hunter2xyzzy42"],
+    ids=["empty", "reads high"],
+)
+async def test_a_copy_whose_text_is_never_sent_lists_no_changed_proposal_to_its_reader(
+    text: str, assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `curator.status` lists or counts an id as `proposal_changed` to a caller
+    not served the pass's figures, whose label scope leaves the newer copy of the id out,
+    when the copy it reads is never asked about: its text is empty, which a pass skips,
+    or reads as `high`, which a pass lists under `unanswered`. The opinion on the newer
+    copy would keep the id withheld from that caller for as long as both copies stand."""
+    _serving(assist, monkeypatch)
+    older = {**_proposal(1), "text": text}
+    copy = _two_copies()[0]
+    assist.proposals = [copy, older]
+    for _ in range(2):
+        await assist.tick()
+    assert assist.model.asked() == [11]
+    # A caller who reads every row is served the verdict on the newer copy.
+    out = await _status(sections=["opinions", "proposals"])
+    assert [(o.memory_id, o.memory_key) for o in out.opinions.items] == [
+        (_id(1), "deploy/fact-1-copy")
+    ]
+    _reads_the_older_copy(monkeypatch)
+    assist.proposals = [older]
+    out = await _status(sections=["opinions", "proposals"])
+    assert _lists(out) == ([], [])
+    assert _counts(out) == (0, 0)
+
+
 @pytest.mark.asyncio
 async def test_a_proposal_asked_again_is_served_and_no_longer_withheld(
     assist: _Assist, monkeypatch: pytest.MonkeyPatch
@@ -1778,7 +1898,7 @@ async def test_a_guide_saved_during_the_status_read_never_serves_the_old_verdict
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     monkeypatch.setattr(curator_gates, "current_guide", current_guide)
-    served = await opinions.current_opinions(ORG, NS)
+    served = await opinions.current_opinions(ORG, NS, pass_figures=True)
     assert served.items == []
     assert [w.model_dump() for w in served.withheld] == [_withheld(1, "evidence_changed")]
     assert reads == [("proposals", False), ("opinions", False), ("guide", True)]
