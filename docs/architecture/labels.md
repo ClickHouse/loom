@@ -412,7 +412,9 @@ its derived shadow's, in the review queue's page, so without the term the shadow
 wait by a record whose writer's row in the namespace the request does not read. A decision's
 view in a knowledge read (`decision_targets.reader_view`) falls back to the key's record
 history only when the history's newest record is not active: an active one is a record the
-read of the active records left out. The record a decision key is judged by whoever reads
+read of the active records left out. The history answers one newest record a key across
+the namespace and its derived shadow, so a newest record hidden under either name hides
+the key. The record a decision key is judged by whoever reads
 (`records.judged_record_labels`), which a decision strata report's stored figures leave
 out when it carries a label, carries its own label columns joined with that row's, read in
 the same statement, since the reads judge it by both: a declassification rewrites the row
@@ -6090,8 +6092,9 @@ row a shared read serves beside the reply's own rows, as the citation check's do
 rows (`request_work.note_served_aside`), adds its label and its namespace as a noted row
 does but is not a row the handler noted, so a reply that noted none still takes the
 fallback above. A decision a reader is served (`decision_targets.reader_view`) notes so
-the rows that make it readable and the record whose text it serves, a decision of another
-namespace or of a derived shadow included
+the rows that make it readable, the record whose text it serves and the writer's row of
+any type that an active record was judged by, a decision of another namespace or of a
+derived shadow included
 ([decision lineage](decision-lineage.md#a-decisions-version-and-digests)). A stored answer
 keeps the namespaces its handler noted as its own alone: its replay records such a row's
 namespace through the check that admitted the handler there, which the citation check's

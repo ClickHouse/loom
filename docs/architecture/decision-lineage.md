@@ -1407,6 +1407,9 @@ decision keeps the digests of its last record. The record history
 (`records.decision_record_history`) reads each record's latest row and answers the newest
 record: the active one, else the one said latest (its `valid_at`, else when it was
 written), then the one first written latest, with the version it was first written at.
+It answers one row a key across the namespace and its derived shadow, and the caller's
+label scope judges that newest record, so a hidden newest record hides the key and never
+brings back an older record stored under the other name.
 A rewrite in place keeps that version, and keeps the ordinal unless it changes the
 record's stored `revision`. Liveness and departures follow the
 upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
@@ -1423,8 +1426,13 @@ identity's than the row the reader holds, and no older text is served in its pla
 Each decision a caller may read goes to the run's record beside the reply's own rows
 (`request_work.note_served_aside`): the rows in its read scope that make the key readable
 and name its last writer, and the record whose text is served, each under the name it is
-stored in and with its label columns. Under the Postgres authority an active record's
-label columns are those of its writer's memory row at the key, which the head is judged by
+stored in and with its label columns. An active record is judged by its writer's memory
+row at the key too, whatever that row's type (`record_writers.writer_hidden`), so the read
+of the active records takes that row's label columns in the same statement
+(`active_decision_records` with `writer_labels`) and the view notes that row beside the
+record: a `memory.set` can rewrite the row under another type, and the decision rows the
+view reads then do not hold it. Under the Postgres authority an active record's label
+columns are those of its writer's memory row at the key, which the head is judged by
 (`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
 a decision of another namespace records that namespace, and a decision stored in a derived
 shadow records its label set, whatever rows of its own the get notes. A decision the

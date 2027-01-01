@@ -7,11 +7,14 @@ may read notes beside it (`request_work.note_served_aside`) the rows in the read
 that make the decision readable and the record whose text it serves, each under the name
 it is stored in and with its label columns, so the record takes the decision's namespace,
 the set of a row or record in its derived shadow and each removal they carry, with no
-fallback. Under the Postgres authority an active record's label columns are those of its
-writer's memory row (`pg_records.kind_heads`). A record whose text the view does not
-serve, as an active record its writer's row hides, is not noted. A decision the reader
-cannot read notes nothing, and the successor of a departed Rests on key it cannot read is
-not read.
+fallback. An active record is judged by its writer's row at the key, whatever its type,
+and the view notes that row too, a row rewritten under another type included, which the
+decision rows read do not hold. Under the Postgres authority an active record's label
+columns are those of its writer's memory row (`pg_records.kind_heads`). A record whose
+text the view does not serve, as an active record its writer's row hides, is not noted,
+and a hidden newest record in the derived shadow brings back no older record of the
+namespace, whichever order the history's rows come in. A decision the reader cannot read
+notes nothing, and the successor of a departed Rests on key it cannot read is not read.
 
 The rows and records are read on clickhouse-local against the tables as schema.sql has
 them; a departed key's state is given.
@@ -76,6 +79,7 @@ def _memory(
     actor: str,
     *,
     key: str = D,
+    kind: str = "decision",
     set_id: int = 0,
     removed: bool = False,
     deleted: bool = False,
@@ -84,7 +88,7 @@ def _memory(
     removals = [REMOVAL] if removed else []
     status, at = _status(deleted=deleted, superseded=superseded)
     return (
-        f"('{ORG}', '{namespace}', 'a', '{user}', '-', '{key}', 'decision', {version}, "
+        f"('{ORG}', '{namespace}', 'a', '{user}', '-', '{key}', '{kind}', {version}, "
         f"'{status}', {at}, '{actor}', {set_id}, {removals!r})"
     )
 
@@ -98,12 +102,15 @@ def _record_row(
     removed: bool = False,
     deleted: bool = False,
     superseded: bool = False,
+    rid: str = "",
+    text: str = RECORD,
+    removal: str = REMOVAL,
 ) -> str:
-    removals = [REMOVAL] if removed else []
+    removals = [removal] if removed else []
     status, at = _status(deleted=deleted, superseded=superseded)
     return (
-        f"('{ORG}', '{namespace}', 'decision', '{key}', '{_rid(key)}', 'a', '{user}', '-', "
-        f"'{RECORD}', '{status}', {at}, 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
+        f"('{ORG}', '{namespace}', 'decision', '{key}', '{rid or _rid(key)}', 'a', '{user}', "
+        f"'-', '{text}', '{status}', {at}, 1, '2026-03-01 12:00:00', {set_id}, {removals!r})"
     )
 
 
@@ -118,16 +125,24 @@ RECORD_COLUMNS = (
 )
 
 
-def _local(rows: list[str], recs: list[str]) -> LocalCH:
+class _Reversed(LocalCH):
+    """A `LocalCH` that answers each read's rows in the reverse of clickhouse-local's
+    order, as another replica or another merge state may."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        return list(reversed(await super().query_all(sql, params, **kw)))
+
+
+def _local(rows: list[str], recs: list[str], *, reverse: bool = False) -> LocalCH:
     """The decision rows `rows` and the records `recs`, each the record's last version
-    and its history."""
+    and its history; with `reverse`, each read's rows in the reverse order."""
     setup = [ddl("memory"), ddl("memory_records"), ddl("memory_record_versions")]
     setup.append(MEMORY + ", ".join(rows))
     if recs:
         values = ", ".join(recs)
         setup.append(f"INSERT INTO loom.memory_records {RECORD_COLUMNS} VALUES {values}")
         setup.append(f"INSERT INTO loom.memory_record_versions {RECORD_COLUMNS} VALUES {values}")
-    return LocalCH(*setup)
+    return (_Reversed if reverse else LocalCH)(*setup)
 
 
 @pytest.fixture
@@ -248,6 +263,73 @@ async def test_an_active_record_its_writers_row_hides_is_neither_served_nor_note
     assert _recorded(store) == [(PEER, 0), (NS, 0)]
     assert FALLBACKS == []
     assert (view.readable, view.scenario, view.writer) == (True, "", "human:ann")
+
+
+@needs_clickhouse
+async def test_a_record_whose_writer_row_is_no_decision_row_records_that_rows_label(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PEER's decision is readable through ann's decision row in PEER. bob's active record
+    is stored in the shadow under set 42, whose entry names `ops`; bob's row at the key
+    was rewritten as a fact since (`memory.set` under another type), in the shadow under
+    set 41, whose entry names `hr`, with a removal of `fin`. The read of the active
+    records judges bob's record by that row, whatever its type
+    (`record_writers.writer_hidden`), and the reader reads it, so the view serves bob's
+    record: the record takes that row's set and removal beside the record's and ann's
+    row, though the decision rows read do not hold it."""
+    SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
+    rows = [
+        _memory(PEER, "ann", 1, "human:ann"),
+        _memory(SHADOW, "bob", 2, "human:bob", kind="fact", set_id=41, removed=True),
+    ]
+    _reading(monkeypatch, _local(rows, [_record_row(SHADOW, "bob", set_id=42)]), shadow=True)
+    page = await _get()
+    assert page.decision((PEER, D), NS).scenario == SCENARIO
+    assert _recorded(store) == [("fin", 3), ("hr", 0), ("ops", 0), (PEER, 0), (NS, 0)]
+    assert FALLBACKS == []
+
+
+OLDER = json.dumps({"scenario": "How releases rolled out before", "outcome": "Canary"})
+OLDER_REMOVAL = "legal#1:default_label"
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("reverse", [False, True], ids=["as_read", "reversed"])
+@pytest.mark.parametrize("hidden_by", ["own_label", "writer_row"])
+async def test_a_hidden_newest_record_in_the_shadow_brings_back_no_older_record(
+    store: _CH, monkeypatch: pytest.MonkeyPatch, hidden_by: str, reverse: bool
+) -> None:
+    """PEER's decision is readable through ann's decision row in PEER, where ann's older
+    record is superseded and carries a removal of `legal`; bob's newer active record is
+    stored in the shadow, and the reader is not served it: by its own label (set 43, which
+    the reader does not read) or by bob's row at the key (a removal of `fin` the reader
+    does not hold). The key's history is one row across both names, its newest record, so
+    a hidden newest record hides the key, or names the active record the reader is not
+    served, whichever order the rows come in: the view serves no text, and the record
+    takes ann's row alone, nothing of ann's older record."""
+    SETS[SHADOW] = ((41, ("hr#0",)), (42, ("ops#0",)))
+    older = _record_row(
+        PEER,
+        "ann",
+        superseded=True,
+        rid=_rid(LATER),
+        text=OLDER,
+        removed=True,
+        removal=OLDER_REMOVAL,
+    )
+    if hidden_by == "own_label":
+        bob = _memory(SHADOW, "bob", 2, "human:bob", set_id=43)
+        newest = _record_row(SHADOW, "bob", set_id=43)
+    else:
+        bob = _memory(SHADOW, "bob", 2, "human:bob", set_id=41, removed=True)
+        newest = _record_row(SHADOW, "bob", set_id=42)
+    local = _local([_memory(PEER, "ann", 1, "human:ann"), bob], [older, newest], reverse=reverse)
+    _reading(monkeypatch, local, shadow=True, unheld=hidden_by == "writer_row")
+    page = await _get()
+    view = page.views[(PEER, D)]
+    assert (view.readable, view.scenario, view.writer) == (True, "", "human:ann")
+    assert _recorded(store) == [(PEER, 0), (NS, 0)]
+    assert FALLBACKS == []
 
 
 @needs_clickhouse
