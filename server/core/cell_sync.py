@@ -84,8 +84,8 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
         # The statement was given the budget's whole seconds, so up to one is left over.
         if budget.left() <= 1:
             raise Refused([_out_of_budget(subject, budget.seconds)]) from None
-        # One server's own timeout, or a statement on a cluster cut by its own bound, which
-        # comes with no host's row: every listed host is named.
+        # A timeout before the statement's bound (a host's own code 159): it comes with no
+        # host's row, so every listed host is named.
         hosts = ", ".join(sorted(topology.hosts)) or "this server"
         raise Refused(
             [Refusal(subject, f"{what} did not finish on {hosts}: {error_line(e)}")]

@@ -785,7 +785,7 @@ async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> N
         Refused, match="SYSTEM FLUSH ASYNC INSERT QUEUE did not finish on localhost"
     ):
         await cell_scan.scan(ch, tables, ONE, Budget(600))
-    # On a cluster, a statement its own bound cuts comes with no host's row: every host.
+    # On a cluster, a timeout before the statement's bound has no host's row: every host.
     ch = FakeCH().on("SYSTEM", _DatabaseError("Code: 159. DB::Exception: Timeout exceeded"))
     with pytest.raises(Refused, match="QUEUE did not finish on ch-0, ch-1: Code: 159"):
         await cell_scan.scan(ch, tables, TWO, Budget(600))
@@ -794,7 +794,7 @@ async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> N
 @pytest.mark.parametrize(
     ("left", "bound", "ddl"), [(600, 600, 597), (5, 5, 2), (4, 4, 1), (3, 3, 1), (0.5, 1, 1)]
 )
-async def test_a_syncs_ddl_wait_ends_three_seconds_inside_its_bound_and_lasts_a_second(
+async def test_the_ddl_wait_of_a_sync_ends_three_seconds_inside_its_bound_and_lasts_a_second(
     left: float, bound: int, ddl: int
 ) -> None:
     """The DDL wait ends three seconds inside the statement's bound, and with under four

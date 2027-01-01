@@ -314,7 +314,7 @@ def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
 REPLICA_DOWN: typing.Final = "loom_replica_down"
 
 
-async def replica_down_since(client: Any) -> Any:
+async def replica_down_since(client: Any) -> datetime:
     """The server's time now, for a count of the statements a case sends to `REPLICA_DOWN`
     from then on; skips the case on a ClickHouse that does not list that cluster."""
     [found] = await client.query_all(
