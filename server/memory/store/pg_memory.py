@@ -3276,6 +3276,8 @@ async def _read(sql: str, *args: Any, durable: bool) -> list[Any]:
 
 # A head past its `expires_at`; false for one with none.
 _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
+# A head inside its validity; true for one with no `valid_to`.
+_VALID = "coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
 
 
 def _label_fields(prefix: str) -> str:
@@ -3323,6 +3325,14 @@ def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
     if not include_expired:
         sql += f" AND NOT {_EXPIRED}"
     return sql
+
+
+# `sql.FILE_LISTING_VISIBLE` over a head's `row`: not deleted, unexpired, inside its
+# validity and not of `high` sensitivity.
+_FILE_LISTING_VISIBLE = (
+    _live_sql(include_tombstoned=False, include_expired=False)
+    + f" AND {_VALID} AND row->>'sensitivity' IS DISTINCT FROM 'high'"
+)
 
 
 async def key_heads_across_sessions(
@@ -3709,28 +3719,38 @@ async def _served_at(
     idents: Sequence[tuple[str, str, str, str, str]],
     label: LabelScope,
     scope: ReadFilters,
+    *,
+    holding: Sequence[str] | None = None,
 ) -> list[Any]:
     """`select` of the heads `label` serves at these (namespace, agent, user_id, session_id,
     memory_key) of `org` (`_EXACT_KEYS`), each namespace the name its head is stored under:
     not deleted, of a served status (`SERVED_STATUSES`), expired ones included, inside
-    `label` (`label_scope.pg_namespaces`) and inside the read scope `scope`. No statement
-    is sent where no head is served: a name Postgres cannot store holds no head, and a
-    scope that names no target serves none here."""
+    `label` (`label_scope.pg_namespaces`) and inside the read scope `scope`. With `holding`,
+    memory ids, it reads instead the heads inside `label` and `scope` that hold one of
+    them, deleted ones and every status included. No statement is sent where no head is
+    served: a name Postgres cannot store holds no head, and a scope that names no target
+    serves none here."""
     keys = [key for key in ((org, *i) for i in idents) if not pg.unstorable(key)]
     storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
     if not keys or not storable:
         return []
-    args: list[Any] = [*_key_arrays(keys), list(SERVED_STATUSES)]
+    args: list[Any] = _key_arrays(keys)
+    live = ""
+    if holding is None:
+        args.append(list(SERVED_STATUSES))
+        live = (
+            " AND row->>'tombstoned_at' IS NULL "
+            "AND coalesce(row->>'status', 'active') = ANY($7::text[])"
+        )
     names = label_scope.pg_namespaces(
         replace(label, targets=storable), label_scope.binder(args), table="loom.memory"
     )
     narrowed = pg_scope_and(scope, args)
+    if holding is not None:
+        args.append([UUID(mid) for mid in holding])
+        narrowed += f" AND c.memory_id = ANY(${len(args)}::uuid[])"
     return list(
-        await pg.fetch(
-            f"SELECT {select} {_EXACT_KEYS} WHERE {names} AND row->>'tombstoned_at' IS NULL "
-            f"AND coalesce(row->>'status', 'active') = ANY($7::text[]){narrowed}",
-            *args,
-        )
+        await pg.fetch(f"SELECT {select} {_EXACT_KEYS} WHERE {names}{live}{narrowed}", *args)
     )
 
 
@@ -3759,6 +3779,48 @@ async def served_heads_at(
     select = f"{_HEAD_TYPED}, c.row - '{SEALED}' AS row"
     rows = await _served_at(select, org, idents, label, scope)
     return [decode_row(typed_over(r["row"], r)) for r in rows]
+
+
+async def served_versions_at(
+    org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
+) -> dict[tuple[str, str, str, str, str], int]:
+    """The version of the head `label` serves at each of these identities of `org`
+    (`_served_at`), whoever it is of; an identity it serves no head at is absent. What a
+    report that read ClickHouse compares its rows' versions with."""
+    select = "c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version"
+    rows = await _served_at(select, org, idents, label, WHOLE_NAMESPACE)
+    return {
+        (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]): int(
+            r["version"]
+        )
+        for r in rows
+    }
+
+
+async def heads_holding_at(
+    org: str,
+    memories: Sequence[tuple[str, str, str, str, str, str]],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+) -> list[dict[str, Any]]:
+    """The heads of `org` at these (namespace, agent, user_id, session_id, memory_key,
+    memory_id) that hold the id named with their identity, opened and decoded
+    (`decode_head`): a deleted head and one of any status too, inside `label` and the read
+    scope `scope` (`_served_at`). The statement keeps the heads at the identities that
+    hold any of the ids; a head that holds an id named with another identity is dropped
+    here."""
+    asked = {(*m[:5], str(UUID(m[5]))) for m in memories}
+    rows = await _served_at(
+        HEAD_COLUMNS,
+        org,
+        sorted({m[:5] for m in asked}),
+        label,
+        scope,
+        holding=sorted({m[5] for m in asked}),
+    )
+    heads = [decode_head(r) for r in rows]
+    return [h for h in heads if (*identity_key(h)[1:], h["memory_id"]) in asked]
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
@@ -4369,19 +4431,21 @@ async def heads_holding_ids(org: str, memory_ids: Sequence[str]) -> list[dict[st
     return [decode_head(r) for r in rows]
 
 
-_HEADS_HOLDING_IDS_IN = (
-    f"SELECT {HEAD_COLUMNS} FROM unnest($1::text[], $2::text[], $3::uuid[]) "
-    "AS k(org, namespace, memory_id) "
+# The heads `c` of (org, namespace, memory_id) triples, bound as three arrays ($1..$3,
+# `_id_triples`).
+_HOLDING_IDS_IN = (
+    "FROM unnest($1::text[], $2::text[], $3::uuid[]) AS k(org, namespace, memory_id) "
     # each triple's heads through `memory_current_by_id`; OFFSET 0 keeps the planner
     # from turning the probe into a join that may hash every head
     "CROSS JOIN LATERAL (SELECT * FROM loom.memory_current m WHERE m.org = k.org "
     "AND m.memory_id = k.memory_id AND m.namespace = k.namespace OFFSET 0) c"
 )
+_HEADS_HOLDING_IDS_IN = f"SELECT {HEAD_COLUMNS} {_HOLDING_IDS_IN}"
 
 
 def _id_triples(ids: Iterable[tuple[str, str, str]]) -> list[list[Any]]:
-    """(org, namespace, memory_id) triples as the three arrays `_HEADS_HOLDING_IDS_IN`
-    binds; [] when Postgres can hold none of them."""
+    """(org, namespace, memory_id) triples as the three arrays `_HOLDING_IDS_IN` binds; []
+    when Postgres can hold none of them."""
     keys = sorted({(o, n, UUID(mid)) for o, n, mid in ids if not pg.unstorable([o, n])})
     return [[k[i] for k in keys] for i in range(3)] if keys else []
 
@@ -4394,6 +4458,33 @@ async def heads_holding_ids_in(ids: Sequence[tuple[str, str, str]]) -> list[dict
         return []
     rows = await _read(_HEADS_HOLDING_IDS_IN, *args, durable=True)
     return [decode_head(r) for r in rows]
+
+
+async def served_heads_holding(
+    org: str, held: Sequence[tuple[str, str]], *, label: LabelScope, limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the heads of `org` that hold these (namespace, memory_id), each
+    namespace the name its head is stored under, and that `label` serves where a file
+    listing shows them (`_FILE_LISTING_VISIBLE`, `SERVED_STATUSES`), decoded as
+    `served_heads_at` decodes a head: without its ciphertext and with no content key, so
+    no sealed content is opened. As `_served_at`, it sends no statement for names
+    Postgres cannot store or under a scope that names no target."""
+    args: list[Any] = _id_triples((org, ns, mid) for ns, mid in held)
+    storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
+    if not args or not storable:
+        return []
+    names = label_scope.pg_namespaces(
+        replace(label, targets=storable), label_scope.binder(args), alias="c", table="loom.memory"
+    )
+    args += [list(SERVED_STATUSES), limit]
+    rows = await pg.fetch(
+        f"SELECT {_HEAD_TYPED}, c.row - '{SEALED}' AS row {_HOLDING_IDS_IN} "
+        f"WHERE {names}{_FILE_LISTING_VISIBLE} "
+        f"AND coalesce(row->>'status', 'active') = ANY(${len(args) - 1}::text[]) "
+        f"LIMIT ${len(args)}",
+        *args,
+    )
+    return [decode_row(typed_over(r["row"], r)) for r in rows]
 
 
 async def linkable_ids(ids: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -5944,10 +6035,7 @@ async def pinned_key_heads(
 
 # A served head has neither expired (a demoted one still serves) nor passed its validity:
 # `reads._KIND_HEADS_SQL`'s condition over a head's `row`.
-_CURRENT = (
-    f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote')"
-    " AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
-)
+_CURRENT = f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote') AND {_VALID}"
 
 
 async def readable_key_heads(

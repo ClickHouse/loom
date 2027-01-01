@@ -1,23 +1,33 @@
 """The reads behind a code read's lessons narrow by the sort key, and still judge each row
 by its newest version: a link moved away, a link moved in, a deleted link and a memory id
 a restore replaced read as they do under FINAL alone. Real SQL on clickhouse-local, with
-merges stopped so every version stays in its own part."""
+merges stopped so every version stays in its own part.
+
+Under the Postgres authority the memory heads these reads judge are the authority's: a
+read of heads at identities or ids sends ClickHouse no statement, and a report of a
+namespace keeps a row ClickHouse read only while the authority serves its key's head at
+the version read."""
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+from uuid import UUID
 
 import pytest
 
 from server.core import pg, request_work
 from server.core.ch_params import fits
+from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import code_links, code_plane_reads, pg_memory
+from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.memory_rows import projection_row, sealed
+from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 from tests.unit.test_event_refs_store import _primary_keys
 from tests.unit.test_event_refs_store import _Recording as _Statements
 
@@ -304,6 +314,275 @@ def test_the_postgres_served_fields_are_the_columns_the_clickhouse_read_selects(
     select = code_links._SERVED_HEADS.split("FROM")[0].replace("SELECT", "")
     columns = [c.split(" AS ")[-1].strip() for c in select.split(",")]
     assert tuple(columns) == code_links._SERVED_FIELDS
+
+
+class _Sent:
+    """A ClickHouse client that keeps each statement's text and answers `rows`."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.rows = rows or []
+        self.sql: list[str] = []
+
+    async def query_all(self, sql: str, params: object = None, **_: object) -> list[dict[str, Any]]:
+        self.sql.append(sql)
+        return [dict(r) for r in self.rows]
+
+
+class _Authority:
+    """Postgres holding live memory: it answers `rows` to every statement and keeps each
+    with its arguments; `order` notes the hold of the request's store figures and each
+    statement as they run."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+        self.order: list[str] = []
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", self.fetch)
+        monkeypatch.setattr(request_work, "withhold_store_parts_under", self.withhold)
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        self.order.append("authority")
+        return self.rows
+
+    async def withhold(self, org: str, label: object) -> None:
+        self.order.append("figures held")
+
+
+def _held(key: str, mid: str, **cols: Any) -> dict[str, Any]:
+    """The row ClickHouse holds of a memory of `n` under `key` with the id `mid`."""
+    row = projection_row(
+        org="o", namespace="n", agent="a", memory_key=key, memory_id=mid, value="text",
+        tags=["repo:x"], files=["src/a.py"], **cols,
+    )  # fmt: skip
+    del row["value_text"]
+    return row
+
+
+def _stored_head(row: dict[str, Any], *, opened: bool) -> dict[str, Any]:
+    """`row` as a head read of the authority answers it: its typed columns beside the row
+    it stores, sparse and sealed; with `opened` its content key too, else the row without
+    its ciphertext."""
+    stored = sealed(pg_memory.slim_row(pg_memory.encode_row(row)))
+    typed = {c: row[c] for c in TYPED_HEAD_FIELDS}
+    if opened:
+        return typed | {"row": stored, "content_key": CONTENT_KEY}
+    del stored[SEALED]
+    return typed | {"row": stored}
+
+
+async def test_under_postgres_the_heads_of_linked_memories_are_the_authority_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads of linked memories under the Postgres authority are read from
+    loom.memory in ClickHouse, which holds each head as it was last published, or by more
+    than one statement to the authority: at the identities, inside the read scope and the
+    scope of their targets, a head of any status and a deleted one, each only while it
+    holds the id asked for at its identity, after the request's store figures are held
+    back."""
+    gone = _held("k1", ID["a"], status="superseded", tombstoned_at=datetime(2031, 1, 1))
+    other = _held("k2", ID["a"])  # the id asked for at k1, not the one asked for at k2
+    authority = _Authority(monkeypatch, [_stored_head(r, opened=True) for r in (gone, other)])
+    ch = _Sent()
+    scope = ReadFilters(scope="own_user", user_id="-", session_id=None)
+    linked = [_named("k1", ID["a"]), _named("k2", ID["b"]), _named("k1", ID["a"])]
+    heads = await code_links.heads_by_identity("o", linked, scope=scope, ch=ch)  # type: ignore[arg-type]
+    assert ch.sql == []
+    assert [(h["memory_key"], h["mid"], h["status"], h["tombstoned_at"]) for h in heads] == [
+        ("k1", ID["a"], "superseded", datetime(2031, 1, 1))
+    ]
+    assert authority.order == ["figures held", "authority"]
+    ((sql, args),) = authority.sent
+    assert args == (
+        ["o", "o"], ["n", "n"], ["a", "a"], ["-", "-"], ["-", "-"], ["k1", "k2"],
+        ["n"], "-", [UUID(ID["a"]), UUID(ID["b"])],
+    )  # fmt: skip
+    assert sql.split(pg_memory._EXACT_KEYS)[1].strip() == (
+        "WHERE (namespace = ANY($7::text[])) AND user_id = $8 AND c.memory_id = ANY($9::uuid[])"
+    )
+
+
+async def test_under_postgres_a_stored_linked_head_reads_as_the_clickhouse_row_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head as the authority stores it (sparse, its typed columns beside it, its content
+    sealed), opened with its content key, answers each column of the ClickHouse read with
+    the value of the row ClickHouse holds of it. Fails when a column a lesson, an
+    out-of-date mark or a session start's slot reads of a linked memory differs by the
+    authority."""
+    row = _held(
+        "k", ID["a"], status="conflicted", pinned=1, lock_mode="hard",
+        lock_until=datetime(2031, 1, 1), verified_by="human:x", verified_at=datetime(2030, 1, 1),
+        confirmed_at=datetime(2030, 6, 1), sensitivity="medium", actor="sa:writer",
+        valid_to=datetime(2032, 1, 1),
+    )  # fmt: skip
+    authority = _Authority(monkeypatch, [_stored_head(row, opened=True)])
+    ch = _Sent()
+    linked = [_named("k", ID["a"])]
+    (got,) = await code_links.heads_by_identity("o", linked, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert ch.sql == []
+    held = {c: row[c] for c in code_links._HEAD_FIELDS}
+    assert got == held | {"mid": ID["a"], "sha": str(row["content_sha256"]), "status": "conflicted"}
+    ((sql, _),) = authority.sent
+    assert " AS content_key " in sql
+
+
+def test_the_postgres_head_fields_are_the_columns_the_clickhouse_read_selects() -> None:
+    """Fails when the ClickHouse statement of a linked memory's head gains or loses a
+    column the Postgres head is not cut to: the two authorities then answer different
+    heads of the same memory."""
+    select = code_links._HEADS.split("FROM")[0].replace("SELECT", "")
+    columns = {c.split(" AS ")[-1].strip() for c in select.split(",")}
+    assert columns == {*code_links._HEAD_FIELDS, "mid", "sha", "status"}
+
+
+async def test_under_postgres_the_path_hint_heads_are_the_authority_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads of a path hint under the Postgres authority are read from
+    loom.memory in ClickHouse, or from the authority with a head's ciphertext or content
+    key, outside the scope of the candidates' targets, before the request's store figures
+    are held back or past the hint's bounds: one statement for the heads that hold the
+    candidates' ids, one row past the hint's row bound at most, no answer from a read
+    that fills the bound, and no statement once the deadline has passed."""
+    rows = [_stored_head(_held(f"k{n}", ID[c]), opened=False) for n, c in enumerate("ab")]
+    authority = _Authority(monkeypatch, rows)
+    ch = _Sent()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    monkeypatch.setattr(settings, "code_result_path_hint_rows", 2)
+    candidates = [("n", ID["a"]), ("n", ID["b"])]
+    heads = await code_links.path_hint_heads("o", candidates, until=time.monotonic() + 60)
+    assert ch.sql == []
+    assert [tuple(h) for h in heads] == [code_links._PATH_HINT_FIELDS] * 2
+    assert sorted(h["mid"] for h in heads) == [ID["a"], ID["b"]]
+    assert authority.order == ["figures held", "authority"]
+    ((sql, args),) = authority.sent
+    assert f"c.row - '{SEALED}' AS row" in sql and "content_key" not in sql
+    assert args == (
+        ["o", "o"], ["n", "n"], [UUID(ID["a"]), UUID(ID["b"])], ["n"], ["active", "conflicted"], 3,
+    )  # fmt: skip
+    monkeypatch.setattr(settings, "code_result_path_hint_rows", 1)
+    assert await code_links.path_hint_heads("o", candidates, until=time.monotonic() + 60) == []
+    assert len(authority.sent) == 2
+    assert await code_links.path_hint_heads("o", candidates, until=time.monotonic() - 1) == []
+    assert len(authority.sent) == 2 and ch.sql == []
+
+
+async def test_under_postgres_a_stored_hint_head_reads_as_the_clickhouse_row_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head as the authority stores it, read without its ciphertext, answers each column
+    of the hint's ClickHouse read with the value of the row ClickHouse holds of it. Fails
+    when a column a path hint judges a link by differs by the authority, or when the read
+    needs the head's content key."""
+    row = _held(
+        "k", ID["a"], user_id="u", verified_by="human:x", verified_at=datetime(2030, 1, 1),
+        confirmed_at=datetime(2030, 6, 1),
+    )  # fmt: skip
+    authority = _Authority(monkeypatch, [_stored_head(row, opened=False)])
+    ch = _Sent()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    (got,) = await code_links.path_hint_heads("o", [("n", ID["a"])], until=time.monotonic() + 60)
+    assert ch.sql == []
+    held = {c: row[c] for c in code_links._PATH_HINT_FIELDS if c not in ("mid", "sha")}
+    assert got == held | {"mid": ID["a"], "sha": str(row["content_sha256"])}
+    ((sql, _),) = authority.sent
+    assert "content_key" not in sql
+
+
+async def test_the_postgres_hint_fields_are_the_columns_the_clickhouse_read_selects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the hint's ClickHouse statement gains or loses a column the Postgres head
+    is not cut to: the two authorities then answer different heads to the same hint."""
+    ch = _Sent()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    await code_links.path_hint_heads("o", [("n", ID["a"])], until=time.monotonic() + 60)
+    (sql,) = ch.sql
+    select = sql.split("FROM")[0].replace("SELECT", "")
+    columns = tuple(c.split(" AS ")[-1].strip() for c in select.split(","))
+    assert columns == code_links._PATH_HINT_FIELDS
+
+
+def _read(key: str, mid: str, version: int, stored: str = "n") -> dict[str, Any]:
+    """The identity and version of a memory of `n` as a report's ClickHouse read answers
+    them, under the name its row is stored under."""
+    return {
+        "namespace": stored, "agent": "a", "user_id": "-", "session_id": "-",
+        "memory_key": key, "mid": mid, "version": version,
+    }  # fmt: skip
+
+
+# The heads the authority serves of the memories `_REPORT_READ` names: the first at the
+# version ClickHouse read, the second, a row of the derived shadow, at a newer one, and
+# none of the third (deleted there, or of a status no read serves).
+_REPORT_READ = [
+    _read("k1", ID["a"], 5),
+    _read("k2", ID["b"], 7, shadow_of("n")),
+    _read("k3", ID["c"], 2),
+]
+_REPORT_SERVED = [
+    {c: r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+    | {"version": version}
+    for r, version in ((_REPORT_READ[0], 5), (_REPORT_READ[1], 9))
+]
+# One statement for the rows of a report: the version of the head served at each identity,
+# under the name its row is stored under.
+_REPORT_CHECK = (
+    ["o", "o", "o"], ["n", "n", shadow_of("n")], ["a", "a", "a"], ["-", "-", "-"],
+    ["-", "-", "-"], ["k1", "k3", "k2"], ["active", "conflicted"], ["n"],
+)  # fmt: skip
+
+
+def _checked_once(authority: _Authority) -> None:
+    ((sql, args),) = authority.sent
+    assert args == _REPORT_CHECK
+    assert sql.startswith(
+        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, c.version "
+        f"{pg_memory._EXACT_KEYS} WHERE (namespace = ANY($8::text[])) "
+    )
+
+
+async def test_under_postgres_a_stale_link_is_listed_while_the_authority_serves_its_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers the stale links of three memories. Fails when the report lists a
+    link whose memory the authority does not serve at the version ClickHouse read (a
+    memory rewritten, deleted or retired since its row was published), when the check is
+    more than one statement for the rows or leaves the report's scope, or when the
+    statement ClickHouse is sent differs by the authority."""
+    read = [
+        {k: v for k, v in r.items() if k not in ("namespace", "mid")}
+        | {"stored_namespace": r["namespace"], "memory_id": r["mid"], "total": 3}
+        for r in _REPORT_READ
+    ]
+    kw: dict[str, Any] = {"trunk": "c", "tag_namespaces": [], "readable": ["c"], "limit": 10}
+    alone = _Sent(read)
+    assert await code_links.stale_of_served("o", "n", ["changed"], ch=alone, **kw) == read  # type: ignore[arg-type]
+    authority = _Authority(monkeypatch, _REPORT_SERVED)
+    ch = _Sent(read)
+    listed = await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **kw)  # type: ignore[arg-type]
+    assert [(r["memory_key"], r["total"]) for r in listed] == [("k1", 3)]
+    assert ch.sql == alone.sql
+    _checked_once(authority)
+
+
+async def test_under_postgres_a_memory_is_linkable_while_the_authority_serves_it_as_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers three served memories a link pass may link. Fails when the read
+    answers a memory the authority does not serve at the version ClickHouse read, when the
+    check is more than one statement for the rows or leaves the report's scope, or when
+    the statement ClickHouse is sent differs by the authority."""
+    alone = _Sent(_REPORT_READ)
+    assert await code_links.linkable_of_namespace("o", "n", limit=10, ch=alone) == _REPORT_READ  # type: ignore[arg-type]
+    authority = _Authority(monkeypatch, _REPORT_SERVED)
+    ch = _Sent(_REPORT_READ)
+    linkable = await code_links.linkable_of_namespace("o", "n", limit=10, ch=ch)  # type: ignore[arg-type]
+    assert [r["memory_key"] for r in linkable] == ["k1"]
+    assert ch.sql == alone.sql
+    _checked_once(authority)
 
 
 async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(

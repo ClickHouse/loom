@@ -439,9 +439,12 @@ async def path_hint_heads(
     request's label scope of their targets serves on loom.memory (a shadow row the caller
     wrote included), no version an open publication request lets in among them, as the
     lesson read beside the code answer reads them, holding the request's store figures
-    back by that scope first (`_held_heads_condition`)."""
+    back by that scope first (`_held_heads_condition`). Under Postgres they are the
+    authority's heads under the same scope, held back the same way (`_path_hint_heads_pg`)."""
     if not candidates or fitting(candidates) != candidates:
         return []
+    if pg.enabled():
+        return await _path_hint_heads_pg(org, candidates, until)
     params: dict[str, Any] = {"org": org, "candidates": candidates}
     names = await _held_heads_condition(params, org, [ns for ns, _ in candidates])
     return await _path_hint_rows(
@@ -458,6 +461,34 @@ async def path_hint_heads(
         params,
         until,
     )
+
+
+# The columns of the hint's head read, as a Postgres head holds them (`_pg_head`).
+_PATH_HINT_FIELDS = (
+    "namespace", "user_id", "mid", "sha", "tags", "files", "confirmed_at", "verified_by",
+    "verified_at", "verified_sha256",
+)  # fmt: skip
+
+
+async def _path_hint_heads_pg(
+    org: str, candidates: list[tuple[str, str]], until: float
+) -> list[dict[str, Any]]:
+    """`path_hint_heads` under Postgres: the authority's heads that hold the candidates'
+    ids and that a file listing shows (`pg_memory.served_heads_holding`, which opens no
+    sealed content), under the scope the ClickHouse read holds first (`_held_heads_scope`),
+    in the hint's columns. As `_path_hint_rows`: nothing once the deadline `until` has
+    passed, a read cut at it, and nothing when more heads answer than the hint's bound."""
+    label = await _held_heads_scope(org, [ns for ns, _ in candidates])
+    remaining = until - time.monotonic()
+    if remaining <= 0:
+        return []
+    limit = settings.code_result_path_hint_rows
+    # a pooled connection keeps no session timeout, so the wait is cut here
+    async with asyncio.timeout(remaining):
+        heads = await pg_memory.served_heads_holding(org, candidates, label=label, limit=limit + 1)
+    if len(heads) > limit:
+        return []
+    return [{c: h[c] for c in _PATH_HINT_FIELDS} for h in map(_pg_head, heads)]
 
 
 async def for_commits(
@@ -1131,9 +1162,15 @@ async def heads_by_identity(
     the targets of the names they are stored under (the caller's own rows of a set it
     reads on its own rows alone included, no version an open publication request lets in),
     and kept only while it still holds that memory_id. The request's store figures are
-    held back by that scope first (`_held_heads_condition`)."""
+    held back by that scope first (`_held_heads_condition`). Under Postgres they are the
+    authority's heads under the same two scopes, opened (`pg_memory.heads_holding_at`) and
+    held back the same way."""
     if not memories:
         return []
+    if pg.enabled():
+        label = await _held_heads_scope(org, [m[0] for m in memories])
+        heads = await pg_memory.heads_holding_at(org, memories, label=label, scope=scope)
+        return [_pg_head(h) for h in heads]
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
     names = await _held_heads_condition(params, org, [m[0] for m in memories])
     return await query_all_sliced(
@@ -1177,6 +1214,32 @@ def inputs_hash_sql(sha: str, files: str, cns: str, user_id: str) -> str:
     return f"lower(hex(SHA256(arrayStringConcat({joined}, char(0)))))"
 
 
+async def _served_as_read(
+    org: str, namespace: str, rows: list[dict[str, Any]], *, stored: str
+) -> list[dict[str, Any]]:
+    """Those of `rows`, which a report of `namespace` read in ClickHouse with each memory's
+    identity, its `version` and the name it is stored under (column `stored`), that the
+    authority still serves as read: under Postgres ClickHouse's copy can trail, so a row
+    is kept only while the head of its key is served at that version under the report's
+    label scope (`pg_memory.served_versions_at`, one statement for the rows), and a memory
+    rewritten or deleted since leaves the list. Under ClickHouse every row is kept."""
+    if not rows or not pg.enabled():
+        return rows
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+
+    def at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+        return (
+            str(row[stored]),
+            str(row["agent"]),
+            str(row["user_id"]),
+            str(row["session_id"]),
+            str(row["memory_key"]),
+        )
+
+    versions = await pg_memory.served_versions_at(org, sorted({at(r) for r in rows}), label)
+    return [r for r in rows if versions.get(at(r)) == int(r["version"])]
+
+
 async def stale_of_served(
     org: str,
     namespace: str,
@@ -1196,7 +1259,9 @@ async def stale_of_served(
     A memory's code namespace is `trunk`, else that of the first (repo tag, namespace) of
     `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
     read (`own`), and no version an open publication request lets in
-    (`label_scope.without_requested`)."""
+    (`label_scope.without_requested`). Under Postgres a link is listed only while the
+    authority serves its memory at the version read (`_served_as_read`), and `total`
+    still counts one it leaves out."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1219,7 +1284,7 @@ async def stale_of_served(
         "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
         "arrayFirstIndex(t -> has(tags, t), {repo_tags:Array(String)})))"
     )
-    return await (ch or _default_client()).query_all(
+    rows = await (ch or _default_client()).query_all(
         f"""
         SELECT l.memory_key AS memory_key, toString(l.memory_id) AS memory_id,
                m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id,
@@ -1257,6 +1322,7 @@ async def stale_of_served(
         """,
         params=params,
     )
+    return await _served_as_read(org, namespace, rows, stored="stored_namespace")
 
 
 async def linkable_of_namespace(
@@ -1271,13 +1337,15 @@ async def linkable_of_namespace(
     tool observation: a key that starts `obs:`), those under `memory_keys` when given,
     the last written first: each one's identity, `mid`, value, tags, files, `sha` and
     version. A report of the namespace's rows: the caller's own are read (`own`), and no
-    version an open publication request lets in (`label_scope.without_requested`)."""
+    version an open publication request lets in (`label_scope.without_requested`). Under
+    Postgres a memory is listed only while the authority serves it at the version read
+    (`_served_as_read`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
     names = await label_scope.where(
         params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
-    return await (ch or _default_client()).query_all(
+    rows = await (ch or _default_client()).query_all(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
         "toString(memory_id) AS mid, value, tags, files, "
         "toString(content_sha256) AS sha, version "
@@ -1286,6 +1354,7 @@ async def linkable_of_namespace(
         "AND NOT startsWith(memory_key, 'obs:') ORDER BY version DESC LIMIT {lim:UInt32}",
         params=params,
     )
+    return await _served_as_read(org, namespace, rows, stored="namespace")
 
 
 async def link_states(
