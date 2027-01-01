@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+from unittest.mock import AsyncMock, Mock, patch
+
 import pytest
 
-from server.code.domain.units import CodeUnit
+from server.code.app.search.go_effect import place_go_effect
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.deadline import Budget
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.observability import degradations
 from tests.unit.test_code_ranked_calls import _order
 from tests.unit.test_code_related_methods import _state
 from tests.unit.test_code_search_called_helpers import _Packets, _row
@@ -26,7 +34,7 @@ _PUSH = """func (q *Queue) Push(i int) *Queue {
 """
 
 
-def _case():
+def _case() -> tuple[_Packets, _SearchState, list[CodeUnit]]:
     repo = _Packets()
     repo.defs = [
         _row(_PREFIX + "First", 3, "func (q *Queue) First() int { return q.items[0] }\n", _FILE),
@@ -74,3 +82,158 @@ async def test_pair_keeps_the_method_that_changes_the_value(depth: int) -> None:
     assert order[2].body == _STORE and order[2].via == "connectivity"
     assert [u.unit_id for u in order[3:]] == [u.unit_id for u in rows[2:]]
     assert st.work["called_helpers"] == 1
+    assert st.supporting_ids == (order[2].unit_id,)
+    assert repo.reads == [rows[1].symbol]
+    assert [u.score for u in order] == sorted((u.score for u in order), reverse=True)
+
+
+async def test_cursor_and_body_budget_keep_the_public_pair_first() -> None:
+    repo, st, rows = _case()
+    order = await _order(repo, st, rows, _QUERY, 4)
+    repeat, retry, fresh = _case()
+    later = await _order(repeat, retry, fresh, _QUERY.replace(" ", "\n"), 8)
+    assert order[:4] + later[4:] == order == later
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*order[:3], *cards[3:]]))
+    await _serve_page(
+        cast(Any, repo),
+        "acme",
+        "code-packets",
+        st,
+        order,
+        top_k=5,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert sum(map(estimate_unit_tokens, st.result.units)) <= cap
+    assert [u.body for u in st.result.units[:3]] == [rows[0].body, _PUSH, _STORE]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "other",
+        "field",
+        "missing",
+        "many",
+        "partial",
+        "reserved",
+        "hidden",
+        "group",
+        "shadow",
+        "comment",
+        "value",
+        "prior",
+        "other_path",
+    ],
+)
+async def test_unrelated_pairs_do_not_read_edges(reason: str) -> None:
+    repo, st, rows = _case()
+    st.body_group = tuple(u.unit_id for u in rows[:2])
+    duplicates = []
+    caller = rows[1]
+    query = _QUERY
+    match reason:
+        case "other":
+            query = _QUERY.replace("queue.First", "other.First")
+        case "field":
+            caller.body = _PUSH.replace("q.store", "q.sub.store")
+        case "missing":
+            del st.ranked_symbols[rows[0].unit_id]
+        case "many":
+            st.ranked_symbols[caller.unit_id].append("other")
+        case "partial":
+            caller.elided = True
+        case "reserved":
+            st.supporting_ids = (rows[-1].unit_id,)
+        case "hidden":
+            duplicates = [caller.model_copy(update={"symbol": _PREFIX + "store"})]
+        case "group":
+            st.body_group = ()
+        case "shadow":
+            caller.body = _PUSH.replace("return q.store(i)", "q := other; return q.store(i)")
+        case "comment":
+            caller.body = _PUSH.replace("return q.store(i)", "return q // return q.store(i)")
+        case "value":
+            caller.body = _PUSH.replace("*Queue)", "Queue)")
+        case "prior":
+            st.work["called_helpers_ms"] = 1
+        case "other_path":
+            caller.path = "other.go"
+    order = await place_go_effect(
+        cast(Any, repo), "acme", "code-packets", st, rows, query, duplicates
+    )
+    assert order is rows and not repo.reads
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "reader",
+        "caller",
+        "field",
+        "comment",
+        "shadow",
+        "value",
+        "other_file",
+        "other_type",
+        "line",
+        "duplicate",
+        "absent",
+    ],
+)
+async def test_require_a_live_write_to_the_same_field(reason: str) -> None:
+    repo, st, rows = _case()
+    helper = repo.defs[-1]
+    match reason:
+        case "reader":
+            repo.defs[0]["content"] = repo.defs[0]["content"].replace("items", "pending")
+        case "caller":
+            repo.defs[1]["content"] = _PUSH.replace("i < 0", "i < 1")
+        case "field":
+            helper["content"] = _STORE.replace("q.items", "q.saved")
+        case "comment":
+            helper["content"] = _STORE.replace("q.items =", "// q.items =")
+        case "shadow":
+            helper["content"] = _STORE.replace("q.items =", "q := other; q.items =")
+        case "value":
+            helper["content"] = _STORE.replace("*Queue)", "Queue)")
+        case "other_file":
+            helper["path"] = "elsewhere/client.go"
+        case "other_type":
+            helper["scope"] = "/.jobs::Tree::store"
+        case "line":
+            repo.calls = [(1, 2, 8)]
+        case "duplicate":
+            repo.calls *= 2
+        case "absent":
+            repo.calls = []
+    with degradations.scoped():
+        order = await _order(repo, st, rows, _QUERY, 5)
+        if reason in {"reader", "caller"}:
+            assert not degradations.keepable()
+    assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    assert not st.supporting_ids and "called_helpers" not in st.work
+
+
+async def test_deadline_preserves_the_pair_and_keeps_it_out_of_the_cache() -> None:
+    repo, st, rows = _case()
+    st.body_group = tuple(u.unit_id for u in rows[:2])
+    st.result.budget = Mock(spec=Budget)
+    st.result.budget.left_ms.return_value = 0
+    with degradations.scoped():
+        out = await place_go_effect(cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, [])
+        assert not degradations.keepable()
+    assert out is rows and not repo.reads and st.work["called_helpers_deadline"] == 1
+
+
+async def test_a_read_refusal_reaches_the_caller() -> None:
+    repo, st, rows = _case()
+    with (
+        patch.object(repo, "edges_for_symbols", AsyncMock(side_effect=PermissionError)),
+        pytest.raises(PermissionError),
+    ):
+        await _order(repo, st, rows, _QUERY, 5)

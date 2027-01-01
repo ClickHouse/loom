@@ -8,7 +8,7 @@ from typing import NamedTuple
 from server.code.app.search import called_helpers
 from server.code.app.search import connectivity as graph
 from server.code.app.search.go_evidence import _declaration, _lines
-from server.code.app.search.go_method_path import _question, _selectors
+from server.code.app.search.go_method_path import _question, _selectors, receiver_body
 from server.code.app.search.related_methods import _order
 from server.code.app.search.state import _SearchState
 from server.code.domain.anchor import bare_name
@@ -19,26 +19,23 @@ from server.code.store.index import CodeRepo
 
 class _Update(NamedTuple):
     caller: CodeUnit
+    reader: CodeUnit
     target: str
     line: int
     fields: set[str]
 
 
-def _method(unit: CodeUnit) -> tuple[str, str] | None:
+def _method(unit: CodeUnit, *, writes: bool = False) -> tuple[str, str] | None:
     if not (decl := _declaration(unit)):
         return None
-    receiver, source = decl
-    body = source.partition("{")[2]
-    # A selector on a shadowed variable can name another type.
-    if receiver in {"", "_"} or re.search(
-        rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:?=(?!=)|[ \t]+[\w*\[<])", body
-    ):
+    # Assigning to a value receiver only changes a copy.
+    if writes and not decl[1].startswith(f"func ({decl[0]} *"):
         return None
-    return receiver, body
+    return receiver_body(decl)
 
 
 def _update(caller: CodeUnit, reader: CodeUnit) -> _Update | None:
-    if not (a := _method(caller)) or not (b := _method(reader)):
+    if not (a := _method(caller, writes=True)) or not (b := _method(reader)):
         return None
     receiver, source = a
     # Only a direct return of a private method on the same value can
@@ -52,11 +49,11 @@ def _update(caller: CodeUnit, reader: CodeUnit) -> _Update | None:
         for i, text in enumerate(_lines(caller))
         if pattern.findall(text) == matches
     ]
-    fields = set(re.findall(rf"(?<![\w.]){b[0]}\.(\w+)\b(?!\s*\()", b[1]))
+    fields = set(re.findall(rf"(?<![\w.]){b[0]}\.(\w+)\b(?!\s*(?:\(|=(?!=)))", b[1]))
     if len(lines) != 1 or not fields:
         return None
     target = f"{caller.symbol.rpartition('::')[0]}::{matches[0]}"
-    return _Update(caller, target, lines[0], fields)
+    return _Update(caller, reader, target, lines[0], fields)
 
 
 def _pair(ranked: list[CodeUnit], query: str) -> _Update | None:
@@ -79,7 +76,7 @@ def _pair(ranked: list[CodeUnit], query: str) -> _Update | None:
 
 
 async def _effect(
-    repo: CodeRepo, org: str, ns: str, model: str, update: _Update, source: str
+    repo: CodeRepo, org: str, ns: str, model: str, update: _Update, source: str, reader: str
 ) -> tuple[str, CodeUnit] | None:
     edges = await repo.edges_for_symbols(
         org,
@@ -102,11 +99,11 @@ async def _effect(
     if len(sites) != 1 or sites[0]["to_qualified_name"] != update.target:
         return None
     target = sites[0]["to_symbol_id"]
-    if not target or target == source:
+    ids = [source, reader, target]
+    if not target or len(set(ids)) != 3:
         return None
-    ids = [source, target]
     nodes = await graph._definitions(repo, org, ns, ids, graph._eligible(org, ns, "", ""))
-    if len(nodes) != 2 or any(n["path"] != update.caller.path for n in nodes.values()):
+    if nodes.keys() != set(ids) or any(n["path"] != update.caller.path for n in nodes.values()):
         return None
     calls: dict[tuple[str, str], str] = {}
     graph._record(sites, nodes, calls, None)
@@ -116,10 +113,20 @@ async def _effect(
     if "scip" in calls.values() and await repo.scip_stale_paths(org, ns, [update.caller.path]):
         raise graph._Gap("stale compiler index")
     helpers = await called_helpers.definition_units(repo, org, ns, model, update.caller, ids, nodes)
-    if not helpers or not (decl := _method(helpers[0])):
+    if not helpers:
+        return None
+    peer, helper = helpers
+    if (
+        peer.unit_id != update.reader.unit_id
+        or peer.body != update.reader.body
+        or not graph._owns(nodes[reader], update.reader, first=True)
+        or peer.end_line != update.reader.end_line
+    ):
+        raise graph._Gap("stale seed")
+    if not (decl := _method(helper, writes=True)):
         return None
     assigned = re.findall(rf"(?<![\w.]){decl[0]}\.(\w+)\s*=(?!=)", decl[1])
-    return (target, helpers[0]) if update.fields.intersection(assigned) else None
+    return (target, helper) if update.fields.intersection(assigned) else None
 
 
 async def place_go_effect(
@@ -140,11 +147,12 @@ async def place_go_effect(
         or not (update := _pair(ranked, query))
         or any(u.symbol == update.target for u in (*ranked, *duplicates))
         or len(ids := st.ranked_symbols.get(update.caller.unit_id, [])) != 1
+        or len(peer := st.ranked_symbols.get(update.reader.unit_id, [])) != 1
     ):
         return ranked
 
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
-        effect = await _effect(repo, org, ns, st.model, update, ids[0])
+        effect = await _effect(repo, org, ns, st.model, update, ids[0], peer[0])
         if not effect:
             return ranked, frozenset()
         sid, unit = effect

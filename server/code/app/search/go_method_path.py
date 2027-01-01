@@ -138,14 +138,22 @@ def _field(units: dict[str, CodeUnit], owner: str, field: str, *, embedded: bool
     return ""
 
 
-def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) -> CodeUnit | None:
+def receiver_body(decl: tuple[str, str]) -> tuple[str, str] | None:
+    """A selector on a shadowed variable can name another type."""
     receiver, code = decl
-    receiver_type, _, name = root.symbol.rpartition("::")
     body = code.partition("{")[2]
     if receiver in {"", "_"} or re.search(
         rf"\b{receiver}(?:\s*,\s*\w+)*(?:\s*:?=(?!=)|[ \t]+[\w*\[<])", body
     ):
         return None
+    return receiver, body
+
+
+def _private(units: dict[str, CodeUnit], root: CodeUnit, decl: tuple[str, str]) -> CodeUnit | None:
+    if not (method := receiver_body(decl)):
+        return None
+    receiver, body = method
+    receiver_type, _, name = root.symbol.rpartition("::")
     # A matching spelling alone cannot tie two declarations to each other.
     # Check the type at each selector in the call, including promoted fields.
     # A selector can continue on the next line or after a comment.
