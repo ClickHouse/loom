@@ -203,6 +203,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "item_derivations": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_facets": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_facet_items": ("view", "document_facet_items_mv"),
+    "document_label_heads": ("view", "document_label_heads_mv"),
     "link_audit_labels": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_drafts": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_marks": ("builder", "test_repository_column_sets_match_schema.py"),

@@ -2055,7 +2055,7 @@ async def _count_held(
     the hold, not by whether the scope leaves a row out, the shape tells nothing the hold
     hides. A mirrored source's stays None: its held list leaves out the documents a reader
     may not read, and a count would tell of them. A failed read, the scope's included,
-    and a count past its rows budget leave every one None."""
+    leaves every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
     if not names or not await admin():
         return

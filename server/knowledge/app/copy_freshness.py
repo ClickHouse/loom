@@ -924,9 +924,9 @@ async def kept(
     (`Withheld.needs_tags`): of every row of the namespace at them (`documents.tags_of`),
     or with `scope`, the request's label scope of the namespace whose condition reads a
     label column (another target's raises `ValueError`), of the versions of the name at
-    each address whose head a read under that scope serves, as
-    `source_claims.served_document` picks it, and of the target whenever the scope admits
-    its head, every version of the target and those of a shadow the scope reads, judged by
+    each address whose head the scope admits, a live one before a deleted one, then the
+    newest, then the target's, and of the target whenever the scope admits its head,
+    every version of the target and those of a shadow the scope reads, judged by
     ClickHouse's heads and under the Postgres authority by the authority's as well
     (`documents.served_tags`): a document the caller's labels hide withholds no address of
     theirs, nor does a shadow document or version they are not served, and the document

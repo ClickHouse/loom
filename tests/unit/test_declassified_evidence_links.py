@@ -506,8 +506,9 @@ async def test_only_a_write_that_may_have_sent_its_rows_retires_and_records_agai
     capture's links of a version that stands, or when a write that may be in is not."""
     retired: list[list[tuple[str, str]]] = []
 
-    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> list[Any]:
         retired.append(list(rows))
+        return []
 
     monkeypatch.setattr(apart_turns, "retire_links_of", retire)
     monkeypatch.setattr(app_labels.pg, "enabled", lambda: authority == "postgres")
@@ -536,11 +537,11 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
     retire = apart_turns.retire_links_of
     calls: list[str] = []
 
-    async def second_fails(*a: Any, **kw: Any) -> None:
+    async def second_fails(*a: Any, **kw: Any) -> list[Any]:
         calls.append("retire")
         if len(calls) == 2:
             raise RuntimeError("the backend is unavailable")
-        await retire(*a, **kw)
+        return await retire(*a, **kw)
 
     monkeypatch.setattr(apart_turns, "retire_links_of", second_fails)
     recorded = _recorder(monkeypatch)

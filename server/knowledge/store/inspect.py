@@ -377,8 +377,10 @@ async def one_document(
     with `superseded_at`; empty when the namespace has none there.
     The label condition may admit a row under the target and one under its derived shadow
     (a labelled write over an unlabelled document leaves the target's tombstone beside
-    the shadow's live row): the newest live one answers, else the newest deleted one, as
-    `source_claims.served_document` chooses."""
+    the shadow's live row): of the rows it admits, the newest live one answers, else the
+    newest deleted one. This differs from `source_claims.served_document`, which judges
+    the address by both names' rows before the condition: a tombstone whose live or newer
+    row under the other name the condition hides answers here as a deleted document."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
