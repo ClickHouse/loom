@@ -1002,7 +1002,8 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
 # parameter), each with the reason. A run may leave these out; any other case left out fails
 # the gate. The ladder runs under the Postgres authority, where these skip
 # (`_skip_under_postgres` in test_label_lapse_reads.py, which the worlds of
-# test_label_lapse.py call). Its server has delegation on, so the delegated read case runs.
+# test_label_lapse.py call). The ladder's server runs with delegation on (running.md), so
+# test_a_delegated_read_labels_an_item_as_its_person_reads_it runs and is not listed.
 LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
     (
         "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
