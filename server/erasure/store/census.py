@@ -2224,7 +2224,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and namespace (`removal_audit.address_hmac`), not by the address or an unkeyed "
         "hash a reader could confirm a guessed address against; a sync's retirement of one "
         "document (`source_sync.retire`) names the address in `source_uri`, as a person's "
-        "delete does. The read of a "
+        "delete does. The read or review of a "
         "per-item decision names the item it was read through by its mirror and a hash of "
         "its address keyed by the root secret, never the address, which can hold an "
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
