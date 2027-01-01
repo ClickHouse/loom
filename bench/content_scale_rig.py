@@ -413,8 +413,8 @@ def topics(slice_: Slice, documents: np.ndarray, *, seed: int) -> np.ndarray:
 
 
 def _worst(found: Sequence[Transition]) -> Transition:
-    """The way with the lowest `after`: it is never below `before`, being read at more
-    probes, so the gate passes a way on it."""
+    """The way with the lowest `after`. `after` is read at the raised probes, so it is never
+    below `before`, and the gate's verdict on a way comes down to it."""
     return min(found, key=lambda t: (t.after, t.before))
 
 

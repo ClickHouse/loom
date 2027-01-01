@@ -22,10 +22,11 @@ counts once its writer stopped, in order: each op's most statements a call under
 its own, after a write that started each bucket's writer, the masking pass's deletes with
 their plans and reads, and keyed reads of each case with each timed round's figures, the
 warm ones after an untimed pass, and a refill search's rounds once its page's versions are
-ended; and the code partitions' parts read after the load and recorded. The rig's
-vector-growth section holds the recall across shards and, with a model, after 30 days of
-inserts. The results saver makes its file's directory when it is made. No server and no
-spend."""
+ended; a resumed load started once the masking pass took the versions an earlier run ended,
+and stopped by a pass that failed; and the code partitions' parts read after the load and
+recorded. The rig's vector-growth section holds the recall across shards and, with a model,
+after 30 days of inserts. The results saver makes its file's directory when it is made. No
+server and no spend."""
 
 from __future__ import annotations
 
@@ -2207,6 +2208,68 @@ async def test_the_erasure_section_plans_each_masking_delete_and_reads_what_it_r
     monkeypatch.setattr(run.content_masking, "run", failed)
     with pytest.raises(SystemExit, match="the masking pass failed"):
         await run.erasure_section(3, None, layout, ["server"], 0)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_resumed_load_starts_once_the_masking_pass_took_the_ended_versions(
+    resume: bool, ended: bool, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    steps: list[Any] = []
+    readable = {"ns0": "entry0", "ns1": "entry1"}
+
+    async def any_ended(shard: int, entries: Any) -> bool:
+        steps.append(("ended?", shard, list(entries)))
+        return ended
+
+    async def masking_run(shards: Any) -> Any:
+        steps.append(("pass", shards))
+        return SimpleNamespace(shards=1)
+
+    async def loaded(*a: Any, resume: bool, **kw: Any) -> load.Loaded:
+        steps.append(("load", resume))
+        return load.Loaded()
+
+    async def term_statistics(shard: int) -> None:
+        return None
+
+    async def trained(shard: int, entries: Any) -> dict[str, str]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def writing() -> Any:
+        yield
+
+    monkeypatch.setattr(load, "any_ended", any_ended)
+    monkeypatch.setattr(run.content_masking, "run", masking_run)
+    monkeypatch.setattr(load, "load", loaded)
+    monkeypatch.setattr(load, "term_statistics", term_statistics)
+    monkeypatch.setattr(load, "trained", trained)
+    monkeypatch.setattr(load, "writing", writing)
+    args = SimpleNamespace(resume=resume, batch=10, in_flight=1)
+
+    await run._loaded(args, KEYED_SPEC, 3, readable, corpus.Layout(20))
+
+    # The pass runs only on a resume that finds an ended version, and before the load.
+    masked = [("pass", [3])] if resume and ended else []
+    looked = [("ended?", 3, ["entry0", "entry1"])] if resume else []
+    assert steps == [*looked, *masked, ("load", resume)]
+
+
+async def test_a_masking_pass_that_fails_stops_the_resumed_run(monkeypatch) -> None:
+    async def any_ended(shard: int, entries: Any) -> bool:
+        return True
+
+    async def failed(shards: Any) -> Any:
+        return SimpleNamespace(shards=0)
+
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    monkeypatch.setattr(load, "any_ended", any_ended)
+    monkeypatch.setattr(run.content_masking, "run", failed)
+
+    with pytest.raises(SystemExit, match="the masking pass failed"):
+        await run.mask_ended(3, [])
 
 
 async def test_a_refill_searchs_rounds_pass_0_once_its_pages_versions_are_ended(

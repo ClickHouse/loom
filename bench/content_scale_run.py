@@ -71,7 +71,7 @@ import queue
 import secrets
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
@@ -129,9 +129,10 @@ GETS = 1000  # documents each reader of the get gate gets at most
 # The keyed reads' refill and worst cases each search the first `KEYED_SEARCHES` queries in
 # `KEYED_NAMESPACE`, read whole, once a first search's page had its documents' versions
 # ended; the erasure section ends versions there too. No get reads that namespace, and every
-# cell that reads it and the statements section run before. A resumed run restores the
-# versions the keyed searches ended, which no masking pass has reached, so the statements it
-# counts again find no second copy of their documents (`load.written_before`).
+# cell that reads it and the statements section run before. A resumed run has the masking
+# pass take the ended versions' index rows before it writes their documents again, so the
+# searches it counts again read each of their chunks once from the namespaces' lists
+# (`mask_ended`).
 KEYED_NAMESPACE = SCOPES["five"][1]
 KEYED_SEARCHES = 20
 # The rescoring margin of a worst-case search, in deviations: no stopping rule holds under
@@ -703,8 +704,11 @@ async def _loaded(
     """The corpus loaded by this process as the readable namespaces' writer, their term
     statistics refreshed and their slices trained; the path a search takes in each. The
     writer leases are given up once the training caught up, so nothing writes here while the
-    searches run."""
+    searches run. A resumed load starts once the versions an earlier run ended left the
+    index (`mask_ended`)."""
     async with load.writing():
+        if args.resume:
+            await mask_ended(shard, readable.values())
         loaded = await load.load(
             readable,
             spec,
@@ -722,6 +726,28 @@ async def _loaded(
             )
         await load.term_statistics(shard)
         return loaded, await load.trained(shard, readable)
+
+
+async def mask_ended(shard: int, entries: Iterable[content_directory.Entry]) -> None:
+    """When a deletion ended a version in one of `entries`' namespaces, as an earlier run's
+    last sections do, the masking pass run on `shard` once that version is past the
+    recount's settle time, up to which the pass stages heads: it takes the version's code
+    rows, postings and chunk terms, and of a pass that run cut short, what that pass left.
+    A run that ended nothing runs no pass, as a fresh run runs none before its last
+    sections."""
+    if not await load.any_ended(shard, entries):
+        return
+    # A second past the settle time, so the servers' clock puts the heads before the cutoff.
+    await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
+    await masking_pass(shard)
+
+
+async def masking_pass(shard: int) -> None:
+    """The masking pass run on `shard`; SystemExit when it failed there."""
+    # A task of its own: the pass sets its query tag on the context it runs in.
+    done = await asyncio.create_task(content_masking.run([shard]))
+    if done.shards != 1:
+        raise SystemExit("the masking pass failed on the shard: its warning says why")
 
 
 async def _on_stack(
@@ -981,10 +1007,7 @@ async def erasure_section(
     since = [await load.server_now_us(s) for s in servers]
     plans: dict[str, load.Planned] = {}
     with load.planning(plans):
-        # A task of its own: the pass sets its query tag on the context it runs in.
-        done = await asyncio.create_task(content_masking.run([shard]))
-    if done.shards != 1:
-        raise SystemExit("the masking pass failed on the shard: its warning says why")
+        await masking_pass(shard)
     rows = []
     for server, at in zip(servers, since, strict=True):
         for d in await load.masking_deletes(server, at):

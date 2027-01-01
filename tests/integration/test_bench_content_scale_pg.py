@@ -17,28 +17,29 @@ reader's top 10 from it by the server's bitmap scoring as the exact top 10 over 
 documents the reader reads, its records over its own lists, and each content table's live
 rows of it with their compressed bytes; and a slice grown since its training, short of the
 retraining growth, trained by its writer on the rows it holds at the harness's call
-(`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted.
-A slice's rows in two parts that no merge picks, half of them deleted: their bytes are each
-part's compressed bytes weighed by the slice's live share of the rows the part counts.
-Rung L's writer, as its process runs it, timing each of its writes of one document beside
-its batches, and the writer's six steps within it in the order the write chain gate names
-them, its upserts landing as new versions over the live ones, and its readers' warm gets by
+(`hosted.trained_at_rows`), settled once its earlier generation's code rows are deleted. A
+slice's rows in two parts that no merge picks, half of them deleted: their bytes are each
+part's compressed bytes weighed by the slice's live share of the rows the part counts. Rung
+L's writer, as its process runs it, timing each of its writes of one document beside its
+batches, and the writer's six steps within it in the order the write chain gate names them,
+its upserts landing as new versions over the live ones, and its readers' warm gets by
 address of the documents they read, both sections read by `judge` as measured. Rung L's run
 from a rig output whose generator check failed: its load_generator section recorded as load,
-its corpus loaded, its write_chain and get sections judged as measured, and, once its
-writer stopped, its keyed_reads and erasure_lookup sections judged as measured, its
-statements section counting every op's statements and its vector_layout the slices' parts.
-Rung H2's legs (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's
-namespaces and a neighbour org's spread over both, the neighbour holding the first documents
-the load writes and no others; the org leg's whole-org searches reaching both shards
-complete, each with its candidate statements' CPU from every replica's query log; and the
-latency leg's searches at a rate, each answer complete, with the search service's replicas
-counted and its busiest replica's CPU a second read from every replica's metric log, then
-the victim's beside the neighbour's load in a process of its own. And a directory layout's
-documents, each in its directory's group, which a reader granted it reads with the
-namespace-wide documents alone. A resumed load after the last sections ended a search's
-page: the versions the masking pass left indexed restored as they were and the others'
-documents written again, the search reading by key what it read before."""
+its corpus loaded, its write_chain and get sections judged as measured, and, once its writer
+stopped, its keyed_reads and erasure_lookup sections judged as measured, its statements
+section counting every op's statements and its vector_layout the slices' parts. Rung H2's
+legs (`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and
+a neighbour org's spread over both, the neighbour holding the first documents the load
+writes and no others; the org leg's whole-org searches reaching both shards complete, each
+with its candidate statements' CPU from every replica's query log; and the latency leg's
+searches at a rate, each answer complete, with the search service's replicas counted and its
+busiest replica's CPU a second read from every replica's metric log, then the victim's
+beside the neighbour's load in a process of its own. And a directory layout's documents,
+each in its directory's group, which a reader granted it reads with the namespace-wide
+documents alone. A resumed load after the last sections ended a search's page: the masking
+pass taking what is left of each ended version's index rows, a pass cut short included, and
+the load writing their documents again, the search reading by key what it read before in as
+many rescoring rounds."""
 
 from __future__ import annotations
 
@@ -65,7 +66,6 @@ from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
-from server.erasure.app import content_masking
 from server.erasure.store import content_passes
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
@@ -206,14 +206,19 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
                 assert found.reads.read_bytes > 0
 
 
-async def test_a_resumed_load_restores_the_ended_versions_the_masking_pass_left_indexed(
+async def test_a_resumed_load_writes_the_ended_documents_again_once_the_pass_took_them(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The earlier run's last sections ended a search's page, the masking pass reaching the
-    first two of its documents: a resumed load restores the others' versions as they were
-    and writes the two again, so the search reads by key what it read before. The pass
-    stages heads half a second old, not the recount's five minutes."""
+    """The earlier run's last sections ended a search's page: the masking pass took the
+    first two of its versions, a pass cut short before its chunk terms took a third one's
+    code rows and postings alone, and no pass reached the others. The resumed run's pass
+    takes what is left of each, and its load writes their documents again. Rescoring 10
+    vectors a round up to 20, the search then reads by key what it read before, in as many
+    rounds, and no code row is stored twice. The pass stages heads half a second old, not
+    the recount's five minutes."""
     monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.5)
+    monkeypatch.setattr(settings, "content_rescore_round", 10)
+    monkeypatch.setattr(settings, "content_rescore_limit", 20)
     entry = await _namespace(shards, "ladder-resumed")
     monkeypatch.setattr(load, "ORG", entry.org)
     spec = corpus.Spec(seed=3, dims=load.width(entry), topics=8, words=40)
@@ -227,8 +232,9 @@ async def test_a_resumed_load_restores_the_ended_versions_the_masking_pass_left_
     search = load.search_of(
         [entry.namespace], queries[0].text, range(GROUPS), whole_org=False, early=False
     )
+    ids = {"o": entry.org_id, "n": entry.ns_id}
 
-    async def heads(uris: list[str]) -> dict[str, list[Any]]:
+    async def current(uris: list[str]) -> dict[str, Any]:
         found = await shard_writes.heads_of(
             client, entry.org_id, entry.ns_id, [doc_address(u) for u in uris]
         )
@@ -236,40 +242,55 @@ async def test_a_resumed_load_restores_the_ended_versions_the_masking_pass_left_
         out: dict[str, list[Any]] = {u: [] for u in uris}
         for h in found:
             out[by_key[bytes(h.doc_key)]].append(h)
-        return out
+        return {u: cb.current(hs) for u, hs in out.items()}
+
+    async def rows(table: str, version: int) -> int:
+        sql = (
+            f"SELECT count() AS n FROM {table} WHERE content_version = {{v:UInt64}} "
+            "AND org_id = {o:UInt64} AND ns_id = {n:UInt64}"
+        )
+        [row] = await client.query_all(sql, {**ids, "v": version})
+        return int(row["n"])
 
     with load.generator_embeds(queries):
         shown = [h.source_uri for h in (await search()).hits]
         before, _ = await load.keyed(search, servers, load.Cache.WARM)
+    # The bounded keep takes more than one round, so a second code row of a chunk shows.
+    assert before.rescore_rounds > 1
     # A hit is a chunk: a document may show more than once.
     page = list(dict.fromkeys(shown))
-    masked, indexed = page[:2], page[2:]
-    assert len(indexed) >= 2
-    versions = {u: hs[0].content_version for u, hs in (await heads(page)).items()}
+    masked, cut, unmasked = page[:2], page[2], page[3:]
+    assert unmasked
+    versions = {u: h.content_version for u, h in (await current(page)).items()}
     await load.end_versions(entry, set(masked))
     await asyncio.sleep(settings.knowledge_content_recount_settle_s + 1)
-    # A task of its own: the pass sets its query tag on the context it runs in.
-    assert (await asyncio.create_task(content_masking.run([shard]))).shards == 1
-    await load.end_versions(entry, set(indexed))
-    terms = (
-        "SELECT count() AS n FROM chunk_terms WHERE content_version = {v:UInt64} "
-        "AND org_id = {o:UInt64} AND ns_id = {n:UInt64}"
-    )
-    ids = {"o": entry.org_id, "n": entry.ns_id}
-    for u in page:
-        [row] = await client.query_all(terms, {**ids, "v": versions[u]})
-        assert (int(row["n"]) > 0) == (u in indexed), u
+    await run.masking_pass(shard)
+    await load.end_versions(entry, {cut, *unmasked})
+    for table in ("vector_codes", "postings"):
+        await client.execute(
+            f"DELETE FROM {table} WHERE content_version = {{v:UInt64}} "
+            "AND org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+            {**ids, "v": versions[cut]},
+        )
+    indexed = {u: await rows("chunk_terms", versions[u]) > 0 for u in page}
+    assert indexed == {u: u not in masked for u in page}
 
+    await run.mask_ended(shard, [entry])
     resumed, _ = await load.load_documents(entry, spec, layout, list(range(DOCUMENTS)), resume=True)
 
     assert resumed == load.Loaded(documents=DOCUMENTS, chunks=sum(len(d.texts) for d in docs))
-    found = await heads(page)
-    for u in indexed:
-        assert {h.content_version for h in found[u]} == {versions[u]}, u
-        assert cb.current(found[u]).state == "live", u
-    for u in masked:
-        head = cb.current(found[u])
-        assert head.state == "live" and head.content_version > versions[u], u
+    heads = await current(page)
+    for u in page:
+        assert heads[u].state == "live" and heads[u].content_version > versions[u], u
+        for table in ("vector_codes", "postings", "chunk_terms"):
+            assert await rows(table, versions[u]) == 0, (u, table)
+        assert await rows("postings", heads[u].content_version) > 0, u
+    [codes] = await client.query_all(
+        "SELECT count() AS n, uniqExact(doc_key, content_version, chunk) AS keys "
+        "FROM vector_codes WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}",
+        ids,
+    )
+    assert int(codes["n"]) == int(codes["keys"]) == resumed.chunks
     with load.generator_embeds(queries):
         after, _ = await load.keyed(search, servers, load.Cache.WARM)
         assert [h.source_uri for h in (await search()).hits] == shown
