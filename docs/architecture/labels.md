@@ -1747,18 +1747,22 @@ A `repo` list, and the repository totals of `knowledge.inspect`, find their name
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
 `event_namespaces` reads), so each holds the request's figures back on every call, before its
-first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
-holds a mark in the repository that its label scope serves, under its name or a shadow of it the
-scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
-whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
-not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
-own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
-statement; a scope that leaves out no candidate's rows sends no judgement statement for it. Each
-slice's scope is built apart from the request (`namespace_labels.judged_apart`), in memos of its
-own: its label-state reads (the namespaces' incarnations, by key) are sent for each slice, twice
-for a slice judged only in part, and the candidates' scopes note nothing on the request or on the
-run's record. Inspect's repository totals take every candidate the caller reads, with no such
-judgement.
+first page. A `repo` list's candidates are the names those pages hold: a namespace's own name, and
+its derived shadow's, which stands for its target and is gated by the target's name. It counts a
+namespace the caller reads toward the cap of 200 only when one of its names holds a mark in the
+repository that its label scope serves under that name, as the stale page keeps one
+(`document_marks.served_mark_namespaces`), and takes its place at the first such name: a
+namespace whose marks there are all on documents hidden from the caller is not listed, cuts no
+other and is not noted as `repo_namespaces_capped`, a hidden mark under its own name does not move
+it, and one whose only marks there sit in its shadow is listed for one the caller is served. A
+target's own name is judged only where the scope leaves out rows stored under it
+(`LabelScope.leaves_out`), and a shadow's name only where the scope reads a set of it and its
+target's own name is not kept unread, at most 201 names a statement; where no name is judged no
+judgement statement is sent. Each slice's scope is built apart from the request
+(`namespace_labels.judged_apart`), in memos of its own: its label-state reads (the namespaces'
+incarnations, by key) are sent for each slice, twice for a slice judged only in part, and the
+candidates' scopes note nothing on the request or on the run's record. Inspect's repository totals
+take every candidate the caller reads, with no such judgement.
 
 Each other table that stores a shadow's rows beside its target's sorts them the same way,
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
