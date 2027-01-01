@@ -110,10 +110,31 @@ async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org)
     assert "holds the role" not in str(named.value) + str(unnamed.value)
 
 
-async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(org):
-    """An org's own op refused to a token without org_admin names the ways to one: the
-    Users page or org.admin.add, then a sign-in or a token minted with the role. An admin
-    of every namespace of the org is not its org admin."""
+_MINT = "`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`"
+
+
+@pytest.mark.parametrize(
+    ("authority", "ways", "not_ways"),
+    [
+        # Keeps org admin rows (`org_admins.kept`): an org admin makes one, then the host
+        # may mint.
+        ("clickhouse", ("Users → Make org admin", "org.admin.add", _MINT), ()),
+        # Postgres with no router keeps none: both ways to a row are refused there.
+        ("postgres", (_MINT,), ("Users → Make org admin", "org.admin.add")),
+    ],
+)
+async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(
+    org, monkeypatch, authority, ways, not_ways
+):
+    """An org's own op refused to a token without org_admin names the ways to one this
+    deployment serves: the Users page or org.admin.add where it keeps org admin rows, and
+    the host's whole mint command, which exits 2 without `--org`, `--subject` and
+    `--namespaces`. An admin of every namespace of the org is not its org admin."""
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(settings, "cell", "")
     for auth in (
         principal(Role.ADMIN, org=ORG, namespaces=("*",), service_account=False),
         principal(Role.WRITER, org=ORG, namespaces=("team",), service_account=False),
@@ -122,8 +143,9 @@ async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(org):
             await authz.check_authorized(auth, Role.ORG_ADMIN, ORG)
         said = str(refused.value)
         assert said.startswith("role ORG_ADMIN required; principal has")
-        for how in ("Users → Make org admin", "org.admin.add", "--roles org_admin"):
-            assert how in said
+        assert "an admin of every namespace is not an org admin" in said
+        assert all(how in said for how in ways), said
+        assert not any(how in said for how in not_ways), said
 
 
 async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org):

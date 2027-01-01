@@ -22,8 +22,9 @@ from server.operations.base import Role
 def test_a_collection_name_holding_data_is_taken(
     monkeypatch: pytest.MonkeyPatch, admin: bool
 ) -> None:
-    """Refused unless the gate's ADMIN check passes on the name (a platform admin, for a
-    name outside the tree), which then creates it."""
+    """Refused unless the gate's ADMIN check passes on the name, which no token does on a
+    `col-` name the tree does not hold; with sign-in off it passes (`refused_as_in_use`),
+    and the create goes on."""
 
     @asynccontextmanager
     async def _held(*_a: Any) -> Any:

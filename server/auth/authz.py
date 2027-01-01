@@ -140,12 +140,24 @@ ORG_HOST_NOTE = (
     " the deployment's own host."
 )
 
-# How a person comes to hold org_admin, for a refusal of an org's own op.
-ORG_ADMIN_HOW = (
-    "an admin of every namespace is not an org admin: make the person one in the dashboard"
-    " (Users → Make org admin) or with org.admin.add, then sign in again, or on a deployment"
-    " with no sign-in mint their token with `loom mint-token --roles org_admin`"
-)
+
+def org_admin_how() -> str:
+    """How a person comes to hold org_admin, for a refusal of an org's own op: where the
+    deployment keeps org admin rows (`org_admins.kept`) an org admin makes them one; with
+    Postgres and no router the host mints the role for anyone, audited in the org."""
+    from server.core import org_admins
+
+    mint = "`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`"
+    if not org_admins.kept():
+        return (
+            "an admin of every namespace is not an org admin: this deployment keeps no org "
+            f"admin rows (Postgres with no router), so the host mints the role, {mint}"
+        )
+    return (
+        "an admin of every namespace is not an org admin: make the person one in the dashboard "
+        "(Users → Make org admin) or with org.admin.add, then sign in again, or have the host "
+        f"mint their token, {mint}"
+    )
 
 
 def is_platform_admin(auth: AuthInfo | None) -> bool:
@@ -764,7 +776,7 @@ async def _check_token(
     if org is None or namespace is None:
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
-            how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
+            how = f"; {org_admin_how()}" if required_role is Role.ORG_ADMIN else ""
             noted = required_role is Role.PLATFORM_ADMIN and holds_unwielded(auth)
             raise PermissionError(
                 unwielded_note(
