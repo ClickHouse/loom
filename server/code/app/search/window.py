@@ -12,7 +12,7 @@ from server.code.api.models_search import CodeDeliveredRange
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
 from server.code.app.search import constructors, delivery
-from server.code.app.search.called_helpers import place_called
+from server.code.app.search.called_helpers import _SCRIPT, place_called
 from server.code.app.search.command_reference import place_command_reference
 from server.code.app.search.factory_export import binds_factory
 from server.code.app.search.go_delegation import place_forwarded
@@ -169,6 +169,15 @@ async def _order_window(
         distinct=distinct,
         duplicates=duplicates,
     )
+
+    if (
+        allow_forwarded
+        and not refillable
+        and not path_prefix
+        and ranked
+        and ranked[0].path.endswith(_SCRIPT)
+    ):
+        st.script_parts = duplicates
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
