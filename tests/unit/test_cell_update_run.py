@@ -194,7 +194,7 @@ async def test_singleton_noop_proves_local_durability_without_turnover(coordinat
     assert events.count("durable") == 1
     assert "turnover" not in events
     assert "directory-" + action in events
-    # An unchanged pair answers a null `next`: the upgrade guide then runs no --finish.
+    # With nothing pending, every action answers a null `next` and no changed field.
     assert answer["next"] is None and answer["changed_fields"] == []
     assert answer["rollout"] == "complete"
 

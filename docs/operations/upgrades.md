@@ -1381,15 +1381,14 @@ involved. Upgrade in this order:
    `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names the
    former tracker org, as with self-service sources alone. Run the new release's
    `loom cell update --config` with the new configuration
-   ([update a cell's configuration](cell-update.md)): when the fingerprint changes, it
-   reserves the new one as the cell's next value and prints a `next` digest, with
-   `configured_orgs` in its `changed_fields`; when it does not, it reserves nothing and
-   prints `"next": null`. The file overlays the command's own settings, so run it with the
-   settings of the cell's replicas: a replica whose fingerprint matches neither of the
-   cell's values answers 503 to every request but its health probes. An attaching later
-   cell's configured orgs are fixed at registration, so there keep the former tracker org
-   named by an operator namespace entry, which may read that org's self-service source by
-   its name.
+   ([update a cell's configuration](cell-update.md)). A `next` digest in its output means it
+   reserved the new fingerprint as the cell's next value, and its `changed_fields` name the
+   fields that differ, `configured_orgs` when the former tracker org leaves. The file
+   overlays the command's own settings, so run it with the settings of the cell's replicas:
+   a replica whose fingerprint matches neither of the cell's values answers 503 to every
+   request but its health probes. An attaching later cell's configured orgs are fixed at
+   registration, so there keep the former tracker org named by an operator namespace entry,
+   which may read that org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 printed a
@@ -1398,9 +1397,15 @@ involved. Upgrade in this order:
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
 
-A rollback stages the reverse: set `LOOM_TRACKER_ORG` again and run the older release's
-`loom cell update --config` with that configuration before the rollback. When it prints a
-`next` digest, run `loom cell update --finish` once no replica of the new release runs.
+While the new fingerprint is still the cell's next value, because step 2 printed a `next`
+digest and step 4's `--finish` has not run, a rollback keeps the current value: roll the
+replicas back with `LOOM_TRACKER_ORG` set, then run `loom cell update --revert` once no
+replica of the new release runs ([finish or revert](cell-update.md#finish-or-revert)). The
+older release's `--config` refuses while another value is pending, and `--finish` would
+leave every older replica answering 503. Otherwise a rollback stages the reverse: set
+`LOOM_TRACKER_ORG` again and run the older release's `loom cell update --config` with that
+configuration before the rollback. When it prints a `next` digest, run
+`loom cell update --finish` once no replica of the new release runs.
 
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.
