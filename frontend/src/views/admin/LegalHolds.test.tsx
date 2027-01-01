@@ -37,12 +37,14 @@ vi.mock("../../api/legalHolds", async (importOriginal) => ({
   placeLegalHold: vi.fn(),
 }));
 
-const admin = (roles: string[]): WhoAmI => ({
+// An org admin's own token holds the org-wide view (`org_reach`).
+const admin = (roles: string[], org_reach = roles.includes("ORG_ADMIN")): WhoAmI => ({
   authenticated: true,
   subject: "ana@acme.com",
   org: "acme",
   roles,
   namespaces: ["eng"],
+  org_reach,
 });
 
 const HOLD: LegalHold = {
@@ -121,12 +123,12 @@ const list = (holds: LegalHold[], extra: Partial<LegalHoldList> = {}): LegalHold
   ...extra,
 });
 
-function seed(roles: string[] = ["USER"]) {
+function seed(roles: string[] = ["USER"], whoami: WhoAmI = admin(roles)) {
   act(() => {
     useStore.setState({
       authed: true,
       identity: { org: "acme", namespace: "eng", agent: "loom-ui" },
-      whoami: admin(roles),
+      whoami,
       deniedNamespace: null,
       view: "admin:legal_holds",
     });
@@ -254,6 +256,18 @@ describe("the list", () => {
     );
     // One read per load: the answer with the documents carries the hold too.
     expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists only this namespace for an org admin's third-party session that asked for all", async () => {
+    // The session keeps ORG_ADMIN, but not the org-wide view that listing every namespace
+    // takes.
+    seed(["ORG_ADMIN"], admin(["ORG_ADMIN"], false));
+    window.history.replaceState(null, "", "/admin/legal-holds?all=1");
+    vi.mocked(listLegalHolds).mockResolvedValue(list([HOLD]));
+    page();
+    await waitFor(() => expect(vi.mocked(listLegalHolds)).toHaveBeenCalled());
+    expect(vi.mocked(listLegalHolds).mock.calls[0][1]).toMatchObject({ namespaces: [] });
+    expect(screen.queryByRole("button", { name: "All namespaces" })).toBeNull();
   });
 
   it("names a collection's holds by the collection's title across namespaces", async () => {

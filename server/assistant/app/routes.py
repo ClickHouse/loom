@@ -487,7 +487,7 @@ async def _opened(
             runtime.ASSISTANT_OP,
             namespace,
             org=org,
-            actor=auth.subject,
+            actor=ratelimit.bucket_actor(auth, org),
             traffic_class=current_traffic_class(),
             org_tier=not charge.drew_org,
         )

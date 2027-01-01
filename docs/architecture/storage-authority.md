@@ -101,17 +101,23 @@ candidates and retries once with the same admission check. A second refusal leav
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
 a lower version between their source read and the fence is still overtaken. A deletion is
-not: a live copy of a row deleted since it was read is refused with the same 503, so a
-touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
-(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
-rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
-again and leaves the deleted one; a write of one memory answers the 503. A
+not, whether the copy requests exact-head admission or not: a live copy of a row deleted
+since it was read is refused with the same 503, checked inside the fences before any head
+the write is held to, so a touch, an unpin or a status mark never brings a deleted memory
+back. A write of a batch (a conflict mark, a hypothesis's status, a touch by `memory_keys`,
+an automatic retirement, a run's retention, a rejection, `observe.crystallize`, the
+reactivation of orphan duplicates) reads its rows again and leaves the deleted one, also
+when it is written only over the heads it read or beside the hashes a verdict compared;
+one held to the deleted row's own version or hash (a conflict mark of two judged sides,
+the conflict resolver's clear of a pair) then writes nothing, as for a row that moved. A
+write of one memory answers the 503, which a `memory.touch` marks `retryable`, since it
+wrote nothing: sent again at the version it named, it answers 409. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
-written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
-batch, as above.
+written since refuses it, and one deleted since (`Admission.copies`), checked first, is a
+deleted row to a batch, as above, so both authorities answer a deletion alike.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -455,8 +461,11 @@ history leaves out and a rollback does not serve. The journal is read by memory 
 `memory.history` judges a page over every memory the page lists, and a rollback, which reads
 one version a key, over that version's memory alone: a lost version of a key written over a
 deleted memory, with no earlier revision of its own memory above the floor, is served as one
-a drop took. Migration 067 starts each namespace's floor at its generation, so every
-revision committed before the journal counts as one the journal may lack, and copies the
+a drop took. A rollback reads each version under the name that stores it, a namespace's
+version under the namespace and a labelled one under its derived shadow, so the shadow's
+journal, floor, redactions and erasure evidence decide what a labelled version brings
+back. Migration 067 starts each namespace's floor at its generation, so every revision
+committed before the journal counts as one the journal may lack, and copies the
 redaction of every revision into `memory_redactions`. Migration 137, which runs at the
 [full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14) while no process
 serves, points each delivery that has no `committed_at`, one written before the journal, at
@@ -1737,10 +1746,12 @@ covers the destination and each shadow the caller can read. It checks parked and
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
-`memory.record.query` at a past time whose label scope leaves out a removal waits at the
-same barrier for every revision of the namespace, and refuses the same way, before it reads
-where the record history starts, since that read judges each record by ClickHouse's copy
-of its writer's memory row, which hides the record only once ClickHouse holds it.
+`memory.record.query`, at present and at a past time, and `memory.record.conflicts` whose
+label scope leaves out a removal wait at the same barrier for every revision of the
+namespace, and refuse while any memory delivery of the namespace is parked, before their
+first statement, since that statement, and where a past-time read's record history starts,
+judge each record by ClickHouse's copy of its writer's memory row, which hides the record
+only once ClickHouse holds it.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -1870,7 +1881,8 @@ generation, and has nothing left to be a peer; a verdict that links the written 
 memory an erasure removed (its canonical, a conflict) is refused at commit and reached
 again on peers read anew, whatever the gap. Each key the gap wrote is judged by its newest
 revision there, the row the commit lands over, so a revision within reach that the gap then
-deleted, relabelled `high` or redacted is no peer:
+deleted, relabelled `high` or redacted is no peer. A labelled `memory.set`'s gap holds the
+target's revisions and its derived shadow's, and a key is judged under each name apart:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
@@ -1879,20 +1891,50 @@ deleted, relabelled `high` or redacted is no peer:
   holds no value, though the peer read can return either until the retirement of the
   key's older vector is published), a row whose scope key is not the write's (for
   `memory.bulk_set`, the entry's), a row outside the writer's scope (`_writer_scope`)
-  and not pinned, and a vector farther than the check reaches;
+  and not pinned, a row the label scope the verdict's peers are read under leaves out
+  (`pg_admission.peer_scope`: a shadow row of another label set, or a row that carries a
+  removal entry whose rule lapsed, whether the writer holds it or not, which some readers
+  of the written row are not served, [labels](./labels.md#storing-a-labelled-write)), and
+  a vector farther than the check reaches. The scope judges a gap row by the rule the peer
+  read judges a head by (`conflicts.admits_peer`), so the writer's own rows of a set it
+  reads on those rows alone are kept by their `actor`, as the peer read keeps them;
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
 - a gap that changed one of the verdict's peers never clears, whatever that key's newest
-  revision: for `memory.bulk_set`, any row one of its entries' checks read.
+  revision, one the label scope leaves out included, which takes the peer from the
+  write's readers as a delete does: for `memory.set`, a revision of a peer's key under
+  the name it was read under (a person's kept version of it under the other name keeps
+  its `memory_id` and changes nothing of it); for `memory.bulk_set`, which stores no
+  labelled row and judges its namespace alone, any row with the id of a row one of its
+  entries' checks read.
 
-A cleared gap commits at the new generation. A gap that does not clear on the local vectors
-sends the write back to its verdict outside the transaction: `memory.set` measures the gap
-rows that could be its peers on their stored vectors, adds the ones within reach to its peer
-rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
-peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
-peers, else measures the rows that could be an entry's peer the same way and starts over if
-one is within that entry's reach or has no vector to measure (a placeholder hash, below).
+A cleared gap commits at the new generation. A gap that does not clear on the local
+vectors sends the write back to its verdict outside the transaction: `memory.set` measures
+the gap rows that could be its peers on their stored vectors, adds the ones within reach to
+its peer rows (`pg_admission.absorb`) and reaches its verdict again on them, without
+reading its peers anew; `memory.bulk_set` starts over at once when the gap changed one of
+its verdicts' peers, else measures the rows that could be an entry's peer the same way and
+starts over if one is within that entry's reach or has no vector to measure (a placeholder
+hash, below). A labelled `memory.set` reads the gaps of the target and of the derived
+shadow, one that did not move over an empty range, so the statements it sends do not
+depend on which of the two took a commit. It measures and adds the target's rows, and
+reads its peers anew when the shadow's gap holds a revision of one of its peers or a row
+that could be one.
+
+A revision the label scope leaves out sends the write back only as a change to one of the
+verdict's peers, and is never measured. Three things still depend on it:
+
+- it moves its namespace's generation as every commit does, so the commit reads that
+  namespace's gap, one statement in its transaction whose time grows with the gap's
+  rows, where with nothing committed there since the capture it reads none;
+- it counts toward the gap's length limit (`LOOM_PG_ADMISSION_GAP_ROWS`) as every commit
+  does: past it the gap is not read, so a `memory.set` reads its peers anew and a
+  `memory.bulk_set` starts over, and the extra round can end in 503
+  `ADMISSION_CONTENDED`;
+- when a readable revision of a key is measured on ClickHouse's copy, the wait for that
+  key's search documents covers every gap revision of the key, one the scope leaves out
+  under the readable one included, so the wait can be longer for it.
 
 A key is measured by the search document its newest gap revision serves: its own, or for a
 revision that copies its key's content (an unpin, a status change) the one before it. While
@@ -2207,11 +2249,20 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
   Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
   or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **Code state.** The code state of the hits a search annotates, a session start lists and
+  `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
+  the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the
+  heads of those that hold a link (`pg_memory.served_heads_at`), inside its read scope too,
+  each key one lookup through the primary key. ClickHouse answers the links alone
+  (`code_links.live_links`), so a hit shows its link state once the link worker has written
+  its links, whether or not its row's delivery has landed, and none once the authority holds
+  its delete. A failed read of either store is noted in `degraded` and leaves the hits no
+  link state but `unlinked`, for one whose text names a file.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'
@@ -3103,7 +3154,8 @@ ClickHouse just before one: for that time the fences that leave abandoned sagas 
 completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
 ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+and sequential consistency, a decision statement with the query condition cache off
+([decision statements](clickhouse.md#decision-statements)).
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
 holds (the review rule, a required suite) take that text alone
@@ -3126,10 +3178,10 @@ agree once a person verifies it or its value is written again.
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
-revision committed so far that the caller's label scope admits, at the barrier (503
-`PROJECTION_BEHIND` past its wait), and read it sequentially on the barrier's decision; a
-parked delivery is not waited for.
-`namespace.worklist` and `curator.status` read at the same barrier and fail the same
+revision committed so far that the caller's label scope admits (503 `PROJECTION_BEHIND`
+past its wait), and read it sequentially on the wait's decision; a parked delivery is not
+waited for.
+`namespace.worklist` and `curator.status` read after the same wait and fail the same
 way; after its per-kind limit the worklist lists a row only while the row is its key's
 live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
@@ -3195,14 +3247,14 @@ goes on with the run.
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
-committed that the caller's label scope admits, at the barrier (503 `PROJECTION_BEHIND`
-past its wait; a past-time read
-too, since the history it reads holds a write only once flushed), so a write is listed once
-it answered. It serves a ClickHouse row only while it is the authority's live head at that
-version, redacted or not alike (`lifecycle.served_rows`), so a delete, a rewrite or a
-redaction ClickHouse has not published is not read back. `memory.definitions.disputes` waits
-at the same barrier, finds in ClickHouse which definitions share a name, and serves each
-from the authority's head, so it compares the text `memory.get` serves.
+committed that the caller's label scope admits (503 `PROJECTION_BEHIND` past its wait;
+a past-time read too, since the history it reads holds a write only once flushed), so a
+write is listed once it answered. It serves a ClickHouse row only while it is the
+authority's live head at that version, redacted or not alike (`lifecycle.served_rows`), so
+a delete, a rewrite or a redaction ClickHouse has not published is not read back.
+`memory.definitions.disputes` waits the same way, finds in ClickHouse which
+definitions share a name, and serves each from the authority's head, so it compares the
+text `memory.get` serves.
 
 The background reads whose rows go to a model, or onto a plain derived row, keep to the
 same rule; two of them also keep ClickHouse's row while the authority's head is only a
@@ -3369,7 +3421,14 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a copy
-keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+keeps its first. Where an `anonymize` expiry stamped the named version, its reason stays as
+stored, `expired:anonymize` and what follows it, in the heads, the journal and ClickHouse;
+its `memory_redactions` row holds the call's reason, and a read that serves ClickHouse's
+copy scrubbed by that row serves the reason the copy stores. A later copy or a profile
+version that carries the expiry's stamp is scrubbed like the named version, not like a copy
+redacted before: it takes each call's time and keeps its reason as stored, in the same
+stores, and its `memory_redactions` row takes the call's time and reason while the journal
+holds the version. A copy that an earlier build redacted and left its rejection reason in is
 scrubbed again in ClickHouse, which clears the rejection reason
 ([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
 reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
@@ -3661,28 +3720,42 @@ revision (`expected_revision`) answers `conflict`, and a delete of it, alone or 
 list, answers the same and deletes and records nothing, but for one case below, until
 `loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). The
-409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a
-draft's publish, the reindex of a metadata edit that changes nothing else) and of a
-delete carries `detail.reason: "head_unpublished"` and names both reconciles, and the
-`conflict` of a single text write says in its `note` that reading again changes nothing.
+409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a draft's
+publish, the reindex of a metadata edit that changes nothing else), of a metadata edit
+(`knowledge.update_metadata`) and of a delete carries `detail.reason: "head_unpublished"`
+and names both reconciles, and the `conflict` of a text write, of a `knowledge.bulk_add`
+entry, of a metadata edit or of a single delete says in its `note` that reading again
+changes nothing. A guarded metadata edit carries it when it names the revision a read
+serves and would store a new row, a guarded single delete when it names that revision,
+and a guarded single delete when it finds no document served, each where the same call
+without `expected_revision` would answer that reason for its own document, not the one
+under the address's other name ([labels](labels.md#one-current-version-per-key)), from
+the same reads. A guarded metadata edit that asks `reindex` alone answers its reindex's
+409 with the reason.
 A text write answers either before it stores the original's bytes, embeds or inserts a
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read. `knowledge.bulk_delete`
-answers neither over a head of the target its caller is not served, judged by the removals
-the head read returns, at an address where the caller is served no live document: it
-answers that address as it does without that head, but neither answers nor retires a chunk
-there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
-row is refused at the commit of its tombstone and answers the same 409 with the
-reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
-at an address that holds a served document under each name
+a moved head where a write committed while the delete read. A single delete reads such a
+head under the namespace the call names that carries a removal its caller does not hold,
+a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
+and runs over what ClickHouse holds below it as with no head above, but retires none of
+the chunks there, which may be that head's own. `knowledge.bulk_delete` answers neither
+over a head of the target its caller is not served, judged by the removals the head read
+returns, at an address where the caller is served no live document: it answers that
+address as it does without that head, but neither answers nor retires a chunk there
+([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
+is refused at the commit of its tombstone, and a metadata edit of one at the commit of
+its row, and each answers the same 409 with the reason, or that of a moved head, by the
+same reads, whether or not its caller is served the head: the tombstone or the row could
+land only by replacing that head, which no read serves. The one case: a
+`knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
-stays live, and a read of the address serves it next. Another writer of the source (the
-row of a metadata edit, an ingest's publish, a source worker's batch, a move, a restore)
-is refused at its commit with the 409 of a moved head: there a 409 that repeats after a
-fresh read of the source is a head not yet published, and the caller does not retry it.
+stays live, and a read of the address serves it next. Another writer of the source (an
+ingest's publish, a source worker's batch, a move, a restore) is refused at its commit
+with the 409 of a moved head: there a 409 that repeats after a fresh read of the source is
+a head not yet published, and the caller does not retry it.
 A privacy removal (`document_removals.privacy_remove`) whose call holds such a source
 (one it was given, or the summary's address of a recording's transcript it was given) is
 refused with the 409 of a list delete before it writes a removal record, a tombstone or
@@ -3812,6 +3885,19 @@ statement for a few hundred heads) and, where a record answers, up to two Postgr
 reads. A head that is matched, gone or at another version is read in the text read's
 sequential statement of `loom.documents`, which is then sent for it even where the read
 found no other source to confirm.
+
+Inside a request every statement such a read sends past its read of heads and its first
+ClickHouse statement (the records and their Postgres reads, the sequential statement,
+the text of a head newer than ClickHouse's row) runs as private work
+(`documents._confirm`, `ch.uncounted_in_request`), and so does the sequential statement
+of a read of heads alone (`document_heads`): in no `ch` or `pg` part of `Server-Timing`,
+the request's ledger row or its write trace, with the op alone in `log_comment`, and
+they leave no span or metric. The read takes a head under every label and its caller
+judges it after, so a request counts the same statements over a head its caller is not
+served as over an address that holds nothing
+([labels](labels.md#one-current-version-per-key)). A served head's statements run so
+too: the text read of the caller's own head still owed right after its write counts in
+no figure of its request and leaves no span. A worker pass counts them.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows

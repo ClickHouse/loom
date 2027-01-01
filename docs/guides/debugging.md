@@ -40,7 +40,9 @@ the request finds a live mirror for [per-item
 decisions](../architecture/decision-lineage.md#per-item-decisions) outside a private check
 or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
 Loom also omits them for `audit.list` when the filters allow `memory.sensitive_read`, even
-if the page is empty, for `memory.list` with `instruction_state` and for
+if the page is empty, always for `memory.change_requests`, `memory.change_request_decide`,
+`memory.suggest_change` and `namespace.worklist` when it counts the `change_request` kind,
+which read asks the caller may not be shown, for `memory.list` with `instruction_state` and for
 `memory.instructions_sync`, whose statements depend on instruction-file refs of memories the
 caller is not served, for `memory.instructions_plan`, whose statements depend on rules the
 caller is not served, for `memory.delete_version` when the key moved on after the caller's
@@ -49,10 +51,11 @@ delete of one version of a key of a searchable type (`memory.delete_version`, an
 deletes `memory.apply` and `memory.set_from_messages` make at the version they read), whose
 put-back of the chunks that version shares reads rows the caller may not be served, for a
 blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
-matches its caller cannot read, for a request narrowed to a user or a session that resolves
-a document's `decisions:` entries or reads the decisions a document names, whose reads take
-other users' decision rows or records at the key ([decision
-states](../architecture/decision-lineage.md#a-decisions-version-and-digests)), and for
+matches its caller cannot read, for a request whose read scope is narrowed to a user or a
+session, by an audience, or does not resolve, whatever it reads, the MCP primer of a token
+narrowed to a user or a session included, since the granules it reads hold other users'
+rows beside its own ([the request
+ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and for
 `cost.summary` with `compute` among its `measures`,
 as a second guard behind the private work its compute read runs as, should a statement of
 that read count on the request: what it leaves out is the figures of the summary's ledger
@@ -112,18 +115,22 @@ header, and a request that reads below the whole namespace (a token pinned to a 
 an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
-ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
-request and of a marked one carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
-`out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+ledger row of a request that reads the whole namespace, over HTTP or MCP, and of a marked
+one carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements`,
+`out_pg_elapsed_ms` and `out_pg_wait_ms`. A narrowed op request is a held one (below); a
+narrowed `/v1/me/*` request only drops the two parts, and its row keeps the figures.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a narrowed caller's decision reads, a compute summary, a label scope,
-or a read, a scan (of a
+a blacklist sweep, a narrowed read scope, a compute summary, a label scope, a page of
+deleted documents (`knowledge.list` `deleted_only`), or a read, a scan (of a
 namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
 start a document read at a past time reports), a knowledge write by address or a
-conversation read in an org that may hold a labelled row (above) is a held request,
-over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+conversation read in an org that may hold a labelled row (above), or an
+`erasure.request`, `collection.delete`, `person.remove` or `conversation.delete`
+whose erasure's counts are withheld from its caller ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)) is a held
+request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with

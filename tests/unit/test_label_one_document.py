@@ -62,6 +62,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, unreadable_message
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
@@ -270,8 +271,9 @@ async def test_a_delete_served_no_document_retires_the_orphans_a_missing_one_wou
     hidden = await _delete()
     assert hidden.model_dump_json() == missing.model_dump_json()
     assert (hidden.deleted, hidden.chunks_tombstoned) == (orphans > 0, orphans)
+    # The missing document's steps answer first; the hidden document goes after them.
     retired = [f"orphans of {NS}"] if orphans else []
-    assert (world.acted, world.live) == ([SHADOW, *retired], {})
+    assert (world.acted, world.live) == ([*retired, SHADOW], {})
 
 
 async def test_a_hidden_document_under_the_target_holds_its_chunks(
@@ -351,8 +353,8 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     request is not served as the address's pair serves it (`write_labels.served_by`): one
     of a label set it does not read, a kept version under the per-item mode `none`, a row
     of a set that carries items under that mode, or another person's kept version under
-    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
-    and removes the other name's document. A head the request is served (a per-item row
+    the mode `admitted`. The delete then runs as for no document there: it answers as
+    none and removes the other name's document. A head the request is served (a per-item row
     under `admitted`, its person's own kept version) is deleted with the other name's
     document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))
@@ -1670,7 +1672,7 @@ async def _upsert_sent(
         return pair
 
     monkeypatch.setattr(source_claims, "document_pair", paired)
-    with request_work.bind(request_work.RequestWork()):
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         try:
             answer = (await writes.handle_knowledge_upsert_op(body)).model_dump()
         except LoomServerError as e:
@@ -2965,6 +2967,85 @@ async def test_a_live_document_is_served_before_a_newer_deleted_one(
     assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == tombstone
 
 
+def _names_read(monkeypatch: pytest.MonkeyPatch, *, possible: bool) -> list[str]:
+    """The names each document read is sent under, in order, in an org that may hold a
+    labelled row when `possible`."""
+    read: list[str] = []
+    inner = documents_repo.get_one
+
+    async def get_one(org: str, namespace: str, uri: str, **kw: Any) -> DocumentRow | None:
+        read.append(namespace)
+        return await inner(org, namespace, uri, **kw)
+
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    return read
+
+
+_GONE_AT = {"superseded_at": SET_AT}
+# Another person's own kept version, of a set past the one a reader of the shadow reads.
+_KEPT_BY_ANOTHER = {
+    "label_set_id": LABELLED + 1,
+    "input_namespaces": [label_scope.kept_entry("someone@acme.test")],
+}
+# The heads under the target and the shadow, and which of them is served to a reader who
+# does not read the shadow's set and to one who does.
+_MOVED_HEADS = {
+    "moved": ((1, _GONE_AT), (2, {}), None, SHADOW),
+    "moved, then deleted there": ((1, _GONE_AT), (2, _GONE_AT), None, SHADOW),
+    "moved back, then deleted": ((3, _GONE_AT), (2, _GONE_AT), NS, NS),
+    "deleted beside another person's kept version": ((2, _GONE_AT), (1, _KEPT_BY_ANOTHER), NS, NS),
+    "deleted": ((1, _GONE_AT), None, NS, NS),
+}
+
+
+@pytest.mark.parametrize("case", list(_MOVED_HEADS))
+async def test_a_tombstone_is_served_only_where_no_row_under_the_other_name_outranks_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when a read that keeps deleted documents (`knowledge.get` with
+    `include_superseded`, a read at a past time) serves the tombstone a labelled write left
+    under the target when it moved the document into the shadow, to a reader who does not
+    read the shadow row's set: the live row, or its later deletion, outranks that
+    tombstone (`label_scope.judged_rows`), so the address answers as one that holds
+    nothing. Also fails when the reads sent depend on what the address holds. A reader of
+    the set is served the shadow's row, and another person's kept version decides
+    nothing."""
+    target, shadow, unread, read = _MOVED_HEADS[case]
+    world.put(_doc(NS, target[0]).model_copy(update=target[1]))
+    if shadow is not None:
+        world.put(_doc(SHADOW, shadow[0]).model_copy(update=shadow[1]))
+    names = _names_read(monkeypatch, possible=True)
+    _scope(monkeypatch, served=False)
+    served = await source_claims.served_document(ORG, NS, URI, include_superseded=True)
+    assert served == (world.live[unread] if unread else None)
+    assert names == [NS, SHADOW]
+    _scope(monkeypatch, served=True)
+    assert (
+        await source_claims.served_document(ORG, NS, URI, include_superseded=True)
+        == (world.live[read])
+    )
+
+
+async def test_an_empty_address_is_read_as_a_moved_one_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read that keeps deleted documents sends other reads at an address that
+    holds nothing than at one whose document a labelled write moved out of the reader's
+    reach, or reads the shadow in an org that holds no labelled row, where no shadow row
+    can outrank a tombstone and a reader of no shadow set reads the target alone."""
+    _scope(monkeypatch, served=False)
+    names = _names_read(monkeypatch, possible=True)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) is None
+    assert names == [NS, SHADOW]
+    names = _names_read(monkeypatch, possible=False)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) is None
+    assert names == [NS]
+
+
 def _resolving(monkeypatch: pytest.MonkeyPatch, world: World) -> None:
     """A duplicate resolution's chunk retirement recorded in `world.acted`, and the head
     an act reads under the claim: the document under the name read, as `world` holds it."""
@@ -3413,7 +3494,9 @@ async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not
 ) -> None:
     """A commit refused over a head that moved (`HeadMoved`) answers a guarded edit's
     conflict with the head read now: fails when it names the revision of a head stored
-    since under a label set the caller does not read."""
+    since under a label set the caller does not read, or notes it as a head ClickHouse
+    does not hold: the reads that choose the refusal (`head_refusal`) find it in
+    ClickHouse at its head's version."""
     world.put(_doc(SHADOW, 2))
     _scope(monkeypatch, served=True)
     hidden = _doc(SHADOW, 3).model_copy(update={"label_set_id": LABELLED + 1})
@@ -3422,7 +3505,54 @@ async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not
         world.put(hidden)
         raise HeadMoved(URI)
 
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        return {URI: hidden.version}
+
+    async def head_columns(org: str, namespace: str, uris: Any, *_: Any, **__: Any) -> Any:
+        return {URI: {"source_uri": URI, "version": hidden.version, "superseded_at": None}}
+
     monkeypatch.setattr(writes, "_store_edit", refused)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
     out = await _edit(title="New", expected_revision=2)
     assert out.conflict and out.current is not None
     assert (out.current.revision, out.current.content_sha256) == (0, "")
+    assert out.note == ""
+
+
+@pytest.mark.parametrize("expected_revision", [None, 2])
+async def test_an_edit_refused_at_its_commit_reads_the_head_under_the_name_its_row_is_stored(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, expected_revision: int | None
+) -> None:
+    """Fails when the reads that choose the refusal of an edit whose row the commit refused
+    (`head_refusal`) ask about the head under the target's name for a row stored in the
+    derived shadow: the shadow's head, which ClickHouse does not hold, is missed, so the
+    409 loses its reason and a guarded edit's `conflict` its note."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    head = 5  # the shadow's head: above its row, at a version ClickHouse does not hold
+    asked: list[tuple[str, str]] = []
+
+    async def refused(live: DocumentRow, row: dict[str, Any], *_: Any, **__: Any) -> None:
+        raise HeadMoved(URI)
+
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        asked.append(("version", namespace))
+        return {URI: head} if namespace == SHADOW else {}
+
+    async def head_columns(org: str, namespace: str, uris: Any, *_: Any, **__: Any) -> Any:
+        asked.append(("row", namespace))
+        return {URI: {"source_uri": URI, "version": 2, "superseded_at": None}}
+
+    monkeypatch.setattr(writes, "_store_edit", refused)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    if expected_revision is None:
+        with pytest.raises(HeadUnpublished) as refusal:
+            await _edit(title="New")
+        assert refusal.value.to_detail()["reason"] == "head_unpublished"
+    else:
+        out = await _edit(title="New", expected_revision=expected_revision)
+        assert out.conflict
+        assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=URI)
+    assert asked == [("version", SHADOW), ("row", SHADOW), ("version", SHADOW)]

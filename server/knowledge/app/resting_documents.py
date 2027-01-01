@@ -60,18 +60,24 @@ def _joined(keys: Sequence[str]) -> str:
 
 
 async def resting_documents(
-    org: str, namespace: str, keys: Sequence[str], *, cap: int = RESTING_LISTED
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    cap: int = RESTING_LISTED,
+    ch: _CHClient | None = None,
 ) -> RestingDocuments:
     """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
     any of the decisions `keys` of `namespace` and that the caller may know of
-    (`link_targets.readable_rows`, `_known_resting`), the live ones: at most `cap` listed,
-    each by its title as a list of the documents serves it (`_masked`), and their count.
+    (`link_targets.readable_rows`, `_known_resting`, which reads the resting pages through
+    `ch`), the live ones: at most `cap` listed, each by its title as a list of the documents
+    serves it (`_masked`), and their count.
     A document is its namespace's under any read scope, as `knowledge.*` reads it. The
     reads of the resting pages and their checks count in no part of the request
     (`item_links_read.uncounted`): a page the caller may not read adds to them. The heads
     and titles of the pages it may know of count as its own. Field classes that cannot be
     read raise `FieldClassesUnavailable`, with no document listed and no receipt noted."""
-    known = await item_links_read.uncounted(_known_resting(org, namespace, keys))
+    known = await item_links_read.uncounted(_known_resting(org, namespace, keys, ch=ch))
     if not known:
         return NONE_RESTING
     # Liveness and the count from the heads, which follow the Postgres document authority
@@ -91,20 +97,30 @@ async def resting_documents(
 
 
 async def _known_resting(
-    org: str, namespace: str, keys: Sequence[str]
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[link_targets.Address]:
     """The first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
     any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, then
     twice as many each time up to `document_links.NAMING_MAX`, each from the last
     document the one before read, until they hold that many or the rows end, so a
-    document the caller may not read takes no place among them."""
+    document the caller may not read takes no place among them. Each read's checks hold
+    what they note (`link_targets.notes_held`) and give it back for the documents up to
+    the last one counted, or for every document read while fewer are counted."""
     known: list[link_targets.Address] = []
     after: link_targets.Address | None = None
     take = RESTING_COUNTED
     while len(known) < RESTING_COUNTED:
-        pages = await document_links.resting_pages(org, namespace, keys, limit=take, after=after)
-        readable = await link_targets.readable_rows(org, pages) if pages else set()
+        pages = await document_links.resting_pages(
+            org, namespace, keys, limit=take, after=after, ch=ch
+        )
+        with link_targets.notes_held() as held:
+            readable = await link_targets.readable_rows(org, pages) if pages else set()
         known += [p for p in pages if p in readable]
+        # Every read before the one that holds the last document counted holds fewer, so
+        # it gives back every document, and that read those up to it: documents the caller
+        # may not read decide how far past it the read goes.
+        last = known[RESTING_COUNTED - 1] if len(known) >= RESTING_COUNTED else None
+        held.give_back(p for p in pages if last is None or p <= last)
         if len(pages) < take:
             break
         after, take = pages[-1], min(take * 2, document_links.NAMING_MAX)

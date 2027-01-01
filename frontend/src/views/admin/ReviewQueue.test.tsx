@@ -175,10 +175,9 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
-// the module's own constant, and nothing else of it.
+// The Curator and Proposals tabs' read: the module's own exports, with `curator.status` stubbed.
 vi.mock("../../api/curator", async (importOriginal) => ({
-  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(async () => ({})),
 }));
 const confirmAction = vi.hoisted(() => vi.fn(async (_options: { signal?: AbortSignal }) => true));
@@ -10243,6 +10242,10 @@ describe("ReviewQueue", () => {
   });
 
   it("counts the queue under its heading and shows each conflict's time as a list time", async () => {
+    // A list time names the year of a date outside this one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
     vi.mocked(countReview).mockResolvedValue({ total: 4 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],

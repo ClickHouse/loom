@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any
 
+from server.code.api.models_search import CodeSearchInput
 from server.code.app import history as code_history
 from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
@@ -147,6 +148,9 @@ class CodeSearchResult:
 
 # Ranked units kept for continuation past the served page.
 _POOL_KEEP = 100
+# A cursor retry asks for the offset plus the page size. Always rank the
+# same prefix, including when a client changes page size between calls.
+_FIRST_PAGE = int(CodeSearchInput.model_fields["top_k"].default)
 
 
 @dataclass(slots=True)

@@ -1331,7 +1331,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
+| `core`, `full` | 9 | 118,472 | 118.5 | 29,618 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,559 | 36.6 | 9,139 |
 | `coding`, `standard` | 24 | 42,452 | 42.5 | 10,613 |
 | `coding`, `compact` | 24 | 29,718 | 29.7 | 7,429 |
@@ -1344,7 +1344,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,768 | 74.8 | 18,692 |
-| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
+| `assistant`, `standard` | 39 | 73,646 | 73.6 | 18,411 |
 | `all`, `standard` | 89 | 154,611 | 154.6 | 38,652 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
@@ -1363,7 +1363,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,550 | 39.5 | 9,887 |
-| `all`, `full` | 89 | 742,387 | 742.4 | 185,596 |
+| `all`, `full` | 89 | 742,885 | 742.9 | 185,721 |
 | `coding+tracker`, `standard` | 34 | 53,510 | 53.5 | 13,377 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,415 | 177.4 | 44,353 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,572 | 97.6 | 24,393 |

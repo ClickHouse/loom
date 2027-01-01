@@ -23,7 +23,7 @@ def _fake_repo(
 ) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
-    async def _nsv(org: str, ns: str) -> int:
+    async def _nsv(org: str, ns: str, **kw: Any) -> int:
         return 0
 
     async def _list(*a: Any, **k: Any) -> list[Any]:

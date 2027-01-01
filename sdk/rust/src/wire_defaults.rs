@@ -7994,6 +7994,9 @@ fn default_curator_last_pass_questions() -> Vec<CuratorQuestionCount> {
 fn default_curator_last_pass_corrections() -> Vec<CuratorCorrectionCount> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_curator_last_pass_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -8197,6 +8200,9 @@ fn default_curator_request_model() -> String {
 }
 fn default_curator_request_model_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_request_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_curator_opinions_request() -> Option<CuratorRequest> {
     serde_json::from_str("null").expect("schema default")
@@ -9123,6 +9129,9 @@ fn default_erasure_list_row_residue_count() -> Integer {
 fn default_erasure_list_row_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_erasure_list_row_held_skipped() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -9231,6 +9240,9 @@ fn default_erasure_request_output_failure_reason() -> String {
 }
 fn default_erasure_request_output_steps_completed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_request_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -9484,6 +9496,9 @@ fn default_erasure_status_output_census() -> Option<std::collections::HashMap<St
 }
 fn default_erasure_status_output_copies_reached() -> Option<Vec<CopyReachedOut>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_erasure_status_output_storage_clear_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -10483,6 +10498,9 @@ fn default_knowledge_bulk_entry_outcome_conflict() -> bool {
 }
 fn default_knowledge_bulk_entry_outcome_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_entry_refusal_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -11504,6 +11522,9 @@ fn default_knowledge_delete_output_marks_cleared() -> Vec<MarkRef> {
 }
 fn default_knowledge_delete_output_marks_open() -> Vec<MarkRef> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_delete_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_draft_decide_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -13577,14 +13598,14 @@ fn default_knowledge_source_sync_transcription_codes() -> Option<Vec<String>> {
 fn default_knowledge_source_revocation_done_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_knowledge_source_revocation_removed() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_revocation_purged() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_revocation_deferred() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_knowledge_source_revocation_deferred() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_revocation_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
@@ -14387,13 +14408,13 @@ fn default_knowledge_source_inspect_output_follow_store() -> bool {
 fn default_store_check_check_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_store_check_checked() -> Integer {
+fn default_store_check_checked() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_store_check_total() -> Integer {
+fn default_store_check_total() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_store_check_missing_at_store() -> Integer {
+fn default_store_check_missing_at_store() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_store_check_started_at() -> Option<String> {
@@ -14472,13 +14493,13 @@ fn default_rule_out_created_by() -> String {
 fn default_rule_out_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_rule_out_removed() -> Integer {
+fn default_rule_out_removed() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_rule_out_excluded() -> Integer {
+fn default_rule_out_excluded() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_rule_out_unchecked() -> Integer {
+fn default_rule_out_unchecked() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_rule_out_pending_change() -> String {
@@ -14498,6 +14519,9 @@ fn default_source_decisions_frozen() -> Integer {
 }
 fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
     serde_json::from_str("{\"unfrozen\":0,\"frozen\":0}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_counts_withheld() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
@@ -15196,6 +15220,9 @@ fn default_knowledge_source_entry_rules() -> Option<Vec<RuleOut>> {
 fn default_knowledge_source_entry_cascade() -> Option<CascadeCounts> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_counts_withheld() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -15596,10 +15623,10 @@ fn default_push_status_output_last_delivery_at() -> String {
 fn default_push_status_output_hint_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_remove_output_documents_pending() -> Integer {
+fn default_knowledge_source_remove_output_documents_pending() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_knowledge_source_remove_output_documents_on_hold() -> Integer {
+fn default_knowledge_source_remove_output_documents_on_hold() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_remove_output_copies() -> String {
@@ -15630,17 +15657,20 @@ fn default_knowledge_source_set_retention_output_effective_retention() -> Option
 fn default_would_delete_restorable() -> WouldDeleteRestorable {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_would_delete_decisions_exact() -> bool {
+fn default_would_delete_decisions_exact() -> Option<bool> {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_would_delete_documents_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_would_delete_shortened() -> Integer {
+fn default_would_delete_shortened() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_would_delete_shortened_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_would_delete_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_would_delete_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -15693,7 +15723,7 @@ fn default_rule_preview_rule_id() -> String {
 fn default_rule_preview_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_rule_preview_partial() -> Integer {
+fn default_rule_preview_partial() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_rule_sample_first_line() -> String {
@@ -15711,7 +15741,7 @@ fn default_rule_unchecked_count() -> Integer {
 fn default_rule_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_rule_preview_unchecked() -> RuleUnchecked {
+fn default_rule_preview_unchecked() -> Option<RuleUnchecked> {
     serde_json::from_str("{\"count\":0,\"reason\":\"\"}").expect("schema default")
 }
 fn default_rule_preview_warnings() -> Vec<RulePreviewWarningsItem> {
@@ -15720,13 +15750,16 @@ fn default_rule_preview_warnings() -> Vec<RulePreviewWarningsItem> {
 fn default_rule_preview_meeting_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_rule_preview_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_set_rules_output_previews() -> Vec<RulePreview> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_set_rules_output_would_delete() -> Option<WouldDelete> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_source_set_rules_output_returns_now() -> Integer {
+fn default_knowledge_source_set_rules_output_returns_now() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_set_rules_output_returns_now_exact() -> bool {

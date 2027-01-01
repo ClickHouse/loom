@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._resources import unique_org
 
@@ -301,8 +302,9 @@ def test_a_removed_source_and_an_erased_namespace_leave_no_card(
     assert erased.status_code == 200, erased.text[:300]
     receipt = erased.json()
     assert receipt["status"] == "completed", receipt
-    assert (receipt["residue"], receipt["residue_count"]) == ({}, 0)
-    assert receipt["census"].get(TABLE, 0) == 0
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
+    assert not any(census.values()) and census.get(TABLE, 0) == 0, census
     assert _rows(ch_client, ns) == []
 
 

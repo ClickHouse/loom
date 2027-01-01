@@ -473,23 +473,37 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import that
-  checked before the absorb's claim and writes after the pass's second check, and N-1,
-  serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
-  import worker read no absorb's claim: no import, merge, org create or sign-up names the
-  orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,
-  every content key starts with `org`, and accounts are rows of their org. Each source
-  partition's rows of the orgs are read into a staging copy of this deployment's table,
-  checked there against the source's by count and row-hash sum (the source's part set
-  unchanged across the read and the check; a collapsing engine's rows copied a part at a
-  time in block order and read with `FINAL` alike, as in a move), and attached with
-  `ATTACH PARTITION … FROM`, which appends parts beside the other orgs' and fires no
-  materialized view; the views' own tables are copied as tables. A table the two sides
-  partition differently (a deployment moved to ClickHouse and Postgres keeps the
-  partitions a deployment created under Postgres lacks) is one unit, over the source
-  partitions that hold the orgs' rows: its record, the part set its read is checked by and
-  its verdict after the commit leave out the partitions of other orgs' rows alone, so
-  their writes neither keep a pass reading nor refuse it.
+  are refused as well. Under the ClickHouse authority a person's first account there, made
+  by a sign-up, a first single sign-on sign-in or the personal namespace a token of the
+  org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
+  first single sign-on sign-in is asked to sign in again, and no personal namespace is
+  made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
+  (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
+  starts there until then. With auth off here every call without a token writes in
+  `self_signup_org`, so every pass refuses that org until the absorb lands
+  (`instance_absorb._refuse_auth_off_org`): keep auth on from the first pass until it lands,
+  or let a begun absorb go with `--abandon`. An invitation is a row of its org, which the
+  checks refuse. A token of the org issued elsewhere, such as an upstream minter's, is
+  otherwise not refused: an account it registers (`namespace.register`) and its writes under
+  its namespace claims land, and the absorb's next pass deletes them, as it deletes what a
+  call that names the org writes with auth off, so point the org's clients here once it
+  lands. Two cases are not covered: an import, a first account of these kinds or a security
+  canary round that checked or started before the absorb's claim and writes after the pass's
+  second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
+  `org.create`, first accounts and import worker read no absorb's claim: no import, merge or
+  org create names the orgs of an absorb under way, and no first account is made in one.
+  Rows of orgs new here collide with none: ids are random, every content key starts with
+  `org`, and accounts are rows of their org. Each source partition's rows of the orgs are
+  read into a staging copy of this deployment's table, checked there against the source's by
+  count and row-hash sum (the source's part set unchanged across the read and the check; a
+  collapsing engine's rows copied a part at a time in block order and read with `FINAL`
+  alike, as in a move), and attached with `ATTACH PARTITION … FROM`, which appends parts
+  beside the other orgs' and fires no materialized view; the views' own tables are copied as
+  tables. A table the two sides partition differently (a deployment moved to ClickHouse and
+  Postgres keeps the partitions a deployment created under Postgres lacks) is one unit, over
+  the source partitions that hold the orgs' rows: its record, the part set its read is
+  checked by and its verdict after the commit leave out the partitions of other orgs' rows
+  alone, so their writes neither keep a pass reading nor refuse it.
 - **Roll-ups.** A refreshable view folds its source tables into its own table past a
   watermark, and the absorb copies both. Most keep the watermark in a sentinel row of org
   `''`, which no absorb copies; one that reads it as the largest value across every org's
@@ -975,7 +989,9 @@ instead of replacing:
 - `scripts/gates/deployment_moves.py` (CI job `deployment-moves`,
   `make test-deployment-moves`): the newest release seeds an empty ClickHouse of the
   release its chart pins and indexes a repository, a move with this build refuses the
-  deployment until it is upgraded, and this build upgrades it in place; 200,000 agent
+  deployment until it is upgraded (while this build carries a migration the release
+  lacks), and this build upgrades it in place, first running the table rebuild such a
+  migration declares for a table that holds rows; 200,000 agent
   events over three months and 3,000 memories are added; then the deployment moves onto
   another ClickHouse, takes Postgres beside it through the switch, and moves onto another
   ClickHouse and a newer Postgres major. After each step the target serves, the scenario
@@ -987,8 +1003,9 @@ instead of replacing:
   stopped, one org at a time from a team that keeps serving its other org, which then
   refuses the absorbed one, and a third merged in by its address under another org name;
   on ClickHouse and Postgres, a team whose queues drained before it stopped. A team that
-  started on the newest release is refused until it is upgraded in place (on ClickHouse
-  and Postgres, the upgrade of that type). The teams keep their originals in buckets of
+  started on the newest release is upgraded in place first (on ClickHouse and Postgres,
+  the upgrade of that type), and is refused until then while this build carries a
+  migration the release lacks. The teams keep their originals in buckets of
   their own or under prefixes of their own, which they empty once absorbed. Every org
   reads back on the central deployment without a restart, an absorbed one whole with its
   code index and original files, and each source left empty refuses to boot; the first

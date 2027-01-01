@@ -6,6 +6,8 @@ These tests fail when a page lists one upstream's rows before another's first, w
 entry names the upstream in place of the row that rests on it or carries no call that
 keeps the row resting on it, when a walk that stopped early is not capped, when a walk
 outruns what is left of its op's budget, when a namespace with no counted edge is walked,
+when the edge check runs past what is left of the op's budget or a cut check answers,
+when a read of the walk's edges is not given the reader's scope,
 when the health count reads past its slice or answers 0 for a count it could not make,
 when the count of other writers' rows is not the caller's, walks the rows at other keys
 or runs for a count, when a count inside a caller's sequential scope reads plainly, and
@@ -15,21 +17,23 @@ when `upstream_key` is taken beside another kind.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core.ch import sequential_reads, sequential_reads_var
-from server.core.errors import ValidationError
+from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
+from server.core.errors import BackendTimeoutError, ValidationError
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app import namespace_worklist
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import upstream, upstream_worklist
 from server.memory.domain.upstream import Edge, Version, counted
 from server.memory.domain.worklist import Caller
 from server.memory.store import operator_edges, upstream_reads
+from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.upstream_edges
 
@@ -60,6 +64,8 @@ class Store:
         self.edges: list[Edge] = []
         self.versions: list[Version] = []
         self.reads: list[str] = []
+        # Of each ladder read, whether it read the kind versions' states.
+        self.states_read: list[bool] = []
         self.delay = 0.0
 
     def rests(self, dependent: str, upstream_key: str, revised_at: float, **kw: Any) -> None:
@@ -71,20 +77,21 @@ class Store:
             self.versions.append(ver(upstream_key, f"id-{upstream_key}", -20, "u1"))
             self.versions.append(ver(upstream_key, f"id-{upstream_key}", revised_at, "u2"))
 
-    async def window_end(self, org: str, namespace: str, *, after: str, rows: int, **_: Any):
-        self.reads.append("window_end")
-        later = sorted((e.from_key, e.to_key, e.relation) for e in self.edges if e.from_key > after)
-        return later[rows][0] if len(later) > rows else None
-
-    async def counted_edge_window(
-        self, org: str, namespace: str, *, after: str, end: str | None, **_: Any
-    ):
+    async def edge_window(self, org: str, namespace: str, *, after: str, rows: int, **_: Any):
+        """The window past `after`: it ends at the edge row `rows` past it, and holds the
+        counted edges up to that row's key."""
+        self.reads.append("edge_window")
         await asyncio.sleep(self.delay)
-        return [
-            e
-            for e in self.edges
-            if e.from_key > after and (end is None or e.from_key <= end) and counted(e)
-        ]
+        later = sorted((e.from_key, e.to_key, e.relation) for e in self.edges if e.from_key > after)
+        end = later[rows][0] if len(later) > rows else None
+        return operator_edges.EdgeWindow(
+            [
+                e
+                for e in self.edges
+                if e.from_key > after and (end is None or e.from_key <= end) and counted(e)
+            ],
+            end,
+        )
 
     async def edges_into(self, org: str, namespace: str, keys: list[str], **_: Any):
         self.reads.append("edges_into")
@@ -107,7 +114,8 @@ class Store:
         ]
         return sorted(found, key=lambda kt: (-kt[1].timestamp(), kt[0]))[:limit]
 
-    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **_: Any):
+    async def ladder_versions(self, org: str, namespace: str, keys: list[str], **kw: Any):
+        self.states_read.append(kw.get("states", True))
         return {k: [v for v in self.versions if v.memory_key == k] for k in keys}, set()
 
     async def pg_head_versions(self, *_: Any, **__: Any) -> tuple[dict[Any, Any], set[Any]]:
@@ -126,7 +134,7 @@ class Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     s = Store()
-    for name in ("window_end", "counted_edge_window", "edges_into", "any_counted_edge"):
+    for name in ("edge_window", "edges_into", "any_counted_edge"):
         monkeypatch.setattr(operator_edges, name, getattr(s, name))
     for name in ("holds_state_rows", "changed_upstreams", "ladder_versions", "pg_head_versions"):
         monkeypatch.setattr(upstream_reads, name, getattr(s, name))
@@ -272,6 +280,27 @@ async def test_a_namespace_with_no_counted_edge_lists_after_one_read(store: Stor
     assert (answer, answer.groups, store.reads) == ((0, False, []), 0, ["any_counted_edge"])
 
 
+async def test_the_edge_read_is_bound_to_the_readers_scope(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read that decides whether the namespace holds a counted edge is not
+    given the reader's scope: `memory.health` passes its own and the worklist the
+    request's, so an edge out of a row the reader may not read neither runs the walk nor
+    answers `upstream_edges` true (`operator_edges.any_counted_edge`)."""
+    scopes: list[ReadFilters] = []
+
+    async def any_counted_edge(org: str, namespace: str, *, scope: ReadFilters) -> bool:
+        scopes.append(scope)
+        return False
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "request_scope", lambda: own)
+    assert await upstream_worklist.count_upstream_flagged("o", "n", scope=own) == (0, False, False)
+    assert (await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER))[0] == 0
+    assert scopes == [own, own]
+
+
 async def test_the_list_runs_for_what_is_left_of_the_op_budget(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -309,10 +338,11 @@ async def test_health_answers_a_floor_when_cut_and_null_when_unread(
     store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str]]
 ) -> None:
     store.rests("dep/0", "up/0", 1)
-    # The op's budget is spent: a floor, read no further.
-    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 0.01)
+    # The check leaves the count no time: a floor, read no further.
+    monkeypatch.setattr(upstream_worklist, "HEALTH_SLICE_S", 0.0)
     count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
     assert count == (0, True, True)
+    monkeypatch.setattr(upstream_worklist, "HEALTH_SLICE_S", 0.120)
     # The count outruns its slice: a floor.
     monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 0.05)
     store.delay = 0.2
@@ -324,14 +354,148 @@ async def test_health_answers_a_floor_when_cut_and_null_when_unread(
 
     # A count that fails is no count, never 0.
     store.delay = 0.0
-    monkeypatch.setattr(operator_edges, "counted_edge_window", fails)
+    monkeypatch.setattr(operator_edges, "edge_window", fails)
     count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
     assert count == (None, False, True)
     # Nor is one whose edge read fails, which says nothing of the edges either.
     monkeypatch.setattr(operator_edges, "any_counted_edge", fails)
     count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
     assert count == (None, False, None)
-    assert degraded == [("memory.health", "upstream_unavailable")] * 2
+    # Nor one whose budget is spent before the edge read: none is sent.
+    monkeypatch.setattr(operator_edges, "any_counted_edge", store.any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 0.01)
+    store.reads.clear()
+    count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
+    assert (count, store.reads) == ((None, False, None), [])
+    assert degraded == [("memory.health", "upstream_unavailable")] * 3
+
+
+@pytest.mark.parametrize(
+    ("took", "left", "walks"),
+    [
+        (upstream_worklist.HEALTH_SLICE_S, 1.0, False),
+        (0.1, 1.0, True),
+        # What is left of the budget less the margin is the slice: about 0.05 seconds.
+        (0.06, 0.07, False),
+        (0.04, 0.07, True),
+    ],
+)
+async def test_health_starts_no_walk_after_a_check_that_took_its_slice(
+    store: Store, monkeypatch: pytest.MonkeyPatch, took: float, left: float, walks: bool
+) -> None:
+    """Fails when `memory.health` starts the walk after a counted-edge check that took the
+    whole slice: a walk started then is cut before its first window answers (the comment
+    in `count_upstream_flagged` says why on each path), so the count answers the floor the
+    cut walk would, with no read sent."""
+    store.rests("dep/0", "up/0", 1)
+    clock = ManualClock()
+    slices: list[float] = []
+
+    async def any_counted_edge(*_: Any, **__: Any) -> bool:
+        clock.advance(took)
+        return True
+
+    async def evaluate(*_: Any, slice_s: float, **__: Any) -> upstream_worklist.Evaluation:
+        slices.append(slice_s)
+        return upstream_worklist.Evaluation([], False)
+
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "evaluate", evaluate)
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: left)
+    count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
+    slice_s = min(upstream_worklist.HEALTH_SLICE_S, left - upstream_worklist.HEALTH_MARGIN_S)
+    if walks:
+        assert (count, slices) == ((0, False, True), [pytest.approx(slice_s)])
+    else:
+        assert (count, slices) == ((0, True, True), [])
+
+
+async def test_the_edge_check_runs_inside_what_is_left_of_the_op_budget(
+    store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str]]
+) -> None:
+    """Fails when the check of whether the namespace holds a counted edge, which reads the
+    namespace's rows where a row may be hidden from the request, runs past the op's
+    budget: it is sent with what is left less the margin the reads after it keep, the
+    walk's slice is taken from what the check leaves, and a check cut, or with no time
+    left, answers as one that failed: `upstream_edges` null in `memory.health`, the kind
+    unavailable in the worklist (`worklist._entries` takes the error). With no request
+    bound the check takes the class bound."""
+    store.rests("dep/0", "up/0", 1)
+    bounds: list[float] = []
+    left = iter([1.0, 0.6])
+
+    async def any_counted_edge(*_: Any, **__: Any) -> bool:
+        bounds.append(statement_timeout_var.get())
+        return True
+
+    async def evaluate(*_: Any, slice_s: float, **__: Any) -> upstream_worklist.Evaluation:
+        bounds.append(slice_s)
+        return upstream_worklist.Evaluation([], False)
+
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "evaluate", evaluate)
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: next(left))
+    await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    assert bounds == pytest.approx(
+        [1.0 - upstream_worklist.MARGIN_S, 0.6 - upstream_worklist.MARGIN_S]
+    )
+    bounds.clear()
+    left = iter([1.0, 0.6])
+    await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
+    assert bounds == pytest.approx(
+        [1.0 - upstream_worklist.HEALTH_MARGIN_S, upstream_worklist.HEALTH_SLICE_S]
+    )
+    bounds.clear()
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: float("inf"))
+    await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
+    assert bounds[0] == 0.0
+
+    async def cut(*_: Any, **__: Any) -> bool:
+        raise BackendTimeoutError("cut", statement_class="read", timeout_s=0.7)
+
+    monkeypatch.setattr(operator_edges, "any_counted_edge", cut)
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 1.0)
+    assert await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE) == (
+        None,
+        False,
+        None,
+    )
+    with pytest.raises(BackendTimeoutError):
+        await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(
+        upstream_worklist, "request_time_left_s", lambda op: upstream_worklist.MARGIN_S
+    )
+    bounds.clear()
+    with pytest.raises(TimeoutError):
+        await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    assert bounds == []
+    assert degraded == [("memory.health", "upstream_unavailable")]
+
+
+async def test_every_edge_read_of_the_walk_takes_the_readers_scope(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of the walk's edges is not given the reader's scope: an edge out
+    of a row the reader may not read would then reach the prefilter, whose filling caps
+    the answer and whose time for each upstream is its first edge's
+    (`operator_edges._served_only`)."""
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    store.rests("dep/0", "up/0", 1)
+    seen: list[tuple[str, Any]] = []
+    for name in ("edge_window", "edges_into"):
+        read = getattr(store, name)
+
+        async def scoped(*args: Any, name: str = name, read: Any = read, **kw: Any) -> Any:
+            seen.append((name, kw.get("scope")))
+            return await read(*args, **kw)
+
+        monkeypatch.setattr(operator_edges, name, scoped)
+    monkeypatch.setattr(upstream_worklist, "request_scope", lambda: own)
+    await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER, upstream_key="up/0")
+    assert seen == [("edge_window", own), ("edges_into", own)]
 
 
 async def test_other_writers_rows_are_counted_for_the_caller(
@@ -392,6 +556,9 @@ async def test_dependents_total_counts_the_edges_whose_source_holds_a_live_row(
     store.versions.append(ver("other/0", "id-other", -10, "d"))
     assert await upstream_worklist.dependents_total("o", "n", "up/0", scope=WHOLE_NAMESPACE) == 2
     assert await upstream_worklist.dependents_total("o", "n", "up/x", scope=WHOLE_NAMESPACE) == 0
+    # The count asks the ladder for no kind state: whether a source key holds a live row
+    # reads none.
+    assert store.states_read == [False]
 
 
 @pytest.mark.parametrize("kinds", [None, [], ["conflict"], ["upstream_changed", "conflict"]])
@@ -420,7 +587,7 @@ async def test_a_count_keeps_its_callers_sequential_reads(
 
         monkeypatch.setattr(module, name, recorded)
 
-    for name in ("any_counted_edge", "window_end", "counted_edge_window"):
+    for name in ("any_counted_edge", "edge_window"):
         watched(operator_edges, name)
     for name in ("changed_upstreams", "ladder_versions"):
         watched(upstream_reads, name)

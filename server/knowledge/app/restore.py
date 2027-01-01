@@ -178,8 +178,8 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # Judged after the read (`_served_row`), whose bytes and Postgres statements would tell a
-    # hidden row from none: the figures are held back by the org, before the read.
+    # Judged after the read (`_served_row`), whose bytes would tell a hidden row from none:
+    # the figures are held back by the org, before the read.
     scope = await label_scope.scope(org, [naming.target_of(ns)])
     await request_work.withhold_store_parts_in(org)
     # Sequential from the first read: a restore right after the caller's delete must see it.
@@ -239,7 +239,7 @@ async def _served_row(
     """The row the address is answered by and restored from, of the newest row under
     `ns`'s target and under the target's derived shadow, deleted or live, each read as an
     own write whatever label columns it carries, judged as `documents.label_split` judges
-    an address (`label_scope.judged_rows`): the live rows under either name, else the
+    an address (`source_claims.judged_head`): the live rows under either name, else the
     newest deleted one. Of those, the newest `scope`, the request's label scope of the
     target, admits, noted for the call's audit rows (`audit_label.note`); else None. So a
     deleted row is never written back beside a live document under the other name, and a
@@ -258,15 +258,7 @@ async def _served_row(
             for name in naming.key_names(ns)
         )
     )
-    heads: list[dict[str, Any]] = [
-        {"superseded_at": r.superseded_at, "version": r.version, "row": r}
-        for r in found
-        if r is not None
-        and (label_scope.admits(r, scope) or not label_scope.holds_kept(r.input_namespaces))
-    ]
-    judged = label_scope.judged_rows(heads, deleted_column="superseded_at")
-    admitted: list[DocumentRow] = [j["row"] for j in judged if label_scope.admits(j["row"], scope)]
-    served = max(admitted, key=lambda r: r.version, default=None)
+    served = source_claims.judged_head(found, scope)
     if served is not None:
         # The call's audit rows name the document only to its label's readers.
         audit_label.note(served)
@@ -276,9 +268,16 @@ async def _served_row(
 async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
     """The decisions the cascade retired with the document: (restored, replaced,
     expired). Never fails the restore, which stands; the cascade's next pass revives the
-    rest only within the restore window and while `decision_cascade_enabled` is on (R3)."""
+    rest only within the restore window and while `decision_cascade_enabled` is on (R3).
+    A document stored in the derived shadow has none, and no edge is read: mining refuses
+    a reserved name (`decision_extract._target`) and a label that names a namespace
+    (`decision_extract._label`), so no edge names the shadow. The target's edges at the
+    address are those of the target's row, which a restore in the shadow leaves deleted,
+    so their decisions stay retired."""
     from server.memory.app import decision_lineage
 
+    if naming.is_shadow(doc.namespace):
+        return 0, 0, 0
     try:
         counts = await decision_lineage.restore_for_document(doc.org, doc.namespace, doc.source_uri)
     except Exception as e:  # noqa: BLE001 — the document restore stands; the cascade revives them

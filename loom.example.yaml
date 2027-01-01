@@ -4725,10 +4725,10 @@ settings:
   # default is an estimate. [live]
   # content_move_range_seconds: 86400
 
-  # The `postings` rows of a content namespace a move copies in one statement, a range
-  # in the order of their key that ends at the key the source reads that many rows on:
-  # the copy holds the hash of each target row of its range in memory, about 16 bytes a
-  # row. Read at each range; the default is an estimate. [live]
+  # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+  # statement, a range in the order of their key that ends at the key the source reads
+  # that many rows on: the copy holds the hash of each target row of its range in
+  # memory, about 16 bytes a row. Read at each range; the default is an estimate. [live]
   # content_move_postings_rows: 20000000
 
   # The `term_df` rows, one a (term, level), a split reads at once from its target at
@@ -7658,11 +7658,11 @@ settings:
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
-  # per key); otherwise synthesize and store. An ask whose prompt holds its run's
-  # working-memory blocks or the request's recent turns neither reuses nor stores one,
-  # nor does an ask that shows source passages or one for an audience that narrows the
-  # read, and an ask that read a raw session turn stores none. A per-request precedents
-  # field overrides. [live]
+  # per key, and for a superseded row the same replacing row and day); otherwise
+  # synthesize and store. An ask whose prompt holds its run's working-memory blocks or
+  # the request's recent turns neither reuses nor stores one, nor does an ask that shows
+  # source passages or one for an audience that narrows the read, and an ask that read a
+  # raw session turn stores none. A per-request precedents field overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -8699,9 +8699,10 @@ settings:
 
   # ===== Rate limits: per-actor and per-traffic-class buckets, shared across web workers =====
 
-  # Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the
-  # namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while
-  # one sweeps. [restart]
+  # Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of
+  # the namespace limit; the actor is a delegation token's bot, else the token's subject
+  # as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second
+  # credential budget while one sweeps. [restart]
   # ratelimit_actor_fraction: 1.0
 
   # Per-credential rate-limit bucket, keyed (org, the token's own subject or its

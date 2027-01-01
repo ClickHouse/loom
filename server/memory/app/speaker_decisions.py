@@ -37,6 +37,7 @@ from server.memory.app import records as record_writes
 from server.memory.app.decision import read_class
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decision_review import review_lease
+from server.memory.app.decision_trust import _value_withheld
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -76,7 +77,7 @@ OUTCOME_CHARS = 200  # not a setting: wire contract of a listed outcome
 class FoundDecision:
     key: MemoryKey  # (namespace, agent, user_id, session_id, memory_key)
     memory_id: str
-    outcome: str  # the first OUTCOME_CHARS characters
+    outcome: str  # the first OUTCOME_CHARS characters; '' for a row of sensitivity high
     source_uri: str
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool  # its current version quotes the person, as far as this page tells
@@ -240,7 +241,7 @@ def _judged(
         FoundDecision(
             key=key,
             memory_id=row.memory_id,
-            outcome=outcome_text[:OUTCOME_CHARS],
+            outcome=_listed_outcome(row, outcome_text),
             source_uri=edge.source_uri,
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=judgement == "quoting",
@@ -342,9 +343,10 @@ async def served_outcomes(
     org: str, keys: Collection[MemoryKey]
 ) -> dict[MemoryKey, tuple[str, str, str]]:
     """key -> (memory id, the outcome a listing shows, the class its text is read by) of
-    each served decision of `keys`: the row's text, under `decision.read_class` of the row
-    and its writer's active record, the strictest class where that writer holds two. One
-    row read, then one record read a namespace."""
+    each served decision of `keys`: the row's text, none for a row of sensitivity `high`
+    (`_listed_outcome`), under `decision.read_class` of the row and its writer's active
+    record, the strictest class where that writer holds two. One row read, then one
+    record read a namespace."""
     rows = await _rows(org, keys)
     stored: dict[MemoryKey, list[str]] = defaultdict(list)
     async for _found, active in _by_namespace(org, rows):
@@ -353,7 +355,7 @@ async def served_outcomes(
     return {
         k: (
             row.memory_id,
-            _value_text(row)[:OUTCOME_CHARS],
+            _listed_outcome(row, _value_text(row)),
             read_class(_stored_class(stored.get(k, ())), row),
         )
         for k, row in rows.items()
@@ -373,6 +375,14 @@ def _value_text(row: MemoryRow) -> str:
     if isinstance(value, dict):
         return str(value.get("outcome") or "")
     return value if isinstance(value, str) else ""
+
+
+def _listed_outcome(row: MemoryRow, text: str) -> str:
+    """The outcome a listing shows of a decision whose row is `row`: the first
+    OUTCOME_CHARS characters of `text`, and none of a row a read that writes no audit
+    row serves without its value (`decision_trust._value_withheld`): a listing is no
+    audited read of the row."""
+    return "" if _value_withheld(row) else text[:OUTCOME_CHARS]
 
 
 __all__ = [

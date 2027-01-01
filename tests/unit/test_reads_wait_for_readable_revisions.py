@@ -260,12 +260,13 @@ async def _keys_held(monkeypatch: pytest.MonkeyPatch) -> Any:
     return await key_holders.keys_held(_ORG, _NS, ["k"])
 
 
-async def _keys_read(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The served-key check of a search's hits (`key_holders.keys_read`), whose wait covers
-    the namespace and its readable shadow; given no key it reads no row past the wait."""
+async def _trace_hits_read(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The served-hit check of a search's trace (`key_holders.trace_hits_read`), whose wait
+    covers the namespace and its readable shadow; given no hit it reads no row past the
+    wait."""
     from server.memory.app import key_holders
 
-    return await key_holders.keys_read(_ORG, _NS, [])
+    return await key_holders.trace_hits_read(_ORG, _NS, set())
 
 
 async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -276,6 +277,49 @@ async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(memory_repo, "run_trace_keys", AsyncMock(return_value=[]))
     return await key_holders.run_keys_served(_ORG, _NS, "r1", 5)
+
+
+async def _run_list(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.list's one wait before it judges the keys its rows store
+    (`run._stored_keys_published`), which covers the namespace and its readable shadow: a
+    wait that runs out answers the lists unread, `degraded` naming `stored_keys_unread`,
+    rather than a 503. Its answer: whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.app import run
+
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published("run.list", _ORG, [_NS], held)
+        return published, [note.split(" (")[0] for note in degradations.current()]
+
+
+async def _run_reliance(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """run.reliance's one wait before it judges the keys a run's row and receipts store
+    (`run._stored_keys_published`), over every namespace the request names, another one
+    first, and their readable shadows, under one scope loaded over all of them: the world's
+    scope answers a load whose targets hold the namespace it is of, and any other load the
+    plain namespace filter, which reads no shadow's set. A wait that runs out lists no
+    memory item, `degraded` naming `stored_keys_unread`, rather than a 503. Its answer:
+    whether the wait passed, and the notes it left."""
+    from contextlib import AsyncExitStack
+
+    from server.observability import degradations
+    from server.tasks.app import run
+
+    world = label_scope.scope
+
+    async def loaded(org: str, targets: Any) -> label_scope.LabelScope:
+        if targets is not None and _NS in targets:
+            return await world(org, targets)
+        return label_scope.LabelScope(targets=None if targets is None else tuple(targets))
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    with degradations.scoped():
+        async with AsyncExitStack() as held:
+            published = await run._stored_keys_published("run.reliance", _ORG, ["m", _NS], held)
+        return published, [note.split(" (")[0] for note in degradations.current()]
 
 
 async def _validate(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -352,8 +396,10 @@ _ADMIT = [
 _PUBLISHED_READS = [
     pytest.param(_inventory, False, id="namespace.inventory"),
     pytest.param(_keys_held, False, id="key-holders"),
-    pytest.param(_keys_read, True, id="served-keys"),
+    pytest.param(_trace_hits_read, True, id="served-hits"),
     pytest.param(_run_keys_served, True, id="run-served-keys"),
+    pytest.param(_run_list, True, id="run.list"),
+    pytest.param(_run_reliance, True, id="run.reliance"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
 _REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
@@ -874,9 +920,10 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that loads its caller's label scope for the wait alone. Fails when that load
-    notes what the scope lets in (the shadows on the reply, the audience's cut, the
-    platform grants on the call's audit rows), which no read of the call served; a read
-    that takes the scope still notes it."""
+    notes what the scope lets in (the shadows on the reply, the platform grants on the
+    call's audit rows), which no read of the call served; a read that takes the scope still
+    notes it. The real loader's case, with an audience cut, is in
+    `test_namespace_labels_items.py`."""
     from server.auth import namespace_labels
 
     noted: list[label_scope.LabelScope] = []
@@ -898,7 +945,7 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
 # by (file, function), with the reason.
 _EVERY_REVISION = {
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
-        "an undo decides over every version of the key, read with the head's reach"
+        "an undo decides a write from the head's two newest versions, read with its reach"
     ),
     ("server/memory/app/profile_schema.py", "handle_profile_structured"): (
         "the status compares a digest taken over the user's facts with no label condition"
@@ -916,7 +963,7 @@ _EVERY_REVISION = {
     ("server/memory/app/team_promotion.py", "_groups"): (
         "every supporting copy decides the publication, whoever reads it"
     ),
-    ("server/memory/app/past_time_records.py", "_history_start"): (
+    ("server/memory/app/record_admission.py", "_writers_published"): (
         "a record is judged by its writer's row, which hides the record only once published"
     ),
 }

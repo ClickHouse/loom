@@ -304,7 +304,8 @@ class _Deleting(_Suspending):
     """The router's routes, with org.delete as the router answers it (`router.orgs.delete`):
     one call suspends the org and schedules its deletion, `immediate` or a call past its
     `delete_after` moves it to `deleting`, a resend answers the row as it is, a reissue
-    replaces only the receipt's hash, and a reactivation cancels the schedule."""
+    replaces only the receipt's hash, a call that would write a row at another version
+    than the one it names is refused, and a reactivation cancels the schedule."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -338,12 +339,17 @@ class _Deleting(_Suspending):
             past = row["state"] == "suspended" and after is not None
             past = past and datetime.fromisoformat(after) <= datetime.now(UTC)
             retired = row["state"] in ("deleting", "deleted")
+            stale = body["version"] not in (None, row["version"])
             if body["reissue"]:
+                if stale:
+                    raise PreconditionFailedError("stale", reason="version")
                 row["delete_receipt_sha256"] = body["delete_receipt_sha256"]
                 row["version"] += 1
                 return self._answer(row)
             if not past and (retired or body["due"] or (after and not body["immediate"])):
                 return self._answer(row)
+            if stale:
+                raise PreconditionFailedError("stale", reason="version")
             if after is None:
                 row.update(
                     delete_requested_by=body["actor"],
@@ -412,6 +418,7 @@ async def test_org_delete_asks_the_router_with_the_grace_and_the_reason(
             "delete_receipt_sha256": sent["delete_receipt_sha256"],
             "due": False,
             "reissue": False,
+            "version": None,
         }
         assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
         # A resend answers the deletion under way with no receipt: the first one stays.
@@ -488,10 +495,22 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
         "delete_receipt_sha256": "",
         "due": False,
         "reissue": False,
+        "version": None,
     }
     url = "/cells/v1/cells/eu-1/orgs"
     r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "reason"})
     assert r.status_code == 400 and "reason" in r.json()["error"]
+    # The version is always sent: null, or the version the caller read.
+    r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "version"})
+    assert (r.status_code, r.json()["error"]) == (
+        400,
+        "a delete names actor, delete_receipt_sha256, due, grace_s, immediate, name, reason, "
+        "reissue, version",
+    )
+    refusal = (400, "a delete's version is null or a positive integer")
+    for bad in (0, "2", 1.5, True):
+        r = client.post(f"{url}/delete", json={**body, "version": bad})
+        assert (r.status_code, r.json()["error"]) == refusal, bad
     r = client.post(f"{url}/delete", json={**body, "grace_s": 1.5})
     assert r.status_code == 400 and "grace_s" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "due": "yes"})
@@ -574,6 +593,7 @@ async def test_with_no_router_one_call_suspends_the_org_and_schedules_its_deleti
     moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
     assert moved["state"] == "deleting" and moved["deleting_at"]
     assert moved["delete_requested_by"] == "admin"
+    assert (deleting.actions[-1], deleting.audited[-1]) == ("deleting", {})
 
 
 async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deleting(
@@ -586,6 +606,58 @@ async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deletin
     deleting.row.update(state="suspended", delete_after=local_orgs._now() + timedelta(days=9))
     row = await local_orgs.delete("acme", "admin", grace_s=86400, immediate=True, reason="y")
     assert row["state"] == "deleting"
+
+
+async def test_with_no_router_an_immediate_start_past_delete_after_records_its_reason(
+    deleting: _Table,
+) -> None:
+    """A platform admin's immediate start of an org whose `delete_after` has passed is
+    audited as its own start, with the reason it typed; the first call's requester, reason
+    and receipt stay."""
+    await local_orgs.delete(
+        "acme", "admin", grace_s=86400, reason="moving off", receipt_sha256="ab" * 32
+    )
+    deleting.row["delete_after"] = local_orgs._now() - timedelta(seconds=1)
+    row = await local_orgs.delete(
+        "acme", "ops", grace_s=86400, immediate=True, reason="legal request"
+    )
+    assert row["state"] == "deleting" and row["deleting_at"]
+    assert (deleting.actions[-1], deleting.audited[-1]) == (
+        "delete",
+        {"immediate": True, "reason": "legal request"},
+    )
+    assert (row["delete_requested_by"], row["delete_reason"]) == ("admin", "moving off")
+    assert row["delete_receipt_sha256"] == "ab" * 32
+
+
+async def test_with_no_router_a_delete_naming_another_version_writes_nothing(
+    deleting: _Table,
+) -> None:
+    """A platform admin's start of an org another reactivated since its read is refused,
+    as org.update is; a call that would change nothing answers the row as it is."""
+    with pytest.raises(PreconditionFailedError) as refused:
+        await local_orgs.delete(
+            "acme", "admin", grace_s=86400, immediate=True, reason="x", version=2
+        )
+    assert refused.value.extra["reason"] == "version"
+    assert "at version 1, not 2" in str(refused.value)
+    assert (deleting.row["state"], deleting.row["version"], deleting.audited) == ("active", 1, [])
+    row = await local_orgs.delete(
+        "acme", "admin", grace_s=86400, immediate=True, reason="x", version=1
+    )
+    assert (row["state"], row["version"]) == ("deleting", 2)
+    # A resend of the call that landed answers the deletion under way.
+    again = await local_orgs.delete(
+        "acme", "admin", grace_s=86400, immediate=True, reason="x", version=1
+    )
+    assert (again["state"], again["version"]) == ("deleting", 2)
+    # A reissue writes, so it checks the version too.
+    with pytest.raises(PreconditionFailedError) as refused:
+        await local_orgs.delete(
+            "acme", "admin", grace_s=0, receipt_sha256="cd" * 32, reissue=True, version=1
+        )
+    assert refused.value.extra["reason"] == "version"
+    assert deleting.row["version"] == 2
 
 
 async def test_with_no_router_a_reactivation_cancels_the_schedule(deleting: _Table) -> None:
@@ -638,6 +710,16 @@ async def test_with_no_router_a_deleting_org_is_never_active_again_and_its_name_
         await local_orgs.create(
             "acme", "Acme", "admin", "admin", nonce="", claim_hash=b"\0" * 32, claim_ttl_s=60
         )
+
+
+async def test_with_no_router_the_close_of_an_org_not_deleting_names_its_state(
+    deleting: _Table,
+) -> None:
+    before = dict(deleting.row)
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted("acme")
+    assert refused.value.extra["reason"] == "state"
+    assert deleting.row == before
 
 
 async def test_with_no_router_org_delete_runs_through_the_handler(
@@ -1371,8 +1453,15 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org's content steps with no content namespace: the key step moves it to its
     batches, and the shard step finds nothing to drop."""
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(
+        record: Deletion,
+        left_s: Callable[[], float],
+        *,
+        abort_left_s: Callable[[], float],
+        leads: Callable[[], bool],
+    ) -> bool:
         assert left_s() > 0  # its share of the pass's time left
+        assert abort_left_s() > 0  # the pass's time left, which a move's abort may take
         record.step = "pg"
         return True
 
@@ -1462,9 +1551,12 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     store.states = dict.fromkeys(("acme", "beta", "gamma"), "deleting")
     _on_a_cell(monkeypatch, {})
     shares: dict[str, float] = {}
+    leading: dict[str, list[bool]] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], **kw: Any) -> bool:
         shares[record.org] = left_s()
+        # Whether the first namespace the org stops in this pass leads the step.
+        leading.setdefault(record.org, []).append(kw["leads"]())
         if record.org == "acme":
             return False  # its share ran out before its last namespace
         record.step = "pg"
@@ -1481,6 +1573,9 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     assert (store.records["acme"].step, store.records["acme"].rounds) == ("content_keys", 0)
     assert "the content key step of org 'acme' goes on at the next pass" in caplog.text
     assert gauges[-1] == {"waiting": 1, "stuck": 0}
+    # Each pass has a lead, which the first namespace it reaches takes: acme's at both.
+    await _passes(store, 4800)
+    assert leading == {"acme": [True, True], "beta": [False], "gamma": [False]}
 
 
 async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_orgs_left_out(
@@ -1494,7 +1589,7 @@ async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_o
     work = org_delete._Pass(records, 600, NOW)
     shares: dict[str, float] = {}
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+    async def _keys(record: Deletion, left_s: Callable[[], float], **_kw: Any) -> bool:
         shares[record.org] = left_s()
         work.ends = time.monotonic()  # it overran its share and took the rest of the pass
         return False

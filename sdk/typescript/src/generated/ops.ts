@@ -336,7 +336,7 @@ export interface SourceCoverage {
 
 export interface Gap {
   kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays" | "access_unchecked";
   count?: number | null;
 }
 
@@ -6751,6 +6751,7 @@ export interface CuratorLastPass {
   spend_usd?: number;
   questions?: CuratorQuestionCount[];
   corrections?: CuratorCorrectionCount[];
+  counts_withheld?: boolean;
 }
 
 export interface CuratorQuestionCount {
@@ -6906,6 +6907,7 @@ export interface CuratorRequest {
   usd?: number | null;
   model?: string;
   model_title?: string;
+  counts_withheld?: boolean;
 }
 
 export interface CuratorBudget {
@@ -8054,6 +8056,7 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  counts_withheld?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -8144,6 +8147,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  counts_withheld?: boolean;
   ignored_args?: string[];
   memories_written_left?: MemoriesWrittenLeft[] | null;
   memories_written_left_truncated?: boolean;
@@ -8467,6 +8471,7 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
+  counts_withheld?: boolean;
   storage_clear_at?: string | null;
   keys_retired?: boolean | null;
   purge?: boolean;
@@ -10232,6 +10237,7 @@ export interface KnowledgeBulkEntryOutcome {
   written: boolean;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  note?: string;
   refused?: KnowledgeEntryRefusal | null;
   draft_id?: string;
   content_sha256?: string;
@@ -11629,6 +11635,7 @@ export interface KnowledgeDeleteOutput {
   marks_open?: MarkRef[];
   deleted: boolean;
   chunks_tombstoned: number;
+  note?: string;
 }
 
 export interface KnowledgeDraftDecideInput {
@@ -15595,13 +15602,13 @@ export interface KnowledgeSourceRevocation {
   due_by: string;
   /** When the purge finished, ISO UTC; '' before. */
   done_at?: string;
-  /** Copies removed: purged and deferred, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
-  removed?: number;
-  /** Copies purged for good, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
-  purged?: number;
-  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone… */
-  deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
+  /** Copies removed (purged and deferred) once the purge is done; 0 before, and absent to a caller with a principal or a read narrowed to an audience, since the… */
+  removed?: number | null;
+  /** Copies purged for good once the purge is done; 0 before; absent where `removed` is. */
+  purged?: number | null;
+  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before; absent where `removed` is. */
+  deferred?: number | null;
+  /** The legal holds that defer copies ("H-7"), to a namespace admin alone; null where `removed` is absent, since a hold named says a copy was deferred. */
   hold_ids?: string[] | null;
 }
 
@@ -15965,10 +15972,10 @@ export interface PendingChange {
   cause: string;
   /** When the change applies and its documents are deleted, UTC. */
   deletes_at: string; // date-time
-  /** Documents it deletes then, never counting a held one. */
-  documents: number;
-  /** documents by item type. */
-  by_type: RetentionByType;
+  /** Documents it deletes then, never counting a held one; null when withheld. */
+  documents: number | null;
+  /** documents by item type; null when withheld. */
+  by_type: RetentionByType | null;
   /** The values a cancel keeps; namespace admins only. */
   previous?: Record<string, unknown> | null;
   /** The values the change sets when it applies; namespace admins only. */
@@ -15989,19 +15996,19 @@ export interface StoreCheck {
   state: "none" | "running" | "done" | "failed" | "stale";
   /** The check's id, as the next.check_id of the store_check change confirmed against it names it; '' when no check ran. */
   check_id?: string;
-  /** Transcripts the check has asked Zoom about. */
-  checked?: number;
-  /** Transcripts Loom held when the check started. */
-  total?: number;
-  /** Transcripts Zoom answered it no longer has, while it still shows the meeting. */
-  missing_at_store?: number;
-  /** When the check started, UTC. */
+  /** Transcripts the check has asked Zoom about; null when withheld. */
+  checked?: number | null;
+  /** Transcripts Loom held when the check started; null when withheld. */
+  total?: number | null;
+  /** Transcripts Zoom answered it no longer has, while it still shows the meeting; null when withheld. */
+  missing_at_store?: number | null;
+  /** When the check started, UTC; null when withheld. */
   started_at?: string | null;
-  /** When it finished, UTC. */
+  /** When it finished, UTC; null when withheld. */
   finished_at?: string | null;
-  /** Until when a done check turns follow_store on, UTC. */
+  /** Until when a done check turns follow_store on, UTC; null when withheld. */
   usable_until?: string | null;
-  /** Why a failed check stopped; '' otherwise. */
+  /** Why a failed check stopped; '' otherwise, and when withheld. */
   error?: string;
 }
 
@@ -16027,12 +16034,12 @@ export interface RuleOut {
   created_by?: string;
   /** When it was added, UTC. */
   created_at?: string | null;
-  /** Stored items the rule deleted. */
-  removed?: number;
-  /** Items it kept out of the store's current listing window. */
-  excluded?: number;
-  /** Items the last listing could not check against it. */
-  unchecked?: number;
+  /** Stored items the rule deleted; null in an answer to a caller whose labels may hide a document of the namespace. */
+  removed?: number | null;
+  /** Items it kept out of the store's current listing window; null when removed is. */
+  excluded?: number | null;
+  /** Items the last listing could not check against it; null when removed is. */
+  unchecked?: number | null;
   /** The id of its pending change; '' when none. */
   pending_change?: string;
 }
@@ -16281,17 +16288,17 @@ export interface KnowledgeSourceInspectOutput {
   retention_scope?: string;
   /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
   effective_retention?: EffectiveRetention | null;
-  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass; 0, not counted, where counts_withheld is true. */
   retention_unknown_time?: number;
   /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance… */
   retention_pending?: number;
-  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only, documents and… */
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source… */
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16317,12 +16324,14 @@ export interface KnowledgeSourceInspectOutput {
   time_precision_counts?: Record<string, number>;
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
-  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; {}, not counted, where counts_withheld is true. */
   excluded_items?: Record<string, number>;
-  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  /** The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins… */
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */
@@ -16459,17 +16468,17 @@ export interface KnowledgeSourceEntry {
   retention_scope?: string;
   /** The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. */
   effective_retention?: EffectiveRetention | null;
-  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. */
+  /** Documents in scope with no item time, which retention never deletes, as of the source's last governance pass; 0, not counted, where counts_withheld is true. */
   retention_unknown_time?: number;
   /** Documents past retention and not deleted yet, and held chat threads that lose their messages past it once the hold ends, as of the source's last governance… */
   retention_pending?: number;
-  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. */
+  /** Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only, documents and… */
   pending_changes?: PendingChange[];
   /** True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source… */
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against; absent for everyone else and for another kind. */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16493,12 +16502,14 @@ export interface KnowledgeSourceEntry {
   missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
-  /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
+  /** Items exclusion rules kept out of the store's current listing window, by rule kind; {}, not counted, where counts_withheld is true. */
   excluded_items?: Record<string, number>;
-  /** The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. */
+  /** The source's active exclusion rules with their values and notes, their removed, excluded and unchecked null where counts_withheld is true; namespace admins… */
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */
@@ -16998,8 +17009,8 @@ export interface KnowledgeSourceRemoveInput {
 
 export interface KnowledgeSourceRemoveOutput {
   name: string;
-  documents_pending?: number;
-  documents_on_hold?: number;
+  documents_pending?: number | null;
+  documents_on_hold?: number | null;
   /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
   copies?: string;
   documents_withheld?: boolean;
@@ -17043,7 +17054,7 @@ export interface KnowledgeSourceSetRetentionInput {
   cancel_pending?: string;
   /** Answer would_delete and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread. */
+  /** The source's name; needed when the change deletes at least one document or older messages of a chat thread, and for every change that may delete when the… */
   confirm?: string;
   /** The hash of an unexpired dry run of the same values. */
   preview_sha256?: string;
@@ -17058,26 +17069,28 @@ export interface KnowledgeSourceSetRetentionInput {
 }
 
 export interface WouldDelete {
-  /** Documents the change deletes for good when it applies; held documents are counted in documents_on_hold instead. */
-  documents: number;
-  /** documents by item type. */
-  by_type: RetentionByType;
-  /** Mined decisions deleted with them, those no person kept. */
-  decisions_deleted: number;
+  /** Documents the change deletes for good when it applies; held documents are counted in documents_on_hold instead. Null when counts_withheld. */
+  documents: number | null;
+  /** documents by item type; null when counts_withheld. */
+  by_type: RetentionByType | null;
+  /** Mined decisions deleted with them, those no person kept; null when counts_withheld. */
+  decisions_deleted: number | null;
   /** Always false: these deletions cannot be restored. */
   restorable?: false;
-  /** Mined decisions a person kept (pinned, confirmed, edited or with an outcome), which stay and read 'source gone'. */
-  decisions_kept: number;
+  /** Mined decisions a person kept (pinned, confirmed, edited or with an outcome), which stay and read 'source gone'; null when counts_withheld. */
+  decisions_kept: number | null;
   /** False when the change deletes more than 5,000 documents: decisions_deleted and decisions_kept then count the decisions of the first 5,000 only and are lower… */
-  decisions_exact?: boolean;
+  decisions_exact?: boolean | null;
   /** Counted documents under a legal hold, deleted when the hold is released; namespace admins only. */
   documents_on_hold?: number | null;
-  /** Documents in scope with no item time, which retention never deletes. */
-  unknown_time: number;
+  /** Documents in scope with no item time, which retention never deletes; null when counts_withheld. */
+  unknown_time: number | null;
   /** Chat threads kept with their newer messages that lose those past retention when the change applies, every earlier version included; held threads are counted in… */
-  shortened?: number;
+  shortened?: number | null;
   /** Chat threads under a legal hold that lose their messages past retention when the hold is released; namespace admins only. */
   shortened_on_hold?: number | null;
+  /** True when the caller's labels may hide a document of the namespace: every count is null, the hash binds the change alone, and the change takes the dry run's… */
+  counts_withheld?: boolean;
   /** The moment the counts describe, UTC. */
   as_of: string; // date-time
   /** When the preview's hash stops confirming the change, UTC. */
@@ -17139,7 +17152,7 @@ export interface KnowledgeSourceSetRulesInput {
   remove?: string[];
   /** Answer previews, would_delete, returns_now and a preview_sha256, and write nothing. */
   dry_run?: boolean;
-  /** The source's name; needed to remove a rule or to add one that deletes stored items. */
+  /** The source's name; needed to remove a rule, to add one that deletes stored items, and to add any rule when the caller's labels may hide a document of the… */
   confirm?: string;
   /** The hash of an unexpired dry run of the same call. */
   preview_sha256?: string;
@@ -17155,18 +17168,20 @@ export interface RulePreview {
   rule_id?: string;
   /** The rule's kind; '' for a rule this server cannot read. */
   kind?: string;
-  /** Stored items the rule deletes whole. */
-  matches: number;
+  /** Stored items the rule deletes whole; null when counts_withheld. */
+  matches: number | null;
   /** Stored items some, not all, of whose messages the rule matches: the sync removes those messages from each an hour after the confirm and keeps the rest (Slack… */
-  partial?: number;
-  /** The first 20 matches, in address order. */
+  partial?: number | null;
+  /** The first 20 matches, in address order; none when counts_withheld. */
   sample?: RuleSample[];
-  /** Stored items the rule cannot be decided on; they stay. */
-  unchecked?: RuleUnchecked;
+  /** Stored items the rule cannot be decided on; they stay. Null when counts_withheld. */
+  unchecked?: RuleUnchecked | null;
   /** name_only: a participant rule by a speaker's name, which matches anyone shown with it; over_half: the rule matches more than half the stored items. */
   warnings?: Array<"name_only" | "over_half">;
   /** For a document rule on a recording source's transcript: the meeting id of its series (from the transcript's metadata or title), so a client can offer a meeting… */
   meeting_id?: string;
+  /** True for an added rule when the caller's labels may hide a document of the namespace: the rule deletes every stored item it matches, those the caller is not… */
+  counts_withheld?: boolean;
 }
 
 export interface RuleSample {
@@ -17199,9 +17214,9 @@ export interface KnowledgeSourceSetRulesOutput {
   previews?: RulePreview[];
   /** A dry run's counts over every added rule; on a call that added a document rule, what it deleted at once, without a hash; null otherwise. */
   would_delete?: WouldDelete | null;
-  /** Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass. */
-  returns_now?: number;
-  /** False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound. */
+  /** Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass; null when the caller's labels may hide a document… */
+  returns_now?: number | null;
+  /** False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound; true when returns_now is null. */
   returns_now_exact?: boolean;
   /** The changes this call opened. */
   pending_changes?: PendingChange[];
@@ -17661,7 +17676,7 @@ export interface KnowledgeSourceUpdateOutput {
   applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
-  /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
+  /** With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. */
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
@@ -21084,6 +21099,7 @@ export interface MemoryBacklinksInput {
   run_id?: string;
   memory_key: string;
   limit?: number;
+  dependents_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -28434,6 +28450,8 @@ export interface OrgDeleteInput {
   reason?: string;
   /** Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier… */
   reissue_receipt?: boolean;
+  /** The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that… */
+  version?: number | null;
 }
 
 export interface OrgLegalHold {
@@ -30524,6 +30542,7 @@ export interface RunRow {
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+  counts_withheld?: boolean;
 }
 
 export interface PrivateSignal {

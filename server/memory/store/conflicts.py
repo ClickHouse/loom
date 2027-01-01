@@ -123,7 +123,9 @@ async def list_conflicted(
         # too (`by_version`): a person's kept version shares the shared row's id, and a row
         # under the other name, one the caller may not read among them, can hold the same
         # id at the same version, so the fetch keeps one row per name and the match drops
-        # any not located. A name in the IN set instead would cost the set test about
+        # any not located. Two rows share a version only where each write took the version
+        # two above one row (`rows.version_over`), while that row's version was ahead of
+        # the writer's clock. A name in the IN set instead would cost the set test about
         # three times the time over the same rows read.
         fetch: dict[str, Any] = {
             "org": org,
@@ -154,9 +156,16 @@ async def list_conflicted(
 async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    """The ids among `memory_ids` held under a key inside `scope` whose newest version of
+    the id the namespace's label scope admits: every id given, with no statement, while
+    neither scope leaves a row of the namespace out. Each key that holds an id is judged
+    alone, as `reads.statuses_by_ids` judges it: a namespace restored into itself under
+    another agent holds an id under two keys, and a version the label scope leaves out
+    under one hides no version it admits under the other. No deleted flag is tested: a
+    tombstone the label scope admits keeps its id, under one key or two, where a read by
+    id serves only an undeleted version. An id whose row a write of the same key replaced
+    under another id is judged by its own last version until a merge replaces that row, as
+    `reads.statuses_by_ids` answers with it. A `conflict_with` names no row of a derived
     shadow: a flag reads and writes its rows by their namespace and flags none stored in a
     shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
     only by a removal the request does not hold (`LabelScope.narrows`). A row's
@@ -175,7 +184,7 @@ async def ids_in_scope(
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        GROUP BY namespace, memory_id
+        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
         HAVING /*label*/
         """,
         label_scope.without_requested(label),
@@ -499,7 +508,8 @@ async def settle(
     activation and retirement. The ids are the rows' own, as stored.
 
     Returns each retired row's identity tuple, memory_key, memory_id and the version that
-    retired it, for the handler's webhook events; None when nothing was written."""
+    retired it, for the handler's webhook events, a superseded row's with the tags and the
+    sensitivity a subscription's tag filter reads; None when nothing was written."""
     import server.memory.store as memory_repo
 
     activate = list(survivors)
@@ -544,7 +554,8 @@ async def settle(
                 # retired.
                 raise ValueError(f"memory {mid} is on neither side of the write")
             version = version_over(row)
-            superseded.append(memory_change(row, version) | {"tags": row.tags})
+            stated = {"tags": row.tags, "sensitivity": row.sensitivity}
+            superseded.append(memory_change(row, version) | stated)
             return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
 
         # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing

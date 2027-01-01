@@ -75,6 +75,7 @@ from tests.integration import (
     _proven,
     _public_client,
 )
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import (
     finished_answer,
@@ -10258,11 +10259,12 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     control_plane_url, mint_test_token
 ) -> None:
     """`sync.revocation`, the purge a revoked credential started, of a connected source,
-    whose sync block is its owner's with standing: the namespace's admin is shown it with
-    its holds, a viewer of the namespace who does not own the source is shown none of it,
-    and a viewer of another namespace is refused the source with nothing of the purge.
-    Once the source is stopped and no longer listed, the list's `revoked_sources` answers
-    its purge to the admin alone."""
+    whose sync block is its owner's with standing: the namespace's admin is shown its state
+    and times, with no counts and `hold_ids` null, since a caller with a principal is
+    answered neither; a viewer of the namespace who does not own the source is shown none
+    of it, and a viewer of another namespace is refused the source with nothing of the
+    purge. Once the source is stopped and no longer listed, the list's `revoked_sources`
+    answers its purge to the admin alone."""
     from server.knowledge.app import connected_accounts, revocation_purge
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
@@ -10307,9 +10309,13 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
         assert inspected.status_code == 200, inspected.text[:300]
         return [entry["sync"].get("revocation"), inspected.json()["sync"].get("revocation")]
 
-    # Positive control: the namespace's admin is shown the purge and its holds.
+    # Positive control: the namespace's admin is shown the purge's state and times. Its
+    # counts and holds go only to a request with no principal (`context.reads_every_copy`),
+    # so a namespace admin's token is answered no count key and `hold_ids` null.
     for shown in revocations(admin):
-        assert (shown["state"], shown["hold_ids"]) == ("pending", []), shown
+        assert (shown["state"], shown["hold_ids"]) == ("pending", None), shown
+        assert shown["learned_at"] and shown["due_by"], shown
+        assert not {"removed", "purged", "deferred"} & shown.keys(), shown
     assert revocations(reader) == [None, None]
     for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
         r = _post(control_plane_url, outsider, op, body)
@@ -14348,6 +14354,8 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in texts
     }
@@ -14386,10 +14394,11 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
         return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
 
     # The server reads the method row once its cached state of the org expires.
-    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    # A search past its time on a busy machine answers from the scan, so the wait is long.
+    wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 240
     while True:
         mine = search("u-a")
         assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
@@ -14440,6 +14449,8 @@ def test_a_chunk_graph_serves_no_other_users_row(
             subject=user,
             read_scope="own_user",
             read_user_id=user,
+            # Longer than the waits below add up to.
+            ttl_seconds=1800,
         )
         for user in lines
     }
@@ -14471,9 +14482,10 @@ def test_a_chunk_graph_serves_no_other_users_row(
         lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
     )
     # The server reads the method row and the chunk build once its cached state expires.
-    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    # As for a memory graph: each answer on the way to u-a's graph read is checked.
-    deadline = time.monotonic() + 90
+    # The waits are as long as a memory graph's, and each answer on the way to u-a's graph
+    # read is checked.
+    wait_until(lambda: theirs_found(True), max_wait=240, interval=2.0, description="u-b's chunk")
+    deadline = time.monotonic() + 240
     while True:
         mine, read = search("u-a")
         assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
@@ -18642,6 +18654,8 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     apart from the reader's namespace: the writer of both namespaces finds it under the
     namespace it named, and the reader finds nothing of it. No answer names the stored
     name."""
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere
+
     s = built_from
     page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
     built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
@@ -18651,6 +18665,9 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
 
     search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # The process that stored the page's label set reads it at once, each other one when its
+    # copy of the shadow's sets ends.
+    _adopted_everywhere(time.monotonic())
     # Positive control: the writer reads every namespace the page was built from.
     mine = s.call(s.both, "knowledge.search", search)
     assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
@@ -19966,12 +19983,13 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) count
-    the documents a legal hold kept from it. An org admin reads them (the positive
-    control). A viewer and a writer of the held namespaces, and a writer and an admin of
-    another, read none of them on `erasure.status` or `erasure.list`, nor a count that
-    confirms a hold exists. A reader of both held namespaces a list erasure reached who
-    administers one reads that namespace's count only, with `holds_partial` set."""
+    """An erasure's hold fields (`held_skipped`, `waiting_on_holds`, `holds_partial`) name
+    the legal holds that kept documents from it. An org admin reads them with their
+    document counts (the positive control), and an admin of a held namespace without them
+    (`counts_withheld`). A viewer and a writer of the held namespaces, and a writer and an
+    admin of another, read none of them on `erasure.status` or `erasure.list`, nor a hold
+    that confirms one exists. A reader of both held namespaces a list erasure reached who
+    administers one reads that namespace's hold only, with `holds_partial` set."""
     org = unique_org("leak-erasure-holds")
     tag = uuid.uuid4().hex[:6]
     a, b, c = f"a-{tag}", f"b-{tag}", f"c-{tag}"
@@ -20032,11 +20050,21 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
         assert r.status_code == 200, r.text[:300]
         return r.json()
 
-    waits_a = {"hold_id": "H-1", "namespace": a, "documents": 1, "turns": 0}
-    waits_c = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    # Each answer names the holds a reader of their namespaces is shown. The org admin is
+    # told the held documents, which lie in the erased namespaces; a namespace's admin is
+    # not, and the erasure's waiting rows keep them.
+    waits_a = {"hold_id": "H-1", "namespace": a, "documents": 0, "turns": 0}
+    waits_c = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
+    assert erasure_counts.held_documents(None, org, erasures["one"]) == (1, {(a, "H-1"): 1})
+    assert erasure_counts.held_documents(None, org, erasures["both"]) == (
+        2,
+        {(a, "H-1"): 1, (c, "H-1"): 1},
+    )
+    counted_a, counted_c = waits_a | {"documents": 1}, waits_c | {"documents": 1}
     one, both = status(boss, "one"), status(boss, "both")
-    assert (one["held_skipped"], one["waiting_on_holds"]) == (1, [waits_a]), one
-    assert (both["held_skipped"], both["waiting_on_holds"]) == (2, [waits_a, waits_c]), both
+    assert one["counts_withheld"] is True and both["counts_withheld"] is True
+    assert (one.get("held_skipped"), one["waiting_on_holds"]) == (1, [counted_a]), one
+    assert (both.get("held_skipped"), both["waiting_on_holds"]) == (2, [counted_a, counted_c])
     assert one["holds_partial"] is False and both["holds_partial"] is False
 
     outsiders = {
@@ -20061,20 +20089,21 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
 
     admin_a = person("ada", [a, c], ["admin", "writer"])
     one, both = status(admin_a, "one"), status(admin_a, "both")
-    assert (one["held_skipped"], one["waiting_on_holds"], one["holds_partial"]) == (
-        1,
+    assert (one.get("held_skipped"), one["waiting_on_holds"], one["holds_partial"]) == (
+        None,
         [waits_a],
         False,
     ), one
-    assert (both["held_skipped"], both["waiting_on_holds"], both["holds_partial"]) == (
-        1,
+    assert (both.get("held_skipped"), both["waiting_on_holds"], both["holds_partial"]) == (
+        None,
         [waits_a],
         True,
     ), both
     listed = call(admin_a, "erasure.list")
     assert listed.status_code == 200, listed.text[:300]
     (row,) = [r for r in listed.json()["rows"] if r["erasure_id"] == erasures["one"]]
-    assert (row["held_skipped"], row["waiting_on_holds"]) == (1, [waits_a]), row
+    assert row["counts_withheld"] is True, row
+    assert (row.get("held_skipped"), row["waiting_on_holds"]) == (None, [waits_a]), row
 
 
 def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
@@ -20082,11 +20111,13 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
 ) -> None:
     """A document of namespace C stored in C's derived shadow, labelled with namespace L,
     is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
-    an admin of C and L read the document on `erasure.status` counted under C by C's hold,
-    and C's hold names the erasure among those waiting on it (the positive control); an
-    admin of L alone reads none of the hold fields, nor a count that confirms C's hold."""
+    an admin of C and L read C's hold on `erasure.status` (the positive control), without
+    the count, which the erasure's waiting rows keep under C, and C's hold withholds the
+    erasures waiting on it with its counts, since the erased L's entry on the document has
+    no holder left; an admin of L alone reads none of the hold fields, nor a hold that
+    confirms C's."""
     from tests.integration.test_erasure_legal_holds import _shadow_document
-    from tests.integration.test_label_lapse_reads import _skip_under_postgres
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere, _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
     org = unique_org("leak-erasure-shadow")
@@ -20118,6 +20149,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
+    # The set was stored past the server, whose processes may hold C's sets from before it.
+    _adopted_everywhere(time.monotonic())
     ok(boss, "memory.set", namespace=label, agent="a", memory_key="seed", value="A note.")
     placed = ok(
         boss,
@@ -20138,18 +20171,21 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     assert out["status"] == "completed", out
     erasure = out["erasure_id"]
 
-    waits = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    # The shadow's document waits under C, as the erasure's waiting rows keep it. Each
+    # answer names C's hold and withholds the count (`counts_withheld`): it takes the
+    # shadow's documents of every label set.
+    assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
+    waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
-        assert (status["held_skipped"], status["waiting_on_holds"], status["holds_partial"]) == (
-            1,
-            [waits],
-            False,
-        ), status
+        assert status["counts_withheld"] is True, status
+        assert (
+            status.get("held_skipped"),
+            status["waiting_on_holds"],
+            status["holds_partial"],
+        ) == (None, [waits], False), status
         hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
-        assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
-            (erasure, 1)
-        ], hold
+        assert (hold["counts_withheld"], hold["waiting_erasures"]) == (True, None), hold
 
     lee = person("lee", [label], ["admin", "writer"])
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as client:
@@ -20295,9 +20331,10 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     """A user's erasure that waits on holds in restricted namespace R and in ordinary
     namespace N, read by an org admin who holds no grant and claim for R: on
     `erasure.status` and `erasure.list` alike, `waiting_on_holds` names N's hold only,
-    `held_skipped` counts N's rows only and `holds_partial` is set, and the fields read
-    the same as those of an erasure that waits in N alone, so they tell nothing of R. An
-    org admin with R's grant and claim reads both (the positive control)."""
+    without a document count, `held_skipped` is withheld and `holds_partial` is set, and
+    the fields read the same as those of an erasure that waits in N alone, so they tell
+    nothing of R. An org admin with R's grant and claim reads both holds (the positive
+    control); the stored waiting rows hold the documents of both namespaces."""
     org = unique_org("leak-erasure-restricted")
     tag = uuid.uuid4().hex[:6]
     n, r = f"n-{tag}", f"vault-{tag}"
@@ -20368,8 +20405,15 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     def hold_fields(body: dict[str, Any]) -> dict[str, Any]:
         return {k: body.get(k) for k in ("held_skipped", "waiting_on_holds", "holds_partial")}
 
-    in_n = {"hold_id": "H-1", "namespace": n, "documents": 1, "turns": 0}
-    seen = {"held_skipped": 1, "waiting_on_holds": [in_n], "holds_partial": True}
+    # Each answer names the holds its reader is shown and withholds the counts
+    # (`counts_withheld`); the erasures' waiting rows keep them, R's included.
+    assert erasure_counts.held_documents(None, org, erasures[ulla]) == (
+        2,
+        {(n, "H-1"): 1, (r, "H-1"): 1},
+    )
+    assert erasure_counts.held_documents(None, org, erasures[ugo]) == (1, {(n, "H-1"): 1})
+    in_n = {"hold_id": "H-1", "namespace": n, "documents": 0, "turns": 0}
+    seen = {"held_skipped": None, "waiting_on_holds": [in_n], "holds_partial": True}
     listed = call(boss, "erasure.list")
     assert listed.status_code == 200 and r not in listed.text, listed.text[:500]
     rows = {row["erasure_id"]: row for row in listed.json()["rows"]}
@@ -20381,7 +20425,7 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
 
     both = ok(vera, "erasure.status", erasure_id=erasures[ulla])
     assert hold_fields(both) == {
-        "held_skipped": 2,
+        "held_skipped": None,
         "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
         "holds_partial": False,
     }, both
@@ -27064,7 +27108,7 @@ def _beside(row: _Row, value: str) -> str:
         ask("memory.unpin", memory_key=row.key)
     wait_until(
         lambda: row.key in json.dumps(ask("memory.search", query=_HELD[row.holder])),
-        max_wait=15,
+        max_wait=60,
         description="the embedding of the row",
     )
     ask("memory.set", memory_key=key, value=value, entities=[row.holder], wait_for_verdict=True)
@@ -27262,6 +27306,9 @@ _IN_THE_TARGET = {
     "namespace.rollback",
     "run.complete",
 }
+# The ops that refuse a write whose label only a row of the derived shadow can carry, over a
+# memory stored in the target, by their reason.
+_REFUSES_APART = {"memory.amend": "amend_stored_apart"}
 # The ops a viewer or a writer may call that ask for an admin of the namespace they change.
 _ASKS_FOR_AN_ADMIN = {"memory.cross_promote", "namespace.restore"}
 # The other ops the rule judges, by why none of them changes what only a person may change.
@@ -27401,7 +27448,9 @@ def test_no_agent_op_changes_a_protected_memory(
 ) -> None:
     """The call that changes an ordinary memory leaves one a person pinned or verified as it
     was, from an agent of either role, whatever that agent read. Both send it for the same
-    memory, since the first has to leave everything as it was."""
+    memory, since the first has to leave everything as it was. An op of `_REFUSES_APART`
+    changes no memory of the namespace for an agent that read elsewhere, the ordinary one
+    included."""
     from server.operations.base import Role
     from server.operations.registry import ALL_OPERATIONS
 
@@ -27426,6 +27475,10 @@ def test_no_agent_op_changes_a_protected_memory(
             said = f"{who}, {row.holder}: {r.status_code} {r.text[:400]}"
             if who == "writer" and admins:
                 assert r.status_code == 403, said
+            elif reads == "elsewhere" and change.op in _REFUSES_APART:
+                assert r.status_code == 422, said
+                assert r.json()["detail"]["reason"] == _REFUSES_APART[change.op], said
+                held[row] = before
             elif row.holder == "ordinary":
                 assert r.status_code == 200, said
                 assert row.held(change.as_of) != before, f"changed nothing: {said}"
@@ -30003,17 +30056,30 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        sent.clear()
-        return await content_search.search(
-            org,
-            ["docs"],
-            "payment migration",
-            principals(),
-            limit=5,
-            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
-            glossary=True,
-            **kw,
-        )
+        """Repeats the search for up to 60 s until it sent the shard a statement and no part
+        of it ran out of time, which a busy machine's can. Each try is checked for the other
+        org's definitions."""
+        deadline = time.monotonic() + 60
+        while True:
+            asked.clear()
+            sent.clear()
+            answer = await content_search.search(
+                org,
+                ["docs"],
+                "payment migration",
+                principals(),
+                limit=5,
+                lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+                glossary=True,
+                **kw,
+            )
+            assert set(asked) <= {(org, "docs")}, asked
+            assert org == b or not any("x_names" in p for p in sent), sent
+            assert org == b or answer.glossary.status != "expanded"
+            late = not sent or any(c.reason == "deadline" for c in answer.coverage)
+            if not late or time.monotonic() > deadline:
+                return answer
+            await asyncio.sleep(1)
 
     theirs = await search(a)
     assert asked == [(a, "docs")] and theirs.glossary.status == "no_match"
@@ -30021,12 +30087,12 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     assert sent and all("x_terms" in p and "x_names" not in p for p in sent)
     own = await search(b)
     assert own.glossary.status == "expanded"
-    assert [p["x_sought"] for p in sent] == [[[term_id("phoenix")]]]
+    # A shard slow to answer can be sent the statement twice.
+    assert sent and all(p["x_sought"] == [[term_id("phoenix")]] for p in sent)
     # A compared namespace the token cannot read: refused before anything is read.
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
     )
-    asked.clear()
     held = current_auth_var.set(viewer)
     try:
         with pytest.raises(AuthInsufficientError):

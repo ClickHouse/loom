@@ -26,7 +26,7 @@ from typing import Any
 
 from server.auth import authz, machines, reach, sharing
 from server.auth import context as auth_context
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
 from server.core import ch, label_scope, leases, pg, request_work
@@ -108,6 +108,7 @@ from server.knowledge.domain.sources import (
     source_tag,
     source_tags,
 )
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
@@ -132,8 +133,9 @@ LIST_COVERAGE_ROWS = 500_000  # not a setting: bounds one list page's coverage r
 MAX_PREVIEW_ADDRESSES = decision_lineage.REMOVAL_EFFECTS_MAX
 _TITLE_CUT = 120  # not a setting: a refusal's title length
 _TARGET_LIMIT = (
-    "A legal hold takes up to 500 targets. Add a source instead of its documents, or "
-    "place a second hold for the same matter."
+    "A legal hold takes up to 500 targets, and for an admin whose labels may hide a "
+    "document, each address a link is held at counts as one. Add a source instead of its "
+    "documents, or place a second hold for the same matter."
 )
 _HOLD_LIMIT = (
     "This namespace has 200 active legal holds, the most it takes. Release one, or add "
@@ -151,10 +153,23 @@ _CONFIRM = (
 # Whether this request's update changes the hold's matter: the transport builds the audit
 # subject from the answer, which carries the new matter alone.
 _reason_changed: ContextVar[bool] = ContextVar("loom_hold_reason_changed", default=False)
-# Whether this request's audit row may record the hold's counts: every reader of the
-# namespace lists the row, so only in an org that holds no row some reader is not served
-# (`label_scope.may_hold_labelled_rows`). Unset, it records none.
-_counts_recorded: ContextVar[bool] = ContextVar("loom_hold_counts_recorded", default=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """The counts a hold op's audit row records, over every document they cover, whoever
+    sent the op: the row is the record of what a placement covered (`documents`) and of
+    what a change let run (the deferred records, `documents`, and the erasures whose
+    waiting documents it lets finish, `erasures`). Each reader is served the counts
+    `served_counts.audit_counts_shown` allows."""
+
+    documents: int
+    erasures: int = 0
+
+
+# What this request's audit row records (`_Recorded`). Unset, the row records each count
+# as null.
+_recorded: ContextVar[_Recorded | None] = ContextVar("loom_hold_recorded", default=None)
 
 
 async def place_ready() -> bool:
@@ -224,15 +239,22 @@ def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | N
 
 async def _stored_heads(
     org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
-) -> store.Presence:
-    """The head names and titles of `uris` as ClickHouse stores them, a head `scope` does
-    not admit read as none. HoldsUnreadable on a failed read."""
+) -> tuple[store.Presence, set[str]]:
+    """The head names and titles of `uris` as ClickHouse stores them, and the addresses of
+    `uris` that hold a tombstone a labelled write left whose moved row `scope` does not
+    read (`documents.moved_away`, sent for every address of `uris` whatever it holds). A
+    head `scope` does not admit, and such a tombstone, reads as none: neither has an entry
+    in the first. HoldsUnreadable on a failed read of either."""
     admits = _admits(scope)
     try:
         with sequential_reads():
-            return await store.source_tags_of(org, namespace, list(uris), admits=admits)
+            stored, moved = await asyncio.gather(
+                store.source_tags_of(org, namespace, list(uris), admits=admits),
+                documents_store.moved_away(org, namespace, uris, scope),
+            )
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return {uri: head for uri, head in stored.items() if uri not in moved}, moved
 
 
 async def _presence(
@@ -241,14 +263,15 @@ async def _presence(
     """The head names and titles of `uris`: those of the head ClickHouse stores and, under
     the Postgres authority, the source names of the head committed in Postgres at the
     address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
-    read, one statement per slice of `uris`), a head `scope` does not admit read as none.
-    HoldsUnreadable on a failed read of either."""
-    stored = await _stored_heads(org, namespace, uris, scope=scope)
+    read, one statement per slice of `uris`), a head `scope` does not admit read as none,
+    and none at an address it reads as holding nothing (`_stored_heads`). HoldsUnreadable
+    on a failed read of either."""
+    stored, moved = await _stored_heads(org, namespace, uris, scope=scope)
     try:
         committed = await store.committed_names_of(org, namespace, uris, admits=_admits(scope))
-        return _with_names(stored, committed)
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return _with_names(stored, {u: names for u, names in committed.items() if u not in moved})
 
 
 def _covered(
@@ -324,8 +347,10 @@ async def assert_not_held(
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
     there yet. `scope`, the request's label scope: a head it does not admit reads as
-    none, so no refusal depends on, or names, a document the caller is not served. A
-    mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
+    none, and so does a tombstone a labelled write left when it moved the document into the
+    derived shadow, which the request does not read the moved row of
+    (`documents.moved_away`), so no refusal depends on, or names, a document the caller is
+    not served. A mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
     namespace whose holds apply and whose admin reads them, when it is not the one the
     documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
@@ -413,7 +438,7 @@ async def _titles(
     `scope` does not admit read as none: the head committed in Postgres adds no title, so
     it is not read. {} on a failed read, which words the refusal by address."""
     try:
-        return await _stored_heads(org, namespace, uris, scope=scope)
+        return (await _stored_heads(org, namespace, uris, scope=scope))[0]
     except HoldsUnreadable:
         return {}
 
@@ -692,6 +717,9 @@ class _Counted:
     scope: LabelScope
     whole: frozenset[str]
     waits: LabelScope | None
+    # Whether the org may hold a labelled row (`label_scope.may_hold_labelled_rows`): one
+    # that may not keeps no row in a derived shadow, so `waits` leaves no row out there.
+    labelled: bool = True
 
     def admits(self, namespaces: Iterable[str]) -> Callable[[Mapping[str, Any]], bool] | None:
         """The label condition of a head of `namespaces` that names a document, None
@@ -700,31 +728,34 @@ class _Counted:
         return None if self.whole.issuperset(namespaces) else _admits(self.scope)
 
 
-async def _counted(org: str, namespaces: Iterable[str]) -> _Counted:
+async def _counted(org: str, namespaces: Iterable[str], *, labelled: bool = True) -> _Counted:
     """`_Counted` of `namespaces` under the request's label scope, decided by the label
     state alone, before any count is read."""
     names = sorted(set(namespaces))
     scope = await label_scope.scope(org, names)
     whole = frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
-    return _Counted(scope, whole, None if auth_context.current_auth() is None else scope)
+    waits = None if auth_context.current_auth() is None else scope
+    return _Counted(scope, whole, waits, labelled)
 
 
-async def _held_back(org: str) -> None:
+async def _held_back(org: str) -> bool:
     """Before a hold op's first statement: where the org may hold a labelled row
     (`label_scope.may_hold_labelled_rows`), hold the request's store figures back
     (`request_work.withhold_store_parts`), since its reads take every row of the namespace
-    whatever the caller reads, and record no count in its audit row (`_counts_recorded`)."""
+    whatever the caller reads. Clears what an earlier op of the request recorded
+    (`_recorded`). Returns whether the org may hold a labelled row."""
+    _recorded.set(None)
     labelled = await label_scope.may_hold_labelled_rows(org)
     if labelled:
         request_work.withhold_store_parts()
-    _counts_recorded.set(not labelled)
+    return labelled
 
 
 async def _counting(org: str, namespaces: Iterable[str]) -> _Counted:
     """`_held_back`, then `_counted` of `namespaces`: the start of a hold op that names
     its namespace."""
-    await _held_back(org)
-    return await _counted(org, namespaces)
+    labelled = await _held_back(org)
+    return await _counted(org, namespaces, labelled=labelled)
 
 
 async def coverage(
@@ -1074,11 +1105,36 @@ def _targets(raw: Sequence[HoldTargetInput]) -> tuple[Target, ...]:
 
 async def _addresses(org: str, namespace: str, values: Sequence[str]) -> dict[str, str | None]:
     """The address of the stored document each of `values` names (a Slack or Drive link,
-    another form of its address), or None (`sources.document_addresses_in`)."""
+    another form of its address), or None (`sources.document_addresses_in`), every row
+    read: only for a caller who reads every row of the namespace."""
     # in-body: sources imports this module
     from server.knowledge.app import sources
 
     return await sources.document_addresses_in(org, namespace, values) if values else {}
+
+
+async def _forms(org: str, namespace: str, values: Sequence[str]) -> dict[str, list[str]]:
+    """Every address each of `values` may name a document by, the value as typed first
+    (`sources.document_address_forms`): read from the text and the namespace's Slack team
+    ids, never from a document, so what is stored at a form, and whether the caller is
+    served it, changes nothing."""
+    # in-body: sources imports this module
+    from server.knowledge.app import sources
+
+    return await sources.document_address_forms(org, namespace, values)
+
+
+def _every_form(
+    targets: Sequence[Target], forms: Mapping[str, Sequence[str]]
+) -> tuple[Target, ...]:
+    """`targets` with each document value taken as each of its `forms`, in their order
+    (as given when it has none), each target once."""
+    out: dict[str, Target] = {}
+    for t in targets:
+        values = (forms.get(t.value) or [t.value]) if t.kind == "document" else [t.value]
+        for one in (replace(t, value=v) for v in values):
+            out.setdefault(one.key(), one)
+    return tuple(out.values())
 
 
 def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> tuple[Target, ...]:
@@ -1094,24 +1150,55 @@ def _readdressed(targets: Sequence[Target], found: Mapping[str, str | None]) -> 
 
 
 async def _of_hold(
-    org: str, namespace: str, hold: Hold, targets: Sequence[Target]
+    org: str, namespace: str, hold: Hold, targets: Sequence[Target], scope: LabelScope
 ) -> tuple[Target, ...]:
-    """Targets to remove from `hold` (or asked what removing them lets go) with each
-    document value the hold does not name taken as the address of the stored document it
-    names; one that names none stays as given, and is refused as no target of the hold."""
+    """Targets to remove from `hold` (or asked what removing them lets go). A document
+    value the hold names is that target alone. For a caller who reads every row of the
+    namespace, each other document value is taken as the address of the stored document
+    it names (`_addresses`). For a caller whose label scope `scope` leaves rows of it
+    out, each other document value is taken as every form of it the hold names (`_forms`),
+    as placing it held every form, less any form a document target the removal keeps also
+    gives, so a channel-day two links share stays held; no document is read. A value that
+    names none stays as given, and is refused as no target of the hold."""
     named = {t.value for t in hold.targets if t.kind == "document"}
     asked = [t.value for t in targets if t.kind == "document" and t.value not in named]
-    return _readdressed(targets, await _addresses(org, namespace, asked))
+    if not scope.leaves_out(namespace):
+        return _readdressed(targets, await _addresses(org, namespace, asked))
+    if not asked:
+        return tuple(targets)
+    forms = await _forms(org, namespace, [*asked, *sorted(named)])
+    held = {v: [a for a in forms[v] if a in named] for v in asked}
+    gone = {t.value for t in targets if t.kind == "document"} | {
+        a for f in held.values() for a in f
+    }
+    shared = {a for v in named - gone for a in forms[v]}
+    return _every_form(targets, {v: [a for a in f if a not in shared] for v, f in held.items()})
 
 
 async def _validated(
-    org: str, namespace: str, targets: Sequence[Target], *, write: bool
+    org: str,
+    namespace: str,
+    targets: Sequence[Target],
+    scope: LabelScope,
+    *,
+    write: bool,
+    taken: bool = False,
 ) -> tuple[Target, ...]:
-    """`targets` with each source's id, once every source is one a hold may name, every
-    repository has a document in the namespace, and every document names a stored one of
-    the namespace: an address with a row, or a link or another form of a stored
-    document's address, taken as that address. A `write` naming a mirrored source or a
-    repository waits until every server of the fleet keeps what such a hold covers."""
+    """`targets` with each source's id, once every source is one a hold may name and
+    every repository has a document in the namespace. A `write` naming a mirrored source
+    or a repository waits until every server of the fleet keeps what such a hold covers.
+
+    For a caller who reads every row of the namespace, every document names a stored one
+    of the namespace: an address with a row, or a link or another form of a stored
+    document's address, taken as that address; an address with no row is refused
+    (`unknown_document`, the refusal a mistyped address gets). For a caller whose label
+    scope `scope` leaves rows of the namespace out (`_counting`), each document value is
+    taken as every address it may name a document by (`_forms`: the value as typed, then
+    its other forms, among them any address it resolves to), and no document is read: a
+    copy at any form is held whether or not the caller is served it, and the answer does
+    not depend on what is stored. `taken` when the documents are the targets an earlier
+    pass took (an update under its lease): a narrowed caller's documents are kept as
+    given, since a form of a link can have forms of its own."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
     repos = await store.repository_counts(
         org, namespace, [t.value for t in targets if t.kind == "repository"]
@@ -1147,6 +1234,8 @@ async def _validated(
     docs = [t.value for t in out if t.kind == "document"]
     if not docs:
         return tuple(out)
+    if scope.leaves_out(namespace):
+        return tuple(out) if taken else _every_form(out, await _forms(org, namespace, docs))
     present = await store.source_tags_of(org, namespace, docs)
     found = await _addresses(org, namespace, [u for u in docs if u not in present])
     if missing := [u for u in docs if u not in present and found.get(u) is None]:
@@ -1226,28 +1315,32 @@ async def handle_knowledge_legal_hold_place(
     if len(targets) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     await _refuse_table_ttl(org, ns)
-    targets = await _validated(org, ns, targets, write=not input.dry_run)
+    targets = await _validated(org, ns, targets, counted.scope, write=not input.dry_run)
+    if len(targets) > MAX_TARGETS:  # a narrowed caller's link holds each of its forms
+        raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     if input.dry_run:
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
+        await _record_coverage(draft, counted)
+        out = await _answered(draft, counted, written=False)
+        _record_answered(out)
         return KnowledgeLegalHoldPlaceOutput(
-            hold=await _answered(draft, counted, written=False),
-            placed=False,
-            warnings=await rolling_warnings(draft),
+            hold=out, placed=False, warnings=await rolling_warnings(draft)
         )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         hold = _draft(org, ns, await store.last_number(org, ns) + 1, input.reason, targets)
+        await _record_coverage(hold, counted)  # a count that fails writes no hold
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await _refuse_key_step(org, ns)
             await store.write(hold_row(hold))
+    out = await _answered(hold, counted, written=True)
+    _record_answered(out)
     return KnowledgeLegalHoldPlaceOutput(
-        hold=await _answered(hold, counted, written=True),
-        placed=True,
-        warnings=await rolling_warnings(hold),
+        hold=out, placed=True, warnings=await rolling_warnings(hold)
     )
 
 
@@ -1289,6 +1382,28 @@ async def _answered_stored(hold: Hold, counted: _Counted) -> HoldOut:
     )
     await _fill_conflicts(hold.org, [(hold, out)])
     return out
+
+
+async def _record_coverage(hold: Hold, counted: _Counted) -> None:
+    """Set what a placement's audit row records it covers (`_Recorded`) where the answer
+    withholds the caller's counts: every document of its scope, counted as private work
+    (`ch.uncounted_in_request`), so the request's figures do not move with a document the
+    caller is not served. A placement counts it under its lease before it writes the
+    hold, so a count that fails refuses the placement with nothing written. A caller
+    answered the count records the answer's (`_record_answered`)."""
+    if hold.namespace in counted.whole:
+        return
+    whole = replace(counted, whole=counted.whole | {hold.namespace})
+    with ch.uncounted_in_request():
+        covered = await coverage(hold.org, hold.namespace, [hold], whole)
+    _recorded.set(_Recorded(covered[hold.hold_no].documents))
+
+
+def _record_answered(out: HoldOut) -> None:
+    """Set what a placement's audit row records it covers to the count of its answer `out`
+    where the answer counted it, which is then every document of its scope."""
+    if out.documents is not None:
+        _recorded.set(_Recorded(out.documents))
 
 
 async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> None:
@@ -1374,7 +1489,7 @@ def _not_a_target(target: Target, hold: Hold) -> BadConfigError:
 @dataclass(frozen=True, slots=True)
 class _Change:
     """A hold as an update leaves it, the targets it lets go, and those it adds as
-    validated (a document link taken as its address)."""
+    validated (a document link taken as its address, or as each of its forms)."""
 
     targets: tuple[Target, ...]
     reason: str
@@ -1388,8 +1503,10 @@ async def _change(
     add: tuple[Target, ...],
     remove: tuple[Target, ...],
     reason: str | None,
+    scope: LabelScope,
     *,
     write: bool,
+    taken: bool = False,
 ) -> _Change:
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
@@ -1407,11 +1524,17 @@ async def _change(
         )
     if len(kept) + len(fresh) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
-    added = [t for t in add if t.key() in named]
-    if fresh:
-        added += await _validated(org, hold.namespace, fresh, write=write)
+    # A narrowed caller's document value holds each of its forms, so one the hold names
+    # is taken again for the forms the hold lacks.
+    narrowed = scope.leaves_out(hold.namespace)
+    asked = [t for t in add if t.key() not in named or (narrowed and t.kind == "document")]
+    added = [t for t in add if t not in asked]
+    if asked:
+        added += await _validated(org, hold.namespace, asked, scope, write=write, taken=taken)
         # A link to a document the hold already names is that target again.
         fresh = [t for t in added if t.key() not in named]
+        if len(kept) + len(fresh) > MAX_TARGETS:  # a narrowed caller's link holds its forms
+            raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
     removed = tuple(t for t in hold.targets if t.key() in gone)
     reason = hold.reason if reason is None else reason.strip()
     return _Change(tuple(kept + fresh), reason, removed, tuple(added))
@@ -1527,6 +1650,46 @@ async def would_run(
     )
 
 
+async def _record_run(
+    org: str,
+    namespace: str,
+    hold: Hold,
+    removed: Sequence[Target],
+    counted: _Counted,
+    wr: WouldRun,
+) -> None:
+    """Set what the audit row of a change that removes `removed` from `hold` records it
+    lets run (`_Recorded`), `wr` being what `would_run` answered: the deferred records it
+    lets run and the erasures whose waiting documents it lets finish, over every document
+    they cover (for the erasures, the derived shadow's too), whoever the caller. Each is
+    the answer's count where the answer counted it so. Otherwise it is counted as private
+    work (`ch.uncounted_in_request`), so the request's figures do not move with a document
+    the caller is not served: both counts for a caller whose counts the answer withholds,
+    and the erasures for a caller in an org that may hold a labelled row, whose answer
+    counts a shadow's waiting document only where they are served its head
+    (`_served_waits`)."""
+    keys = [target_key(t) for t in removed]
+    if not keys:
+        _recorded.set(_Recorded(0, 0))
+        return
+    whole = namespace in counted.whole
+    documents = sum((wr.deferred_deletions or {}).values()) if whole else None
+    every_wait = counted.waits is None or not counted.labelled
+    erasures = len(wr.erasures or []) if whole and every_wait else None
+    if documents is None or erasures is None:
+        with ch.uncounted_in_request():
+            if documents is None:
+                groups = await _runnable(
+                    org, namespace, await store.would_run_counts(org, namespace, hold.hold_no, keys)
+                )
+                documents = sum(n for _, _, _, n, _ in groups)
+            if erasures is None:
+                erasures = len(
+                    await store.would_run_erasures(org, namespace, hold.hold_no, keys, scope=None)
+                )
+    _recorded.set(_Recorded(documents, erasures))
+
+
 async def _runnable(
     org: str, namespace: str, groups: Sequence[tuple[str, str, str, int, int]]
 ) -> list[tuple[str, str, str, int, int]]:
@@ -1609,15 +1772,17 @@ async def handle_knowledge_legal_hold_update(
     counted = await _counting(org, [ns])
     if input.add_targets and not input.dry_run:
         _refuse_placement(await placement())
-    add, remove = _targets(input.add_targets), _targets(input.remove_targets)
+    add, to_remove = _targets(input.add_targets), _targets(input.remove_targets)
+    scope = counted.scope  # how a document target is taken (`_validated`, `_of_hold`)
     hold = await _stored_hold(org, ns, no)
-    remove = await _of_hold(org, ns, hold, remove)
-    change = await _change(org, hold, add, remove, input.reason, write=not input.dry_run)
-    # Links are resolved once, before the lease: under it the addresses are sent.
+    remove = await _of_hold(org, ns, hold, to_remove, scope)
+    change = await _change(org, hold, add, remove, input.reason, scope, write=not input.dry_run)
+    # Added links are taken once, before the lease: under it the targets taken are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed, counted)
     if input.dry_run:
+        await _record_run(org, ns, hold, change.removed, counted, wr)
         draft = replace(hold, targets=change.targets, reason=change.reason)
         return KnowledgeLegalHoldUpdateOutput(
             hold=await _answered(draft, counted, written=False),
@@ -1633,12 +1798,19 @@ async def handle_knowledge_legal_hold_update(
     _require_confirm(hold, wr, digest, **confirm)
     if not add:
         await _fleet_enforces_holds()
+    first = hold.version
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
-        change = await _change(org, hold, add, remove, input.reason, write=True)
+        if hold.version != first:
+            # What a removal names depends on the hold's other targets: a value written
+            # since the first pass is that target alone, and a link added keeps the forms
+            # it shares with a narrowed caller's removal.
+            remove = await _of_hold(org, ns, hold, to_remove, scope)
+        change = await _change(org, hold, add, remove, input.reason, scope, write=True, taken=True)
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed, counted)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
+        await _record_run(org, ns, hold, change.removed, counted, wr)
         changed = (change.targets, change.reason) != (hold.targets, hold.reason)
         if changed:
             hold = replace(
@@ -1702,6 +1874,7 @@ async def handle_knowledge_legal_hold_release(
         return await _not_released(hold, counted, dry_run=input.dry_run)
     wr, digest = await would_run(org, ns, hold, hold.targets, counted)
     if input.dry_run:
+        await _record_run(org, ns, hold, hold.targets, counted, wr)
         return KnowledgeLegalHoldReleaseOutput(
             released=False,
             would_run=wr.model_copy(update={"preview_sha256": digest}),
@@ -1720,6 +1893,7 @@ async def handle_knowledge_legal_hold_release(
             return await _not_released(hold, counted, dry_run=False)
         wr, digest = await would_run(org, ns, hold, hold.targets, counted)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
+        await _record_run(org, ns, hold, hold.targets, counted, wr)
         done = _released(hold)
         await store.write(hold_row(done))
     return KnowledgeLegalHoldReleaseOutput(
@@ -1735,6 +1909,7 @@ async def _not_released(
     `field_classes_unavailable` where they cannot be read."""
     if not dry_run:
         await record([hold_row(hold)])
+    _recorded.set(_Recorded(0, 0))  # nothing runs
     return KnowledgeLegalHoldReleaseOutput(
         released=False, would_run=WouldRun(), hold=await _answered_stored(hold, counted)
     )
@@ -1938,15 +2113,17 @@ def _target_of(keys: AbstractSet[str], tags: Sequence[str], uri: str) -> str:
     return f"document:{uri}"
 
 
-async def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] | None:
+async def _if_removed(
+    hold: Hold, raw: Sequence[HoldTargetInput], scope: LabelScope
+) -> list[str] | None:
     """The `target_key`s of get's `if_removed`, validated and resolved as update's
-    `remove_targets`; None when none is sent."""
+    `remove_targets` under the request's label scope `scope`; None when none is sent."""
     if not raw:
         return None
     if hold.state != "active":
         raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
     keys = {t.key() for t in hold.targets}
-    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw))
+    asked = await _of_hold(hold.org, hold.namespace, hold, _targets(raw), scope)
     if unknown := [t for t in asked if t.key() not in keys]:
         raise _not_a_target(unknown[0], hold)
     return sorted({target_key(t) for t in asked})
@@ -1973,7 +2150,7 @@ async def handle_knowledge_legal_hold_get(
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     counted = await _counting(org, [ns])
     hold = await _stored_hold(org, ns, no)
-    gone = await _if_removed(hold, input.if_removed)
+    gone = await _if_removed(hold, input.if_removed, counted.scope)
     out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold, counted))
     if not (input.documents or input.waiting_only or gone is not None):
         return out
@@ -2028,24 +2205,21 @@ def _kinds(targets: Sequence[Any]) -> dict[str, int]:
     return {k: kinds.count(k) for k in TARGET_KINDS}
 
 
-def _would_run_counts(response: Mapping[str, Any]) -> dict[str, int | None]:
-    """What the change let run, as its answer counted it; None for each count where the
-    row may not record them (`_counts_recorded`) or the answer withheld them."""
-    wr = response.get("would_run") or {}
-    if not _counts_recorded.get() or wr.get("counts_withheld"):
+def _would_run_counts() -> dict[str, int | None]:
+    """What the change let run, counted whole (`_Recorded`); None where the op recorded
+    no count."""
+    done = _recorded.get()
+    if done is None:
         return {"documents": None, "erasures": None}
-    return {
-        "documents": sum((wr.get("deferred_deletions") or {}).values()),
-        "erasures": len(wr.get("erasures") or []),
-    }
+    return {"documents": done.documents, "erasures": done.erasures}
 
 
 def place_audit_subject(input: KnowledgeLegalHoldPlaceInput, response: Any) -> dict[str, Any]:
-    hold = response["hold"]
+    done = _recorded.get()
     return {
-        "hold_id": hold["hold_id"],
+        "hold_id": response["hold"]["hold_id"],
         "targets": _kinds(input.targets),
-        "documents": hold["documents"] if _counts_recorded.get() else None,
+        "documents": None if done is None else done.documents,
         "dry_run": input.dry_run,
     }
 
@@ -2056,7 +2230,7 @@ def update_audit_subject(input: KnowledgeLegalHoldUpdateInput, response: Any) ->
         "added": _kinds(input.add_targets),
         "removed": _kinds(input.remove_targets),
         "reason_changed": _reason_changed.get(),
-        "would_run": _would_run_counts(response),
+        "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
 
@@ -2065,7 +2239,7 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
     return {
         "hold_id": response["hold"]["hold_id"] or input.hold_id,
         "released": response["released"],
-        "would_run": _would_run_counts(response),
+        "would_run": _would_run_counts(),
         "dry_run": input.dry_run,
     }
 
@@ -2087,7 +2261,8 @@ async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, Held
         return {}
     asked = list(dict.fromkeys(namespaces))
     names = list(dict.fromkeys(target_of(ns) for ns in asked))
-    admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
+    with keeping_unverified():
+        admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
     if not mine:
         return {}

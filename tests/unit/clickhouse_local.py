@@ -101,6 +101,20 @@ def run(
     )
 
 
+# A capital Python's `str.lower` keeps and the binary's `lowerUTF8` lowers, and what it
+# lowers it to.
+NEWER_CAPITAL, NEWER_CAPITAL_LOWERED = "\ua7dc", "\u019b"
+
+
+def assert_folds_apart() -> None:
+    """Fails once Python lowers `NEWER_CAPITAL` or `lowerUTF8` no longer lowers it to
+    `NEWER_CAPITAL_LOWERED`: a test that relies on the two folds differing on it would then
+    pass with either fold, and the pair has to name a capital the two still fold apart."""
+    assert NEWER_CAPITAL.lower() == NEWER_CAPITAL, NEWER_CAPITAL.lower()
+    low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": NEWER_CAPITAL})
+    assert low == [{"low": NEWER_CAPITAL_LOWERED}], low
+
+
 class KeptClient:
     """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
     under `path`, in the database `loom`, which the tools' client connects to."""
@@ -285,13 +299,23 @@ SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 class LocalCH:
     """A ClickHouse client over clickhouse-local that runs the `setup` statements before
     each read, so a test's rows are the whole database, with the server configuration file
-    `config`, if given."""
+    `config`, if given. A read takes the tables of its `external_data` as a query reads
+    them."""
 
     def __init__(self, *setup: str, config: Path | None = None) -> None:
         self.setup, self.config = list(setup), config
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(self.setup, sql, params, config=self.config)
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: Any = None,
+        **_: Any,
+    ) -> Any:
+        with TemporaryDirectory(prefix="loom-external-") as files:
+            tables = _external_tables(external_data, Path(files))
+            return run([*self.setup, *tables], sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         rows = run(self.setup, sql, params, config=self.config)

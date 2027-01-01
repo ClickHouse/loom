@@ -135,9 +135,9 @@ def _removals(ch_client: Any, org: str, target: str, removed: str, *, beside: in
 
 
 def _adopted_everywhere(stored_at: float) -> None:
-    """Until every process of the server reads the removals stored at `stored_at`: each keeps
-    the org's removals for one cache life, and the first read that hides a row shows only
-    that the process it reached read them."""
+    """Until every process of the server reads the removals or label sets stored at
+    `stored_at`: each keeps the org's for one cache life, and the first read that hides a row
+    shows only that the process it reached read them."""
     time.sleep(max(0.0, stored_at + _ADOPTED_S - time.monotonic()))
 
 
@@ -486,11 +486,17 @@ _QUERY = "quarterly plan goals"
 # The statements over memory rows that serve none of them, so they read the namespace by
 # its names alone.
 _NAMES_ONLY = (
-    # The list's change watermark, the namespace's newest version (`reads.namespace_version`).
-    "SELECT max(version) AS v FROM loom.memory ",
     # Key match's pre-check: whether any key of the namespace could match the query
     # (`key_match_precheck_sql`). The arm's own read of the rows tests the removals.
     "SELECT 1 AS any_key FROM ",
+)
+# The list's change watermark, the newest version among the namespace's rows the request
+# reads (`reads.namespace_version`): it serves no row, and still tests the removals, so a
+# write to a row hidden from the reader does not move it.
+_WATERMARK = re.compile(
+    r"SELECT max\(version\) AS v\s+FROM loom\.memory\s+"
+    # The query log holds the statement with its values in place.
+    r"WHERE \(org = '[^']+'\) AND \(namespace = '[^']+'\)"
 )
 
 
@@ -599,16 +605,48 @@ def _total(calls: dict[str, httpx.Response]) -> int:
     return int(calls["memory.list"].json()["total"])
 
 
+def _resolutions(ch_client: Any, calls: dict[str, httpx.Response]) -> list[str]:
+    """The id read's private statements over a memory table: those sent after the last
+    statement of the key read before it and before the first of the history after it."""
+    asked, listed = (
+        f"{op} {calls[op].headers['X-Request-Id']}" for op in ("memory.get", "memory.history")
+    )
+    rows = ch_client.query(
+        "WITH (SELECT max(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {asked:String})) AS after,"
+        " (SELECT min(query_start_time_microseconds) FROM system.query_log"
+        " WHERE startsWith(log_comment, {listed:String})) AS before"
+        " SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND query_kind = 'Select' AND log_comment = 'memory.get_by_id'"
+        " AND hasAny(tables, {tables:Array(String)})"
+        " AND query_start_time_microseconds > after AND query_start_time_microseconds < before",
+        parameters={"asked": asked, "listed": listed, "tables": sorted(_MEMORY)},
+    ).result_rows
+    return [str(query) for (query,) in rows]
+
+
 def _selects(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list[str]]:
     """Per call, the statements it ran over a memory table. Both report calls run under the
-    one op's tag; each is found by its request id."""
+    one op's tag; each is found by its request id. An id is resolved past the caller, as
+    private work whose statements carry the op alone, so an id read's are those sent
+    between the calls before and after it (`_keyed_calls`)."""
     out: dict[str, list[str]] = {}
     for op, r in calls.items():
         rid = r.headers["X-Request-Id"]
         stmts = statements_by_call(ch_client, op.removesuffix(".org"), [rid])[rid]
         out[op] = [s.query for s in stmts if s.kind == "Select" and _MEMORY & s.tables]
+        if op == "memory.get_by_id":
+            resolved = _resolutions(ch_client, calls)
+            assert resolved, op
+            out[op] += resolved
         assert out[op], op
     return out
+
+
+def _watermark_tests(selects: dict[str, list[str]], test: re.Pattern[str]) -> bool:
+    """Whether the list read its change watermark, and every such read carries `test`."""
+    found = [q for q in selects["memory.list"] if _WATERMARK.search(q)]
+    return bool(found) and all(test.search(q) for q in found)
 
 
 def _untested(selects: dict[str, list[str]], test: re.Pattern[str]) -> dict[str, list[str]]:
@@ -702,9 +740,27 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     calls = _memory_calls(control_plane_url, lacking, org, target)
     served = _keys(calls)
     assert all(not {_KEY, _RETIRED} & keys for keys in served.values()), served
-    assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _REMOVALS_TERM)
+
+    # The list's total can be the one it remembered before the revisions, which stays one
+    # high for each row a revision gave an entry the reader lacks until a version the
+    # reader reads moves (labels.md). A list of the prefix both keys share, for which no
+    # count is remembered, counts again: it serves and counts neither row, and its hint on
+    # an empty prefix names no row the reader lacks.
+    assert _total(calls) in (total, total - 2)
+
+    def prefixed(token: str) -> dict[str, httpx.Response]:
+        at = {"org": org, "namespace": target, **_WHO, "prefix": "plan_"}
+        return {"memory.list": post(control_plane_url, token, "memory.list", at)}
+
+    fresh = prefixed(lacking)
+    assert _keys(fresh)["memory.list"].isdisjoint({_KEY, _RETIRED}), fresh["memory.list"].text
+    assert _total(fresh) == 0
+    listed = fresh["memory.list"].json()
+    assert (listed.get("hidden", 0), listed.get("hidden_hint", "")) == (0, ""), listed
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _REMOVALS_TERM)
+    assert _watermark_tests(selects, _REMOVALS_TERM)
 
     # A reader who holds it reads the memory, under the plain filter.
     calls = _memory_calls(control_plane_url, holding, org, target)
@@ -722,6 +778,10 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
         }
     )
     assert not _tested(_selects(ch_client, calls))
+    # Positive control: the prefix matches the keys, and the holder's list of it counts the
+    # memory.
+    fresh = prefixed(holding)
+    assert (_keys(fresh)["memory.list"], _total(fresh)) == ({_KEY}, 1)
 
     # Every namespace of the org: a flat `*` reader holds the removed namespace, never an
     # erased one, so the report counts the memory and leaves out the other namespace's.
@@ -766,7 +826,9 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     assert all(_KEY not in keys for keys in served.values()), served
     assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _UNREAD_TERM)
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _UNREAD_TERM)
+    assert _watermark_tests(selects, _UNREAD_TERM)
 
 
 def _keyed_calls(

@@ -6132,6 +6132,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6153,6 +6155,10 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48932,6 +48938,8 @@ pub struct CuratorLastPass {
     pub questions: Vec<CuratorQuestionCount>,
     #[serde(default = "default_curator_last_pass_corrections")]
     pub corrections: Vec<CuratorCorrectionCount>,
+    #[serde(default = "default_curator_last_pass_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49163,6 +49171,8 @@ pub struct CuratorRequest {
     pub model: String,
     #[serde(default = "default_curator_request_model_title")]
     pub model_title: String,
+    #[serde(default = "default_curator_request_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54015,6 +54025,8 @@ pub struct ErasureListRow {
     pub residue_count: Integer,
     #[serde(default = "default_erasure_list_row_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_erasure_list_row_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_list_row_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_list_row_waiting_on_holds")]
@@ -54286,6 +54298,8 @@ pub struct ErasureRequestOutput {
     pub failure_reason: String,
     #[serde(default = "default_erasure_request_output_steps_completed")]
     pub steps_completed: Vec<String>,
+    #[serde(default = "default_erasure_request_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_erasure_request_output_memories_written_left")]
@@ -55376,6 +55390,8 @@ pub struct ErasureStatusOutput {
     pub census: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_status_output_copies_reached")]
     pub copies_reached: Option<Vec<CopyReachedOut>>,
+    #[serde(default = "default_erasure_status_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
     #[serde(default = "default_erasure_status_output_keys_retired")]
@@ -62817,6 +62833,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub conflict: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_note")]
+    pub note: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]
@@ -68033,6 +68051,8 @@ pub struct KnowledgeDeleteOutput {
     pub marks_open: Vec<MarkRef>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
+    #[serde(default = "default_knowledge_delete_output_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81528,11 +81548,11 @@ pub struct KnowledgeSourceRevocation {
     #[serde(default = "default_knowledge_source_revocation_done_at")]
     pub done_at: String,
     #[serde(default = "default_knowledge_source_revocation_removed")]
-    pub removed: Integer,
+    pub removed: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_purged")]
-    pub purged: Integer,
+    pub purged: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_deferred")]
-    pub deferred: Integer,
+    pub deferred: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
 }
@@ -82450,8 +82470,10 @@ pub struct PendingChange {
     pub id: String,
     pub cause: String,
     pub deletes_at: String,
-    pub documents: Integer,
-    pub by_type: RetentionByType,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub by_type: Option<RetentionByType>,
     #[serde(default = "default_pending_change_previous")]
     pub previous: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_pending_change_next")]
@@ -82482,11 +82504,11 @@ pub struct StoreCheck {
     #[serde(default = "default_store_check_check_id")]
     pub check_id: String,
     #[serde(default = "default_store_check_checked")]
-    pub checked: Integer,
+    pub checked: Option<Integer>,
     #[serde(default = "default_store_check_total")]
-    pub total: Integer,
+    pub total: Option<Integer>,
     #[serde(default = "default_store_check_missing_at_store")]
-    pub missing_at_store: Integer,
+    pub missing_at_store: Option<Integer>,
     #[serde(default = "default_store_check_started_at")]
     pub started_at: Option<String>,
     #[serde(default = "default_store_check_finished_at")]
@@ -82532,11 +82554,11 @@ pub struct RuleOut {
     #[serde(default = "default_rule_out_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_rule_out_removed")]
-    pub removed: Integer,
+    pub removed: Option<Integer>,
     #[serde(default = "default_rule_out_excluded")]
-    pub excluded: Integer,
+    pub excluded: Option<Integer>,
     #[serde(default = "default_rule_out_unchecked")]
-    pub unchecked: Integer,
+    pub unchecked: Option<Integer>,
     #[serde(default = "default_rule_out_pending_change")]
     pub pending_change: String,
 }
@@ -83869,6 +83891,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_inspect_output_contract")]
@@ -84314,6 +84338,8 @@ pub struct KnowledgeSourceEntry {
     pub rules: Option<Vec<RuleOut>>,
     #[serde(default = "default_knowledge_source_entry_cascade")]
     pub cascade: Option<CascadeCounts>,
+    #[serde(default = "default_knowledge_source_entry_counts_withheld")]
+    pub counts_withheld: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_entry_contract")]
@@ -85822,9 +85848,9 @@ impl PushStatusInput {
 pub struct KnowledgeSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_pending")]
-    pub documents_pending: Integer,
+    pub documents_pending: Option<Integer>,
     #[serde(default = "default_knowledge_source_remove_output_documents_on_hold")]
-    pub documents_on_hold: Integer,
+    pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_remove_output_copies")]
     pub copies: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_withheld")]
@@ -86037,21 +86063,28 @@ impl<'de> Deserialize<'de> for WouldDeleteRestorable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WouldDelete {
-    pub documents: Integer,
-    pub by_type: RetentionByType,
-    pub decisions_deleted: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub by_type: Option<RetentionByType>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub decisions_deleted: Option<Integer>,
     #[serde(default = "default_would_delete_restorable")]
     pub restorable: WouldDeleteRestorable,
-    pub decisions_kept: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub decisions_kept: Option<Integer>,
     #[serde(default = "default_would_delete_decisions_exact")]
-    pub decisions_exact: bool,
+    pub decisions_exact: Option<bool>,
     #[serde(default = "default_would_delete_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
-    pub unknown_time: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub unknown_time: Option<Integer>,
     #[serde(default = "default_would_delete_shortened")]
-    pub shortened: Integer,
+    pub shortened: Option<Integer>,
     #[serde(default = "default_would_delete_shortened_on_hold")]
     pub shortened_on_hold: Option<Integer>,
+    #[serde(default = "default_would_delete_counts_withheld")]
+    pub counts_withheld: bool,
     pub as_of: String,
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
@@ -86319,17 +86352,20 @@ pub struct RulePreview {
     pub rule_id: String,
     #[serde(default = "default_rule_preview_kind")]
     pub kind: String,
-    pub matches: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub matches: Option<Integer>,
     #[serde(default = "default_rule_preview_partial")]
-    pub partial: Integer,
+    pub partial: Option<Integer>,
     #[serde(default = "default_rule_preview_sample")]
     pub sample: Vec<RuleSample>,
     #[serde(default = "default_rule_preview_unchecked")]
-    pub unchecked: RuleUnchecked,
+    pub unchecked: Option<RuleUnchecked>,
     #[serde(default = "default_rule_preview_warnings")]
     pub warnings: Vec<RulePreviewWarningsItem>,
     #[serde(default = "default_rule_preview_meeting_id")]
     pub meeting_id: String,
+    #[serde(default = "default_rule_preview_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86345,7 +86381,7 @@ pub struct KnowledgeSourceSetRulesOutput {
     #[serde(default = "default_knowledge_source_set_rules_output_would_delete")]
     pub would_delete: Option<WouldDelete>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now")]
-    pub returns_now: Integer,
+    pub returns_now: Option<Integer>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now_exact")]
     pub returns_now_exact: bool,
     #[serde(default = "default_knowledge_source_set_rules_output_pending_changes")]
@@ -106873,6 +106909,12 @@ pub struct MemoryBacklinksInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependents_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106893,6 +106935,7 @@ impl MemoryBacklinksInput {
             run_id: None,
             memory_key: memory_key.into(),
             limit: None,
+            dependents_only: None,
             include_per_item: None,
         }
     }
@@ -106962,6 +107005,10 @@ impl MemoryBacklinksInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn dependents_only(mut self, dependents_only: bool) -> Self {
+        self.dependents_only = Some(dependents_only);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -147194,6 +147241,12 @@ pub struct OrgDeleteInput {
         deserialize_with = "present_value"
     )]
     pub reissue_receipt: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub version: Option<Option<Integer>>,
 }
 impl OrgDeleteInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -147202,6 +147255,7 @@ impl OrgDeleteInput {
             immediate: None,
             reason: None,
             reissue_receipt: None,
+            version: None,
         }
     }
     pub fn immediate(mut self, immediate: bool) -> Self {
@@ -147214,6 +147268,14 @@ impl OrgDeleteInput {
     }
     pub fn reissue_receipt(mut self, reissue_receipt: bool) -> Self {
         self.reissue_receipt = Some(reissue_receipt);
+        self
+    }
+    pub fn version(mut self, version: impl Into<Integer>) -> Self {
+        self.version = Some(Some(version.into()));
+        self
+    }
+    pub fn version_null(mut self) -> Self {
+        self.version = Some(None);
         self
     }
     pub async fn send(
@@ -157962,6 +158024,12 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub budget_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub counts_withheld: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

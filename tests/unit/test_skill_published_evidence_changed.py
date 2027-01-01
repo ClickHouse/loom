@@ -207,7 +207,7 @@ async def test_memory_states_classifies_every_changed_condition(
         return out
 
     async def fake_heads(
-        org: str, ns: str, ids: Any, *, strong: bool = False
+        org: str, ns: str, ids: Any, *, strong: bool = False, live_first: bool = False
     ) -> dict[str, MemoryRow]:
         if ns == VAULT:
             return {mid: _row(mid, namespace=VAULT) for mid in ids}
@@ -256,7 +256,7 @@ async def test_memory_states_classifies_every_changed_condition(
         return [flag if r["memory_id"] == m_pr else None for r in rows]
 
     monkeypatch.setattr(id_liveness, "resolve_live", fake_resolve)
-    monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", fake_heads)
+    monkeypatch.setattr(memory_reads, "heads_by_ids", fake_heads)
     monkeypatch.setattr(user_corrections_store, "contradicted", fake_contradicted)
     monkeypatch.setattr(upstream, "notes_for_rows", fake_upstream)
     monkeypatch.setattr(code_state, "read_states", fake_code)
@@ -346,6 +346,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
     )
     refs = [
         {
+            "namespace": NOTES,
             "memory_id": mid,
             "code_namespace": "code/app",
             "ref": "42",
@@ -378,7 +379,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
         return {pair: pair for pair in pairs}
 
     async def fake_heads(
-        org: str, ns: str, ids: Any, *, strong: bool = False
+        org: str, ns: str, ids: Any, *, strong: bool = False, live_first: bool = False
     ) -> dict[str, MemoryRow]:
         if ns == VAULT:
             return {mid: _row(mid, namespace=VAULT) for mid in ids}
@@ -414,7 +415,7 @@ async def test_event_check_clears_after_confirmation_and_verification(
         return {(str(r["code_namespace"]), str(r["ref"])): item for r in refs_arg}
 
     monkeypatch.setattr(id_liveness, "resolve_live", fake_resolve)
-    monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", fake_heads)
+    monkeypatch.setattr(memory_reads, "heads_by_ids", fake_heads)
     monkeypatch.setattr(user_corrections_store, "contradicted", fake_empty_contradicted)
     monkeypatch.setattr(upstream, "notes_for_rows", fake_empty_upstream)
     monkeypatch.setattr(code_state, "read_states", fake_empty_code)

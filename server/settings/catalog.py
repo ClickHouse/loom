@@ -4194,10 +4194,10 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
     # default is an estimate.
     content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
-    # The `postings` rows of a content namespace a move copies in one statement, a range in
-    # the order of their key that ends at the key the source reads that many rows on: the
-    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
-    # Read at each range; the default is an estimate.
+    # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+    # statement, a range in the order of their key that ends at the key the source reads
+    # that many rows on: the copy holds the hash of each target row of its range in memory,
+    # about 16 bytes a row. Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
     # The `term_df` rows, one a (term, level), a split reads at once from its target at the
     # flip and inserts negated on its source, so the source's counts leave out the buckets
@@ -6818,11 +6818,12 @@ class MemoryAskSettings(BaseModel):
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
-    # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
-    # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks or the request's recent turns neither reuses nor stores one, nor does an ask
-    # that shows source passages or one for an audience that narrows the read, and an ask
-    # that read a raw session turn stores none. A per-request precedents field overrides.
+    # when the synthesis window is byte-identical (same keys, same content_sha256 per key,
+    # and for a superseded row the same replacing row and day); otherwise synthesize and
+    # store. An ask whose prompt holds its run's working-memory blocks or the request's
+    # recent turns neither reuses nor stores one, nor does an ask that shows source passages
+    # or one for an audience that narrows the read, and an ask that read a raw session turn
+    # stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -9545,9 +9546,10 @@ class ProviderSettings(ModelSettings):
 class RateLimitSettings(BaseModel):
     """Rate limits: per-actor and per-traffic-class buckets, shared across web workers."""
 
-    # Per-actor rate-limit bucket, keyed (namespace, token subject), as a
-    # fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a
-    # second credential budget while one sweeps.
+    # Per-actor rate-limit bucket, keyed (token org, namespace, actor), as a fraction of
+    # the namespace limit; the actor is a delegation token's bot, else the token's subject
+    # as it is in the org the call acts in. 1.0 = no actor bucket; 0.6 leaves a second
+    # credential budget while one sweeps.
     ratelimit_actor_fraction: float = 1.0
     # Per-credential rate-limit bucket, keyed (org, the token's own subject or its
     # end-user issuer), as a fraction of the org limit, drawn before any gate work with
@@ -12164,7 +12166,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the served copies) joined to the window's served rows, the read receipts of the
     # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
-    # namespace-sized.
+    # namespace-sized. A call whose label scope is not plain is priced as a shape.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.
@@ -12320,7 +12322,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
-    # namespace and the others the call names (up to 101). A call with `include_content`
+    # namespace and the others the call names (up to 101). The label judgment of the
+    # memory items and report keys it lists runs within what is left of it, at least
+    # 100 ms (`_judged_left`): a label scope a namespace, under the Postgres authority one
+    # wait for every namespace read, and a key read, a read of the shadow's live label
+    # sets and a read of its rows of other sets in each namespace with keys to judge, side
+    # by side; what does not end in time answers unread. A call with `include_content`
     # also reads the served text: this budget does not price it, and it can emit
     # `budget.violated`.
     "run.reliance": 300,
@@ -12753,8 +12760,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
-    # threads six unmerged parts take 1,550 ms, past the budget.
-    "knowledge.source.list": {"unresolved": 1500},
+    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a namespace
+    # admin's list whose request holds its store figures back, which includes every list
+    # whose held_now count reads the labels of the documents at every listed source's held
+    # addresses (`held_items.held_counts`), one row a document in
+    # `loom.document_label_heads`; no other caller's list sends the count. On
+    # clickhouse-local with 8 threads, in a namespace of 10 million documents, that count
+    # measured 215 ms at 60,000 held values, 548 ms at 1 million and 2.1 s at 10 million,
+    # beside the list's own 300 ms: the budget holds to about 4 million held values,
+    # interpolated between the measured counts, and a larger hold answers late.
+    "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the
@@ -12964,6 +12979,26 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served": a call whose label scope is not plain, so its served figure is
+    # matched to the rows the caller may read (`served.read_sum`), a FINAL read of the
+    # namespace and its shadow over two scans of the window's ledger, where a plain scope's
+    # sum reads the ledger alone. The handler runs its reads side by side, so a call takes
+    # about as long as its slowest. On clickhouse-local (max_threads 8, three runs each)
+    # over 5M rows in the namespace, 1M in its shadow and 43.5M ledger rows, the matched
+    # sum took 0.95-1.41 s and the type count beside it 0.44-0.50 s under either scope; the
+    # plain sum took 77-125 ms. Priced at the base budget times the ratio of the slowest
+    # reads' medians (1.24 s against 0.46 s), so both hold to the same size of namespace.
+    "namespace.summary": {"matched_served": 800},
+    # "matched_served_total": a call whose label scope is not plain, so its served total is
+    # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
+    # the namespace and its shadow over two scans of the window's ledger; its ranking also
+    # reads the derived shadow when the caller reads one of its label sets. One call of the
+    # memory-row kinds on clickhouse-local (max_threads 8, its 11 statements one at a time,
+    # three runs) over 5M rows in the namespace, 1M in its shadow and 36M ledger rows took
+    # 5.5-5.7 s, the sum 1.0-1.1 s of it, where a call under a plain scope over the same
+    # rows took 3.5 s, its ledger-only sum 36 ms. Priced at the base budget times that
+    # ratio, so both hold to the same size of namespace.
+    "namespace.worklist": {"matched_served_total": 5000},
     # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},

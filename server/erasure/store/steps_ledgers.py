@@ -17,7 +17,7 @@ from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, spelled
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -1825,7 +1825,7 @@ _REQUESTER = "requester IN {forms:Array(String)}"
 
 
 def _admin(column: str) -> str:
-    return f"lowerUTF8({column}) IN {{forms:Array(String)}}"
+    return spelled(column, "forms")
 
 
 def _erased(column: str) -> str:

@@ -2755,8 +2755,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "state, an upstream change the resting memory, its writer and the change "
         "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
         "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
-        "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
-        "recorded no served read, so the order is by last write. "
+        "by role or by a failed read, with no total. `served_recorded: false`: no served "
+        "read of a row you read is recorded, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0. Conflicts carry `open_conflicts`: two rows "
@@ -2970,12 +2970,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "and never its client secret; for the org's admins."
     ),
     "org.sso.delete": (
-        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
-        "admin on a token of their own, may call it."
+        "Remove one of the org's OIDC sign-in connections; an org admin on a token of their "
+        "own may call it."
     ),
     "org.sso.set": (
-        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
-        "an org admin on a token of their own, may call it."
+        "Create or change one of the org's OIDC sign-in connections; an org admin on a token "
+        "of their own may call it."
     ),
     "admin.users": (
         "The org's users, each with their namespace grants, last activity and whether they "
@@ -3422,8 +3422,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
         "change the resting memory, its writer and the change (`upstream`). `not_listed` "
         "names a kind that was not read, by role or by a failed read; it has no total. "
-        "`served_recorded: false`: the namespace recorded no served read, so the order is "
-        "by last write; it does not say that nothing was read. "
+        "`served_recorded: false`: no served read of a row you read is recorded, so the "
+        "order is by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "
         "`runs`, and `grades` over the `runs_readable` of the newest examined. A null run "
         "number was not recorded; it is not 0."

@@ -7,8 +7,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import label_scope, request_work
-from server.core.ch import CHClient, get_client
+from server.core.ch import get_client
 from server.core.naming import target_of, target_sql
+from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import MemorySearchInput
@@ -17,6 +18,7 @@ from server.memory.app.search.named_memories import (
     copy_source_term,
     fill_terms,
     key_term,
+    latest_links_sql,
     link_names,
     memories_sql,
     memory_name,
@@ -53,40 +55,37 @@ def _served_sql(
 _SCANNED = "has(served, (namespace, memory_key, link_memory))"
 _SET = "(namespace, memory_key, link_memory) IN (SELECT arrayJoin(served))"
 
+# The columns of a link the count reads, and the links of the served memories' keys under
+# each name they can be stored in.
+_LINK_COLUMNS = (
+    "namespace, memory_key, memory_id AS link_memory, evidence_id,"
+    " tombstoned_at IS NOT NULL AS tombstoned"
+)
+_LINKS_OF_SERVED = (
+    "org = {org:String} AND namespace IN {linked:Array(String)}"
+    " AND (namespace, memory_key) IN (SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served)))"
+)
 
-def _count_sql(served: Sequence[str], member: str = _SCANNED) -> str:
-    """The count of the live links of the memories `served` selects as `(link_name,
-    memory_key, mid)`, the statements of `served` joined, each link's memory tested by
-    `member`. A key repeats across writers and versions and the link table has no identity
-    or label column, so a link is followed by the memory's id, and a link of another row of
-    a key counts for no memory `served` does not select. The link table keeps one row per
-    key and turn, so each link is judged by its latest row, as a merge keeps it: the memory
-    that row names, and whether that row is a tombstone, which ends the link, read over the
-    flag since `argMax` skips NULLs. `created_at` is whole seconds, and a tie goes to the
-    tombstone, which a merge keeps when it is written last: `stamp` orders by `created_at`
-    and then the flag in one integer, since a tuple key nearly doubles the aggregation's
-    memory on a key many rows link."""
+
+def _count_sql(served: Sequence[str], member: str = _SCANNED, counted: str = "count()") -> str:
+    """The count (`counted`) of the live links of the memories `served` selects as
+    `(link_name, memory_key, mid)`, the statements of `served` joined, each link's memory
+    tested by `member`. A key repeats across writers and versions and the link table has no
+    identity or label column, so a link is followed by the memory's id, and a link of
+    another row of a key counts for no memory `served` does not select. The link table
+    keeps one row per key and turn, so each link is judged by its latest row, as a merge
+    keeps it (`named_memories.latest_links_sql`): the memory that row names, and whether
+    that row is a tombstone, which ends the link."""
     return f"""
         WITH (
             SELECT groupUniqArray((link_name, memory_key, mid))
             FROM ({" UNION ALL ".join(served)}
             )
         ) AS served
-        SELECT count() AS n
-        FROM (
-            SELECT namespace, memory_key, evidence_id,
-                   argMax(
-                       memory_id, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL) AS stamp
-                   ) AS link_memory,
-                   argMax(tombstoned_at IS NOT NULL, stamp) AS deleted
-            FROM loom.memory_belief_sources
-            WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
-              AND (namespace, memory_key) IN (
-                SELECT arrayJoin(arrayMap(link -> (link.1, link.2), served))
-              )
-            GROUP BY namespace, memory_key, evidence_id
-            HAVING NOT deleted AND {member}
+        SELECT {counted} AS n
+        FROM ({latest_links_sql(_LINK_COLUMNS, _LINKS_OF_SERVED)}
         )
+        WHERE NOT tombstoned AND {member}
     """
 
 
@@ -113,16 +112,20 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
 
 
 def _key_support_sql(term: MemoryTerm, in_scope: str) -> str:
-    """The count of the live links of the live memories at one key (`key_term`) the request
-    is served (`_count_sql`): of each identity of the key under each name the request's
-    label condition reads, the memory of its newest version while the condition admits
-    that version, inside a narrowed read's predicates (`in_scope`), and it is no tombstone,
-    which a delete and a revision under a label leave (`memories_sql`'s `live`). A shadow
-    memory's links are read under the shadow and the target (`_served_sql`), where the
-    earlier versions of a memory revised under a label keep theirs. The statement is
-    filled by `fill_terms`. Every identity of the key is served, so the links' memories
-    are tested against a set (`_SET`)."""
-    return _count_sql([_served_sql([term], in_scope, live=True)], _SET)
+    """The count of the distinct turns named by the live links of the live memories at one
+    key (`key_term`) the request is served (`_count_sql`): of each identity of the key
+    under each name the request's label condition reads, the memory of its newest version
+    while the condition admits that version, inside a narrowed read's predicates
+    (`in_scope`), and it is no tombstone, which a delete and a revision under a label leave
+    (`memories_sql`'s `live`). A shadow memory's links are read under the shadow and the
+    target (`_served_sql`), where the earlier versions of a memory revised under a label
+    keep theirs. The statement is filled by `fill_terms`. Every identity of the key is
+    served, so the links' memories are tested against a set (`_SET`). It counts each turn
+    once, however many of those names and memories link it; `memory.evidence` lists a
+    memory's turn once across both names."""
+    return _count_sql(
+        [_served_sql([term], in_scope, live=True)], _SET, counted="uniqExact(evidence_id)"
+    )
 
 
 async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any]) -> int:
@@ -173,7 +176,7 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     return int(rows[0]["n"]) if rows else 0
 
 
-async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: CHClient) -> int:
+async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: _CHClient) -> int:
     """The live belief sources of the live memories at `memory_key` in `namespace` that the
     request is served (`_key_support_sql`), as memory.backlinks counts them: none of
     another row of the key the request's label scope or read scope leaves out, such as a

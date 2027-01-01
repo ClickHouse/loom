@@ -74,9 +74,9 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import fail_closed, namespace_labels, org_host, reach
-from server.auth.context import current_auth, org_quota_key, set_current_auth
+from server.auth.context import current_auth, set_current_auth, set_org_keys
 from server.auth.jwt import AuthInfo
-from server.core import ch, label_scope, tenant_pool
+from server.core import ch, label_scope
 from server.core.background import create_deferred_task, shared_load_context
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
@@ -132,7 +132,7 @@ FAILURE_TTL_SECONDS = 300
 # body's fields change (rules read a missing fact as 0) or a fact counts something else, as
 # when a label condition admits other rows under an unchanged scope digest; a test pins the
 # shape.
-KIND = "mentor_read/2"
+KIND = "mentor_read/3"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 # The hint that quotes the `code.*` calls beside the repository count.
@@ -606,8 +606,7 @@ async def _read_and_keep(key: _ReadKey, scope: LabelScope | None) -> _AgentRead:
     pools' tenant reserve. Never raises."""
     org, namespace, agent, window_seconds, _ = key
     ch.set_query_tag("insights.mentor_read")
-    ch.set_quota_key(org_quota_key(org))
-    tenant_pool.set_key(org)
+    set_org_keys(org)
     started = time.monotonic()
     ttl = _ttl()
     retry_s = min(ttl, FAILURE_TTL_SECONDS)
@@ -745,8 +744,10 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
 
     bound = reach.current()
     assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
+    # Not kept through private work, nor by a block that keeps its checks' marks there: the
+    # count reads unknown, and the listing keeps what its checks note off the request in hand.
     with reach.bound(bound, metered=False):
-        readable = await known_readable_namespaces(auth, org)
+        readable = await fail_closed.unkept_in_private_work(known_readable_namespaces(auth, org))
     if readable is None:
         return None
     held = set(readable)

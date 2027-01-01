@@ -9,15 +9,17 @@ versions below that rewrite and the older versions of the value's row. A rewrite
 loses a race to another write leaves the decision to the document's next write.
 
 The list, a release and a purge admit only the documents the caller's label scope keeps,
-and a release or a purge answers an item of any other as an unknown id. Each holds the
-request's statement count, rows and bytes read back from its first read of the held rows
-by the caller's scope and the org (`documents.judged_scope`). On a mirrored or observed
-source the namespace is an access mirror: they admit only the documents the admin may
-read, and a check that cannot run refuses. A purge of a document a legal hold covers is
-refused, as `knowledge.delete` refuses its delete. A decision is stored only once every
-live replica's purge of older versions keeps it. The list, and a release or a purge sent
-without its confirm, are refused where a field class of the namespace is hidden from the
-request: they mask no title and no preview."""
+and a release or a purge answers an item of any other as an unknown id. The list's read of
+the held rows leaves out the rows of such a document, so its pages and its cursor do not
+depend on them. Each holds the request's statement count, rows and bytes read back from
+its first read of the held rows by the caller's scope and the org
+(`documents.judged_scope`). On a mirrored or observed source the namespace is an access
+mirror: they admit only the documents the admin may read, and a check that cannot run
+refuses. A purge of a document a legal hold covers is refused, as `knowledge.delete`
+refuses its delete. A decision is stored only once every live replica's purge of older
+versions keeps it. The list, and a release or a purge sent without its confirm, are
+refused where a field class of the namespace is hidden from the request: they mask no
+title and no preview."""
 
 from __future__ import annotations
 
@@ -186,21 +188,22 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     no count. Pages of rows are read until a page fills, the rows end or _PAGES_MAX pages
     were read; `next_cursor` then reads on after the last item listed, or, when the pages
     ran out first, after the last row read. Its position is sealed, so it names no row
-    left out. The rows of a document the caller's labels hide are read and counted before
-    they are left out, so the request's store figures are held back before the first
-    page's read by the caller's scope and the org (`documents.judged_scope`): its
-    statement count, rows and bytes read. Its time and the ledger row's share wait and
-    peak are not held back."""
+    left out. A page holds no row of a document whose newest row the caller's labels hide:
+    the statement that reads it leaves such rows out (`held_items.listed`), so they fill
+    no page, end no run of pages and place no cursor. That statement reads past them, so
+    the request's store figures are held back before the first page's read by the
+    caller's scope and the org (`documents.judged_scope`): its statement count, rows and
+    bytes read. Its time and the ledger row's share wait and peak are not held back."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()
     digest = _digest(src)
     after = _after(cursor, digest) if cursor else ("", "")
-    await documents_repo.judged_scope(src.org, home)
+    scope = await documents_repo.judged_scope(src.org, home)
     plan = await _plan(src)
     found: list[_Listed] = []
     for _ in range(_PAGES_MAX):
-        rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE)
+        rows = await held_items.listed(src.org, home, src.name, after, limit=_PAGE, scope=scope)
         found += await _listable(src, plan, home, rows)
         if len(found) > HELD_LIST_MAX:
             last, _, _ = found[HELD_LIST_MAX - 1]
@@ -231,7 +234,9 @@ async def _listable(
     """The rows of `rows` at their document's live revision that the admin may read, each
     with its position and its copy's admission; one head read per page, and one
     admission check on a mirror. A copy a read withholds (`copy_freshness`) is left out
-    as a document that holds none, and so is a head the label condition leaves out."""
+    as a document that holds none, and so is a head the label condition leaves out: the
+    page's read judged ClickHouse's newest row, and a head committed above it under the
+    Postgres authority is judged here."""
     uris = await copy_freshness.served(src.org, home, sorted({str(r["source_uri"]) for r in rows}))
     heads = await documents_repo.admitted_heads(src.org, home, uris)
     readable = await _readable(src, plan, home, sorted(heads))
@@ -335,8 +340,10 @@ async def _admitted_item(
 ) -> tuple[dict[str, Any], Proofs | None]:
     """The source's held row `item_id` names, with its `version`, once the caller may
     read its document; an unknown id, one of a copy a read withholds, one of a document
-    whose newest row, a deleted one included, the caller's label scope leaves out
-    (`documents.label_hidden`) and one of a copy the caller may not read answer alike.
+    whose newest row, a deleted one included, the caller's label scope leaves out or whose
+    tombstone a row the scope leaves out in the derived shadow outranks
+    (`documents.label_hidden` with `deleted_heads`) and one of a copy the caller may not
+    read answer alike.
     The row is read by its id whatever the caller may read of its document, so the
     request's store figures are held back first by the caller's scope and the org
     (`documents.judged_scope`): neither `Server-Timing` nor the ledger row carries a
@@ -359,7 +366,7 @@ async def _admitted_item(
         raise missing
     uri = str(row["source_uri"])
     if await copy_freshness.hidden(src.org, home, uri) or await documents_repo.label_hidden(
-        src.org, home, [uri], scope=scope
+        src.org, home, [uri], scope=scope, deleted_heads=True
     ):
         raise missing
     plan = await _plan(src)
