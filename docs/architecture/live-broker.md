@@ -775,21 +775,19 @@ pages, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and the secti
 add, check and update, the read of a per-item decision's row or key by id
 (`memory.get_by_id`, a point read in the past, a review), a consolidation's reads of
 mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read of a
-mirrored copy's turns and an assigned source's switch preview over its mirror. The
-MCP source worker's setup, approval and authorization handlers keep the mark of their
-caller check (`mcp_worker_approval._require_caller`): a caller whose grant could not be
-read is refused as the server's failure. The owner and administrator checks of
-`knowledge.source.inspect`, and those `knowledge.source.list` asks only once a listed
-source needs them, note no mark of their own (`authz.row_in_scope` with `hides_answer`
-False): what they decide is shown beside the answer, not what the caller asked for. The
-administrator check a list reads first, of the namespace it names, marks
-(`sources._WorkerViewer.list_admin`). Inside the block, a read over rows the caller is not
-served keeps its mark to itself only when it hears its checks apart
-(`fail_closed.noting_unverified` with `apart`): private work nested in the block does not
-hold a mark back. Ending what a deleted document left at an address
-a write takes (`document_effects.end_left_behind`) notes nothing: its check of a
-decision's namespace passes `hides_answer` False (`decision_mark_reads.reads_namespace`),
-and no such block encloses it.
+mirrored copy's turns and an assigned source's switch preview over its mirror. The MCP
+source worker's setup, approval and authorization handlers keep the mark of their caller
+check (`mcp_worker_approval._require_caller`): a caller whose grant could not be read is
+refused as the server's failure. Every grant the source viewer of `knowledge.source.list`
+and `knowledge.source.inspect` reads, the owner's and the administrator's, keeps its mark
+(`sources._WorkerViewer._role`, through `fail_closed.keeping_unverified`): a grant it
+could not verify withholds the fields it gates and counts the request as the server's
+failure. Inside the block, a read over rows the caller is not served keeps its mark to
+itself only when it hears its checks apart (`fail_closed.noting_unverified` with `apart`):
+private work nested in the block does not hold a mark back. Ending what a deleted document
+left at an address a write takes (`document_effects.end_left_behind`) notes nothing: its
+check of a decision's namespace passes `hides_answer` False
+(`decision_mark_reads.reads_namespace`), and no such block encloses it.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only

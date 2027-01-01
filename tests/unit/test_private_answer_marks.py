@@ -44,12 +44,6 @@ _PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "no check: the block holds only the note that the link graph could not be read",
     ),
-    ("server/knowledge/app/sources.py", "_WorkerViewer._role"): (
-        1,
-        "plain only without `marks`: an owner or administrator check that notes no mark of "
-        "its own (`hides_answer` False), whose label step reads a namespace the op's gate "
-        "already admitted; with `marks` the block keeps the check's mark",
-    ),
     ("server/knowledge/app/source_locate.py", "_heads"): (
         1,
         "store reads of a mirror namespace's heads (`document_state.head_facts`), with no "
