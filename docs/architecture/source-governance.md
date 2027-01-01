@@ -2164,11 +2164,15 @@ of the sync block is (an assigned source's to every reader of the namespace, any
 a caller shown the source's details) and to a namespace admin, who manages the source. Its
 counts and deferring holds follow the receipt's rule: a caller with no principal whose read
 is not narrowed to an audience reads them, and every other caller, a namespace admin
-included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. A
+included, is answered no `removed`, `purged` or `deferred` key and `hold_ids` `null`. The
+holds name legal holds, so they also go only to a namespace admin, as every hold field does
+([who sees a hold](legal-holds.md#who-sees-a-hold)): a caller with no principal whose admin
+grant is refused or could not be verified reads the counts with `hold_ids` `null`. A
 source the list no longer shows, such as a connected source whose account was disconnected,
-has its pending entry in the list's `revoked_sources` (its name and `revocation`, the first
-100 by name): an assigned source's to every reader of the namespace, any other's to a
-namespace admin alone, as a stopped source's details are shown to no one. Once such a
+has its pending entry in the list's `revoked_sources` (its name and `revocation`, answered
+as a listed source's, the first 100 by name): an assigned source's to every reader of the
+namespace, any other's to a namespace admin alone, as a stopped source's details are shown
+to no one. Once such a
 source's purge is done it leaves the list, and its receipt is in the audit log, with its
 counts for a caller with no principal. The gauge `loom.knowledge.revocation_purge_overdue`
 counts the pending entries past their `due_by` once the leg has run

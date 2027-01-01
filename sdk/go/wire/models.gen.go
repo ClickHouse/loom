@@ -13342,6 +13342,7 @@ type KnowledgeDeleteOutput struct {
 	MarksOpen        *[]MarkRef                `json:"marks_open,omitempty"`
 	Deleted          bool                      `json:"deleted"`
 	ChunksTombstoned int64                     `json:"chunks_tombstoned"`
+	Note             *string                   `json:"note,omitempty"`
 }
 
 // KnowledgeDocCluster is a model used by Loom operations.
@@ -29901,6 +29902,7 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+	CountsWithheld  *bool                       `json:"counts_withheld,omitempty"`
 }
 
 // RunStateView is a model used by Loom operations.

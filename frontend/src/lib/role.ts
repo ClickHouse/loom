@@ -41,16 +41,16 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   Registry ops gate on the grant, so a password-login user whose token
  *   carries WRITER but who owns the namespace is still its admin.
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
- *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
- *   grant list, `grants.list`), `roleOnRepository` and `administersAccess` (a repository's
- *   Access tab and members dialog), `roleOnRow` (a list_mine row's role, a repository's own
- *   for a row of kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
- *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the restricted
- *   gate's misses, `canCallOn` (an op on one repository row's namespace),
- *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
- *   org admin of that org, `server/identity/app/org_admin_changes.py`) and `holdsOrgAdmin`
- *   (an org admin's own token of the org, `authz.org_reach`: org_admin among the minted
- *   `roles`, so never a platform admin's token, nor a scoped or delegated one).
+ *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's
+ *   own grant list, `grants.list`), `roleOnRepository` (a repository's Access tab and
+ *   members dialog), `roleOnRow` (a list_mine row's role, a repository's own for a row of
+ *   kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
+ *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the
+ *   restricted gate's misses, `canCallOn` (an op on one repository row's namespace),
+ *   `holdsOrgAdmin` (an org admin's own token of the org, as whoami's `org_reach` answers
+ *   `authz.org_reach`: who makes and removes the org's org admins and changes its owner
+ *   address and its platform grants) and `orgWideAdmin` (that token, or the single user
+ *   with sign-in off: the other controls of ops that check `authz.org_reach`).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate

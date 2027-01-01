@@ -26401,6 +26401,7 @@ class KnowledgeDeleteOutput(TypedDict, total=False):
     marks_open: NotRequired[list["MarkRef"]]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
+    note: NotRequired[str]
 
 
 class KnowledgeDraftDecideInput(TypedDict, total=False):
@@ -50669,6 +50670,7 @@ class RunRow(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    counts_withheld: NotRequired[bool]
 
 
 class PrivateSignal(TypedDict, total=False):

@@ -68043,6 +68043,8 @@ pub struct KnowledgeDeleteOutput {
     pub marks_open: Vec<MarkRef>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
+    #[serde(default = "default_knowledge_delete_output_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158010,6 +158012,12 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub budget_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub counts_withheld: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -310,7 +310,7 @@ async def test_a_pass_stopped_after_computing_stores_on_the_next_pass(
     assert _rows(ch_client, org, team) == []
 
     # The next tick closes the dead pass and runs the namespace's pass again.
-    monkeypatch.setattr(codes, "PASS_ABANDONED_SECONDS", 0)
+    monkeypatch.setattr(codes, "PASS_DEAD_SECONDS", 0)
     await _after(_started(dead))
     assert (await worker.run_pass())["failed"] == 0
     closed, again = await org.passes(team)

@@ -2,15 +2,16 @@
 reference to a document compares it with. `head_states` answers shared documents alone,
 `head_facts` every owner's, `admitted_head_facts` those of them the label condition keeps,
 `stored_at` the address hashes whose live head the label condition keeps, and
-`removal_events` how an address last left. No text is read."""
+`removal_events` how a deleted row last left. No text is read."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params, label_scope, request_work
+from server.core import audit_label, ch_params, label_scope, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.naming import target_of
 from server.knowledge.app import copy_freshness
@@ -160,9 +161,10 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
 
 
 class RemovalEvent(NamedTuple):
-    """How an address last left its namespace, by its audit row: a `knowledge.delete`,
-    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC), and for a move
-    the namespace it went to ('' for a delete)."""
+    """How a deleted row left, by the audit row that counts for its tombstone
+    (`removal_events`): a `knowledge.delete`, `knowledge.bulk_delete` or `knowledge.move`,
+    who wrote it and when (UTC), and for a move the namespace it went to ('' for a
+    delete)."""
 
     event_type: str
     actor: str
@@ -171,18 +173,43 @@ class RemovalEvent(NamedTuple):
 
 
 async def removal_events(
-    org: str, namespace: str, deleted_at: Mapping[str, datetime]
-) -> dict[str, RemovalEvent]:
-    """The move, else the newest delete or bulk delete, of each address that counts for
-    its tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
-    namespace's rows, and each move's own row, written where the documents went, that
-    names this namespace as where they came from. An address with none is absent."""
+    org: str, namespace: str, deleted_at: Mapping[tuple[str, str], datetime]
+) -> dict[tuple[str, str], RemovalEvent]:
+    """The move, else the newest delete or bulk delete, that counts for each deleted row's
+    tombstone at `deleted_at[(name, address)]`, `name` being `namespace` or its derived
+    shadow (`deletions.removal_events`): the delete rows of `namespace`, which tell of the
+    address under both names, and each move's own row, written where the documents went,
+    that names `name` as where they came from. Only an audit row whose labels the current
+    request is served counts (`audit_label.served_labels`), and the labels of the rows
+    answered are noted on the request as a reader that shows audit rows notes them
+    (`audit_label.answered_labels`). A row with none is absent, and so is one whose
+    candidates carry more than `deletions.LABEL_LISTS_MAX` distinct label lists, the
+    unlabelled one included, served or not."""
     from server.knowledge.store import deletions
 
-    rows = await deletions.removal_events(org, namespace, deleted_at)
-    return {
-        str(r["source_uri"]): RemovalEvent(
+    found = await deletions.removal_events(org, namespace, deleted_at)
+    lists = Counter(_event_key(r) for r in found)
+    rows = [r for r in found if lists[_event_key(r)] <= deletions.LABEL_LISTS_MAX]
+    shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
+    out: dict[tuple[str, str], tuple[RemovalEvent, str]] = {}
+    for r in rows:
+        if (labels := str(r["labels"])) not in shown:
+            continue  # as for no such row
+        event = RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
-        for r in rows
-    }
+        key = _event_key(r)
+        if (held := out.get(key)) is None or _rank(event) > _rank(held[0]):
+            out[key] = event, labels
+    await audit_label.answered_labels(org, (labels for _, labels in out.values()))
+    return {key: event for key, (event, _) in out.items()}
+
+
+def _event_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The deleted row an events row is of: its name and address."""
+    return str(row["doc_namespace"]), str(row["source_uri"])
+
+
+def _rank(event: RemovalEvent) -> tuple[bool, datetime]:
+    """A move first, then the newest, as the statement ranks the rows of one label list."""
+    return event.event_type == "knowledge.move", event.ts

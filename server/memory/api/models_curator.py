@@ -667,14 +667,17 @@ class CuratorLastPass(BaseModel):
     maintenance: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # The pass row's id, the one `run.get` and `run.list` serve it under.
     run_id: str
-    # When the pass started, as the run ledger serves it.
+    # When the pass started, as the run ledger serves it: the start of its tick.
     started_at: str
     # The row's status: `active` while the pass runs, then `completed` or `failed`.
     status: str
     # How the pass ended: `ok`, `time_bound`, `mode_changed`, `erasure`, `error` or
     # `abandoned`; '' while it runs, and for a row whose metadata cannot be read.
     outcome: str
-    # Milliseconds from the pass's start to the write that closed its row; 0 while it runs.
+    # Milliseconds from the write that opened the pass's row to the write that closed
+    # it, 0 while it runs; for a row a later tick closed as `abandoned`, from its start to
+    # the start of the pass that followed it. The start can be up to `TICK_START_SECONDS`
+    # before the open.
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str
