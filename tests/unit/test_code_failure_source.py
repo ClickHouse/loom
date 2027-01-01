@@ -390,6 +390,20 @@ def test_a_sibling_error_type_needs_an_explicit_import() -> None:
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize("discarded", [True, False])
+@pytest.mark.parametrize("path", ["parcel/__init__.py", "parcel/rules.py"])
+def test_wildcard_after_an_export_can_replace_the_public_call(path: str, discarded: bool) -> None:
+    rows, hidden = _pool(), []
+    rows.append(
+        _unit("", 1, "from .rules import route\n", kind="file_header", path="parcel/__init__.py")
+    )
+    patch = _unit("", 44, "from .other import *\n", kind="other", path=path)
+    (hidden if discarded else rows).append(patch)
+    assert _helpers(rows, _QUESTION, hidden) == ()
+    patch.body = "# from .other import *\n"
+    assert _helpers(rows, _QUESTION, hidden) == (4, 3, 2)
+
+
 @pytest.mark.parametrize(
     "source",
     [

@@ -7,7 +7,7 @@ import re
 from typing import NamedTuple
 
 from server.code.app.search.definitions import _MAX_NAMES
-from server.code.app.search.factory_member import _imports
+from server.code.app.search.factory_member import _imports, _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention, is_generated_file
 from server.code.app.search.python_bindings import binding_counts
@@ -266,7 +266,11 @@ def _binding(
             continue
         if unit.symbol == symbol:
             return False
-        if unit.kind in {"file_header", "other"} and name in unit.body:
+        if unit.kind not in {"file_header", "other"}:
+            continue
+        if _wildcard(unit):
+            return False
+        if name in unit.body:
             chunks.append(unit)
     if len(chunks) > _MAX_CANDIDATES or (after is None and len(chunks) != 1):
         return False
@@ -491,6 +495,9 @@ def select_failure(
     query = " ".join(query.split())
     if not ranked or not ranked[0].path.endswith(".py") or not (target := _subject(query)):
         return None
+    visible = ranked[:_FIRST_PAGE]
+    # Discarded module snippets can still hide the public function or validator.
+    ranked = [*ranked, *(u for u in duplicates if u.kind in {"file_header", "other"})]
     owner, api = target
     words = (
         set(code_tokens(query))
@@ -542,7 +549,7 @@ def select_failure(
         return None
     spelling = re.compile(rf"\b{re.escape(owner)}\.{re.escape(api)}\b")
     if owner not in module_scope(entry.path).split(".") and not any(
-        u.path == entry.path and spelling.search("".join(_lines(u))) for u in ranked[:_FIRST_PAGE]
+        u.path == entry.path and spelling.search("".join(_lines(u))) for u in visible
     ):
         return None
     initializer = f"{package}/__init__.py"
