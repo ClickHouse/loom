@@ -413,7 +413,7 @@ def test_a_reflection_is_written_for_the_org_of_its_pair(
             return [neg]
 
         async def query_one(self, sql: str, params: Any) -> Any:
-            return pos
+            return pos if "q" in params else None  # the neighbour; no fact holds the key
 
     class _LLM:
         async def complete(self, *a: Any, **k: Any) -> Any:

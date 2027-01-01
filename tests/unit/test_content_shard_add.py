@@ -3,9 +3,10 @@ with no stores: what a run refuses against the registry, a run that names a regi
 registering nothing, a new warehouse registered first, the shard's tables made on the writer
 service before the shard is registered, the command's argument refusals, and the shard
 clients a command reached closed before its loop ends, each whatever another's close does,
-and nothing awaited when there is none. And of every `loom content` command: its `--help`
-prints its help text, and the status help opens with a sentence the CLI reference prints
-whole, with a word for each field a status prints.
+and nothing awaited when there is none; `loom content warehouse set` writing a warehouse's
+writer replicas on `--apply` alone. And of every `loom content` command: its `--help` prints
+its help text, and the status help opens with a sentence the CLI reference prints whole,
+with a word for each field a status prints.
 tests/integration/test_content_directory_pg.py registers a shard on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal, cast
@@ -231,6 +233,57 @@ def test_the_commands_refuse_outside_the_postgres_authority(
     status = parser.parse_args(["content", "status"])
     assert status.func(status) == 2
     assert capsys.readouterr().err.count("only under the Postgres authority") == 2
+
+
+def _warehouse_set(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    content_cli._add_content_parser(parser.add_subparsers())
+    return parser.parse_args(["content", "warehouse", "set", "--warehouse", "pool", *argv])
+
+
+def test_warehouse_set_records_the_writer_replicas_on_apply_and_prints_them_on_a_dry_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run writes, `--apply` does not, or the count recorded before is not
+    printed."""
+    written: list[tuple[str, int]] = []
+
+    async def set_writer_replicas(w: Any, name: str, replicas: int) -> None:
+        written.append((name, replicas))
+
+    @asynccontextmanager
+    async def writing() -> AsyncIterator[str]:
+        yield "w"
+
+    def run_connected(run: Any, **_kw: Any) -> int:
+        return asyncio.run(run(None))
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_writer_replicas", set_writer_replicas)
+    monkeypatch.setattr(content_cli, "run_connected", run_connected)
+    dry = _warehouse_set("--writer-replicas", "2")
+    assert dry.func(dry) == 0 and written == []
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {"warehouse": "pool", "writer_replicas": 2, "was": 1}
+    applied = _warehouse_set("--writer-replicas", "2", "--apply")
+    assert applied.func(applied) == 0 and written == [("pool", 2)]
+    # A warehouse not registered is refused before anything is written.
+    unknown = _warehouse_set("--writer-replicas", "2", "--apply")
+    unknown.warehouse = "elsewhere"
+    assert unknown.func(unknown) == 1 and written == [("pool", 2)]
+    assert "warehouse elsewhere is not registered" in capsys.readouterr().err
+
+
+def test_warehouse_set_refuses_no_replica_and_the_clickhouse_authority(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    none = _warehouse_set("--writer-replicas", "0")
+    assert none.func(none) == 2 and "--writer-replicas is 1 or more" in capsys.readouterr().err
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    args = _warehouse_set("--writer-replicas", "2")
+    assert args.func(args) == 2
+    assert "only under the Postgres authority" in capsys.readouterr().err
 
 
 def _content_parser() -> argparse.ArgumentParser:

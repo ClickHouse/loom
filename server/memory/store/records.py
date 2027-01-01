@@ -956,12 +956,16 @@ async def assessed_fields(
     any more, or whose record lies outside `scope`, is missing. A record's field rows land
     in one insert and leave by record id, so a field it holds no row of is one its writer
     left out (memory.record.write), which the id stands for as empty
-    (`records._with_assessment`)."""
+    (`records._with_assessment`). The field rows are read by a field's values, which no
+    prefix of the sort key holds, so the read scans the namespace's fields by its names
+    and holds the request's store figures back by its scope
+    (`request_work.decided_scope`)."""
     ch = ch or _default_client()
     names = [ASSESSMENT, *ASSESSED_FIELDS]
     params: dict[str, Any] = {"org": org, "schema": schema_name}
+    label = await request_work.decided_scope(org, [namespace])
     rows = await ch.query_all(
-        await label_scope.filled(_ASSESSMENT_ROWS, params, org=org, targets=[namespace]),
+        label_scope.fill(_ASSESSMENT_ROWS, label, params),
         params=params | {"names": names, "ids": sorted(ids), "lim": len(names) * len(ids)},
     )
     held: dict[str, dict[str, str]] = {}
@@ -970,7 +974,7 @@ async def assessed_fields(
     if held and scope.narrowed:
         params |= {"recs": sorted(held), "lim": len(held)}
         sql = _RECORDS_IN_SCOPE.replace("/*scope*/", scope_and(scope, params))
-        sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+        sql = label_scope.fill(sql, label, params)
         inside = {str(r["rec"]) for r in await ch.query_all(sql, params=params)}
         held = {rec: f for rec, f in held.items() if rec in inside}
     return {f[ASSESSMENT]: f for f in held.values() if f.get(ASSESSMENT)}
@@ -1277,9 +1281,13 @@ async def any_decision_record(org: str, namespace: str, *, ch: _CHClient | None 
     """Whether the namespace holds a decision record of any status or writer: one read on
     the sort key's (org, namespace, schema_name) prefix that stops at the first row; under
     Postgres, on the heads' primary key. Read without FINAL: a record retired since may
-    still answer, which costs its caller one read that finds none."""
+    still answer, which costs its caller one read that finds none. Its granule can hold
+    rows sorted beside the namespace's, so the ClickHouse read holds the request's store
+    figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     if pg.enabled():
         return await pg_records.any_head(org, namespace, SCHEMA_NAME)
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         "SELECT 1 AS found FROM loom.memory_records WHERE org = {org:String} "
         "AND namespace = {ns:String} AND schema_name = {schema:String} LIMIT 1",
