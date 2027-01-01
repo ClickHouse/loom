@@ -1769,35 +1769,42 @@ of each new row is kept in the record-time history at the version its record was
 written at, so the record keeps the stamp by which a redaction pairs it with a memory
 version, and the records' other rows below the new version in the three record tables and
 the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
-call, and an emptied required field is written `absent`. A change that would leave the key
-two active records is refused, and a call that sets a status lands whole or leaves every
-record: its insert lands only while every record still stands at the version read, judged
-in that one statement, so a swap of the active record never lands half over a write that
-landed before it. ClickHouse holds no lock of the key and the rewrite takes none, so
-another write of the key can still land inside the statement unless the caller holds that
-write's lock; a caller that sets a status serialises its writes of the key. Under the
-Postgres memory authority the key's held head and the pending `record.publish` rows of the
-records are rewritten first, under the key's record lock, and a record the authority holds
-at another version than the one read, or one made active while the head is a record the
-call leaves, is left for its caller to read again; a record made active on a key that
-holds no head becomes its head. In either form a value a change brings is judged as a
-write's, and one the stored record already holds that its field refuses is carried, not
-refused: a field row that holds it is written again as stored, and with no field row the
-value is written `absent` and null in the record's JSON, so one such value never leaves a
-key's records unwritten. A field the record stores `unknown` or `rejected` is written
-again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. A field the record stores `absent` is
-written `absent` again, with its evidence id, while its value is empty. Beside a value in
-the written JSON it is written as that value, with no evidence id: a rewrite whose record
-row is written and whose field rows are not leaves an `absent` row beside the value it
-brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
-or `rejected` is not repaired: the next rewrite finds the value in the stored record and
-keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
-a NaN as its text, which keeps it text ClickHouse's JSON functions read.
+call, and an emptied required field is written `absent`. Without `scrub`, a change that
+empties a required field beside a `value` row of the field is refused, with nothing of the
+call written, while the record's stored JSON holds a value of it or reads as no object
+with a member, and in the second case the row is the value's only copy. A change that
+would leave the key two active records is refused, and a call that sets a status lands
+whole or leaves every record: its insert lands only while every record still stands at the
+version read, judged in that one statement, so a swap of the active record never lands
+half over a write that landed before it. ClickHouse holds no lock of the key and the
+rewrite takes none, so another write of the key can still land inside the statement unless
+the caller holds that write's lock; a caller that sets a status serialises its writes of
+the key. Under the Postgres memory authority the key's held head and the pending
+`record.publish` rows of the records are rewritten first, under the key's record lock, and
+a record the authority holds at another version than the one read, or one made active
+while the head is a record the call leaves, is left for its caller to read again; a record
+made active on a key that holds no head becomes its head. In either form a value a change
+brings is judged as a write's, and one the stored record already holds that its field
+refuses is carried, not refused: a field row that holds it is written again as stored, and
+with no field row the value is written `absent` and null in the record's JSON, so one such
+value never leaves a key's records unwritten. A field the record stores `unknown` or
+`rejected` is written again in that state, with its evidence id, while its value is empty
+or the stored one; a value the change brings to it is written as a value. A field the
+record stores `absent` is written `absent` again, with its evidence id, while its value is
+empty. Beside a value in the written JSON it is written as that value, with no evidence
+id: a rewrite whose record row is written and whose field rows are not leaves an `absent`
+row beside the value it brought, and the next rewrite repairs it. The same failure over a
+field stored `unknown` or `rejected` is not repaired: the next rewrite finds the value in
+the stored record and keeps the field's state. The same failure of a rewrite that empties
+a field leaves a `value` row beside no value in the record's JSON, and the next rewrite
+that brings it no value writes the field `absent`, a required one included. A record write
+that sends an empty text as a value stores the same, and a rewrite writes that field
+`absent` the same way. The JSON a record write or a rewrite stores holds an infinity or a
+NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
-quote naming no version supports its edge's versions, or the key's active record on an edge
-that names none) and, on an edge left with no quote or supporting no other version, the
-speaker and its person keys; an edge the stamp would not change is not rewritten.
+quote naming no version supports its edge's versions, or the key's active record on an
+edge that names none) and, on an edge left with no quote or supporting no other version,
+the speaker and its person keys; an edge the stamp would not change is not rewritten.
 
 A writer settles a key's pending proposal with `decision.review`
 (`server/memory/app/decision_review.py`), under the decision's review lease, and only

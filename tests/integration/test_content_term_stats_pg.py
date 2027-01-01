@@ -251,14 +251,14 @@ async def _bulk(c: ch.ContentShardClient, ns: documents.Ns, prefix: str, texts: 
     rows = [
         row
         for i, text in enumerate(texts)
-        for row in postings.postings(
+        for row in postings.posting_rows(
             org_id=ns.org_id,
             ns_id=ns.ns_id,
             doc_key=documents.doc_key(f"{prefix}-{i}"),
             content_version=1,
             group_index=0,
             chunks=[postings.Chunk(0, text)],
-        )
+        )[0]
     ]
     await store.insert_postings(c, rows)
     delta = postings.term_counts(rows, chunk_sign=1, posting_sign=1)

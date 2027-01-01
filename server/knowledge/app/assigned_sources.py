@@ -1500,6 +1500,19 @@ def _named_for_a_person(left: Mapping[str, str]) -> str:
     return "; ".join(f"{why}: {', '.join(keys)}" for why, keys in sorted(by_reason.items()))
 
 
+async def _previewed(request: _Request) -> _Plan:
+    """`_planned` with no lease held: an assignment can make the source between the read
+    that found none and the checks that its name is free and the namespace has room, so a
+    call either check refuses is planned again against what is stored now. A name another
+    kind of source holds, or a full namespace, is refused again."""
+    try:
+        return await _planned(request)
+    except ValidationError as e:
+        if e.to_detail()["code"] not in ("SOURCE_EXISTS", "SOURCE_QUOTA"):
+            raise
+    return await _planned(request)
+
+
 async def handle_knowledge_source_worker_assign_preview(
     input: KnowledgeSourceWorkerAssignPreviewInput,
 ) -> KnowledgeSourceWorkerAssignPreviewOutput:
@@ -1511,7 +1524,7 @@ async def handle_knowledge_source_worker_assign_preview(
     # Any admin may preview attestations: the preview writes nothing.
     await _mail_gates(sent, input.terms, person=False)
     owner = await source_push_turns.card_fields(input)
-    plan = await _planned(request)
+    plan = await _previewed(request)
     _require_minable(input, plan)
     await _refuse_windowed(input, plan)
     stored = await _owner_card(plan, {**owner, **sent})
