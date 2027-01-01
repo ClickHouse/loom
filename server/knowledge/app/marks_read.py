@@ -32,6 +32,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal, cast
 
+from server.auth import namespace_labels
 from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
 from server.auth.fail_closed import keeping_unverified
@@ -1043,21 +1044,34 @@ async def open_summary(org: str, namespace: str, now: datetime) -> tuple[int, in
     return count, max((as_aware_utc(now) - as_aware_utc(oldest)).days, 0)
 
 
-async def repo_namespaces(org: str, repo_id: str, *, op: str) -> list[str]:
+async def repo_namespaces(
+    org: str, repo_id: str, *, op: str, served_only: bool = False
+) -> list[str]:
     """The namespaces the caller reads that hold an open mark in `repo_id`, or a decision
     mark of one of its documents, in order, at most REPO_NAMESPACES_MAX: candidates are
     read a page at a time and the unreadable ones dropped before the cap, so they never
-    crowd out readable ones, and so are those that hold no such mark the caller's label
-    scope serves (`document_marks.served_mark_namespaces`), so a namespace whose marks
-    there are all on documents hidden from the caller is neither listed, nor cut, nor
-    noted. A cut list is noted under `op`, the op reading them."""
+    crowd out readable ones. A cut list is noted under `op`, the op reading them. With
+    `served_only`, as a `repo` list reads them, a candidate is kept only where the
+    caller's label scope serves it such a mark (`_served_marks`), so a namespace whose
+    marks there are all on documents hidden from the caller is neither listed, nor cut,
+    nor noted."""
     return await _readable_namespaces(
         org,
         repo_id,
         lambda after: document_marks.repo_namespaces_page(org, repo_id, after=after),
         op=op,
-        served=lambda names: document_marks.served_mark_namespaces(org, names, repo_id),
+        served=functools.partial(_served_marks, org, repo_id) if served_only else None,
     )
+
+
+async def _served_marks(org: str, repo_id: str, names: list[str]) -> list[str]:
+    """Those of `names` holding a mark in `repo_id` the caller's label scope serves
+    (`document_marks.served_mark_namespaces`), judged apart from the request
+    (`namespace_labels.judged_apart`): nothing of them is served but the decision, so the
+    scopes built over them note nothing on the request or the run's record, and a later
+    read that serves a row of one of them builds its scope again."""
+    with namespace_labels.judged_apart():
+        return await document_marks.served_mark_namespaces(org, names, repo_id)
 
 
 async def event_namespaces(
@@ -1108,12 +1122,14 @@ async def _readable_namespaces(
 ) -> list[str]:
     """The namespaces the caller reads among the pages `page_after` reads (each after the
     last namespace of the one before), with `served`, those of them it keeps, at most
-    REPO_NAMESPACES_MAX; a cut list is noted under `op` with `repo_id`. Namespaces Loom
-    finds itself: one whose check could not be verified is left out too and noted
-    (`identity: mark_namespaces_unverified`), naming no namespace, and the answer is
-    whole without it. The pages read the org's marks of every namespace, those the caller
-    does not read and those of a document their labels hide included, so the request
-    holds its store figures back before the first page
+    REPO_NAMESPACES_MAX; a cut list is noted under `op` with `repo_id`. `served` judges a
+    page's readable candidates in slices no longer than the cap has room for, plus the
+    one that shows it is passed, so one judgement binds at most REPO_NAMESPACES_MAX + 1
+    targets. Namespaces Loom finds itself: one whose check could not be verified is left
+    out too and noted (`identity: mark_namespaces_unverified`), naming no namespace, and
+    the answer is whole without it. The pages read the org's marks of every namespace,
+    those the caller does not read and those of a document their labels hide included, so
+    the request holds its store figures back before the first page
     (`request_work.withhold_store_parts`), whatever the pages find."""
     request_work.withhold_store_parts()
     readable = _namespace_reader(org)
@@ -1122,7 +1138,12 @@ async def _readable_namespaces(
     while True:
         page = await page_after(after)
         kept = await readable(page)
-        found += await served(kept) if served is not None and kept else kept
+        if served is None:
+            found += kept
+        while served is not None and kept and len(found) <= REPO_NAMESPACES_MAX:
+            room = REPO_NAMESPACES_MAX + 1 - len(found)
+            found += await served(kept[:room])
+            kept = kept[room:]
         if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
             break
         after = page[-1]

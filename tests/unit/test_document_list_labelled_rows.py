@@ -2,14 +2,15 @@
 record, its open marks and its chunks' retirements. A list filter that reads those side
 rows (`property_equals`, `stale`, the stale_since page, `protected`, a `repo` list's
 namespaces) keeps each document the caller's label scope admits under either name, as the
-list by time serves it, and none it hides; a list row under a protected prefix of its target says so; a page read at its
-addresses serves no row the scope hides; and an upsert's duplicate chunk count counts the
-chunks the caller reads and no other. The statements run on clickhouse-local against the
+list by time serves it, and none it hides; a list row under a protected prefix of its
+target says so; a page read at its addresses serves no row the scope hides; and an
+upsert's duplicate chunk count counts the chunks the caller reads and no other. The statements run on clickhouse-local against the
 real tables, under a loader that answers as the real one does: a scope of a target reads
 its shadow's readable set, and a scope that names a shadow as its target reads it plain."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 from types import SimpleNamespace
@@ -259,6 +260,64 @@ async def test_a_repo_candidate_is_kept_only_for_a_mark_the_scope_serves(
     ]
     found = await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=_local(*rows))
     assert found == listed
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(("withheld", "listed"), [(1, []), (0, [NS])], ids=["withheld", "served"])
+async def test_a_repo_candidates_shadow_mark_counts_only_with_a_served_episode(
+    withheld: int, listed: list[str]
+) -> None:
+    """A candidate whose own mark is on a document the scope hides is kept for a document
+    in its shadow the scope serves only when that document's mark is served too: an open
+    row carries no label, so its episode decides (`served_open_rows`). Fails when the
+    mark of a served shadow document whose episode is withheld keeps the candidate, or
+    one whose episode is served does not."""
+    rows = [
+        _doc(NS, "d.md", 0, (REMOVAL,)),
+        _mark(4, NS, "d.md"),
+        _episode(4, NS, "d.md", 0),
+        _doc(SHADOW, "b.md", READ, ()),
+        _mark(2, SHADOW, "b.md"),
+        _episode(2, SHADOW, "b.md", READ, withheld=withheld),
+    ]
+    found = await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=_local(*rows))
+    assert found == listed
+
+
+@needs_clickhouse
+async def test_a_repo_candidate_the_scope_leaves_nothing_out_of_is_kept_unread() -> None:
+    """Only a candidate whose own rows the scope leaves out is judged, under a scope of
+    its own: fails when the statement binds another candidate, or drops one it did not
+    judge. NS's one mark is on a document the scope hides; `other` holds none and is
+    kept unread."""
+    ch = RecordedCH(*_local(_doc(NS, "d.md", 0, (REMOVAL,)), _mark(4, NS, "d.md")).setup)
+    assert await document_marks.served_mark_namespaces(ORG, ["other", NS], "r1", ch=ch) == ["other"]
+    assert len(ch.answers) == 1
+    assert not any("other" in repr(value) for value in ch.answers[0][1].values())
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        LabelScope(targets=(NS,)),
+        LabelScope(targets=(NS,), shadows={SHADOW: (READ,)}, loaded={SHADOW: frozenset({READ})}),
+    ],
+    ids=["plain filter", "reads a shadow set"],
+)
+async def test_a_repo_candidate_no_scope_can_drop_sends_no_statement(
+    found: LabelScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A candidate is a namespace's own name, whose marks a scope that leaves out none of
+    its own rows serves, whatever it hides in the shadow: fails when such a scope sends
+    a statement, or drops a candidate."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(found, targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = AsyncMock()
+    assert await document_marks.served_mark_namespaces(ORG, [NS], "r1", ch=ch) == [NS]
+    assert ch.mock_calls == []
 
 
 @needs_clickhouse

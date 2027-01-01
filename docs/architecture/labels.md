@@ -1702,12 +1702,16 @@ A `repo` list, and the repository totals of `knowledge.inspect`, find their name
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
 `event_namespaces` reads), so each holds the request's figures back on every call, before its
-first page. A candidate the caller reads counts toward the cap of 200 only when it holds a mark in
-the repository that its label scope serves, under its name or a shadow of it the scope reads, as
-the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace whose marks there
-are all on documents hidden from the caller is not listed, cuts no other and is not noted as
-`repo_namespaces_capped`. A scope that leaves no row of the candidates out keeps them all and sends
-no statement for it.
+first page. A `repo` list counts a candidate the caller reads toward the cap of 200 only when it
+holds a mark in the repository that its label scope serves, under its name or a shadow of it the
+scope reads, as the stale page keeps one (`document_marks.served_mark_namespaces`): a namespace
+whose marks there are all on documents hidden from the caller is not listed, cuts no other and is
+not noted as `repo_namespaces_capped`. A candidate is a namespace's own name, so only one whose
+own rows the scope leaves out (`LabelScope.leaves_out`) is judged, at most 201 candidates a
+statement; a scope that leaves out no candidate's rows sends no statement for it. The judgement
+runs apart from the request (`namespace_labels.judged_apart`), so the candidates' scopes note
+nothing on it or on the run's record. Inspect's repository totals take every candidate the
+caller reads, with no such judgement.
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by

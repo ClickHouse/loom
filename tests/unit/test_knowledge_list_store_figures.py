@@ -16,7 +16,8 @@ in the org's open marks of every namespace, those its caller does not read inclu
 (`marks_read.repo_namespaces`), and a list of deleted documents reads on past the
 documents removed for privacy: each holds the figures back on every call. A `repo` list
 counts a namespace toward its cap only when it holds a mark in the repository that the
-caller's label scope serves (`document_marks.served_mark_namespaces`).
+caller's label scope serves (`document_marks.served_mark_namespaces`), judged apart from
+the request.
 
 The statements run on clickhouse-local against the production tables, so each answers the
 rows its condition admits, and the client folds the rows and bytes it read into the
@@ -25,10 +26,11 @@ request.
 A defect these fail on: a list whose answer, statements, `Server-Timing` or ledger row
 tell a namespace whose only document is hidden from one that holds no document; a `repo`
 list whose figures tell a readable namespace whose only mark in the repository is on a
-hidden document from none, or whose cap lets such a namespace cut one with a served
-mark; a list statement sent before the figures are decided; and a list under the plain
-filter that holds its figures back in an org with no labelled row, or keeps them in one
-that may hold one.
+hidden document from none, whose cap lets such a namespace cut one with a served mark,
+or whose judgement notes on the request what the candidates' scopes let in; a list
+statement sent before the figures are decided; and a list under the plain filter that
+holds its figures back in an org with no labelled row, or keeps them in one that may
+hold one.
 """
 
 from __future__ import annotations
@@ -101,6 +103,19 @@ HIDDEN: dict[str, Doc] = {
     "leaves removed rows out": (NS, "d.md", 0, ("other",)),
     "requests a version": (SHADOW, "c.md", 2, ()),
 }
+# A document under NS's own name carrying the removal `other`, which a scope leaves out
+# once the reader does not hold it (`with_removal_unheld`).
+OWN_HIDDEN: Doc = (NS, "e.md", 0, ("other",))
+
+
+# The statement a `repo` list judges its candidates by (`served_mark_namespaces`).
+JUDGING = "SELECT DISTINCT namespace FROM loom.document_open_marks FINAL"
+
+
+def with_removal_unheld(scope: LabelScope) -> LabelScope:
+    """`scope`, with the removal `other` of NS unheld as well."""
+    return dataclasses.replace(scope, unheld={NS: ("other",)})
+
 
 # Each list, by the fields it sends beside `namespace`.
 LISTS: dict[str, dict[str, Any]] = {
@@ -342,22 +357,60 @@ async def test_a_repo_list_reports_a_hidden_documents_mark_as_no_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A `repo` list finds its namespaces in the open marks the repository holds in every
-    namespace of the org. With no namespace the caller reads holding such a mark it reads
-    no page; with a namespace whose only mark there is on a document the scope hides it
-    reads that namespace's page, which serves nothing. The two answer alike, and neither
-    reports the figures of the org's marks, those of a namespace the caller does not read
-    included: every statement, the first one too, is sent with them held back."""
-    scope_of(HIDING[scope])
+    namespace of the org, read with no label condition. In one world no namespace the
+    caller reads holds such a mark; in the other NS, which it reads, holds one only on a
+    document under its own name the scope leaves out, beside the scope's hidden document,
+    whose mark under the shadow's name no caller reads as a namespace. The list judges NS
+    by the marks the scope serves before the cap and drops it before any page of its
+    documents is read, so the two answer alike. Neither reports the figures of the org's
+    marks, those of a namespace the caller does not read included: every statement, the
+    first one too, is sent with them held back."""
+    scope_of(with_removal_unheld(HIDING[scope]))
     org_labels(False)
     elsewhere: Doc = (SECRET, "s.md", 0, ())
     none = await _listed("repo", world([elsewhere]), monkeypatch)
-    hidden = await _listed("repo", world([elsewhere, HIDDEN[scope]]), monkeypatch)
+    hidden = await _listed("repo", world([elsewhere, HIDDEN[scope], OWN_HIDDEN]), monkeypatch)
     assert (hidden.answer, hidden.degraded) == (none.answer, none.degraded)
+    assert hidden.answer["rows"] == []
     assert (hidden.timing, hidden.ledger) == (none.timing, none.ledger)
     assert hidden.timing == "app;dur=1"
     assert "out_ch_statements" not in hidden.ledger, hidden.ledger
     for listed in (none, hidden):
         assert listed.held and all(listed.held), listed.held
+    judging = [sql for sql, _params in hidden.statements if sql.startswith(JUDGING)]
+    assert len(judging) == 1 and len(hidden.statements) == len(none.statements) + 1
+
+
+async def test_a_repo_lists_judgement_notes_nothing_on_the_request(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The label scope a `repo` list builds to judge a candidate notes what it lets in on
+    the running read (`request_work.note_admitted`), which the run's record of a reply
+    takes as read. A candidate the judgement drops is served nothing, so the judgement
+    runs apart from the request (`namespace_labels.judged_apart`) and the request holds
+    no note of NS's shadow."""
+    scope_of(with_removal_unheld(READS_A_SET))
+    org_labels(False)
+    plain_load = label_scope._loader
+    assert plain_load is not None
+
+    async def noting(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if NS in (targets or ()):
+            request_work.note_admitted({SHADOW: (1,)}, {})
+        return await plain_load(org, targets)
+
+    monkeypatch.setattr(label_scope, "_loader", noting)
+    clear_all()
+    monkeypatch.setattr(ch_mod, "_ch", WorldCH(world([OWN_HIDDEN])))
+    with _request(), request_work.collect_served() as served:
+        out = await document_reads.handle_knowledge_list(
+            KnowledgeListInput(org=ORG, namespace=NS, **LISTS["repo"])
+        )
+    assert out.model_dump()["rows"] == []
+    assert served.admitted == {}
 
 
 async def test_a_repo_lists_cap_counts_no_namespace_whose_marks_are_hidden(

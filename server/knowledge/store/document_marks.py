@@ -755,16 +755,24 @@ async def served_mark_namespaces(
     namespace's name or a shadow of it the scope reads, as a stale list's page keeps one
     (`stale_page`): a mark of a document the condition admits, and of a shadow's only
     one whose episode it admits (`served_open_rows`). A `repo` list judges its readable
-    candidates (`repo_namespaces_page`, read without a label condition) by it before
-    they count toward its cap. A scope that leaves no row of `namespaces` out keeps them
-    all, with no read. The request's store figures are decided by the scope and the org
-    first (`request_work.decided_scope`)."""
+    candidates (`repo_namespaces_page`, read without a label condition, each under its
+    own name) by it before they count toward its cap. A candidate's mark under its own
+    name is served unless the scope leaves out rows stored there (`LabelScope.leaves_out`:
+    a row carrying a removal the caller does not hold, or any removal where the removals
+    could not be read, and every row under a read of shadows alone), so only those
+    candidates are judged, under their own scope; the rest are kept with no read, and
+    where none is judged no statement is sent. The request's store figures are decided by
+    the scope and the org first (`request_work.decided_scope`)."""
     if not namespaces:
         return []
     scope = await request_work.decided_scope(org, namespaces)
-    if scope.plain:
+    judged = [ns for ns in namespaces if scope.leaves_out(ns)]
+    unjudged = set(namespaces) - set(judged)
+    if not judged:
         return list(namespaces)
-    params: dict[str, Any] = {"org": org, "n": 2 * len(namespaces)}
+    if len(judged) < len(namespaces):
+        scope = await label_scope.scope(org, judged)
+    params: dict[str, Any] = {"org": org, "n": 2 * len(judged)}
     marked = _repo_term(params, repo_id)
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
@@ -783,7 +791,7 @@ async def served_mark_namespaces(
         params,
     )
     found = {naming.target_of(str(r["namespace"])) for r in rows}
-    return [ns for ns in namespaces if ns in found]
+    return [ns for ns in namespaces if ns in found or ns in unjudged]
 
 
 async def event_namespaces_page(
