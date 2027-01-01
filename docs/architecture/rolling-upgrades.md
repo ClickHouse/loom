@@ -234,6 +234,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    next reconciliation leaves the path out. N-1 reading N's record finds no map, so its
    backfill reads those paths again, refuses them again and writes its map back, which N
    ignores.
+   The `content_compaction` resume cursor holds in N-1 a list of the failed shards
+   (`failed`). N writes a map of each failed shard to the compaction bound the pass took for
+   it, and the last shard a pass finished (`after`), at once, an exception to this rule
+   that is safe because N-1 reads the map's keys as its shard ids and ignores `after`; a
+   cursor N-1 writes holds no `after`, so N's next pass starts at the lowest shard. N reads
+   N-1's list as those shards, each with `content_compaction_interval_hours`, the shortest
+   bound, so a look can rewrite such a shard once before its own bound.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -39504,7 +39511,96 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ops_health_label_counts_local_ch.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1463. **The figures of `ops.health` that count every org's rows go only to a caller that
+1463. **A namespace rollback to a time before an `anonymize` expiry of a key reinstates
+      the version the expiry wrote** (no migration, no setting, no wire field; no stored
+      row changes shape; `history.rollback_change_rows`,
+      `history.rollback_incoming_labels`, `namespace_rollback.apply_rollback`). For a key
+      whose newest version at or before `as_of` is no delete, N's plan takes as the key's
+      version then the newest version that carries the expiry's `redaction_reason` where
+      one lies above `as_of`, under the name that stores it: the expiry's own version, or
+      a version that kept the marker since, such as a delete of the anonymized row. A key
+      whose live row is that version is not planned. A key that was a delete at `as_of`
+      under such a version has no version then to N, which removes its live row as it
+      removes a key created since. Where no such version lies above `as_of`, N's plan
+      takes the key's highest version at or before `as_of`, which N-1's plan takes for
+      every key. Both builds remove a key with no version at or before `as_of` and plan
+      every other key the same. N's apply leaves a key to reinstate whose live row carries
+      the marker above the version planned, one an expiry wrote after the plan read the
+      key, and counts it under `skipped_already_gone`. While both builds serve, a rollback
+      is planned and written by the build that answers it, and the same rollback sent
+      again to N plans each key by N's rule. The version N writes is the key's newest
+      anonymized version, so `memory.history` on either build lists every version below it
+      as its redaction marker, a value written between the expiry and the rollback
+      included, and a later rollback on N to a time before it sets the key back to that
+      version. Both builds write rows of the same shape, so rolling the upgrade back needs
+      no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1464. **A chat source's bot thread rule keeps the channels whose names start with a kept
+      prefix** (`561_bot_thread_channel_prefixes.sql`;
+      `source_controls.BOT_THREAD_PREFIXES_MIGRATION`): the migration adds
+      `bot_threads_keep_channel_prefixes` to `loom.knowledge_source_controls`, empty by
+      default, which N-1 reads past, since its statements name their columns. N stores a
+      rule with prefixes only once `machines.fleet_at` says every live process runs the
+      migration: before that a `knowledge.source.update` whose `bot_threads` sends
+      `keep_channel_prefixes` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on
+      N, and N-1 refuses the key with 422, as it refuses any key `bot_threads` does not
+      take. A rule without prefixes is stored as before on either build. N's sync applies
+      the prefixes only while `instances.fleet_at_cached` holds for the migration, and
+      applies the rest of the rule as N-1 does otherwise, so while N-1 serves the two
+      builds leave out the same threads and never take turns removing and writing one. N's
+      release of a hold judges a deferred bot thread by the same rule, reading the
+      channel's name from the source's own sync state (a mirrored source's under its
+      mirror and id), and judges a mirror's `excluded_author` records by the source's row
+      and controls in the namespace the mirror serves, where N-1 finds no source in the
+      mirror and keeps them deferred: a record N-1 keeps waits for N's pass. The
+      digest of the rule's lists (`slack_bot_threads_lists`) leaves the prefixes out, so
+      both builds compute the same digest and keep each other's left-out threads; N reads
+      a left-out thread again when its channel's name now matches. N-1 shows `bot_threads`
+      without `keep_channel_prefixes` on `knowledge.source.list` and `inspect`, and its
+      audit row of a rule change carries no prefix count. After a rollback, N-1 leaves out
+      the bot-only threads of the channels the prefixes kept and removes a stored copy of
+      one when it next reads the thread (cause `excluded_author`, rule id `bot_thread`).
+      N-1 carries no column of the table, so each controls row it writes (an update of the
+      source's controls, or a retention or store check change applied) leaves the prefixes
+      empty, as rule 838 says for the rest of the rule. Once N serves again, prefixes
+      still stored apply again, and N reads each thread N-1 left out at its next listing
+      and writes it; an admin sets again the prefixes an N-1 write emptied. A rollback
+      leaves the column.
+      `tests/unit/test_chat_bot_threads.py` checks the gate on the write, the sync and the
+      release, and `tests/unit/test_hold_release_leg.py` a mirror's judgement; the
+      mixed-version gate does not check this rule.
+
+1465. **`memory.history` serves `verified_sha256` only on a version whose served text it
+      names, and no `lock_reason`, set-aside note or label set from the text of a version
+      it lists without its text** (no migration, no setting, no wire field; no stored row
+      changes; `curation.history_row`). A revision carries its attestation forward, so a
+      version can store the hash of an earlier text. N serves a version's
+      `verified_sha256` where it is the hash of the text the version serves, which is
+      where `memory.get` reads the version, as the head, as `human` or `process`, and `''`
+      on every other version: one it lists without its text (redacted, at or below a
+      version an expiry anonymized, `withheld: "refused"`, or one whose value its read
+      found no row of, which N also lists without its `rejection_reason`) and one that
+      carries the attestation of another text. Of a version it lists without its text N
+      also serves `''` as `lock_reason` and no `set-aside-note:`, `sensitivity:` or
+      `attribute:` tag. Both builds serve `verified_by`, `verified_at`, `lock_mode` and
+      `lock_until` on every version, and `namespace.snapshot` exports the stored columns
+      on both. N-1 serves `verified_sha256`, `lock_reason` and those tags as stored on
+      every version while it serves the call, so while both builds serve, the same version
+      can carry them in one answer and not in the next. The dashboard of N shows
+      `re-verified` for a hash only where it differs from the nearest hash listed before
+      it, and `lock updated` and, among the changed tags, a set-aside note, a
+      `sensitivity:` or `attribute:` label or a people tag only between two versions
+      listed with their text. A dashboard page loaded from N-1 compares each version with
+      the one before it, so over an answer of N it shows `re-verified` on a version whose
+      hash differs from the one before it, an empty one included, and, beside a version
+      listed without its text, `lock updated` where the lock has a reason and each tag N
+      leaves out there as a tag added or removed. A rollback needs no step.
+      `tests/unit/test_history_fields_served_with_the_text.py` and
+      `frontend/src/lib/historyChange.test.ts` check N's side; the mixed-version gate does
+      not check this rule.
+
+1466. **The figures of `ops.health` that count every org's rows go only to a caller that
       reads them, and the parts check judges each partition** (no migration, no setting,
       no stored form; one value added, `figures` `withheld` in the `data` of the
       `capacity_class`, `clickhouse_parts` and `workers` checks and of `/v1/health`'s
@@ -39541,6 +39637,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ops_health_deployment_figures.py`,
       `tests/unit/test_ops_health_parts.py` and `tests/unit/test_health_error_text.py` check
       N's side; the mixed-version gate does not check this rule.
+
+||||||| 4299f79de0d
 
 ## What checks them
 

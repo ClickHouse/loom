@@ -6049,12 +6049,12 @@ async def _set_screening(
     """Set the source's secret policy, allow patterns, excluded authors and bot thread rule
     (the last two a chat source's alone: 422 for another kind), for a namespace
     administrator, sent with no other change, once every live replica screens with them
-    and, for the authors, stores author kinds, and for the bot thread rule, stores it (503
-    `rollout_incomplete` before: an older build's controls write would drop them). Each
-    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
-    source's controls under the sources lease, its other controls carried; a value the
-    source already holds writes nothing, and controls this build cannot read refuse the
-    change (`stored_for_change`)."""
+    and, for the authors, stores author kinds, and for the bot thread rule, stores it and
+    any channel name prefixes it sends (503 `rollout_incomplete` before: an older build's
+    controls write would drop them). Each pattern compiles under RE2's bound (422 naming
+    what RE2 refused). Written into the source's controls under the sources lease, its
+    other controls carried; a value the source already holds writes nothing, and controls
+    this build cannot read refuse the change (`stored_for_change`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
     sent = domain.changed_fields(input)
@@ -6075,6 +6075,10 @@ async def _set_screening(
         await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
     if input.bot_threads is not None:
         await machines.require_fleet(ch.get_client(), controls_domain.BOT_THREADS_MIGRATION)
+        if input.bot_threads.keep_channel_prefixes:
+            await machines.require_fleet(
+                ch.get_client(), controls_domain.BOT_THREAD_PREFIXES_MIGRATION
+            )
     authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
@@ -6103,11 +6107,12 @@ async def _set_screening(
 
 def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
     """The bot thread rule an update sent, as stored: each list without repeats, in the
-    order sent."""
+    order sent (the prefixes casefolded, as the model takes them)."""
     return controls_domain.BotThreads(
         sent.exclude,
         tuple(dict.fromkeys(sent.keep_channels)),
         tuple(dict.fromkeys(sent.keep_authors)),
+        tuple(dict.fromkeys(sent.keep_channel_prefixes)),
     )
 
 
@@ -9288,9 +9293,10 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
     """The secret policy a call set and how many allow patterns and excluded authors, and
-    its bot thread switch with how many channels and authors the stored rule keeps, never
-    the patterns or the ids: an identifier a pattern names may be one the source's
-    documents hold, and an author id names a person."""
+    its bot thread switch with how many channels, authors and channel name prefixes the
+    stored rule keeps, never the patterns, the ids or the prefixes: an identifier a pattern
+    names may be one the source's documents hold, an author id names a person, and a
+    prefix can name what a team works on."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
         out["secret_policy"] = input.secret_policy
@@ -9303,6 +9309,7 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
         out["bot_threads_exclude"] = rule.exclude
         out["bot_threads_keep_channel_count"] = len(rule.keep_channels)
         out["bot_threads_keep_author_count"] = len(rule.keep_authors)
+        out["bot_threads_keep_channel_prefix_count"] = len(rule.keep_channel_prefixes)
     return out
 
 

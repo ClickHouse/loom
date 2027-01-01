@@ -5429,7 +5429,21 @@ batch written again the same way. A batch refused past `LOOM_PG_ADMISSION_ROUNDS
 blacklist or grants change while a batch is written, ends the call with 503
 `ADMISSION_CONTENDED` after the batches before it landed; the rollback sent again plans
 from the new head. In a name the caller reads whole, whose rows it all reads, the call
-writes over the head it reads.
+writes over the head it reads, except one an `anonymize` expiry wrote since the plan: in
+either kind of name the call leaves a key to reinstate whose head carries the expiry's
+marker above the version planned, and counts it under `skipped_already_gone`
+(`namespace_rollback._anonymized_since`).
+
+A key's version as of the instant is its stored key's, whoever reads it: the newest
+version at or before the instant, or the newest version above it that carries an
+`anonymize` expiry's marker (`history._change_statement`), a version kept for another
+person included. A read of the past leaves another person's kept version out
+(`label_scope.unkept_and`); the plan does not, since it reads one history for each stored
+key and writes one head there. So where versions kept for two people are stored at one
+key and an expiry anonymized one of them since the instant, the key goes back to that
+version: a caller who does not read it sees the key go out of its reads, and one who
+reads it and not the head sees it come into them, as with any version then. No version
+below the newest one that carries the marker under the name is written back.
 
 A rollback, a dry run as an applied one, answers 503 `label_state_unavailable`
 (`retry_after_s` 5, and `retryable` true, as nothing ran) before it reads a memory row
