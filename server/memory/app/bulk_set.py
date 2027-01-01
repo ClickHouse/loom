@@ -2572,6 +2572,7 @@ async def _bulk_conflict_verdicts(
         async with sem:
             try:
                 out[idx] = await check_on_commit(
+                    unlabelled_verdict=True,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
                     resolved_duplicate_threshold=dup_threshold,
@@ -2614,10 +2615,22 @@ async def _audit_bulk_write(
     of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
     label of each stored row it counts that is labelled (`audit_label.subject_field`), so
     the row is served only to a reader of every row its `count` counts. Best-effort; never
-    fails the write."""
+    fails the write.
+
+    The row is listed to every reader of the namespace its rows' labels admit, while a
+    peer may carry a removal entry that lapses later or goes unread for a reader at list
+    time. So `merged` and `rejected_pinned`, whose entries no stored row records, name no
+    merge or refusal that turns on such a peer: the rows read that carry none reach
+    another verdict alone (`BulkVerdictPlan.file`), and that reader is told of the entry
+    as of one never sent. `duplicates` and `conflicted` count every stored duplicate and
+    conflict, whatever peer decided it: a reader served the row is served each counted
+    row's `status` or, for a proposal whose conflict mark landed (which keeps `proposed`),
+    its flag in `memory.proposals`' `flagged_total`. Its labels stay those of the rows it
+    wrote, so its writer is served it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    if not memory_rows and not plan.merged and not plan.rejected_pinned:
+    merged, rejected = plan.audited_merged, plan.audited_rejected_pinned
+    if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
     try:
@@ -2635,8 +2648,8 @@ async def _audit_bulk_write(
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),
-                "merged": plan.merged[:50],
-                "rejected_pinned": plan.rejected_pinned[:50],
+                "merged": merged[:50],
+                "rejected_pinned": rejected[:50],
                 "duplicates": len(plan.duplicates),
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,

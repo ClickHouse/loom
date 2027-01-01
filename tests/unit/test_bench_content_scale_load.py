@@ -6,8 +6,9 @@ writing only what did not land, the loader's leases and pool wait, the wait for 
 training and the path it leaves, the refusal of a shared directory and of a stack whose
 tables are not on an object store behind a cache, a chunk's key, the cache drops of each
 state, a search's reads summed from the query log under its own tag and tried again on a
-busy server, and the generator's query vectors served in place of an embed. No server: the
-writers' batch, the shards and Postgres are fakes."""
+busy server, the generator's query vectors served in place of an embed, and a directory's
+documents in one group under the directory layout. No server: the writers' batch, the
+shards and Postgres are fakes."""
 
 from __future__ import annotations
 
@@ -141,6 +142,20 @@ async def test_a_batch_writes_each_document_then_its_vectors_of_record(writers) 
     assert [(v.doc_key, v.chunk) for v in writers.vectors] == [
         (doc_address(d.uri), c) for d in written for c in range(len(d.texts))
     ]
+
+
+async def test_a_directory_layout_writes_a_directorys_documents_into_one_group(writers) -> None:
+    docs = list(corpus.documents(SPEC, 0, 40))  # a generated document's directory: its topic
+    layout = corpus.Layout(40, fixed_groups=4, wide_every=NO_WIDE, by_directory=True)
+
+    await load.write_batch(_entry(), docs, layout)
+
+    [(_, entries)] = writers.writes
+    by_topic: dict[int, set[Any]] = {}
+    for d, e in zip(docs, entries, strict=True):
+        assert e.group == load.access_group(_entry(), layout.group_of(d.index, str(d.topic)))
+        by_topic.setdefault(d.topic, set()).add(e.group)
+    assert len(by_topic) > 1 and all(len(groups) == 1 for groups in by_topic.values())
 
 
 def test_a_new_version_is_written_over_the_live_head_at_its_address() -> None:

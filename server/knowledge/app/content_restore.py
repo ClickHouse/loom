@@ -276,11 +276,17 @@ async def plan(
 
 
 async def _pointed(onto: int, backup_started: datetime) -> list[str]:
-    """The namespaces of the claimed moves onto `onto` (`content_moves.claimed_onto`) that a
-    whole restore whose backup started at `backup_started` points at the shard it restores
-    into: those that flipped by then. Each claimed move onto the lost shard did, or the
-    backup was refused (`content_moves.check_backup`), and none flips onto the shard it
-    restores into before the transaction that sets the lost one `replaced` commits."""
+    """The `org/namespace` of each claimed move onto `onto` (`content_moves.claimed_onto`)
+    that flipped by `backup_started`: the moves a whole restore points at the shard it
+    restores into.
+
+    `content_moves.check_backup` refuses a backup older than the flip of a claimed move
+    onto the lost shard, so each such move flipped by then. It skips a move whose namespace
+    an erasure renumbered after the claim, as it matches a move by its ns id: `claimed_onto`
+    leaves that move out, and the transaction that sets the lost shard `replaced` ends it
+    `dropped` (`content_moves.retarget`). Nothing flips onto the new shard before that
+    transaction commits, so a move that flipped onto it after the backup started is not one
+    the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -1014,7 +1020,8 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace (`content_moves.retarget`)."""
+    names its namespace, but one whose namespace an erasure renumbered since the claim
+    ends `dropped` (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

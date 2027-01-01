@@ -9417,8 +9417,11 @@ async def test_a_postgres_restore_stores_the_removals_clickhouse_rows_carry(
             ("beta", "docs", "ops#1:public"),
         ]
 
-    async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
+    async def record_write(
+        org: str, target: str, label: Any, *, actor: str, as_stored: bool = False
+    ) -> None:
         assert not label.entries
+        assert as_stored  # the removals its rows carry, an earlier incarnation's too
         stored.append((org, target, label.reach_removed, actor))
 
     monkeypatch.setattr(label_sets, "carried_removals", carried)

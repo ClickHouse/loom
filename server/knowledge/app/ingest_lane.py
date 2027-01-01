@@ -827,13 +827,14 @@ async def _decided(
     copy cap (`over_cap`, each new copy of the call that its label admits counted, the
     turn's access probe never) as put decides them (`turns.CopyRoom`), the copy left as it
     is (`unchanged`, unless its source rolls and it is due to be derived anew), then the
-    entry's label from one read of the request's run evidence, its removal entries stored
-    first. A copy of a source under a rolling window is derived at the write, or keeps
-    the derivation of the copy it replaces as a put's does (`turns.keeps_derivation`).
-    The entries to write, up to the first that failed, or past each one refused for its
-    own document in a turn whose claim listed `batch_past_refusals`
-    (`_Lane.answered_alone`). With no entry screened, the screen having answered the
-    first, nothing is read: a card read failing then would replace that answer."""
+    entry's label from one read of the request's run evidence, which the write stores
+    (`_write`). A copy of a source under a rolling window is derived at the write, or
+    keeps the derivation of the copy it replaces as a put's does
+    (`turns.keeps_derivation`). The entries to write, up to the first that failed, or
+    past each one refused for its own document in a turn whose claim listed
+    `batch_past_refusals` (`_Lane.answered_alone`). With no entry screened, the screen
+    having answered the first, nothing is read: a card read failing then would replace
+    that answer."""
     if not screened:
         return []
     turn, src = lane.turn, lane.turn.src
@@ -879,9 +880,6 @@ async def _decided(
                     continue
                 label = await turns.upload_label(
                     src.org, lane.home, p.declared, op=turns.WORKER_PUT_BATCH
-                )
-                await write_labels.record_write(
-                    src.org, lane.home, label, actor=writer_actor() or ""
                 )
                 # Counted once its label admits it: an entry refused before its write
                 # takes none of the room of the entries after it.
@@ -991,12 +989,26 @@ async def _with_pages(
     return kept
 
 
+async def _record_labels(lane: _Lane, to_write: list[_ToWrite], uris: Sequence[str]) -> None:
+    """The label state of each entry of `to_write` about to be stored (`uris`), stored
+    right before its row, past the page fetches and the embedding call
+    (`labels.record_write`): a label computed before a namespace erasure gave a namespace
+    it names a new incarnation refuses the write then, with nothing stored."""
+    about = set(uris)
+    for w in to_write:
+        if w.p.uri in about:
+            await write_labels.record_write(
+                lane.turn.src.org, lane.home, w.label, actor=writer_actor() or ""
+            )
+
+
 async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
     that one answers `over_budget`. Any other failure of the write, a call not sent for
-    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
+    its endpoint (MODEL_ENDPOINT_INSECURE) and an entry's label state refused
+    (`_record_labels`) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.place
     entries = []
@@ -1031,6 +1043,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
                     unfurled={w.p.uri: w.unfurled for w in to_write if w.unfurled is not None},
                     derived_anew=frozenset(w.p.uri for w in to_write if w.derived_anew),
+                    before_store=functools.partial(_record_labels, lane, to_write),
                 ),
             )
     except EmbedderInputTooLarge as failure:
