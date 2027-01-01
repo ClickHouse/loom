@@ -3087,6 +3087,17 @@ class BackendUnavailableError(LoomServerError):
     export's audit row could not be written, the lease was lost or the steps before the
     stream ran out of time: no pack was written; resend the call.
 
+    Under the Postgres authority, in an org that may hold labelled rows, `knowledge.list`
+    with `include_superseded` or `deleted_only` or in the `stale_since` order, and
+    `knowledge.legal_hold.get` with `documents`, `waiting_only` or `if_removed` for a
+    caller who may not read every row of the namespace, answer it with `reason:
+    "shadow_owed_too_many"` and a 5 s wait when more than 1,000 heads of the listed
+    namespaces' derived shadows, together, wait on their publication to ClickHouse: which
+    tombstones of moved documents to leave out could not be told, so nothing was listed.
+    Parked deliveries count and wait for an operator, who retries or removes them, as the
+    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
+    counts them; docs/operations/postgres.md); resend once they are published.
+
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
     committed before the reply (the receipt store, or a majority of the receipt table's

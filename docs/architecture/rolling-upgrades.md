@@ -38651,7 +38651,133 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_content_passes.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1440. **`sql_v1_memory_history` withholds the value and the hash of every version of a
+1440. **A person erasure clears a person's people tags, and finds, judges, scrubs and
+      records outside its reach the decisions that quote them, under the namespace's
+      derived shadow too, and a provider's terms purge the rows derived from a decision
+      there** (no migration, no setting, no wire field; `decision_purge.clear_people`
+      through `decision_purge.tagged_heads`, `decision_purge.people_left`,
+      `pg_memory.tagged_left`, `decision_purge.identities_at`,
+      `speaker_decisions.find_decisions` with `apart`, `speaker_decisions.stored_rows`,
+      `speaker_decisions.judge_keys` with `apart`, `records.writer_versions` with
+      `every_name`, `decision_purge.version_ids`, `decision_purge.scrub_left`,
+      `speaker_outside._left_decisions`, `outside_rows.listed`, `outside_rows.counts`,
+      `decision_purge.derived_identities`, `decision_purge.purge_key_derived`,
+      `decision_purge.purge_derived`, `decision_cascade_acts.purge_derived_of`). A labelled
+      write stores a row in the derived shadow with its identity, key and id, tags
+      included, its versions and copies there, a labelled capture's transcript chunk links
+      among them, and leaves a move's tombstone under the namespace's name, where a
+      decision's records and edges, the operator edge naming a derived row's key, and a
+      row's procedure runs, learning candidates, suggestions and corrections stay. On N, a
+      person erasure's people clear and its review leases take the rows at the decision's
+      key under both names, its census counts the people tags left under both names on
+      either authority, and its judge of a document reads a decision's row under the
+      shadow's name where the namespace's is a move's tombstone or gone
+      (`decision_purge.heads_under_other_name`), so it records and purges that decision.
+      That row serves such a decision, whose texts are read from its records and edges
+      under the namespace's name; its versions are read, scrubbed and counted under both
+      names; and one left outside the reach is recorded in `loom.speaker_outside_rows`
+      under the namespace with a row key naming the shadow and the row's label set, which
+      a later confirmation on N judges by the namespace's key, and which a preview on N
+      lists and counts once with a record of the same decision under the namespace's key.
+      The terms cascade reads the rows derived from a decision under both names, takes the
+      cached answers and precedents citing them, the learning candidates, key runs and
+      suggestions once for both names under the namespace's name, and purges each name's
+      rows in a call of their own, with their copies under that name and their other runs
+      and corrections under the namespace's name, keeping what a row kept under either name
+      shares; a derived row's identity under the other name whose head there is a move's
+      tombstone, the same memory's history, goes with it first, the row waiting until that
+      history reads clean; the budget takes a memory's two rows together, and the memory is
+      audited and counted once where both go on one pass. N-1 reads the namespace's name
+      alone: its people clear leaves the person's tags on a row in the shadow, its census
+      passes with them, its judge never finds a decision stored in the shadow, its scrub
+      leaves a kept decision's versions there, and its terms cascade leaves a derived row
+      stored there, with the history its move left under the namespace's name, purges the
+      decision it was derived from, after which no pass on N finds that row through the
+      decision's edges again, and takes a key whole, runs and candidates included, where
+      only a row in the shadow stays. N-1 lists a recorded decision whose row key names the
+      shadow as it lists a shadow row, only where the caller reads its label set, and lists
+      and counts apart two records of one decision under both names; a confirmation on N-1
+      that reaches one marks it judged and leaves the decision, as N-1 leaves every decision
+      stored in the shadow, so no later preview lists it. While both serve, an erasure whose
+      decisions step ran on N-1 and whose census runs on N finds the tags or versions left
+      in the shadow and reopens the step, which N runs to the end; the reverse completes
+      with them left, as every erasure completed on N-1 did. A rollback needs no step: N-1
+      leaves the shadow's rows from then on.
+      `tests/unit/test_speaker_decisions_people.py`
+      (`test_the_persons_tags_on_a_row_stored_in_the_shadow_are_found_and_counted`,
+      `test_an_erasures_judgement_reads_the_versions_under_both_names`),
+      `tests/unit/test_speaker_decisions_scrub.py`
+      (`test_the_authoritys_tag_census_counts_the_heads_under_both_names`,
+      `test_a_kept_decisions_version_stored_in_the_shadow_is_named_redacted_and_counted`),
+      `tests/unit/test_speaker_decisions_revisions.py`
+      (`test_the_erasure_finds_a_decision_a_labelled_write_stored_in_the_shadow`),
+      `tests/unit/test_speaker_decision_texts.py`
+      (`test_an_erasures_text_reads_take_a_decision_stored_in_the_shadow`),
+      `tests/unit/test_speaker_outside.py`
+      (`test_a_decision_stored_in_the_shadow_outside_the_reach_is_recorded_there_with_its_label`,
+      `test_a_later_confirmation_purges_a_decision_recorded_under_the_shadows_name`,
+      `test_a_held_decision_only_an_earlier_version_quotes_stays_with_it_scrubbed`),
+      `tests/unit/test_speaker_decisions_kept.py`
+      (`test_a_decision_only_earlier_versions_quote_stays_with_those_versions_scrubbed`),
+      `tests/unit/test_speaker_after_mined.py`
+      (`test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed`),
+      `tests/unit/test_outside_rows.py`
+      (`test_a_preview_lists_a_decision_stored_in_the_shadow_only_where_its_label_reads`,
+      `test_a_decision_recorded_under_both_names_is_listed_and_counted_once`,
+      `test_a_decision_under_a_name_whose_key_text_escapes_is_listed_once_at_its_key`),
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_row_a_labelled_write_stored_in_the_shadow_is_purged_under_its_name`,
+      `test_a_memory_purged_under_both_names_is_audited_once`,
+      `test_a_row_waits_until_its_moves_tombstone_reads_clean`,
+      `test_the_budget_takes_or_leaves_a_memorys_rows_under_both_names_together`) and
+      `tests/unit/test_decision_purge.py`
+      (`test_the_key_tables_go_once_for_both_names_under_the_namespaces_name`,
+      `test_a_labelled_captures_chunk_links_go_with_its_row_in_the_shadow`,
+      `test_a_cached_answer_citing_a_row_stored_only_in_the_shadow_goes_under_the_name`)
+      check N's side; the world of `tests/unit/speaker_world.py` answers the texts,
+      versions and judgement of a decision stored in the shadow only to a read with
+      `apart`, as the erasure reads. The mixed-version gate does not check this rule.
+
+1441. **The lists that keep deleted documents leave out a moved document's tombstone
+      while the moved row waits on its publication** (no migration, no setting, no wire
+      field; no stored row changes shape; `documents._moved_in`, `documents.judged_and`,
+      `documents.outranked_and`, `documents.list_deleted`,
+      `documents.deleted_heads_and`). Under the Postgres authority, in an org that may
+      hold labelled rows, N's `knowledge.list` with `include_superseded` (by time and by
+      folder), with `deleted_only` and in the `stale_since` order, a legal hold's page of
+      documents (`knowledge.legal_hold.get` with `documents`, `waiting_only` or
+      `if_removed`) and its counts per source (`documents_on_hold` in
+      `knowledge.source.list` and `knowledge.source.inspect`), read at most 1,000 owed
+      heads of the derived shadows of the namespaces they list, in one Postgres statement
+      once a request, as private work, and leave out the tombstone a labelled write left
+      under the namespace where the committed heads leave the address empty for the
+      caller. N-1 lists and counts that tombstone as a deleted document, and
+      gives its open marks a place on the stale list's page, until the moved row reaches
+      ClickHouse, so while both builds serve, a caller who does not read the moved row's
+      set can be listed it on N-1 and not on N. While Postgres does not answer, N answers
+      such a list and a hold's page 503, and past 1,000 owed heads of those shadows 503
+      `BACKEND_UNAVAILABLE` with `reason: "shadow_owed_too_many"`; either way it leaves a
+      hold's counts per source out (`degraded` names `hold_counts_unread`), where N-1
+      answers them from ClickHouse. Where no moved row waits on its publication and
+      Postgres answers, both builds answer the same, and under the ClickHouse authority
+      they always do. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_list_moved_unpublished.py`,
+      `tests/unit/test_legal_holds_local_ch.py` and
+      `tests/unit/test_stale_list_moved_address.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1442. **`memory.promote` refuses a row whose expiry anonymizes it** (no migration, no
+      setting, no wire field; `_refuse_anonymize_expiry` in
+      `server/memory/app/promote.py`). N answers 422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`
+      for a row that carries an `expires_at` whose `on_expire` is `anonymize`, after the
+      refusals that read nothing of the shared layer and before it reads the shared layer
+      or writes anything. Every other row is promoted as before. N-1 promotes such a row,
+      so during the upgrade the same call is refused or answered by the build that serves
+      it; both builds read the shared layer the same way. A rollback needs no step.
+      `tests/unit/test_promote_refuses_anonymize_timer.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1443. **`sql_v1_memory_history` withholds the value and the hash of every version of a
       key at or below the newest version an `anonymize` expiry wrote**
       (`560_sql_history_anonymized_keys.sql`, which replaces one view and stores nothing;
       no setting; no wire field added or removed; no stored row changes shape). The

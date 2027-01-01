@@ -1098,11 +1098,11 @@ _PROJECTED = frozenset(
 
 # Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
 # function, with why. The scan does not see the tables a loop among them walks
-# (`decision_purge._DERIVED_DELETES`). A helper among them deletes from the table its
-# caller passes: the helper test checks each call whose table it reads, and
-# `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read. None of those tables
-# may be `_PROJECTED`: check that before listing a site, adding a list entry, or adding a
-# table to `_PROJECTED`.
+# (`decision_purge._DERIVED_DELETES`, `decision_purge._TARGET_DELETES`). A helper among
+# them deletes from the table its caller passes: the helper test checks each call whose
+# table it reads, and `_UNREAD_HELPER_CALLS` lists each call whose table it cannot read.
+# None of those tables may be `_PROJECTED`: check that before listing a site, adding a
+# list entry, or adding a table to `_PROJECTED`.
 _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
     {
         # Postgres statements with no placeholder of their own: the authority copy's batch
