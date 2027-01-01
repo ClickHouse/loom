@@ -247,16 +247,22 @@ def select_script(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
     return (index, matches[0]) if site.via is None else (index, matches[0], site.via)
 
 
-def _assignment_window(unit: CodeUnit, name: str) -> CodeUnit | None:
-    """A complete assigned method can fit where the enclosing factory cannot."""
-    lines = retained_source_lines(
-        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
-    )
-    if not lines:
-        return None
-    original = "".join(lines)
-    # Index offsets must still refer to the original physical lines.
-    code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), original)
+def _closing(code: str, start: int) -> int | None:
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    stack = []
+    for pos in range(start, len(code)):
+        token = code[pos]
+        if token in pairs:
+            stack.append(pairs[token])
+        elif token in ")]}":
+            if not stack or stack.pop() != token:
+                return None
+            if not stack:
+                return pos
+    return None
+
+
+def _assignment_span(code: str, name: str) -> tuple[int, int] | None:
     head = re.search(
         rf"(?m)^[ \t]*\w+\.{re.escape(name)}\s*=\s*(?:async\s+)?function(?:\s+\w+)?"
         r"\s*\([^()]*\)\s*\{",
@@ -264,29 +270,57 @@ def _assignment_window(unit: CodeUnit, name: str) -> CodeUnit | None:
     )
     if not head:
         return None
-    depth = 1
-    for pos in range(head.end(), len(code)):
-        if code[pos] == "{":
-            depth += 1
-        elif code[pos] == "}":
-            depth -= 1
-        if depth:
-            continue
-        if not re.fullmatch(r"};[ \t\r]*", original[pos:].partition("\n")[0]):
-            return None
-        first = code.count("\n", 0, head.start())
-        last = code.count("\n", 0, pos)
-        return unit.model_copy(
-            update={
-                "body": "".join(lines[first : last + 1]),
-                "start_line": unit.start_line + first,
-                "end_line": unit.start_line + last,
-                "signature": "",
-                "description": "",
-                "granularity": "window",
-            }
-        )
-    return None
+    end = _closing(code, head.end() - 1)
+    return (head.start(), end) if end is not None else None
+
+
+def _guard_span(code: str, site: _Call) -> tuple[int, int] | None:
+    # Only a self-contained branch can stand in for a long caller. A
+    # registered key needs the surrounding code that supplies its value.
+    if site.key:
+        return None
+    matches = [m for m in _GUARD.finditer(code) if m.group(2, 3) == (site.receiver, site.name)]
+    if len(matches) != 1:
+        return None
+    head = matches[0]
+    start = code.rfind("\n", 0, head.start()) + 1
+    if code[start : head.start()].strip() or _closing(code, head.start(1) - 1) != head.end(1):
+        return None
+    end = _closing(code, head.end() - 1)
+    if end is None or not (tail := re.match(r"\s*;\s*}", code[end + 1 :])):
+        return None
+    return start, end + tail.end()
+
+
+def _source_window(unit: CodeUnit, site: _Call, *, guard: bool) -> CodeUnit | None:
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines or unit.start_line < 1:
+        return None
+    # Mask literals without moving the offsets of the original physical lines.
+    original = "".join(lines)
+    code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), original)
+    span = _guard_span(code, site) if guard else _assignment_span(code, site.name)
+    if not span:
+        return None
+    suffix = "}" if guard else "};"
+    if original[span[1] :].partition("\n")[0].rstrip(" \t\r") != suffix:
+        return None
+    first = code.count("\n", 0, span[0])
+    last = code.count("\n", 0, span[1])
+    while guard and first and lines[first - 1].lstrip().startswith("//"):
+        first -= 1
+    return unit.model_copy(
+        update={
+            "body": "".join(lines[first : last + 1]),
+            "start_line": unit.start_line + first,
+            "end_line": unit.start_line + last,
+            "signature": "",
+            "description": "",
+            "granularity": "window",
+        }
+    )
 
 
 def fit_factory(
@@ -299,12 +333,14 @@ def fit_factory(
     site = _site(lead, [lead, factory, guard], _method(lead))
     if not site or site.via != 2 or not _implements(factory, site):
         return None
-    window = _assignment_window(factory, site.name)
-    if not window:
-        return None
     trial = page.copy()
-    trial[group[1]] = window
-    units, tokens = budget_units(trial, budget, body_group=group)
-    if len(units) == len(page) and all(units[i].body and not units[i].elided for i in group):
-        return units, tokens
+    # Keep the complete caller whenever trimming the factory alone suffices.
+    for index in group[1:]:
+        window = _source_window(page[index], site, guard=index == group[2])
+        if not window:
+            return None
+        trial[index] = window
+        units, tokens = budget_units(trial, budget, body_group=group)
+        if len(units) == len(page) and all(units[i].body and not units[i].elided for i in group):
+            return units, tokens
     return None

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from server.code.app.search.related_methods import place_related
-from server.code.app.search.script_evidence import select_script
+from server.code.app.search.script_evidence import fit_factory, select_script
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
@@ -177,9 +177,38 @@ _ACTION = _unit(
 _TOGGLE_QUERY = "I call Job.notify(true). What happens if the job is already complete?"
 
 
-async def test_a_tight_page_can_keep_one_whole_assignment_with_its_guard() -> None:
+@pytest.mark.parametrize("long_guard", [False, True])
+async def test_a_tight_page_can_keep_one_whole_assignment_with_its_guard(long_guard: bool) -> None:
     lead = _TOGGLE.model_copy(update={"via": "both", "score": 1.0})
     guard = _GUARD.model_copy(update={"start_line": 9, "end_line": 13, "score": 0.4})
+    expected_guard = guard
+    if long_guard:
+        prefix = """run(job) {
+  const text = `example
+if (this.#notify) { this.#sender.notify(job); }`;
+"""
+        prefix += "  prepare(job);\n" * 100
+        branch = """  // Only active jobs can send a notification.
+  if (
+    !job.done && this.#notify && ready(job) &&
+    job.active
+  ) {
+    this.#sender.notify(
+      job, format(job, "}") // ignore this closing brace
+    );
+  }
+"""
+        guard.body = prefix + branch + "  finish(job);\n}"
+        guard.end_line = guard.start_line + guard.body.count("\n")
+        first = guard.start_line + prefix.count("\n")
+        expected_guard = guard.model_copy(
+            update={
+                "start_line": first,
+                "end_line": first + branch.count("\n") - 1,
+                "body": branch,
+                "granularity": "window",
+            }
+        )
     body = _ACTION.body.replace(
         "    deliver(job, job.priority);",
         '    if (job) {\n      deliver(job, "}"); // delimiters { in a comment\n    }',
@@ -198,7 +227,7 @@ async def test_a_tight_page_can_keep_one_whole_assignment_with_its_guard() -> No
             "granularity": "window",
         }
     )
-    page = [lead, expected, guard]
+    page = [lead, expected, expected_guard]
     cap = sum(map(estimate_unit_tokens, page))
     assert budget_units(rows, cap)[0][1].elided
     for limit in [cap, cap - 1, 0]:
@@ -236,6 +265,26 @@ async def test_a_tight_page_can_keep_one_whole_assignment_with_its_guard() -> No
             assert (st.result.units, st.result.tokens_returned) == budget_units(rows, limit)
         assert order == rows
         assert factory.body == body
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "if (this.#notify) { this.#sender.notify(job);",
+        "if (this.#notify) { this.#sender.notify(job; }",
+        "if ((this.#notify) { this.#sender.notify(job); }",
+        "if (this.#notify) { this.#sender.notify(job); } else {",
+        "if (this.#notify) { this.#sender.notify(job); }\n" * 2,
+        "if (this.#notify) { this.#sender.notify(job); }\n"
+        "if (this.#debug) { this.#sender.notify(job); }",
+        "const text = 'if (this.#notify) { this.#sender.notify(job); }';",
+        "/* if (this.#notify) { this.#sender.notify(job); } */",
+    ],
+)
+def test_a_guard_window_needs_one_complete_branch(branch: str) -> None:
+    body = "run(job) {\n" + "  prepare(job);\n" * 100 + "  " + branch
+    guard = _unit(_GUARD.path, _GUARD.symbol, body)
+    assert fit_factory([_TOGGLE, _ACTION, guard], (0, 1, 2), 350) is None
 
 
 @pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])

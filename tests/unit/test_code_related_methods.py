@@ -17,6 +17,24 @@ _QUERY = "What does tree.Count() return?"
 _OWNER = "/.forest::Tree"
 
 
+@pytest.mark.parametrize(
+    ("question", "keep"),
+    [
+        ("How often will the message appear and where?", True),
+        ("How many times is the warning printed, and where?", True),
+        ("Where is the message defined?", False),
+        ("Which file prints the warning and where?", False),
+        ("Which method calls it and where?", False),
+    ],
+)
+def test_an_output_destination_is_distinct_from_a_source_location(
+    question: str, keep: bool
+) -> None:
+    from server.code.app.search.function_question import group_subject
+
+    assert group_subject(question, _rows(), ("Count", "nodes")) is keep
+
+
 def _state() -> _SearchState:
     return _SearchState(
         result=CodeSearchResult(),
