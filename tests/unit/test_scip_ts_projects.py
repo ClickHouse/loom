@@ -7812,16 +7812,28 @@ def test_tree_at_reads_each_link_and_the_whole_name_of_each_file_asked(tmp_path:
     assert tree.files == {"na", "x\tna", "\tna", " \tna"}
 
 
+def _commit_link(root: Path, name: bytes, target: str) -> str:
+    """Commit a link at `name` to `target` in the index alone, with none on disk: a file
+    system may refuse a name that is no UTF-8 (APFS does). Returns the commit."""
+
+    def git(*args: str, stdin: bytes) -> bytes:
+        argv = ["git", "-C", str(root), *args]
+        return subprocess.run(argv, input=stdin, check=True, capture_output=True).stdout
+
+    blob = git("hash-object", "-w", "--stdin", stdin=target.encode()).strip()
+    git("update-index", "-z", "--index-info", stdin=b"120000 " + blob + b"\t" + name + b"\0")
+    _git(root, "commit", "-qm", "link")
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
 def test_followed_at_reads_a_name_by_its_bytes_and_none_a_nul_cuts(tmp_path: Path) -> None:
     """git's batch input reads a name up to a NUL, so `x\\0y.json` would read the blob of
     `x`: it is unread. A name that is no UTF-8, as `os.fsdecode` gives `pk\\xff`, is read by
     its bytes, through the link it is to the file it leads to."""
     _write(tmp_path, "x", "{}\n")
     _write(tmp_path, "shared/p.json", json.dumps({"name": "odd"}))
-    odd = Path(os.fsdecode(bytes(tmp_path) + b"/pk\xff"))
-    odd.mkdir()
-    (odd / "package.json").symlink_to("../shared/p.json")
-    base = _commit(tmp_path, "base")
+    _commit(tmp_path, "files")
+    base = _commit_link(tmp_path, b"pk\xff/package.json", "../shared/p.json")
     name = os.fsdecode(b"pk\xff/package.json")
     found, unread = _MOD._followed_at(tmp_path, base, ["x\0y.json", name])
     assert unread == {"x\0y.json"}
@@ -8043,28 +8055,33 @@ def test_a_package_name_no_path_spells_fails_no_window(tmp_path: Path, name: str
 
 
 def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsysbinary: pytest.CaptureFixture[bytes]
 ) -> None:
     """`pk\\xff/package.json`, a directory name that is no UTF-8, is a tracked link to
     `shared/p.json`, and the window moves only that file's `main`: the check reads the
     link's name by its bytes, as git holds it, through the link at the base, so it selects
     every member by the moved field rather than fail, and reads the base tree once for the
-    window."""
+    window. Only the index holds the link (`_commit_link`): the working tree's reads of it
+    are answered here with the file it leads to."""
     _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     options = {"module": "CommonJS", "moduleResolution": "Node10"}
     config = {"compilerOptions": options, "include": ["src"]}
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
     _write(tmp_path, "packages/app/src/use.ts", "export const f = 1;\n")
     _write(tmp_path, "shared/p.json", json.dumps({"name": "odd", "main": "a.js"}))
-    odd = Path(os.fsdecode(bytes(tmp_path) + b"/pk\xff"))
-    odd.mkdir()
-    (odd / "package.json").symlink_to("../shared/p.json")
-    base = _commit(tmp_path, "base")
+    _commit(tmp_path, "files")
+    base = _commit_link(tmp_path, b"pk\xff/package.json", "../shared/p.json")
     _write(tmp_path, "shared/p.json", json.dumps({"name": "odd", "main": "b.js"}))
-    _commit(tmp_path, "head")
-    out = _run("filter", tmp_path, "shared/p.json", "--base", base, "--", "packages/app")
-    assert out.returncode == 0, out.stderr
-    assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
+    _git(tmp_path, "commit", "-qm", "head", "shared/p.json")
+    raw = os.fsdecode(b"pk\xff/package.json")
+    read_bytes, links_of = Path.read_bytes, _MOD.manifest_links
+
+    def read(path: Path) -> bytes:
+        return read_bytes(tmp_path / "shared/p.json" if path == tmp_path / raw else path)
+
+    def links(*args: Any) -> dict[str, frozenset[str]]:
+        return {**links_of(*args), "shared/p.json": frozenset({raw})}
+
     listings: list[str] = []
     git_out = _MOD._git_out
 
@@ -8074,10 +8091,18 @@ def test_a_manifest_link_of_a_name_that_is_no_utf_8_fails_no_window(
         return git_out(checkout, *args, **kwargs)
 
     monkeypatch.setattr(_MOD, "_git_out", counted)
-    manifests = [os.fsdecode(b"pk\xff/package.json"), "packages/app/package.json"]
-    _MOD.exports_moved(tmp_path, base, manifests)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(_MOD, "manifest_links", links)
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"shared/p.json\0")
+    argv = ["filter", "--checkout", str(tmp_path), "--changed-file-list", str(listed)]
+    assert _MOD.main([*argv, "--base", base, "--", "packages/app"]) == 0
+    assert capsysbinary.readouterr().out == b"packages/app\0"
+    assert _MOD.exports_moved(tmp_path, base, [raw]) is True
+    manifests = [raw, "packages/app/package.json"]
     _MOD.sources_moved_for(tmp_path, base, manifests, [], ["packages/app"], paths=False)
     assert len(listings) == 1
+    assert _MOD.exports_moved(tmp_path, "HEAD", [raw]) is False
 
 
 def test_a_manifest_in_a_dot_directory_no_entry_leads_into_selects_no_member(
