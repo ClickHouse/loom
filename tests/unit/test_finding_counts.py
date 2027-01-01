@@ -145,8 +145,8 @@ def validate_answer(
 def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -> Waiting:
     """A worklist read as an admin: a row kind and an admin kind counted, the second at
     its scan cap, and each kind of `unavailable` not read. `listed`: the read also
-    lists a row and an entry, as one that names kinds does. The `listed` answer also
-    names a fallback steward and what keeps it from acting."""
+    lists a row and an entry, as one that names kinds does. Every answer names a
+    fallback steward and what keeps it from acting, as a pass's count-only read does."""
     row = Listed(
         kind=ROW_KIND.kind,
         memory_key=_KEY,
@@ -176,8 +176,8 @@ def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -
         unknown_kinds=[],
         served_total=12,
         runs_evidence="recorded",
-        fallback_steward=_USER if listed else "",
-        fallback_problem="steward_revoked" if listed else "",
+        fallback_steward=_USER,
+        fallback_problem="steward_revoked",
     )
 
 

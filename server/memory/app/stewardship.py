@@ -371,7 +371,7 @@ class _Standing:
     (`finding_counts`) and a card's probe of a `knowledge.list` example that sets `stale`
     or `mine` (`catalog_probe`) derive the standing too and store the number of items
     whose review waits for a person and the example's outcome, never a steward, a problem
-    or the account that should act. Work that stores or posts one of those tests
+    or the account that should act. Such work that stores or posts one of those tests
     `revocation.token_state_fresh` where it starts."""
 
     org: str
