@@ -568,3 +568,44 @@ async def test_a_decision_stored_apart_settles_once_its_gone_document_is_judged(
     assert await _selected(moved, gone_there, *private, kept_private) == ["k"]
     retired_here = head("k", tombstoned=True)
     assert await _selected(retired_here, there, *private, kept_private) == ["k"]
+
+
+async def test_a_kept_decision_stored_in_the_shadow_is_judged_again_once_its_row_moves() -> None:
+    """A labelled write stored each decision in the derived shadow, so its head under the
+    namespace's name is the move's tombstone, and the cascade kept the row there for a
+    person's pin at its version 7, with a.md gone. The kept edge selects the key again as it
+    does beside a namespace's row, judged by the row the move stored, the head a verdict
+    judges: once that row moved past the version judged (an unpin writes a new version),
+    under a privacy cause or not, or once a.md is live again (R11), under either. A row
+    judged at its version is not selected, nor is a standing row there that is not served,
+    judged at its version, while the same row judged below it is. Fails when the kept arm
+    or `settled` reads the namespace's row alone, whose move's tombstone never stands, so a
+    decision stored in the shadow stays served for good once no one stands behind it."""
+    moved = lambda k: head(k, tombstoned=True, trace=SUPERSEDED_TRACE)  # noqa: E731
+    pinned = {"cause": "deleted", "kept_by": "pinned"}
+    private = {"cause": "retention", "kept_by": "pinned"}
+    cases = {
+        # (u) unpinned: the row there at version 8, kept under the privacy removal of u.md
+        "u": [head("u", namespace=SHADOW, version=8), edge("u", "u.md", "kept", **private)],
+        # (n) the same with no privacy cause
+        "n": [head("n", namespace=SHADOW, version=8), edge("n", "n.md", "kept", **pinned)],
+        # (r) a.md live again, kept with no privacy cause
+        "r": [head("r", namespace=SHADOW), edge("r", "r.md", "kept", **pinned)],
+        # (p) a.md live again, kept under a privacy cause
+        "p": [head("p", namespace=SHADOW), edge("p", "p.md", "kept", **private)],
+        # (j) judged at its version, a.md gone
+        "j": [head("j", namespace=SHADOW), edge("j", "j.md", "kept", **pinned)],
+        # (s) a superseded row there judged at its version, a.md gone
+        "s": [head("s", namespace=SHADOW, status="superseded"), edge("s", "s.md", "live")],
+        # (t) the same judged below its version
+        "t": [head("t", namespace=SHADOW, status="superseded"), edge("t", "t.md", "live", jv=3)],
+    }
+    back = {"r", "p"}
+    rows = [
+        r
+        for k, case in cases.items()
+        for r in [moved(k), *case, doc(f"{k}.md", gone=k not in back), doc(f"{k}-b.md")]
+    ]
+    rows += [edge(k, f"{k}-b.md", "live") for k in cases]
+    rows.append(removal("u.md"))
+    assert sorted(await _selected(*rows)) == ["n", "p", "r", "t", "u"]
