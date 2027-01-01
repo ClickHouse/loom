@@ -9,6 +9,7 @@ key's head alone."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
 
@@ -44,18 +45,26 @@ def _ch(replaced_in: str, head_in: str) -> LocalCH:
     )
 
 
-async def _read(ch: LocalCH) -> tuple[dict[str, str], dict[str, int], set[str], list[bool]]:
+def _entry(mid: str) -> dict[str, Any]:
+    """The statuses entry of an active id with no expiry that no row supersedes."""
+    return {"memory_id": mid, "status": "active", "superseded_by": "", "expired": False}
+
+
+async def _read(
+    ch: LocalCH,
+) -> tuple[list[dict[str, Any]], dict[str, int], set[str], list[tuple[str, int] | None]]:
     """What the statuses, the newest live versions and the scope check answer for the two
-    ids, and whether a read by id finds each."""
+    ids, each entry whole, and the id and version of the row a read by id finds for each
+    (None where it finds none)."""
     ids = [REPLACED, HEAD]
     statuses = await reads.statuses_by_ids(ORG, NS, ids, scope=OWN_USER, ch=ch)
     versions = await reads.versions_by_ids(ORG, NS, ids, scope=OWN_USER, ch=ch)
     in_scope = await conflicts.ids_in_scope(ch, ORG, NS, ids, OWN_USER)
-    found = [
-        await reads.get_by_id(mid, scope=OWN_USER, org=ORG, namespace=NS, ch=ch) is not None
-        for mid in ids
-    ]
-    return {r["memory_id"]: r["status"] for r in statuses}, versions, in_scope, found
+    found: list[tuple[str, int] | None] = []
+    for mid in ids:
+        row = await reads.get_by_id(mid, scope=OWN_USER, org=ORG, namespace=NS, ch=ch)
+        found.append(None if row is None else (row.memory_id, row.version))
+    return sorted(statuses, key=lambda r: r["memory_id"]), versions, in_scope, found
 
 
 async def test_a_replaced_id_answers_until_a_merge_replaces_its_row() -> None:
@@ -67,10 +76,10 @@ async def test_a_replaced_id_answers_until_a_merge_replaces_its_row() -> None:
     with the rows apart too."""
     apart = await _read(_ch("2024-01", "2024-02"))
     assert apart == (
-        {REPLACED: "active", HEAD: "active"},
+        [_entry(REPLACED), _entry(HEAD)],
         {REPLACED: 3, HEAD: 7},
         {REPLACED, HEAD},
-        [False, True],
+        [None, (HEAD, 7)],
     )
     together = await _read(_ch("2024-01", "2024-01"))
-    assert together == ({HEAD: "active"}, {HEAD: 7}, {HEAD}, [False, True])
+    assert together == ([_entry(HEAD)], {HEAD: 7}, {HEAD}, [None, (HEAD, 7)])
