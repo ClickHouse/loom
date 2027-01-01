@@ -24,7 +24,7 @@ ClickHouse Loom：编程 Agent 的上下文平面。记忆、代码索引和文�
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · 简体中文 · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский
+  <a href="../../README.md">English</a> · 简体中文 · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a> · Русский · हिन्दी · العربية
   <br>
   <a href="https://loom.clickhouse.com/docs/zh-CN/">文档</a>
   <!-- /languages -->
