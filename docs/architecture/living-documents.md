@@ -1542,10 +1542,15 @@ that says how to narrow it, rather than answering otherwise.
 the caller cannot read are both `None`: the list reads nothing and answers one check
 state with reason `unknown`. A readable one is listed in the namespaces that may hold a
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
-at a time without `FINAL`), each kept only when the caller reads it, before the cap of
-200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
-and noted as `identity: mark_namespaces_unverified`. Every repository filter
+at a time without `FINAL`), each kept only when the caller reads it and, where the
+caller's label scope leaves out rows stored under its name, only when it holds such a
+mark the scope serves (`document_marks.served_mark_namespaces`, at most 201 candidates a
+statement), before the cap of 200, so unreadable namespaces, and those whose marks there
+are all on documents hidden from the caller, never crowd out readable ones; a cut list
+notes `repo_namespaces_capped`, and a namespace whose check could not be verified is
+left out and noted as `identity: mark_namespaces_unverified`. Those pages read the open
+marks of namespaces the caller does not read, so the list holds its store figures back
+on every call ([labels](labels.md#reading-labelled-rows)). Every repository filter
 (`document_marks._repo_term`) keeps a mark with an open part in the repository
 (`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
 decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
@@ -1569,16 +1574,18 @@ by state and channel in every trunk its records are scoped to and in `''` (one s
 with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
 name none. Its `repositories` lists only the scope repositories the caller reads (the
 two sections share one read of the scope), each with its open code marks in the
-namespaces the caller reads that hold one and a 30-day trend: the open count now, worked
-back day by day through that repository's own `opened` and `closed` event rows. The
-trend reads those namespaces and the ones in which a mark opened or closed during the 30
-days (`document_marks.event_namespaces_page`, one key range of the events), gated and
-capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
-closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
-(`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
-no code detail, so every viewer is listed the same sections. Both statements leave the
-withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
-count or the page.
+namespaces the caller reads that hold one, found as `repo`'s are but with no judgement
+by the caller's label scope, and a 30-day trend: the open count now, worked back day by
+day through that repository's own `opened` and `closed` event rows. The trend reads
+those namespaces and the ones in which a mark opened or closed during the 30 days
+(`document_marks.event_namespaces_page`, one key range of the events), each kept only
+when the caller reads it, before the same cap of 200, so marks that all closed in the 30
+days still show the days they closed. Both reads hold the request's store figures back
+([labels](labels.md#reading-labelled-rows)). `namespace.worklist`'s `stale_section`
+kind counts the alarming open marks (`returned_only = 0`) up to 1,000 and lists the
+oldest, with the section's address and no code detail, so every viewer is listed the
+same sections. Both statements leave the withheld copies out
+(`copy_freshness.Withheld.sql`), so their marks take no place of the count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.

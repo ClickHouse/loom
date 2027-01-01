@@ -848,9 +848,12 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
     the checks its build made and the namespaces the audience cut in them
-    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). Inside
-    `item_loads_apart` a scope it builds loads its items within a bound of its own while
-    the request's `ApartLoads` allow it, and within the request's bounds after."""
+    (`LabelScope.platform_access`, `LabelScope.withheld`, `_note_taken`). A scope taken for
+    a check that serves no row (`label_scope.unnoted_scope`) notes none of these; the gate
+    checks its build makes still note what they note for the request, the namespaces the
+    audience cut among them (`_admission`). Inside `item_loads_apart` a scope it builds
+    loads its items within a bound of its own while the request's `ApartLoads` allow it,
+    and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -931,7 +934,11 @@ def _note_taken(scope: LabelScope) -> None:
     some of those rows alone and notes each with its own set
     (`request_work.note_served_row`), so a row of the request noted without its set
     (`Served.fallback_shadows`) does not record the items of rows no read served. A
-    requested row's set is noted with the shadow's readable sets."""
+    requested row's set is noted with the shadow's readable sets. A scope loaded for a
+    check that serves no row notes none of this (`label_scope.unnoted_scope`); the gate
+    checks of its build still note theirs (`_admission`)."""
+    if not label_scope.noting():
+        return
     _note_admitted(scope)
     if scope.uncounted:
         reach.note_uncounted()
@@ -1057,14 +1064,17 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
 def unattended_loader() -> label_scope.Loader | None:
     """The loader a write that runs in no request binds (`label_scope.judged_as`): the
     queue's replay of a deferred `memory.set_from_messages`, the observe worker's
-    distillation of a session, its facts, events, hint and procedure, the curator's dry run
-    of a drafted answer, `reflection_distill`'s contrast reflection and an instance
-    transfer's `memory.bulk_set` calls. It is the scope of no
-    principal (`principal_loader`), whoever asked for the write: the rows every reader of
-    the namespace reads, so such a write is judged beside, and supersedes, no row whose
-    removal lapsed, and while the removals are unread no row that carries one. No stored
-    identity decides it, so none can widen it. None with auth off, where every caller
-    reads every row."""
+    distillation of a session, its facts, events, hint and procedure, the curator's dry
+    run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's `memory.bulk_set` calls; and, for the reads of their peers alone
+    (`label_scope.peers_judged_as`), the writes that rewrite a row they read held to its
+    hash: the decision extractor, the decision cascade, re-derivation, a narrowed
+    source's split, the code link worker's revisions and the close of a correction the
+    curator prepared. It is the scope of no principal (`principal_loader`), whoever
+    asked for the write: the rows every reader of the namespace reads, so such a write
+    is judged beside, and supersedes, no row whose removal lapsed, and while the
+    removals are unread no row that carries one. No stored identity decides it, so none
+    can widen it. None with auth off, where every caller reads every row."""
     if not settings.auth_actually_required():
         return None
     return principal_loader(())

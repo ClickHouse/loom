@@ -1237,9 +1237,12 @@ command or the content settings, before it sends anything, and 1 on any other ou
 crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
 `--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
 width and that the harness counts and times them, exits 0 when they do, and gives no
-verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the first N
-windows: the rate is steady, so a sample that keeps the GPU busy for some minutes measures
-it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few minutes:
+verdict, since a CPU's rate says nothing of a GPU's. The report's `correct` is always true,
+since a short or failed answer ends the run before it writes one: a CPU run's report is rung
+`L`'s embedder section ([content scale ladder](#content-scale-ladder)). `--windows N` sends
+only the first N windows: the rate is steady, so a sample that keeps the GPU busy for some
+minutes measures it. A CPU serves a light load, such as the first 60 windows and 20
+queries in a few minutes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
@@ -2316,7 +2319,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
     --out bench/out/content_scale/l.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
     --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
-    --results bench/out/content_scale/transitions.json --model model.json
+    --results bench/out/content_scale/transitions.json \
+    --results bench/out/content_scale/answers.json --model model.json \
+    --section leakage=bench/out/content_scale/leakage.json \
+    --section faults=bench/out/content_scale/faults.json \
+    --section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --section embedder=bench/out/content_scale/embedder.json
 ```
 
 - `plan` prints the gates the rung judges on this build, the ones held back until the
@@ -2492,6 +2500,65 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   generator's points only if its check passed, and records the parts a partition from the
   run's `vector_layout` section.
 
+Four suites write a section each, which `judge` reads whole with `--section`:
+
+```bash
+suite=tests/integration/test_cross_principal_leakage.py
+left_out=$(PYTHONPATH=$PWD .venv/bin/python -c \
+    'from bench.content_scale_gates import LEAKAGE_LEFT_OUT; print(*LEAKAGE_LEFT_OUT)')
+PYTHONPATH=$PWD .venv/bin/python -m pytest -p tests._leakage_section \
+    --leakage-section bench/out/content_scale/leakage.json \
+    $(printf -- "--deselect=$suite::%s " $left_out) "$suite"
+PYTHONPATH=$PWD .venv/bin/python -m scripts.gates.fault_gate --profile content \
+    --out bench/out/content_scale/fault_gate \
+    --faults-section bench/out/content_scale/faults.json
+LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
+    --org <org> --out bench/out/content_scale/clickhouse_only.json
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+    --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+    --batch 4 --queries 20 --queries-a-second 0.5 \
+    --out bench/out/content_scale/embedder.json
+```
+
+- `leakage`: the cross-principal leakage suite against the ladder's stack, at
+  `LOOM_BASE_URL`, counts each of its cases that fails or errors as a cross-org read, since
+  the suite cannot tell a case that never reached its check from one that leaked. The
+  section also records how many cases ran and names those left out. Every case must run, so
+  a run that was cut short, or in which a case skipped or none ran, writes no section; the
+  run names the file whole and runs without xdist. The cases need what CI's
+  `tenant-isolation` job gives its server and the suite in a Postgres mode
+  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
+  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
+  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
+  (`test_a_delegated_read_labels_an_item_as_its_person_reads_it`) skips without it. The
+  command deselects the cases that skip under the Postgres authority, which
+  `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
+  reason; the gate fails any other case left out.
+- `faults`: the fault gate's `content` profile
+  ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
+  content case, held when it breached no invariant and the run reached its end with its
+  oracle's judgement, with the time a restarted or added replica's searches took to reach
+  the warm figures where the case timed one.
+- `clickhouse_only`: on a fresh, migrated ClickHouse-only stack (a server at `LOOM_BASE_URL`
+  under the ClickHouse authority, a person's token in `LOOM_API_KEY`, from
+  `loom mint-token --user-token`, that writes `--namespace` in `--org`, its ClickHouse at
+  `LOOM_CH_*`), `shapes` passes when the analyzer corpus renders the shapes of
+  `tests/analyzer/shapes.txt`, no more and no fewer, and each passes the analyzer on that
+  ClickHouse. `reads` holds each op's read statements a call of a fixed workload, the same
+  calls on every build: the median over its calls of each request's `SELECT`s in
+  `system.query_log`, joined by request id, beside the committed baseline's. Statements, not
+  rows read: the rows a statement reads from a small table follow the parts background
+  merges have left, so two fresh stacks give different rows for one build. The lock table's
+  reads count once for each statement shape, since a write's work polls a lock as long as it
+  waits. `--record` writes the baseline on a stack with the same settings; a change that
+  moves an op's reads on purpose records it again, and its diff is reviewed as
+  `shapes.txt`'s is. Each run, `--record` or `--out`, takes a fresh stack: the harness
+  refuses one that already served a memory request or holds a memory.
+- `embedder`: `bench/embedder_cost.py`'s CPU run
+  ([self-hosted embedder cost](#self-hosted-embedder-cost)), whose report holds `correct`,
+  always true, since a short or failed answer ends the run before it writes one.
+
 #### Rung L's answers
 
 Rung `L`'s answers section comes from `bench/content_scale_answers.py`: each BEIR set that
@@ -2563,6 +2630,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --texts corpus.jsonl --model model.json --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1.json
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2576,6 +2648,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus g
     --service <generator-search-id> --hourly-usd <usd> --model model.json \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \

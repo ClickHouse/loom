@@ -9,7 +9,9 @@ random gaps with no batch call in flight, which give the p50 and p99. Exit 0 whe
 passes or a CPU run (`--gpus 0`) answers every input, 4 on `reprice` (no failure: only the
 cost line moves), 3 when the harness itself may have set a figure that decides a GPU run (no
 verdict: run it again from a faster core), 2 when it refuses the command or the content
-settings, and 1 when the gate fails or the run crashes.
+settings, and 1 when the gate fails or the run crashes. A report's `correct` is always true,
+since a short or failed answer ends the run before it writes one: it is the figure a CPU
+run gives rung L's embedder gate (`bench/content_scale_gates.py` `embedder`).
 How to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
@@ -207,8 +209,8 @@ async def measure(
 
 
 def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> dict[str, Any]:
-    """The run's report: what it sent to, its load, its metrics and, on a GPU, its
-    verdict."""
+    """The run's report: what it sent to, its load, its metrics, `correct` and, on a GPU,
+    its verdict."""
     p99 = percentile(run.query_ms, 0.99)
     metrics: dict[str, Any] = {
         "seconds": round(run.seconds, 3),
@@ -232,6 +234,9 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
             "queries_a_second": args.queries_a_second,
         },
         "metrics": metrics,
+        # A miscounted or failed answer raises (CompatibleEmbedder), so a run that gets
+        # this far had every window and query answered.
+        "correct": True,
         "verdict": None,
     }
     if args.gpus == 0:

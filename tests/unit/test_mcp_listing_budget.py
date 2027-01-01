@@ -793,6 +793,7 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
+GRAPH_CEILING = 370
 CORE_CEILING = 5_708
 CORE_CODE_CEILING = 9_172
 
@@ -1074,14 +1075,14 @@ def test_the_write_tool_says_what_proposed_and_namespace_do():
 
 
 def test_the_listing_of_code_tools_alone_stays_within_its_budget():
-    """A `coding` connection bound to a repository whose URL asks for the compact
-    profile: its listing, and the routing its startup instructions and primer carry."""
+    """The compact and graph listings for a bound repository and the compact startup text."""
     from server.transport.mcp_primer import _coding_instructions
 
     defaults = {"org": "acme", "namespace": "home", "agent": "a"}
     bound = set_code_scope("acme/code-repo")
     try:
         assert _tok({"tools": _listing("coding", False, "compact")}) <= COMPACT_CEILING
+        assert _tok({"tools": _listing("coding", False, "graph")}) <= GRAPH_CEILING
         routing = _coding_instructions("coding", defaults, schema_profile="compact")
         assert len(routing) // 4 <= 210
     finally:
@@ -1749,6 +1750,8 @@ def test_bound_graph_profile_reuses_the_operation_router() -> None:
         assert tool["annotations"] == DESCRIPTOR["annotations"]
         assert "code.context_pack" in tool["description"]
         assert "code.read" in tool["description"]
+        assert "ranges" in tool["description"]
+        assert "verbatim" in tool["description"]
         # The graph listing has no individual search tool or field descriptions.
         examples = [
             json.loads(line) for line in tool["description"].splitlines() if line.startswith("{")
@@ -1770,6 +1773,7 @@ def test_bound_graph_profile_reuses_the_operation_router() -> None:
         )
         assert isinstance(request, CodeSearchInput)
         assert request.bodies == "auto"
+        assert request.token_budget == 2_400
         assert request.query
         assert "loom_op" in _coding_instructions("coding", schema_profile="graph")
         assert len(_listing("coding", False, "compact")) > 1
