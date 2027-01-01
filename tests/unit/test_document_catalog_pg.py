@@ -32,7 +32,12 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
+from server.erasure.app.saga_steps import (
+    LABEL_HEADS_STEP,
+    NAMESPACE_STEPS,
+    PG_ONLY_STEPS,
+    USER_STEPS,
+)
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import mutations, org_scope, steps_held, steps_memory, steps_pg
@@ -990,12 +995,13 @@ def test_a_restore_with_no_bucket_has_no_originals_step(monkeypatch: pytest.Monk
 
 def test_the_erasure_deletes_the_catalog_in_a_postgres_step_after_the_tombstone() -> None:
     """Right after `documents.tombstone`, which reads the catalog to delete the objects and
-    the ClickHouse rows; a Postgres restore replays it alone."""
+    the ClickHouse rows, and the step that deletes their label heads; a Postgres restore
+    replays it alone."""
     assert "pg_document_catalog.delete" in PG_ONLY_STEPS
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         names = [name for name, _ in steps]
         at = names.index("documents.tombstone")
-        assert names[at + 1] == "pg_document_catalog.delete"
+        assert names[at + 1 : at + 3] == [LABEL_HEADS_STEP, "pg_document_catalog.delete"]
     for table in ("loom.document_catalog", "loom.document_uploaders"):
         assert steps_pg.PG_CENSUS[f"pg:{table}"] == "pg_document_catalog.delete"
         assert table in steps_pg.PG_IN_USE_TABLES

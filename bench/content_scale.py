@@ -43,16 +43,18 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   write-chain section
     run    --rung H1 --out F --writer W --search S --approve-spend --rung-l F... --model M
                                   rung H1's load and legs on services of the ladder's own
-                                  (`content_scale_hosted`): the filtered-rows, latency and
-                                  spend sections, and the growth points in F's .npz, each
-                                  saved as it is measured. It starts only on rung L's
-                                  results files (--rung-l) and sections read whole
-                                  (--rung-l-section NAME=F) that pass as judge judges them
-                                  with M
+                                  (`content_scale_hosted`): the filtered-rows, latency,
+                                  exhaustive-threshold and spend sections, and the growth
+                                  points in F's .npz, each saved as it is measured. It
+                                  starts only on rung L's results files (--rung-l) and
+                                  sections read whole (--rung-l-section NAME=F) that pass as
+                                  judge judges them with M
     run    --rung H2 ... --peak-rate R
                                   rung H2's, a shard a namespace and neighbour orgs beside
                                   its own: the filtered-rows, whole-org, latency at the 3x
-                                  peak and victim, and spend sections, and the growth points
+                                  peak and victim, cost and spend sections, and the growth
+                                  points; the cost section prices each component at M's cost
+                                  rates
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
@@ -74,7 +76,12 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   a file that is missing or holds no JSON, or two files
                                   that hold one section with different values, a list's
                                   rows aside; rung L's answers section is
-                                  `content_scale_answers`'s results
+                                  `content_scale_answers`'s results, and its leakage,
+                                  faults, clickhouse_only and embedder sections, each read
+                                  whole, come from the leakage suite
+                                  (`tests/_leakage_section.py`), the fault gate's content
+                                  profile, `content_scale_clickhouse_only` and
+                                  `embedder_cost`'s CPU run
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
@@ -91,8 +98,8 @@ and `run` measure: they are benchmark runs, not tests.
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
 leg's cost fit, the statement counts per op, the scanned bytes a chunk, the cost model's
-other lines, the reference ingest rate and the hosted rungs' lines, rung L's draw count at
-the narrowest share among them.
+other lines and the rates rung H2's cost leg prices its components at, the reference ingest
+rate and the hosted rungs' lines, rung L's draw count at the narrowest share among them.
 """
 
 from __future__ import annotations
@@ -927,7 +934,7 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument(
         "--model",
         help="the model file: H1 needs it, as rung L is judged on its lines before H1 starts; "
-        "rung L's draw count at f = 0.001, H2's peak",
+        "rung L's draw count at f = 0.001, H2's peak and cost rates",
     )
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
     h.add_argument(

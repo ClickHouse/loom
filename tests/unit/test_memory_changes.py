@@ -1,8 +1,8 @@
 """memory.changes with a stubbed store: the bounds, the cursor, the erasure fence, and
 that a statement, a barrier or a ledger that fails fails the request with no partial
-answer. Two cases run the store's statements on clickhouse-local: the head check a read
-by key applies, and a key stored again as it was. Each case names the defect that fails
-it."""
+answer. Three cases run the store's statements on clickhouse-local: the head check a
+read by key applies, that check beside a version the reader may not read, and a key
+stored again as it was. Each case names the defect that fails it."""
 
 from __future__ import annotations
 
@@ -738,10 +738,11 @@ def test_the_statement_binds_every_value() -> None:
     assert "FROM loom.memory_versions FINAL" in sql
     # The aggregate and the keys the fence drops from each of the four reads read the
     # namespace by its names alone; the aggregate judges by their label columns the
-    # version each bound resolves to, the deletes and the versions in the window, and the
-    # heads leg and the narrow pass of each test each row under the whole condition.
+    # version each bound resolves to, the deletes, the versions in the window and the
+    # newest version and delete the head check reads, and the heads leg and the narrow
+    # pass of each test each row under the whole condition.
     assert sql.count("namespace IN {lk_n:Array(String)}") == 5
-    assert sql.count("(namespace = {ls_t0:String})") == 7
+    assert sql.count("(namespace = {ls_t0:String})") == 9
     assert "HAVING gate_ok AND versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 4
 
@@ -1376,3 +1377,59 @@ async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> N
     ]
     assert page is not None and [k.key[3] for k in page.keys] == served
     assert counts == {"added": 3, "deleted": 1}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_hidden_version_above_a_readable_head_leaves_its_history_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key with a version the reader reads in the window, a head the reader reads above
+    it that the history lacks, and above the head a version written after the window
+    under a removal the reader does not hold, has no entry and counts in no change, as
+    in the namespace without the hidden version: the head check judges the history
+    behind the head (`head_verdict` over the versions the reader reads, as
+    `bounds_and_heads` reads them), as a read by key does. Fails when the statement's
+    head check takes the name's newest version and newest delete from every version:
+    the hidden one is above the head, so the key is listed as added. Within the window
+    the hidden version would be the one the window's end picks, which the reader does
+    not read, so the key would be left out either way."""
+    from server.core import label_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": ("r#1:x",)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type,"
+        " value, version, created_at, reach_removed"
+    )
+
+    def row(version: int, removed: tuple[str, ...] = ()) -> str:
+        return (
+            f"('o', 'ns', 'a', '-', '-', 'k', generateUUIDv4(), 'semantic', '{version}',"
+            f" {version}, '2026-01-01 00:00:00', {list(removed)})"
+        )
+
+    async def changed(history: list[str]) -> tuple[list[str], dict[str, int]]:
+        ch = LocalCH(
+            ddl("memory_versions"),
+            ddl("memory"),
+            f"INSERT INTO loom.memory_versions ({columns}) VALUES " + ", ".join(history),
+            f"INSERT INTO loom.memory ({columns}) VALUES {row(_V2)}",
+        )
+        query = ChangeQuery(
+            "o", "ns", None, None, None, _V1 - 1, _V1 + 1, now_s=int(_NOW.timestamp())
+        )
+        page = await store.changed_keys(
+            query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=20, ch=ch
+        )
+        counts = await store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch)
+        assert page is not None
+        return [k.key[3] for k in page.keys], counts
+
+    with_hidden = await changed([row(_V1), row(_V3, ("r#1:x",))])
+    without = await changed([row(_V1)])
+    assert without == ([], {})
+    assert with_hidden == without
