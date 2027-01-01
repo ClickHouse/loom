@@ -38148,6 +38148,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_tombstone_reads.py` and `tests/unit/test_label_reach_turns.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1428. **Under the Postgres memory authority the marked view of `decision.review_queue`
+      lists a mark by the decision's Postgres head** (no migration, setting, stored form
+      or wire field; `store.review_queue.marked_keys_sql`'s `mirrored`). N's page
+      statement pairs each reject record with its decision row under the caller's label
+      condition whatever status ClickHouse's copy of the row holds, and the handler's
+      read of the Postgres heads keeps the rejected ones, as both builds' handlers do.
+      N-1's statement keeps a mark only while that copy holds the row `rejected`, so
+      while the copy of a row lags its head, N-1 leaves that row's mark out of the page
+      and of `total`, where N lists it. N's `total` also counts a mark whose head a later
+      write took out of `rejected`, a withdrawn one among them, as an upper bound; N-1's
+      leaves out those whose copy shows it. Under the ClickHouse authority both builds
+      send the same statement. Neither build writes anything here, so a rollback needs no
+      step. `tests/unit/test_review_queue_sql.py` and `tests/unit/test_review_queue.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1428. **`namespace.findings_history` serves the stored finding counts only to a caller
       whose label scope keeps every row of the namespace and of its shadow** (no
       migration, no setting, no stored form; one wire field added, `counts_withheld`;
