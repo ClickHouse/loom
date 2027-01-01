@@ -501,9 +501,9 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
 
 
 def now_concurrency() -> int:
-    """The statements a recount now reads at once, and a restore's namespaces together:
-    `knowledge_content_recount_now_concurrency`, at most a bounded `ch_pool_maxsize`: past
-    the pool a statement would wait for a slot and be refused."""
+    """Statements a recount now reads at once, and a restore runs at once across its
+    namespaces: `knowledge_content_recount_now_concurrency`, capped at `ch_pool_maxsize`
+    unless that is 0, since past the pool a statement waits for a slot and is refused."""
     at_once = settings.knowledge_content_recount_now_concurrency
     if settings.ch_pool_maxsize > 0:
         at_once = min(at_once, settings.ch_pool_maxsize)

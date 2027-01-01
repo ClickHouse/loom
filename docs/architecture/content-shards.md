@@ -3049,9 +3049,11 @@ The run brings the namespaces back several at once, smallest first, under one bo
 `knowledge_content_recount_now_concurrency` (8 by default) statements at a time. A
 namespace's steps hold one slot, and during its `term_df` recount the statement that plans
 its term ranges, then each of the ranges, holds one instead. No more namespaces are under
-way than the bound, so each one's steps wait behind few others'. The bound is at most
-`ch_pool_maxsize` when that is above 0: past the pool a statement would wait for a slot and
-be refused. Each namespace serves once its own steps end, while the others go on.
+way than the bound. A freed slot goes to the statement that has waited longest, so a
+namespace's next step can wait behind every range another has queued; the run never has
+more statements under way than the bound. The bound is at most `ch_pool_maxsize` when that
+is above 0: past the pool a statement would wait for a slot and be refused. Each namespace
+serves once its own steps end, while the others go on.
 
 The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
 writes each range's corrections once it has read them. The ranges' terms are disjoint and
@@ -3092,9 +3094,9 @@ the deployment's runtime overrides.
 
 A namespace whose step fails is logged as it fails while the others go on, and stays
 `restoring`, named in `coverage`, if it failed before it was set `active`. The run then
-fails with the first failed namespace's error, leaving the namespaces not yet back
-`restoring`, and the run started again goes on. Every statement on a shard goes through its
-`ContentShardClient`, under the decision settings.
+fails with the error of the smallest namespace that failed, leaving the namespaces not yet
+back `restoring`, and the run started again goes on. Every statement on a shard goes
+through its `ContentShardClient`, under the decision settings.
 
 ## Moving a namespace
 

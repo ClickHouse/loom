@@ -887,7 +887,8 @@ async def _bring_back_all(
     their recounts' statements share one bound of `content_recount.now_concurrency()` at a
     time (`_bring_back`), and each serves once its own steps end. One that fails is logged
     as it fails while the others go on, and stays `restoring` if it failed before it was set
-    `active`; the first failed one's error is raised once every namespace has ended."""
+    `active`; the error of the smallest one that failed is raised once every namespace has
+    ended."""
     sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
     ordered = sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id))
     at_once = content_recount.now_concurrency()
@@ -901,7 +902,8 @@ async def _bring_back_all(
             log.warning("content restore: %s failed: %s", entry.quoted(), e)
             raise
 
-    # No more namespaces under way than slots, so each one's steps wait behind few others'.
+    # No more namespaces under way than slots. A freed slot goes to the longest waiter, so a
+    # namespace's next step can wait behind every range another has queued.
     found = await bounded_gather(at_once, (back(e) for e in ordered), return_exceptions=True)
     failed = [f for f in found if isinstance(f, BaseException)]
     if failed:
