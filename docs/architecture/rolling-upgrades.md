@@ -39359,7 +39359,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_catalog_fields.py` and `tests/unit/test_source_items_view.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1457. **A list of memory at a past time counts a key it reads for a hidden version by the
+1458. **A list of memory at a past time counts a key it reads for a hidden version by the
       name whose answer the list's rule picks** (no migration, no setting, no wire field;
       `past_time.heads_behind`). For a caller whose labels read label columns, where the
       naming statement leaves a key out for a hidden version that decides at the record
