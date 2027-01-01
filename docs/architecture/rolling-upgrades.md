@@ -36952,6 +36952,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_record_rewrite_stored_values.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1390. **The curator's dry run of a drafted answer, `reflection_distill`'s contrast
+      reflection and an instance transfer's import are judged beside only the rows every
+      reader of the namespace reads, and no write judged so is told of a pinned row that
+      scope leaves out** (no migration, no setting, no stored form, no wire field;
+      `label_scope.judged_as`, `label_scope.judging`,
+      `namespace_labels.unattended_loader`). N binds the label scope of no principal around
+      each of these writes, whoever the pass or the transfer runs for, so no row whose
+      removal lapsed, and while the removals are unread no row that carries one, is their
+      peer or keeper. N-1 judges them with the plain filter and weighs every row, the lapsed
+      ones included. While both serve, a draft N-1 checks can end `duplicate_of_fact` or
+      `pinned_conflict` beside such a row, a contrast reflection N-1 writes can be merged
+      into or refused by one, and an import N-1 runs can fold a memory into one or be
+      declined by a close pinned one and count it `memories_not_admitted`, where N takes
+      none of them as a peer or keeper. A pinned row that holds a write's key under another
+      agent, user or session refuses another text on both builds. On N, the pin guard of
+      every write judged as no principal hides such a row that carries a lapsed entry, so
+      it refuses the row's own text too and names no row: these three writes, and the
+      replay of a queued capture and the observe worker's distillation, which N-1 already
+      judges as no principal. N-1 hides the row from their batch path alone. Its replay of
+      a fact written alone, the observe worker's notes, its draft and its reflection write
+      the row's own text beside it, and name the row where they refuse another text; its
+      import writes a memory of the row's text beside it, where N declines it and counts it
+      `memories_not_admitted`. A row N-1 judged so keeps its status and links after the
+      upgrade. Neither build stores anything new, so a rollback needs no step.
+      `tests/unit/test_worker_write_label_scope.py` and
+      `tests/unit/test_queued_write_label_scope.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1390. **Under the Postgres authority a read made for a caller waits only for the revisions
       its label scope admits** (no migration, no setting, no wire field; no stored row
       changes shape). On N a read of ClickHouse that waits for publication for a caller

@@ -817,15 +817,32 @@ and a namespace read through its clusters is scanned, named `filtered`, until th
 can be read again. A failed read is logged once until a read succeeds, and tried again a
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
-process with no loader, such as the CLI. Two writes that run in no request, the replay of
-a queued `memory.set_from_messages` and the observe worker's distillation of a session
-(its facts, transition events, hint and procedure), read in the scope of no principal
-whoever asked for them, in the workers process too (`label_scope.judged_as`,
-`namespace_labels.unattended_loader`, [deferred and ambient
-extraction](memory-architecture.md#deferred-and-ambient-extraction)): only the rows every
-reader of the namespace reads. A read there whose scope was never loaded is refused, as
-under an installed loader (`label_scope.scoped`). A serving replica reports not ready
-until the loader is installed.
+process with no loader, such as the CLI, but for the import below. These writes that run
+in no request read in the scope of no principal whoever asked for them, in the workers
+process and the CLI too (`label_scope.judged_as`, `namespace_labels.unattended_loader`):
+only the rows every reader of the namespace reads.
+
+- The replay of a queued `memory.set_from_messages` and the observe worker's distillation
+  of a session, its facts, transition events, hint and procedure ([deferred and ambient
+  extraction](memory-architecture.md#deferred-and-ambient-extraction)).
+- The curator's dry run of a drafted answer ([the draft step](curator.md#the-draft-step)).
+- `reflection_distill`'s contrast reflection
+  ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
+- An instance transfer's `memory.bulk_set` calls into a namespace the target serves, from
+  the transfer worker or `loom instance import` ([the map](../operations/consolidation.md#the-map)).
+
+So no row that carries a removal entry whose rule lapsed is their peer or keeper: it
+neither takes one of these writes in nor refuses it as a close pinned peer. Their pin
+guards still read a pinned row that holds the write's key under another agent, user or
+session whatever it carries, and hide from them one that scope leaves out, as from a
+request that cannot read it (`label_scope.judging`): such a row refuses the write whether
+it states the row's text or another, and the refusal names no row. Other writes with no
+caller, such as the decision extractor's and the code link worker's, judge with the plain
+filter and bind no scope: some of them rewrite a row they read, held to its hash, which
+that scope would read as missing where the row carries a lapsed entry. In the scope of no
+principal, a read whose scope was never loaded is refused, as under an installed loader
+(`label_scope.scoped`). A serving replica reports not ready until the loader is
+installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
