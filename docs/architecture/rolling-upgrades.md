@@ -38069,26 +38069,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1425. **`knowledge.source.consolidate` answers its counts, and the outcomes and refusals
-      they decide, only to a caller whose labels keep every row of the namespaces it
+      they decide, only to a caller whose labels hide no copy in the namespaces it
       counts** (no migration, no setting, no stored form; on the wire the answer gains
       `counts_withheld`, and each retiring registration's counts, its two truncation flags
-      and its `outcome`, and an offer's `opens[].items`, may be null). N decides from the
-      caller's label scope over the survivor's namespace, each retiring registration's and
-      those of the tenant's other registrations (`consolidate._served`,
-      `served_counts.kept_whole`), before any count is read. To any other caller N's dry
-      run reads no copy and answers each count null with `counts_withheld: true`, an
+      and its `outcome`, and an offer's `opens[].items`, may be null). N judges the
+      survivor's namespace, each retiring registration's and those of the tenant's other
+      registrations kept without a reason by the caller's removal entries alone: its label
+      scope read them and holds every lapsed entry of each (`consolidate._served`,
+      `served_counts.copies_served`), before any count is read. To any other caller N's
+      dry run reads no copy and answers each count null with `counts_withheld: true`, an
       outcome that `extend` or `keep_reason` leaves to the counts null, no
       `preview_sha256`, and none of `not_extendable`, `labels_not_repointable` or the
       readiness's `copies_per_item`; its confirm answers 422 `VALIDATION_FAILED` with
-      reason `labels_leave_rows_out` before any count is read. N counts a per-item
-      registration's `labelled_rows` only for a request with no caller and in an org that
-      may hold no labelled row, and an offered grant's `opens[].items` only where the
-      caller's labels keep every row of the source's namespace. N-1 counts every copy for
-      every caller and runs every caller's confirm. While both builds serve, a dry run N-1
-      answers can still count a copy the caller is not served, and a confirm N-1 takes
-      from such a caller runs; a confirm such a caller sends to N after a dry run on N-1
-      is refused. A dashboard of build N-1 shows a null count as 0. A caller whose labels
-      keep every row is answered and consolidates the same on both builds; N reads the
+      reason `labels_leave_rows_out` before any count is read. A label state N cannot read
+      withholds the dry run's counts and refuses the confirm with 503
+      `BACKEND_UNAVAILABLE`, reason `label_state_unavailable`, which a client retries. N
+      counts a per-item registration's `labelled_rows` only for a request with no caller
+      and in an org that may hold no labelled row, and an offered grant's `opens[].items`
+      only where the caller's labels hide no copy in the source's namespace. N-1 counts
+      every copy for every caller and runs every caller's confirm. While both builds
+      serve, a dry run N-1 answers can still count a copy the caller is not served, and a
+      confirm N-1 takes from such a caller runs; a confirm such a caller sends to N after a
+      dry run on N-1 is refused. A dashboard of build N-1 reading N's withheld answer shows
+      each null count as 0 and a null outcome as retired with its copies, and keeps
+      Consolidate enabled; its confirm sends the empty `preview_sha256`, which both builds
+      refuse with 409 `PRECONDITION_FAILED`, reason `preview_required`, before any read. A
+      caller whose labels hide no copy is answered and consolidates the same on both
+      builds, but for a signed-in caller's `labelled_rows` of a per-item registration in an
+      org that may hold a labelled row, which N-1 counts and N answers null. N reads the
       tenant's registrations whether or not the survivor holds an item, and reads the
       caller's label state, where N-1 read the registrations only for a survivor holding
       one. A rollback needs no step. `tests/unit/test_consolidate_counts_served.py` checks

@@ -53,16 +53,18 @@ cascade keeps each decision citing a live copy elsewhere and applies the derived
 rule to the rest. A label entry naming an item only the retiring copy holds is then served
 to nobody and listed `label_item_gone`; the dry run counts those rows.
 
-The counts, and what they decide, go to a caller whose label scope keeps every row of each
-namespace counted (`_served`): the survivor's, each retiring registration's and those of
-the tenant's other registrations, decided from the label state alone before any count is
-read. Any other caller's dry run reads no copy: each count is null, no item is named, an
-outcome an option leaves to the counts is null, the survivor's readiness counts no copy,
-and no hash is answered (`counts_withheld`); its confirm is refused 422
-`labels_leave_rows_out` before any count is read. The labelled rows a per-item retirement
+The counts, and what they decide, go to a caller served every copy of each namespace
+counted (`_served`): the survivor's, each retiring registration's and those of the
+tenant's other registrations kept without a reason. A copy lives in its home namespace,
+never in a derived shadow, so this is decided from the caller's removal entries alone,
+before any count is read. Any other caller's dry run reads no copy: each count is null, no
+item is named, an outcome an option leaves to the counts is null, the survivor's readiness
+counts no copy, and no hash is answered (`counts_withheld`); its confirm is refused 422
+`labels_leave_rows_out` before any count is read, and a confirm whose caller's label state
+cannot be read 503 `label_state_unavailable`. The labelled rows a per-item retirement
 leaves served to nobody are counted only for a request with no caller and in an org that
 may hold no labelled row, and an offered grant counts a source's items only where the
-caller's labels keep every row of its namespace.
+caller is served every copy of its namespace.
 
 The op refuses 409 `consolidation_blocked`, before it reads any retiring registration's
 copies, while the survivor is not ready to take the tenant's copies (`_blocked`): its
@@ -157,10 +159,10 @@ _PREVIEW_NEEDED: Final = (
 COPIES_PER_ITEM_MAX: Final = 1.05
 # What a confirm by a caller whose labels may hide a copy it counts is told.
 _LABELS_LEAVE_ROWS_OUT: Final = (
-    "a consolidation is confirmed only by a caller whose labels leave out no row of a "
+    "a consolidation is confirmed only by a caller whose labels leave out no copy of a "
     "namespace it counts: the survivor's, each retiring registration's and those of the "
-    "tenant's other registrations. Yours may, or could not be read; an org admin whose "
-    "labels leave none out confirms it"
+    "tenant's other registrations kept without a reason. Yours may hide one; an org admin "
+    "who holds every removal entry there confirms it"
 )
 # not a setting: how far past its bound a survivor's permission clock may run, a rule the
 # op's reference states too
@@ -388,22 +390,28 @@ async def _served(
     labelled: bool,
 ) -> _Served:
     """What the caller is answered, from its label state alone, before any count is read.
-    The counts and what they decide go to a caller whose label scope keeps every row of
-    each namespace counted (`served_counts.kept_whole`): the survivor's, each retiring
-    registration's, and those of the tenant's other registrations, whose copies the
-    survivor's readiness counts (`_blocked`). A per-item copy lives in a mirror, where the
-    item check decides its reader. The labelled rows a per-item retirement leaves served
-    to nobody sit in any namespace's shadow under labels each item's list decides, which
-    no label state vouches the caller reads: they are counted for a request with no caller
-    and in an org that may hold no labelled row (`labelled`, `served_counts.held_back`)."""
+    The counts and what they decide go to a caller served every copy of each namespace
+    counted (`served_counts.copies_served`, which judges the namespace's removals alone): the
+    survivor's, each retiring registration's, and those of the tenant's other registrations
+    kept without a reason, whose copies the survivor's readiness counts (`_blocked`). A
+    confirm, which runs only for such a caller, refuses a label state that cannot be read
+    (`refuse_unread`); a dry run withholds the counts. A per-item copy lives in a mirror,
+    where the item check decides its reader. The labelled rows a per-item retirement leaves
+    served to nobody sit in any namespace's shadow under labels each item's list decides,
+    which no label state vouches the caller reads: they are counted for a request with no
+    caller and in an org that may hold no labelled row (`labelled`,
+    `served_counts.held_back`)."""
     named = {survivor.source_id, *(s.source_id for s in retiring)}
     others = [
         r
         for r in await source_covering.tenant_registrations(input.org, survivor.tenant_key)
-        if r.source_id not in named
+        if r.source_id not in named and not r.duplicate_reason
     ]
     counted = {survivor.namespace, *(s.namespace for s in retiring), *(r.namespace for r in others)}
-    whole = await served_counts.kept_whole(input.org, counted, op=OP) >= counted
+    kept = await served_counts.copies_served(
+        input.org, counted, op=OP, refuse_unread=not input.dry_run
+    )
+    whole = kept >= counted
     return _Served(whole, whole and (current_auth() is None or not labelled), others)
 
 
@@ -533,17 +541,17 @@ async def _shown(input: KnowledgeSourceConsolidateInput, plan: _Plan, r: _Retiri
         return
     first = documents.AddressPage([], [], "")
     only_here = view.only_here or 0  # withheld from a caller not answered the counts
+    counts_labelled = src.access in MIRROR_ACCESS and plan.served.labelled_rows
+    if src.access in MIRROR_ACCESS and not counts_labelled:
+        view.labelled_rows = view.labelled_rows_truncated = None
     if only_here or r.stranded:
         first = await documents.item_addresses(
             org, copies, plan.copies, after="", limit=_DRY_RUN_PAGE
         )
     if only_here:
         await _name(org, src, copies, first.only, view)
-        if src.access in MIRROR_ACCESS:
-            if plan.served.labelled_rows:
-                await _labelled(org, copies, first.only, view)
-            else:
-                view.labelled_rows = view.labelled_rows_truncated = None
+        if counts_labelled:
+            await _labelled(org, copies, first.only, view)
     # Edges cite the source's documents in its namespace: a mirror's are never mined.
     tally = await decision_lineage.source_decisions(org, src.namespace, src.name)
     view.decisions, view.decisions_kept = tally.unfrozen + tally.frozen, tally.frozen
@@ -774,8 +782,8 @@ async def _opened(
     """The other active sources a grant on the survivor's namespace opens to each reader
     it adds: those every reader of their namespace reads (`counts_shown`), at it and in
     the collections under it that the caller reads (`authz.readable_among`), each with the
-    items it holds where the caller's labels keep every row of its namespace
-    (`served_counts.kept_whole`), at most CONSOLIDATE_OPENS_MAX, counted side by side:
+    items it holds where the caller is served every copy of its namespace
+    (`served_counts.copies_served`), at most CONSOLIDATE_OPENS_MAX, counted side by side:
     never the survivor, nor a registration the consolidation retires or may retire
     (`leaving`). A source read per item or by its owner alone is none: a grant opens of its
     copies only those an item's list admits, and their count is a figure no caller is
@@ -797,7 +805,7 @@ async def _opened(
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    kept = await served_counts.kept_whole(org, (s.namespace for s in shown), op=OP)
+    kept = await served_counts.copies_served(org, (s.namespace for s in shown), op=OP)
     counts = await bounded_gather(_AT_ONCE, [_held_if(org, s, s.namespace in kept) for s in shown])
     out = [
         ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)
@@ -824,7 +832,7 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, served: _S
     a connected source stores no item a central copy already gives its owner
     (`source_covering`)."""
     if served.counts and (held := await documents.held_items(survivor.org, own)):
-        others = [r for r in served.others if not r.duplicate_reason]
+        others = served.others
         homes = await mirrors.single_live_mirrors(
             survivor.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)
         )

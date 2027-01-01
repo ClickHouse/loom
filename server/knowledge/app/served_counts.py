@@ -6,8 +6,8 @@ answers. Each counts every document it reaches, those its caller is not served i
 since that is what it deletes. So the counts go to a caller whose label scope keeps every
 row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
 state alone before any count is read; a consolidation's, over several namespaces, to one
-whose label scope keeps every row of each (`kept_whole`). A pending change is listed to
-every reader, so only in an org where no reader is hidden a row may what a change finds
+whose label scope leaves out no copy of each (`copies_served`). A pending change is listed
+to every reader, so only in an org where no reader is hidden a row may what a change finds
 decide whether it waits its hour (`held_back`, `plan_decides`). The audit row records the
 counts whole, whoever sent the op (`answered`, `whole`). Each op counts the source's copies
 in their home alone, never in a derived shadow, so a counted copy carries no label set and
@@ -26,6 +26,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import context as auth_context
+from server.auth import namespace_labels
 from server.auth.fail_closed import note_answered_unverified
 from server.core import label_scope, request_work
 from server.core.errors import LoomServerError
@@ -88,14 +89,22 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     return whole
 
 
-async def kept_whole(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
-    """Those of `namespaces` whose every row, and every row of whose derived shadow, the
-    request's caller is served (`label_scope.keeps_every_row`): the namespaces over whose
-    documents `op`, whose counts span several and whose audit row records none, may answer
-    its counts. Decided from the label state alone, before any count is read, as
-    `counts_whole` decides, the scope taken inside `request_work.uncollected()`. A scope
-    that cannot be read keeps none, noted in `degraded` (`label_scope_unread`). Where it
-    leaves one out, the request's store figures are held back
+async def copies_served(
+    org: str, namespaces: Iterable[str], *, op: str, refuse_unread: bool = False
+) -> frozenset[str]:
+    """Those of `namespaces` whose every stored copy of a source the request's caller is
+    served, for an op that counts the copies of several namespaces and whose audit row
+    records no count (`knowledge.source.consolidate`). A source keeps its copies in their
+    home namespace, never in a derived shadow, so a copy carries no label set and is hidden
+    from a reader only by a removal entry whose rule lapsed: a namespace is kept where the
+    caller's label scope read the removals and leaves out no row of the namespace itself
+    (`LabelScope.leaves_out`: no lapsed entry of it the caller does not hold, an entry whose
+    grant could not be verified among them). The shadow's label sets decide nothing here.
+    Decided from the label state alone, before any count is read, the scope taken inside
+    `request_work.uncollected()`. A scope that cannot be read keeps none, noted in
+    `degraded` (`label_scope_unread`); with `refuse_unread`, for a write that runs only for
+    a caller served every copy, it raises `LabelStateUnavailable` (503, retryable)
+    instead. Where it leaves one out, the request's store figures are held back
     (`request_work.withhold_store_parts`). A request with no caller keeps every one."""
     names = sorted(set(namespaces))
     if not names:
@@ -103,8 +112,10 @@ async def kept_whole(org: str, namespaces: Iterable[str], *, op: str) -> frozens
     try:
         with request_work.uncollected():
             scope = await label_scope.scope(org, names)
-        kept = frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
-    except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
+        kept = frozenset(n for n in names if not scope.leaves_out(n))
+    except Exception as e:  # an unread scope withholds the counts, or refuses a write
+        if refuse_unread:
+            raise namespace_labels.LabelStateUnavailable(retryable=True) from e
         degradations.partial(op, "label_scope_unread", e)
         kept = frozenset()
     if len(kept) < len(names):

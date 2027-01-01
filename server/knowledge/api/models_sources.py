@@ -6727,7 +6727,7 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     its permission clock has been past its bound for more than 7 days or is not known; 409
     copies_unresolved while a registration's copies cannot be found; 409
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
-    a collection-wide survivor holds. A caller whose labels may hide a row of a namespace
+    a collection-wide survivor holds. A caller whose labels may hide a copy in a namespace
     it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out."""
 
     org: str = Field(..., description="The org.")
@@ -6768,7 +6768,7 @@ class ConsolidateOpened(BaseModel):
         0,
         ge=0,
         description="Item addresses it holds a live copy of; null where your labels may hide "
-        "a row of its namespace.",
+        "a copy in its namespace.",
     )
 
 
@@ -6812,7 +6812,7 @@ class ConsolidateGrantOffer(BaseModel):
 class ConsolidateRetiring(BaseModel):
     """One retiring registration: what it holds against the survivor and what the confirm
     does with it. Each count is null, and the answer's `counts_withheld` true, for a caller
-    whose labels may hide a row of a namespace the consolidation counts."""
+    whose labels may hide a copy in a namespace the consolidation counts."""
 
     namespace: str = Field(description="The registration's namespace.")
     name: str = Field(description="The registration's name.")
@@ -6919,7 +6919,7 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     )
     counts_withheld: bool = Field(
         False,
-        description="True when your labels may hide a row of a namespace the consolidation "
+        description="True when your labels may hide a copy in a namespace the consolidation "
         "counts: each retiring registration's counts are null and no item is named, and only "
         "a caller whose labels hide none confirms it.",
     )

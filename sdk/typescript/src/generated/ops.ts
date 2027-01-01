@@ -15100,7 +15100,7 @@ export interface ConsolidateOpened {
   namespace: string;
   /** The source's name. */
   name: string;
-  /** Item addresses it holds a live copy of; null where your labels may hide a row of its namespace. */
+  /** Item addresses it holds a live copy of; null where your labels may hide a copy in its namespace. */
   items?: number | null;
 }
 
@@ -15123,7 +15123,7 @@ export interface KnowledgeSourceConsolidateOutput {
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. '' when… */
   preview_sha256?: string;
-  /** True when your labels may hide a row of a namespace the consolidation counts: each retiring registration's counts are null and no item is named, and only a… */
+  /** True when your labels may hide a copy in a namespace the consolidation counts: each retiring registration's counts are null and no item is named, and only a… */
   counts_withheld?: boolean;
 }
 

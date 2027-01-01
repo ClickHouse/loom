@@ -29,6 +29,10 @@ const NAMED = 20;
 // What a dry run whose counts are withheld says, in place of the confirm.
 const WITHHELD =
   "Your labels may hide copies these registrations count, so Loom shows no counts and you can't consolidate them. An org admin whose labels hide nothing here can.";
+// What a dry run notes when it could not read the caller's labels, and what the dialog says.
+const LABELS_UNREAD_NOTE = "knowledge.source.consolidate: label_scope_unread";
+const LABELS_UNREAD =
+  "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.";
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
 const people = (n: number) => `${fmtInt(n)} ${n === 1 ? "person" : "people"}`;
@@ -61,8 +65,16 @@ function decisionsLine(r: ConsolidateRetiring): string {
   return `${fmtInt(r.decisions)} decisions mined from its copies; ${fmtInt(r.decisions_kept)} that people confirmed, pinned or recorded an outcome for stay.`;
 }
 
+/** The rows a retirement leaves served to nobody: counted, or, where they are not counted
+ *  for the caller, a warning while it holds items only it holds. */
 function labelledLine(r: ConsolidateRetiring): string | null {
-  if (!r.labelled_rows || r.outcome !== "retire") return null;
+  if (r.outcome !== "retire") return null;
+  if (r.labelled_rows === null) {
+    return (r.only_here ?? 0) > 0
+      ? "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion."
+      : null;
+  }
+  if (!r.labelled_rows) return null;
   const n = `${fmtInt(r.labelled_rows)}${r.labelled_rows_truncated ? "+" : ""}`;
   return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
@@ -287,7 +299,7 @@ export function ConsolidateDialog({
             )}
             {answer.counts_withheld && !done && (
               <p className="m-0 text-warn" role="status">
-                {WITHHELD}
+                {answer.degraded?.some((note) => note.startsWith(LABELS_UNREAD_NOTE)) ? LABELS_UNREAD : WITHHELD}
               </p>
             )}
             <section aria-label="Retiring registrations" className="space-y-2">

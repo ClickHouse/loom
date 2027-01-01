@@ -71,7 +71,7 @@ class ValidationError(LoomServerError):
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
     leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
-    for a confirm by a caller whose labels may leave out rows of a namespace it counts.
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage

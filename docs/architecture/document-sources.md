@@ -3536,14 +3536,17 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   and listed `label_item_gone`. Last, the decisions mined from its copies in its namespace
   (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
-The counts, and the outcomes and refusals they decide, go only to a caller whose label
-scope keeps every row of each namespace counted and of its derived shadow
-(`label_scope.keeps_every_row`, through `served_counts.kept_whole`): the survivor's, each
-retiring registration's, and those of the tenant's other registrations, whose copies the
-survivor's readiness counts. This is decided from the label state alone before any count
-is read: in the dry run once the registrations are read, in the confirm under the lease. A
-request with no caller is answered every count. Any other caller's dry run reads no copy
-and answers `counts_withheld: true`:
+The counts, and the outcomes and refusals they decide, go only to a caller served every
+copy of each namespace counted (`served_counts.copies_served`): the survivor's, each
+retiring registration's, and those of the tenant's other registrations kept without a
+reason, whose copies the survivor's readiness counts. A source keeps its copies in their
+home namespace, never in a derived shadow, so a copy carries no label set and is hidden
+only by a removal entry whose rule lapsed. A namespace is judged by its removals alone:
+the caller's label scope read them and holds every lapsed entry of it
+(`LabelScope.leaves_out`), whatever label sets its shadow holds. This is decided before
+any count is read: in the dry run once the registrations are read, in the confirm under
+the lease. A request with no caller is answered every count. Any other caller's dry run
+reads no copy and answers `counts_withheld: true`:
 
 - each retiring registration's `items`, `shared`, `only_here`,
   `only_here_named_truncated`, `labelled_rows` and `labelled_rows_truncated` are null and
@@ -3555,18 +3558,21 @@ and answers `counts_withheld: true`:
 
 The decisions are counted for every caller, each judged by its own row. Such a caller's
 confirm answers `VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`) before any count
-is read. A label state that cannot be read answers as such a caller, and the dry run names
-`knowledge.source.consolidate: label_scope_unread` in `degraded`. The labelled rows a
-per-item retirement leaves served to nobody sit in any namespace's shadow, under labels
-each item's list decides, which no label state vouches a caller reads: `labelled_rows` is
-counted for a request with no caller and in an org that may hold no labelled row
-(`label_scope.may_hold_labelled_rows`), and is null for a registration read per item
-elsewhere. An offered grant counts the items of a source it opens only where the caller's
-label scope keeps every row of that source's namespace, and answers them null otherwise.
-In an org that may hold a labelled row the request's store figures are held back
-(`served_counts.held_back`). The `labels_not_repointable` check below still reads whether
-any labelled row of the org carries a per-item copy a collection-wide survivor holds,
-whoever the caller: it keeps a retirement from serving that row to nobody.
+is read. A label state that cannot be read withholds the dry run's counts, which names
+`knowledge.source.consolidate: label_scope_unread` in `degraded`, and refuses the confirm
+with `BACKEND_UNAVAILABLE` (503, `reason: label_state_unavailable`, retryable). The
+labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow,
+under labels each item's list decides, which no label state vouches a caller reads:
+`labelled_rows` is counted for a request with no caller and in an org that may hold no
+labelled row (`label_scope.may_hold_labelled_rows`), and is null for a registration read
+per item elsewhere. The dashboard then warns, while the registration holds an item only it
+holds, that rows labelled with one may be served to nobody and listed for deletion. An
+offered grant counts the items of a source it opens only where the caller is served every
+copy of that source's namespace, and answers them null otherwise. In an org that may hold
+a labelled row the request's store figures are held back (`served_counts.held_back`). The
+`labels_not_repointable` check below still reads whether any labelled row of the org
+carries a per-item copy a collection-wide survivor holds, whoever the caller: it keeps a
+retirement from serving that row to nobody.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is

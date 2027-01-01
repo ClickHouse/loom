@@ -1764,6 +1764,37 @@ describe("Health → Sources → Duplicates", () => {
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
+  it("warns of rows a retirement may leave unserved when they are not counted", async () => {
+    const dialog = await openConsolidate(
+      dryRun({ retiring: [retiringRow({ only_here: 1, labelled_rows: null, labelled_rows_truncated: null })] }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says to retry when the dry run could not read the admin's labels", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_scope_unread (LabelStateUnavailable)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/may be served to nobody/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("counts everyone apart from the people it names", async () => {
     const dialog = await openConsolidate(
       dryRun({
