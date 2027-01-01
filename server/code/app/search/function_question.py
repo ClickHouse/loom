@@ -85,16 +85,20 @@ def excerpt_question(query: str) -> str | None:
     return question
 
 
+def _pronouns(text: str) -> str:
+    # The setup can name the method while a later request uses a pronoun.
+    return re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
+
+
 def asks_for_wrapper(text: str, name: str) -> bool:
     # "What returns f?" names the callee as the object of the verb.
     # "What returns from f?" asks about f itself.
-    return any(m[1].casefold() == name.casefold() for m in _WRAPPED.finditer(text))
+    targets = {"it", name.casefold()}
+    return any(m[1].casefold() in targets for m in _WRAPPED.finditer(_pronouns(text)))
 
 
 def _asks_for_its_callers(text: str) -> bool:
-    # The setup can name the method while a later request uses a pronoun.
-    intent = re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
-    return asks_for_named_callers(intent, "it") or asks_for_wrapper(intent, "it")
+    return asks_for_named_callers(_pronouns(text), "it")
 
 
 def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int | None:

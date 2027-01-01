@@ -128,9 +128,11 @@ async def test_a_quoted_path_argument_cannot_change_the_go_cursor_pool(
     assert "forwarded" not in result.score_explanation
 
 
+@pytest.mark.parametrize("query", [_QUERY, "I call Queue.Writer() on a child. What wraps it?"])
 @pytest.mark.parametrize("first, later", [("auto", "auto"), ("auto", "none"), ("none", "auto")])
 async def test_the_helper_uses_a_second_slot_from_its_own_file(
     monkeypatch: pytest.MonkeyPatch,
+    query: str,
     first: str,
     later: str,
 ) -> None:
@@ -139,7 +141,7 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         cast(Any, _Queue()),
         "acme",
         "code-q",
-        query=_QUERY,
+        query=query,
         top_k=5,
         bodies=first,
         embedding_model="q",
@@ -162,7 +164,7 @@ async def test_the_helper_uses_a_second_slot_from_its_own_file(
         cast(Any, _Queue()),
         "acme",
         "code-q",
-        query=_QUERY,
+        query=query,
         top_k=6,
         page_offset=5,
         bodies=later,
