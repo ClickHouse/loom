@@ -35935,6 +35935,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_queued_write_label_scope.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1358. **The curator's dry run of a drafted answer and the close of a correction it
+      prepared, `reflection_distill`'s contrast reflection and an instance transfer's
+      import are judged beside only the rows every reader of the namespace reads** (no
+      migration, no setting, no stored form, no wire field; `label_scope.judged_as`,
+      `namespace_labels.unattended_loader`). N binds the label scope of no principal around
+      each of these writes, whoever the pass or the transfer runs for, so their verdicts
+      take no row whose removal lapsed, and while the removals are unread no row that
+      carries one; the close reads the fact it corrects in that scope too. N-1 judges them
+      with the plain filter and weighs every row, the lapsed ones included. While both
+      serve, a draft N-1 checks can end `duplicate_of_fact` or `pinned_conflict` beside
+      such a row, a correction N-1 prepares can be cancelled `already_stated` or
+      `pinned_conflict`, a contrast reflection N-1 writes can be merged into or refused by
+      one, and an import N-1 runs can fold a memory into one and count it
+      `memories_not_admitted`, where N judges each as beside no such row. A row N-1 judged
+      so keeps its status and links after the upgrade. Neither build stores anything new,
+      so a rollback needs no step. `tests/unit/test_worker_write_label_scope.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

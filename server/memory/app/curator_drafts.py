@@ -49,7 +49,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import lease_writes, leases, pg
+from server.auth import namespace_labels
+from server.core import label_scope, lease_writes, leases, pg
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.errors import ErasureUnfinished, LLMDisabledError, LoomServerError
 from server.core.naming import is_reserved_name
@@ -277,12 +278,18 @@ async def _refused(org: str, namespace: str, row: dict[str, Any]) -> str:
     """Step 9: the code of what keeps `memory.set` from taking the candidate's answer
     as a fact, '' when it would take it. The write is the one a promotion sends, as a
     dry run: it writes nothing. Its embedding is a call made for the org, recorded as
-    the namespace's spend."""
+    the namespace's spend. The pass runs in no request: the write is judged in the
+    label scope of no principal (`namespace_labels.unattended_loader`), beside only the
+    rows every reader of the namespace reads, so no row whose removal lapsed merges,
+    refuses or flags it and picks the question's code."""
     write = curator_draft_review.fact(org, namespace, row)
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        with customer.for_org(org, namespace=namespace):
+        with (
+            customer.for_org(org, namespace=namespace),
+            label_scope.judged_as(namespace_labels.unattended_loader()),
+        ):
             answer = await handle_memory_set(write.model_copy(update={"dry_run": True}))
     except customer.HOLDS:
         raise
