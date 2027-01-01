@@ -361,6 +361,41 @@ async def test_a_bulk_get_reads_links_for_the_fields_that_serve_them(links, stor
 
 
 @pytest.mark.asyncio
+async def test_a_listed_memory_takes_no_link_of_its_kept_version(
+    links, stored, monkeypatch
+) -> None:
+    """A person's kept version in the derived shadow holds the listed row's id and its
+    inputs: the list, the bulk read and the read by id serve the listed row's links alone,
+    whether the kept version's links are stored beside them or not."""
+
+    async def served() -> list[Any]:
+        listed = (await _listed()).entries
+        bulk = (await _bulk()).results["changed"]
+        with monkeypatch.context() as m:
+            m.setattr(pg, "enabled", lambda: True)  # the read by id goes to the authority
+            by_id = await _by_id()
+        return [
+            *[_coded(e) for e in listed],
+            _coded(bulk),
+            [(c.path, c.state) for c in bulk.code],
+            _coded(by_id),
+        ]
+
+    alone = await served()
+    kept = {"namespace": "n~derived", "path": "src/b.py", "changed_since": "d" * 40}
+    links.rows.append(_link(1, "missing", **kept))
+    beside = await served()
+    assert alone == [
+        _CHANGED,
+        {},
+        _CHANGED,
+        [("src/a.py", "changed"), ("src/a.py", "fresh")],
+        _CHANGED,
+    ]
+    assert beside == alone
+
+
+@pytest.mark.asyncio
 async def test_get_by_id_says_what_memory_get_says(links, stored, monkeypatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert _coded(await _by_id()) == _CHANGED

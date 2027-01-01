@@ -41,7 +41,7 @@ from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
 from server.memory.store import records
-from server.memory.store.code_links import LinkRow
+from server.memory.store.code_links import LinkRow, StoredAt
 from server.observability import degradations
 from server.settings import settings
 
@@ -160,9 +160,9 @@ async def lessons_for_symbol(
     )
     served, _dropped = await current_file_rows(org, served, requested=False)
     _note_lessons(served)
-    rows = {str(r["mid"]): r for r in served}
+    rows = {links_store.stored_at(r): r for r in served}
     # a link of a row the read left out (another writer's in a shadow) names nothing
-    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
+    matched = [(a, s, hint) for a, s, hint in matched if links_store.stored_at(a) in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -171,7 +171,7 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows[a["memory_id"]]
+        row = rows[links_store.stored_at(a)]
         if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:
@@ -582,13 +582,13 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     return result
 
 
-def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[str]:
-    """The memories whose code changed: a memory's state is that of its first matched
-    link, as the ranking of `lessons_for_symbol` reads it."""
-    states: dict[str, str] = {}
+def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[StoredAt]:
+    """The memories whose code changed, by name and id: a memory's state is that of its first
+    matched link, as the ranking of `lessons_for_symbol` reads it."""
+    states: dict[StoredAt, str] = {}
     for a, state, _ in matched:
-        states.setdefault(a["memory_id"], state)
-    return [mid for mid, state in states.items() if state == "changed"]
+        states.setdefault(links_store.stored_at(a), state)
+    return [at for at, state in states.items() if state == "changed"]
 
 
 def _verified_matches(
@@ -596,11 +596,11 @@ def _verified_matches(
 ) -> list[tuple[LinkRow, str, str]]:
     """Check every matching link before a branch or a permission check hides its marks."""
     blocked = {
-        link["memory_id"]
+        links_store.stored_at(link)
         for link, state, _ in matched
         if state != "fresh" or link["deps_changed"] or link["deps_more"]
     }
-    return [entry for entry in matched if entry[0]["memory_id"] not in blocked]
+    return [entry for entry in matched if links_store.stored_at(entry[0]) not in blocked]
 
 
 def _matched(
