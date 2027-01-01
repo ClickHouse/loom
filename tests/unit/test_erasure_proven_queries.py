@@ -23,6 +23,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import pg
+from server.core.ch_params import folded_names
 from server.core.errors import BackendUnavailableError
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
@@ -58,7 +59,7 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read.sql
         # No request names the trace, and a version that holds another text drops it.
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
-        assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
+        assert f" AND has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     # No spelling, no read.
     none = asyncio.run(steps_proven.proven_query_rows(ORG, [], ch=ch))  # type: ignore[arg-type]
     assert none == {"loom.memory": {}, "loom.memory_versions": {}}
@@ -71,7 +72,7 @@ def test_a_key_another_writer_wrote_a_version_at_is_shared() -> None:
     assert shared == {B}
     (read,) = ch.calls
     assert read.params == {"org": ORG, "spellings": SPELLINGS, "keys": [A, B]}
-    assert f"{ACTOR_SUBJECT} NOT IN {{spellings:Array(String)}}" in read.sql
+    assert f" AND NOT has({folded_names('spellings')}, {ACTOR_SUBJECT})" in read.sql
     assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in read.sql
     # No key, no read.
     assert asyncio.run(steps_proven.shared_keys(ORG, SPELLINGS, set(), ch=ch)) == set()  # type: ignore[arg-type]
@@ -560,7 +561,24 @@ def test_a_run_purges_again_only_until_its_wait_runs_out(purge: _Purge) -> None:
     assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
 
 
-def test_a_key_still_left_with_nothing_running_fails_the_step_after_one_more_purge(
+def test_a_purge_whose_two_mutation_rounds_each_ended_at_once_is_confirmed(
+    purge: _Purge,
+) -> None:
+    """Fails when the step gives up with the rows gone: the entity rows' mutation ended
+    before the first look for one and the history's before the second, so neither wait found
+    a mutation, and only the third purge finds nothing left."""
+    purge.rounds = [set(), set(), {A[1], B[1]}]
+    assert _run() == 2
+    assert len(purge.calls) == 3 and purge.waited == []
+
+
+def test_a_purge_that_confirmed_a_key_gives_the_rest_their_rounds_again(purge: _Purge) -> None:
+    purge.rounds = [set(), {A[1]}, set(), {B[1]}]
+    assert _run() == 2
+    assert [len(c["keys"]) for c in purge.calls] == [2, 2, 1, 1]
+
+
+def test_a_key_still_left_with_nothing_running_fails_the_step_after_its_rounds(
     purge: _Purge,
 ) -> None:
     """Fails when the step reports done with records left, or when the ledger keeps the
@@ -568,7 +586,7 @@ def test_a_key_still_left_with_nothing_running_fails_the_step_after_one_more_pur
     erasure's status."""
     with pytest.raises(BackendUnavailableError) as raised:
         _run()
-    assert len(purge.calls) == 2
+    assert len(purge.calls) == 3
     assert not isinstance(raised.value, MutationsAhead)
     failed = ErasureStepError(steps_proven.PROVEN_STEP, raised.value)
     assert str(failed) == (

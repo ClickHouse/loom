@@ -44,6 +44,8 @@ def test_a_rename_plan_initializes_sealing_before_opening_person_keys(monkeypatc
         from_postgres=None,
         orgs=["source"],
         as_org="target",
+        wait_for_erasures=0,
+        person_addresses_file=None,
         source_secret_file=root,
         live=False,
         dry_run=True,
@@ -200,14 +202,185 @@ def test_rename_checks_the_completed_preview_and_its_copy_before_staging(monkeyp
     for key in (preview, erasure):
         row = {"erasure_id": key, "kind": "preview_person", "value": person_record("source")}
         people.translate("speaker_erasure_items", row)
+        assert row["kind"] == "archived_preview_person"
         assert json.loads(row["value"]) == json.loads(person_record("target"))
+    for kind in ["held", "decision", "erased", "document", "deleted"]:
+        work = {"erasure_id": erasure, "kind": kind, "value": '{"doc_id":"original"}'}
+        people.translate("speaker_erasure_items", work)
+        assert work == {"erasure_id": erasure, "kind": kind, "value": '{"doc_id":"original"}'}
     for kind, value, key in [
         ("preview_person_keys", '{"keys":["unknown"]}', preview),
         ("preview_person", person_record("target"), erasure),
-        ("preview_namespace", metadata[0][0], "unconfirmed"),
-        ("preview_runs", "{}", preview),
+        ("held", "{}", "unconfirmed"),
+        ("unknown", "{}", erasure),
+        ("derived", "[]", erasure),
+        ("derived", '{"outside_runs":["unknown"]}', erasure),
     ]:
         metadata.append((value, kind, key))
         with pytest.raises(MoveRefused, match="speaker_erasure_items"):
             People().prepare((None, "a"), (None, "b"), "source", "target", None)
         metadata.pop()
+
+
+def test_verified_accounts_and_aliases_can_supply_contact_history(monkeypatch):
+    from server.cli import consolidate_people
+    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "namespaces FINAL":
+            assert VERIFIED_EMAIL_SQL in where and "active" in where
+            yield (EMAIL,)
+        if table == "person_aliases FINAL":
+            assert "state = 'verified'" in where
+            yield ("other@example.test",)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    assert set(consolidate_people._contacts((None, "loom"), "source")) == {
+        EMAIL,
+        "other@example.test",
+    }
+
+
+@pytest.mark.parametrize("origin", ["person_aliases FINAL", "namespaces FINAL", "discussion_turns"])
+def test_an_unverified_address_can_only_rekey_an_existing_identifier(origin, monkeypatch):
+    from server.cli import consolidate_people
+
+    before = person_hash.person_hash("source", "email", EMAIL)
+    other = "unknown@example.test"
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == origin:
+            if table == "person_aliases FINAL" and "pending" in where:
+                yield (EMAIL,)
+                yield (other,)
+            if table == "namespaces FINAL" and "password_hash !=" in where:
+                yield (EMAIL,)
+                yield (other,)
+            if table == "discussion_turns" and columns.startswith("participants, notEmpty"):
+                yield (
+                    json.dumps([dict(email=e, email_verified=False) for e in (EMAIL, other)]),
+                    False,
+                )
+        if table == "person_address_history":
+            yield (before,)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    people = People()
+    people.prepare((None, "loom"), (None, "loom"), "source", "target", None)
+    assert people.addresses == {before: person_hash.person_hash("target", "email", EMAIL)}
+    assert not people.keys
+    with pytest.raises(MoveRefused):
+        people.translate("org_identity_people", {"address_sha256": "unmatched"})
+
+
+@pytest.mark.parametrize("email", [EMAIL, "", "other@example.test"])
+def test_a_participants_own_key_can_confirm_an_address_for_rekeying_only(email, monkeypatch):
+    from server.cli import consolidate_people
+
+    before = keyed_hash.person_key(
+        person_hash.person_hash("source", "email", EMAIL), entity_key=OLD
+    )
+    after = keyed_hash.person_key(person_hash.person_hash("target", "email", EMAIL), entity_key=NEW)
+    participant = dict(email=email, email_verified=False, person_keys=[before])
+    turns = [
+        json.dumps([dict(person_keys=[before])]),
+        json.dumps([participant, dict(email=EMAIL, email_verified=False, person_keys=[])]),
+    ]
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "discussion_turns":
+            if first:
+                yield (1,)
+                return
+            for raw in turns:
+                if columns == "participants":
+                    yield (raw,)
+                elif columns.endswith("notEmpty(person_keys)"):
+                    yield raw, True
+                else:
+                    yield raw, [before]
+        elif table in ("entity_pairs", "decision_sources"):
+            yield ([before],)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    monkeypatch.setattr(consolidate_people, "_entity_key", lambda store, seal: OLD if seal else NEW)
+    people = People()
+    args = ((None, "loom"), (None, "loom"), "source", "target", lambda purpose, value: value)
+    if email != EMAIL:
+        with pytest.raises(MoveRefused, match="cannot translate"):
+            people.prepare(*args)
+        return
+    people.prepare(*args)
+    assert people.keys == {before: after}
+    assert not people.addresses and not people.titles and not people.forms
+    row = {"participants": turns[1], "person_keys": [before]}
+    people.translate("discussion_turns", row)
+    assert json.loads(row["participants"])[0] == dict(participant, person_keys=[after])
+    assert row["person_keys"] == [after]
+
+
+def test_a_historical_address_matches_only_its_own_stored_identifiers(monkeypatch, tmp_path):
+    from server.cli import consolidate_people
+
+    before = person_hash.person_hash("source", "email", EMAIL)
+    after = person_hash.person_hash("target", "email", EMAIL)
+    other = "retired@corp"
+    old = keyed_hash.person_key(person_hash.person_hash("source", "email", other), entity_key=OLD)
+    new = keyed_hash.person_key(person_hash.person_hash("target", "email", other), entity_key=NEW)
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "person_address_history":
+            yield (before,)
+        if table == "entity_pairs":
+            yield (1,) if first else ([old],)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    monkeypatch.setattr(consolidate_people, "_entity_key", lambda store, seal: OLD if seal else NEW)
+    path = tmp_path / "directory"
+    args = ((None, "loom"), (None, "loom"), "source", "target", lambda purpose, value: value)
+    path.write_text(EMAIL)
+    with pytest.raises(MoveRefused, match="entity_pairs.*--person-addresses-file"):
+        People().prepare(*args, addresses_file=path)
+    path.write_text(f"\n{EMAIL}\n{other}\n{EMAIL}\n")
+    people = People()
+    people.prepare(*args, addresses_file=path)
+    assert people.addresses == {before: after}
+    assert people.keys[old] == new
+    assert EMAIL not in repr(people) and other not in repr(people)
+    with pytest.raises(MoveRefused):
+        people.translate("decision_sources", {"speaker_keys": ["unknown"]})
+
+
+@pytest.mark.parametrize(
+    "data", [None, b"", b"\xff", b"bad address", b"one@example.test,two@example.test"]
+)
+def test_a_bad_directory_file_names_no_address_or_path(tmp_path, data):
+    from server.cli import consolidate_people
+
+    path = tmp_path / EMAIL
+    if data is not None:
+        path.write_bytes(data)
+    with pytest.raises(MoveRefused, match="--person-addresses-file") as caught:
+        list(consolidate_people._roster(path))
+    assert "@" not in str(caught.value)
+    assert "bad address" not in str(caught.value)
+
+
+def test_a_renamed_preview_keeps_its_evidence_but_cannot_authorize_another_request():
+    people = _directory()
+    for kind in (
+        "preview_namespace",
+        "preview_person",
+        "preview_runs",
+        "preview_doc",
+        "preview_derived",
+    ):
+        row = {"erasure_id": "old", "kind": kind, "value": "historical evidence"}
+        people.translate("speaker_erasure_items", row)
+        assert row == {
+            "erasure_id": "old",
+            "kind": "archived_" + kind,
+            "value": "historical evidence",
+        }
+        people.translate("speaker_erasure_items", row)
+        assert row["kind"] == "archived_" + kind

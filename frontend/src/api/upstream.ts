@@ -63,7 +63,9 @@ export interface UpstreamChange extends RowRef {
   relation: UpstreamRelation;
   change: UpstreamChangeKind;
   changed_at: string;
-  /** Who made the change; null for a retirement and an expiry, which name no writer. */
+  /** Who made the change; null for a retirement and an expiry, which name no writer,
+   *  and for a change made where a version's stated end or expiry passed and handed the
+   *  row to its version under the other name, which nobody wrote. */
   changed_by?: string | null;
   /** Under refuted and set_aside, what refuted the upstream or why it was set aside. */
   cause?: UpstreamCause;

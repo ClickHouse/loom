@@ -44,7 +44,7 @@ from typing import Final, NamedTuple
 from server.auth.authz import Role
 from server.auth.context import current_auth
 from server.core import cut_deadline
-from server.core.ch import plain_reads, set_query_tag, set_quota_key, statement_timeout
+from server.core.ch import plain_reads, set_query_tag, statement_timeout
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -79,6 +79,7 @@ from server.memory.domain.upstream import (
     counted,
     standing,
     state_run_start,
+    version_ref,
 )
 from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
@@ -256,10 +257,10 @@ async def _refresh(key: tuple[str, str]) -> None:
     """Build the namespace's list again and cache it. A failed build is due again after
     `REFRESH_S`: the list held then still answers, and without one an empty partial one
     does."""
-    from server.auth.context import org_quota_key
+    from server.auth.context import set_org_keys
 
     set_query_tag("memory.names_replaced")
-    set_quota_key(org_quota_key(key[0]))
+    set_org_keys(key[0])
     try:
         with statement_timeout(STATEMENT_S):
             await _build(key)
@@ -365,7 +366,7 @@ async def _judge(org: str, namespace: str, rows: Sequence[ReplacedRow]) -> dict[
     read = await upstream.read_keys(org, namespace, keys, scope=WHOLE_NAMESPACE)
     lagging = upstream.lagging_ids(read.versions, read.heads)
     # On the clock of `still_changed`: a redaction replaces no text.
-    at_key = {key: upstream.key_rows(read, key, redactions=False) for key in keys}
+    at_key = {key: upstream.key_rows(read, key, now=now, redactions=False) for key in keys}
     histories = {
         (row.key, row.memory_id): states
         for row in rows
@@ -402,7 +403,7 @@ async def _replacements(
     """The texts of `pairs` read and compared: the replacements that dropped a name, by the
     row of the decision, newest first."""
     olds = await past_time.read_versions(
-        org, namespace, [(p.old.identity, p.old.version) for p in pairs], started_s=started_s
+        org, namespace, [version_ref(p.old) for p in pairs], started_s=started_s
     )
     today = await past_time.rows_today(
         org, namespace, list({_key_id(pair.stands) for pair in pairs})
@@ -410,7 +411,7 @@ async def _replacements(
     texts = [
         (pair, old, new)
         for pair in pairs
-        if (answer := olds.answers.get((pair.old.identity, pair.old.version)))
+        if (answer := olds.answers.get(version_ref(pair.old)))
         and answer.serves_value
         and (old := answer.row)
         and answer.sensitivity != "high"
@@ -523,7 +524,7 @@ def _replacement(
     return Replacement(
         decision=RowRef(namespace, *pair.old.identity),
         memory_id=pair.old.memory_id,
-        version=pair.old.version,
+        version=version_ref(pair.old)[1],
         stood=pair.old.at,
         at=pair.at,
         change=pair.change,

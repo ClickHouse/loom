@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._apply import add_apply_flags
+from server.cli.instance_wait import add_erasure_wait
 
 STATE = "merge.json"  # what the dry run fetched, from where: --apply refuses another
 BUNDLE = "bundle"
@@ -53,6 +54,7 @@ class Source:
     with_memory_history: bool = False
     with_activity: bool = False
     with_mirrored_turns: bool = False
+    wait_for_erasures: int = 0
 
     def state(self, map_text: str) -> dict[str, Any]:
         """The record an apply checks: the dry run's source, selection and map."""
@@ -65,6 +67,15 @@ class Source:
             **({"with_mirrored_turns": True} if self.with_mirrored_turns else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
+
+
+def add_defer_wider_access(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--defer-wider-access",
+        action="store_true",
+        help="Leave turns with extra destination reader grants pending. Apply exits 3 "
+        "while turns remain. Keep the bundle and retry after correcting the grants",
+    )
 
 
 def add_merge_parser(isub: Any, run: Any) -> None:
@@ -141,6 +152,8 @@ def add_merge_parser(isub: Any, run: Any) -> None:
         help="With --from-env on ClickHouse, include activity and turns restricted to "
         "matching mirrored documents",
     )
+    add_erasure_wait(m, requires="With --from-env. ")
+    add_defer_wider_access(m)
     m.add_argument(
         "--map",
         type=Path,
@@ -186,6 +199,8 @@ def source_of(args: argparse.Namespace) -> Source:
             raise MergeRefused("--namespace selects what an export writes: a bundle holds its own")
     if kind in ("env", "url") and not orgs:
         raise MergeRefused("name the source orgs to bring with --org")
+    if args.wait_for_erasures and kind != "env":
+        raise MergeRefused("--wait-for-erasures needs --from-env. Otherwise wait on the export")
     if args.with_mirrored_turns and kind != "env":
         raise MergeRefused("--with-mirrored-turns needs --from-env or a source export with it")
     if (args.with_memory_history or args.with_activity) and kind != "env":
@@ -203,6 +218,7 @@ def source_of(args: argparse.Namespace) -> Source:
         args.with_memory_history,
         args.with_activity,
         args.with_mirrored_turns,
+        args.wait_for_erasures,
     )
 
 
@@ -283,7 +299,13 @@ def run_merge(args: argparse.Namespace) -> int:
         bundle = _prepare(src, work, map_text, args.from_token_file)
     else:
         bundle = _prepared(src, work, map_text)
-    rc = _import(bundle, work / MAP, dry_run=args.dry_run, expect_plan=args.expect_plan)
+    rc = _import(
+        bundle,
+        work / MAP,
+        dry_run=args.dry_run,
+        expect_plan=args.expect_plan,
+        defer_wider_access=args.defer_wider_access,
+    )
     if rc == 0 and args.dry_run:
         held = "" if src.kind == "bundle" else f"the bundle waits in {work / BUNDLE}, and "
         print(f"{held}--apply writes this plan from it", file=sys.stderr)
@@ -406,6 +428,8 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
             argv.append("--with-activity")
         if src.with_mirrored_turns:
             argv.append("--with-mirrored-turns")
+        if src.wait_for_erasures:
+            argv += ["--wait-for-erasures", str(src.wait_for_erasures)]
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(
@@ -435,10 +459,18 @@ def _token(path: Path) -> str:
     return token
 
 
-def _import(bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str) -> int:
+def _import(
+    bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str, defer_wider_access: bool
+) -> int:
     from server.cli.instance import cmd_import
 
-    args = argparse.Namespace(bundle=bundle, map=map_file, dry_run=dry_run, expect_plan=expect_plan)
+    args = argparse.Namespace(
+        bundle=bundle,
+        map=map_file,
+        dry_run=dry_run,
+        expect_plan=expect_plan,
+        defer_wider_access=defer_wider_access,
+    )
     return cmd_import(args)
 
 

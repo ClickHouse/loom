@@ -54,12 +54,19 @@ deleted, so the check refuses while a turn carries a label set. Below the releas
 erases the turns a capture drawn from per-item reads stores with its facts in a derived
 shadow (`label_scope.CAPTURE_TURNS_MIGRATION`) a build's session and person erasures
 leave those turns behind and pass their census, so the check refuses while an evidence
-row or a capture's raw-turn chunk is stored in a shadow. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the memory and document
-rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
-label sets, the item reads, the tasks, the unsent task events and the source registry
-from Postgres under the Postgres authority, which holds them there. It needs no running
-server (docs/operations/upgrades.md).
+row or a capture's raw-turn chunk is stored in a shadow. Below the release that erases the
+chunks an evidence import stores with no user in a derived shadow
+(`label_scope.IMPORT_CHUNKS_MIGRATION`) a build's user erasure leaves such a chunk whose
+parent row lies in the target, and its links, and passes its census, and it names a chunk
+with no user in the target by every link at its session and index, so one a removal hides
+names and holds the one beside it; the check refuses while an imported chunk with no user
+is stored under a label, in a shadow or in the target with a removal. Every line reads with
+the deployment's credentials:
+ClickHouse, and the registered bots, the memory and document rows not yet delivered to
+ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
+the tasks, the unsent task events and the source registry from Postgres under the Postgres
+authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -84,6 +91,7 @@ from server.core.label_scope import (
     CAPTURE_TURNS_MIGRATION,
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
+    IMPORT_CHUNKS_MIGRATION,
     KEPT_SIDES_MIGRATION,
     KEPT_SUFFIX,
     LABEL_READER_MIGRATION,
@@ -102,6 +110,7 @@ from server.core.label_scope import (
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+from server.memory.domain.provenance import OKF_TRACE_PREFIX
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import MEMORY_ROW
@@ -131,6 +140,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (DISCLOSURE_MIGRATION, "a source's disclosure option is read"),
     (TURN_PER_ITEM_MIGRATION, "conversation turns carry items"),
     (CAPTURE_TURNS_MIGRATION, "a capture's turns are stored with its facts"),
+    (IMPORT_CHUNKS_MIGRATION, "an import's chunks are stored with no user in a shadow"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
@@ -282,8 +292,10 @@ SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(defa
 _DERIVED_STATE = """
 SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL"""
 # The derived tables the line counts: the link ends are the links again, by end, written by
-# their view, so each link is counted once, in `item_links`.
-_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
+# their view, so each link is counted once, in `item_links`. A mark episode carries removals
+# only in a derived shadow, and no build below the derived release reads a shadow
+# document's episodes, so the line leaves `document_marks` out.
+_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE, "loom.document_marks"}))
 
 # Whether a link target check carries a removal, its link's or its target holders': row
 # metadata alone.
@@ -339,6 +351,14 @@ _SHADOW_TURNS = (
     f"SELECT 1 FROM loom.memory_evidence WHERE {naming.shadow_name_sql()} LIMIT 1 UNION ALL "
     f"SELECT 1 FROM loom.memory_chunks WHERE {naming.shadow_name_sql()}"
     f" AND startsWith(source_url, '{CAPTURE_SOURCE}') LIMIT 1"
+)
+# An imported chunk stored with no user under a label: in a derived shadow, or in the
+# target with a removal. Only a labelled evidence import stores one, under the source an
+# import stores (`okf_evidence.imported_trace`).
+_LABELLED_IMPORTS = (
+    "SELECT 1 FROM loom.memory_chunks"
+    f" WHERE ({naming.shadow_name_sql()} OR notEmpty(reach_removed)) AND user_id = '-'"
+    f" AND startsWith(source_url, '{OKF_TRACE_PREFIX}') LIMIT 1"
 )
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
@@ -902,6 +922,30 @@ def _capture_turns_line(query: Query) -> Line:
     )
 
 
+def _import_chunks_line(query: Query) -> Line:
+    """FAIL while an imported chunk is stored with no user under a label. A build below
+    `IMPORT_CHUNKS_MIGRATION` matches such a chunk in a derived shadow, and its links, under
+    the shadow's name alone, so its user erasure leaves one whose parent row lies in the
+    target and passes its census; and it names a chunk with no user in the target by every
+    link at its position, so one a removal hides from a reader names and holds the one that
+    reader is served. The table is in ClickHouse under either memory authority."""
+    try:
+        held = bool(query(_LABELLED_IMPORTS, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_import_chunks", FAIL, f"could not read the imported chunks: {e}")
+    if not held:
+        return ("rollback_import_chunks", PASS, "no imported chunk with no user is labelled")
+    return (
+        "rollback_import_chunks",
+        FAIL,
+        "An evidence import stored chunks with no user under a label. A build below "
+        f"migration {IMPORT_CHUNKS_MIGRATION} leaves such a chunk in a derived shadow, with "
+        "its links, when it erases the user whose row of the chunk's parent key lies in the "
+        "target, and names a chunk in the target by the links of one a removal hides. Roll "
+        "forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -1022,15 +1066,16 @@ def rollback_checks(
     writers', the labelled state's (in Postgres too), the derived rows' and the link target
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
-    the per-item reads', the task lines', the question lines', the turns' and the capture
-    turns'; the registry's reads and the source disclosure options' wait 10 seconds.
+    the per-item reads', the task lines', the question lines', the turns', the capture
+    turns' and the imported chunks'; the registry's reads and the source disclosure
+    options' wait 10 seconds.
     `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
     `pg_query` (the rows not yet delivered, the label sets, the item reads, the bots that
     keep contexts apart, the tasks, the unsent task events and the source registry under
     the Postgres authority) stand in for ClickHouse, the bot registry and Postgres in
     tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= CAPTURE_TURNS_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= IMPORT_CHUNKS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -1075,5 +1120,7 @@ def rollback_checks(
             lines.append(_disclosure_line(registry, pg_read))
         if target_schema < TURN_PER_ITEM_MIGRATION:
             lines.append(_turns_line(scan))
-        lines.append(_capture_turns_line(scan))
+        if target_schema < CAPTURE_TURNS_MIGRATION:
+            lines.append(_capture_turns_line(scan))
+        lines.append(_import_chunks_line(scan))
     return lines

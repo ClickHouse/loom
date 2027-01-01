@@ -405,6 +405,34 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
     assert _reads(ch) == (3, 1)
 
 
+async def test_the_stamps_are_read_as_the_org_s_own_and_not_the_request_s() -> None:
+    """Every request of the namespace shares a stamps read, so its statements carry their own
+    tag, the org's quota key and the org's tenant key, and the request keeps its own. Fails
+    when the read sends no quota key or counts under the `-` tenant key: the reads of every
+    org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch as ch_mod
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(
+            (ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key())
+        )
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+
+    async def request() -> tuple[str, str, str]:
+        ch_mod.set_query_tag("knowledge.search req-1")
+        ch_mod.set_quota_key(f"{ORG}:alice")
+        await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+        return ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(request()) == ("knowledge.search req-1", f"{ORG}:alice", "-")
+    assert seen == [("knowledge.copy_stamps", f"{ORG}:", ORG)]
+
+
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
     """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()
@@ -590,11 +618,12 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     assert held.hides_address(namespace, source_uri, tags=()) is hidden
 
 
-def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
+def test_ahead_of_legs_keeps_what_no_leg_serves() -> None:
     """Fails when the link filter's candidate read, ahead of the search legs, leaves out
-    more than the copies of sources past the bound: a copy of an unread namespace, a
-    native withhold's document or a namespace the audience cut would then never be a
-    candidate, though a leg may read it."""
+    a copy of an unread namespace, which a leg that reads its stamps may serve, or when it
+    keeps a document no leg serves: a copy of a source past the bound or withheld for an
+    acknowledgement, or a document a native withhold leaves out, which the candidate
+    bound would then count though the caller cannot read it."""
     pairs = frozenset({("docs", ONE)})
     held = copy_freshness.Withheld(
         pairs=pairs,
@@ -611,10 +640,14 @@ def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
     )
     # Every field is set, so a field a later change adds fails here until it is.
     assert all(getattr(held, f.name) for f in dataclasses.fields(held))
-    # The copies of a source withheld for an acknowledgement are left out of the
-    # candidates too: no leg serves them, whatever it reads.
-    assert held.past_bound_only() == copy_freshness.Withheld(
-        pairs=pairs, held_copies=frozenset({("docs", TWO)})
+    # The copies of a source withheld for an acknowledgement and a native withhold's
+    # documents are left out of the candidates too: no leg serves them.
+    assert held.ahead_of_legs() == copy_freshness.Withheld(
+        pairs=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        held_copies=frozenset({("docs", TWO)}),
     )
 
 
@@ -698,10 +731,12 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     in the mirrored search's two statements, whose copies are each judged by the age of
     their own access list (`ReadPlan.current`), in `cut_where`, the scope of the read that
     counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
-    rows it withheld for their label, and in `_copy_where`, the same scope over the copy
+    rows it withheld for their label, in `_asker_labelled`, which counts those labelled with
+    a namespace of an answer's cut, and in `_copy_where`, the same scope over the copy
     rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
-    `_cut_scan` does not. The two counts' scans of `loom.chunks` go through `_nearest_keys`,
-    which answers keys and distances alone and which nothing else calls: they serve no row
+    `_cut_scan` does not. The three counts' scans of `loom.chunks` (`_nearest_ranked` ranks for
+    the one of the rows labelled with an answer's cut) go through `_nearest_keys`, which
+    answers keys and distances alone and which nothing else calls: they serve no row
     and count each whatever the state of its copies. A leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
@@ -723,7 +758,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     }
     assert reading == {"_scanned", "_nearest_keys"}
     counts = {name for name, node in functions.items() if "_nearest_keys" in _called(node)}
-    assert counts == {"_cut_scan", "_label_nearest"}
+    assert counts == {"_cut_scan", "_label_nearest", "_nearest_ranked"}
     assert "cut_where" in _called(functions["_cut_scan"])
     for name in reading - {"_nearest_keys"}:
         called = _called(functions[name])
@@ -753,6 +788,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             "cut_where",
             "_copy_where",
             "_label_nearest",
+            "_asker_labelled",
         },
         "knowledge/app/source_search.py": {"_statement", "rows"},
     }

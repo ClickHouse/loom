@@ -185,11 +185,74 @@ map its namespace with `merge`. The registration ids can differ. Keep the
 source registrations and permissions stable until the import finishes.
 
 The plan checks the upstream address, document text, host id and reader
-list on both copies. A missing or different destination copy stops the
-import. Map each private turn's user to the exact destination login handle.
+list on both copies. The destination can have fewer grants or a different
+sync time. Each grant must appear on the source in the same form. For
+example, a domain grant cannot replace a list of individual addresses.
+A missing copy, a changed document or an extra grant stops the import.
+Plan again if the destination list changes before you apply.
+Map each private turn's user to the exact destination login handle.
 Future reads follow the destination mirror. Turns with missing source
 copies, unselected dependencies or private labels tied to a session or bot
 stay behind. Check `conversations_with_items` in the export report.
+
+### Defer turns with extra destination readers
+
+With a version 9 bundle, add `--defer-wider-access` to both the plan
+and apply commands for `instance merge` or `instance import`. The plan
+counts restricted turns whose destination documents have extra reader
+grants. Apply imports the other eligible records and leaves those turns
+in the bundle. A missing or changed document still stops the import.
+
+An apply that leaves turns pending exits with code `3` and reports
+`turns_deferred`. Keep the private bundle, map and work directory. Keep
+the source and destination content unchanged until the transfer finishes.
+Correct the destination permissions upstream, sync the mirror, then plan
+and apply the same bundle again. For a bundle fetched by `instance merge`,
+use `instance import --bundle <work>/bundle --map <work>/map.yaml` to
+reuse the saved files. Review the new digest before applying. The retry
+keeps earlier messages and imports the remaining turns under the
+destination's restrictions. Remove the saved files once you verify the
+completed transfer.
+
+### Wait for an erasure in progress
+
+Use `--namespace` with local `instance export` or `instance merge --from-env`
+to export unaffected namespaces while an erasure elsewhere in the same
+org runs. Remote `instance.export` and `instance merge --from URL` check
+the whole org because the source stores the bundle.
+
+Local exports check the selected namespaces and the accounts their
+grants and ownership bring along. They also check every namespace
+named by an exported memory label. A namespace, namespace
+list or session erasure must name only other ordinary namespaces. A user
+or speaker erasure, an unreadable scope or a reserved name still stops the
+export. A whole-org export or ClickHouse absorb requires every erasure
+in the selected source orgs to finish, including when the org names stay
+the same.
+
+By default the command stops immediately on an unfinished request that
+can affect the transfer. For `instance export`, `instance merge --from-env`
+or `instance absorb` with ClickHouse alone, add
+`--wait-for-erasures 300` to wait up to five minutes. If the export finds
+an affected account or label later, it discards the partial bundle, uses
+the remaining time to wait and starts the copy again.
+The command only checks progress. Leave the source worker running so it
+can finish the erasure. For an absorb, use the wait on a `--live` pass
+and stop the source before the final pass. A timeout stops the transfer.
+
+On the ClickHouse destination, `instance import` and `instance merge`
+check every org that receives a namespace. Let its erasures finish before
+planning. A new erasure changes the plan while its receipt is visible,
+even when the request has completed. The check covers session requests
+for six days. Other receipts expire after 90 days. For an old plan,
+export again and review the contents against any intervening deletions.
+Once every importer and erasure worker runs this build, an erasure can
+start during a ClickHouse import. The request registers immediately.
+The import stops at its next check, and the erasure waits for writes to
+settle before it counts and clears the rows in scope. Other rows stay
+in place. Let the request finish, export again and review a fresh plan.
+During a rolling upgrade, keep imports and erasures separate until all
+writers and workers have upgraded.
 
 Check `turns_imported`, `tasks_created` and `tasks_for_review` in the apply
 receipt. A retry uses the same message and task keys. Use a whole-org
@@ -226,15 +289,35 @@ sensitivity retries. Pending owner claims expire during a rename. Use
 
 Loom can move address history, directory identities, participant keys and
 completed email-only speaker erasures when it can verify every identifier
-against a linked sign-in address or a verified discussion participant.
+against a verified account or alias, a linked sign-in address or a
+verified discussion participant. A pending alias, password account or
+unverified participant can supply an address when its exact identifier
+already appears in source address history, the identity directory, a
+suppression or a completed receipt. A participant whose own stored person
+key matches its email can also supply that address for translating the
+key alone. A different participant's email cannot establish that match.
+The rename leaves the verification
+state unchanged. It grants no access based on that match.
 For person keys, pass `--source-secret-file` on both runs. Both deployments
 must already hold readable entity keys. The destination uses its own key
 and the destination org name for future matches.
 
+If the installation no longer holds an address, add
+`--person-addresses-file /private/former-addresses.txt` to the local
+`instance absorb --as-org` command on every pass. Supply one historical
+email address per line in a private UTF-8 file with no header. Blank
+lines are allowed. Only addresses that reproduce a stored source
+identifier can translate it. The command reads this file locally and
+does not add addresses to accounts, sign-ins or address history.
+Protect the file as you would the source directory.
+
 Loom checks the preview markers and person records of a completed
-email-only erasure against the receipt. Keep the original name for
-unconfirmed previews, detailed document or run lists, unresolved identities,
-unsettled outside rows and rules that also name a speaker or upstream id.
+email-only erasure against the receipt. The document work list stays
+available for hold releases. Previews move as history, including unconfirmed
+ones. Run a fresh preview on the destination before confirming a deletion.
+Keep the original name for unresolved identities, unsettled outside rows,
+work on runs outside the selected scope and rules that also name a speaker
+or upstream id.
 The plan also refuses a rename for unfinished erasures, opt-outs,
 personal namespaces, person-scoped memories, decision person references, memory
 suggestions and their rejections, private drafts, assistant rule candidates
@@ -257,18 +340,18 @@ servers to run it: **Absorb a deployment** on its Instance transfers page, or th
 Once it lands, the central deployment's processes serve the orgs at once, as after a
 write of their grants.
 
-| What it needs                 | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The same version on both      | the rows are copied as stored: each store's migration ledger is compared, and the older side upgrades first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 436 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| One type on both              | both on ClickHouse, or both on ClickHouse and Postgres, whose Postgres the absorb reads with `--from-postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| The team's stores as they are | a team's deployment that a [deployment move](deployment-moves.md) took to other stores is absorbed from those: the stores it left hold its copy of the move's time, and the absorb refuses them, naming where it went. So are stores whose every org another deployment's absorb took, and the orgs such an absorb took while the team kept others: absorb those from that deployment. Where an absorb of them here landed before the move or that absorb, or committed its Postgres copy, and the team's stores did not refuse its orgs since, both deployments serve those orgs, and the refusal names them: keep each org on one and delete it on the other with `org.delete`, and absorb from where they went the team's other orgs, which the refusal names, leaving out those an absorb landed here. Under the Postgres authority, a `--from-postgres` whose deployment or epoch is not its ClickHouse's is refused: name the Postgres the team's servers use now                                                                             |
-| Orgs that are new here        | on ClickHouse alone, `--org A --as-org B` lands A under a free name B with its history. To add current data to an org that exists, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too, though not for the directory row each start writes for an org this deployment's configuration names, which the absorb deletes once it claims the org; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead |
-| No retention of their own     | an org or namespace with its own retention is refused: this deployment's TTLs would apply its defaults until its reconcile ran                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| First-boot steps passed       | under the Postgres authority, each deployment's one-time steps of its first Postgres-mode boot: the copy carries the team's Postgres rows as those steps left them. The team's memory rows must be sealed too, which a server's boot of this build does once and `loom migrate` does not. Start a server on the team's deployment and wait until it serves; here, this build's `loom migrate` or a server start runs the steps                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Room in Postgres' lock table  | under the Postgres authority, the copy is one transaction on this deployment's Postgres that reads the journal, the published document copies and every other table it carries whole, so its connection holds about 1,200 locks with the default settings, more than any other connection; the lock table is shared, so `max_locks_per_transaction = 1024` holds it ([Postgres](postgres.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| The team's sealing root       | `--source-secret-file`, a file holding the team's `LOOM_SEALING_SECRET` (or the root its key manager unwraps): the credentials the team saved (repository tokens, source passwords) are sealed again under this deployment's sealing root; a pass without it leaves them out, and a later pass with it copies them again, the last one included. Values still under the team's `LOOM_SEALING_SECRET_PREVIOUS` do not open: finish its reseal first. Once the last pass's Postgres copy commits, the orgs are served here and nothing is copied again: its report names each table whose credentials to set again                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| A bucket for its objects      | an original or a context offload the team keeps as an object (`document_object_store: s3`) is copied, inside the store, into this deployment's bucket under its own prefix, before the row naming it lands: this deployment needs `document_s3_bucket`, credentials that read the team's bucket, and a prefix whose roots (the originals' and the offloads' beside them, `<prefix>-offloads`) neither hold nor sit under the team's, since an erasure deletes an org's objects by prefix under both                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| What it needs                 | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The same version on both      | the rows are copied as stored: each store's migration ledger is compared, and the older side upgrades first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 436 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| One type on both              | both on ClickHouse, or both on ClickHouse and Postgres, whose Postgres the absorb reads with `--from-postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| The team's stores as they are | a team's deployment that a [deployment move](deployment-moves.md) took to other stores is absorbed from those: the stores it left hold its copy of the move's time, and the absorb refuses them, naming where it went. So are stores whose every org another deployment's absorb took, and the orgs such an absorb took while the team kept others: absorb those from that deployment. Where an absorb of them here landed before the move or that absorb, or committed its Postgres copy, and the team's stores did not refuse its orgs since, both deployments serve those orgs, and the refusal names them: keep each org on one and delete it on the other with `org.delete`, and absorb from where they went the team's other orgs, which the refusal names, leaving out those an absorb landed here. Under the Postgres authority, a `--from-postgres` whose deployment or epoch is not its ClickHouse's is refused: name the Postgres the team's servers use now                                                                                                                                                                                                                                                                                                           |
+| Orgs that are new here        | on ClickHouse alone, `--org A --as-org B` lands A under a free name B with its history. To add current data to an org that exists, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too, though not for the directory row each start writes for an org this deployment's configuration names, which the absorb deletes once it claims the org, and until the absorb lands a sign-up into that org with no invitation link (`/v1/auth/self-signup`, `/v1/auth/agent-signup`) answers 503 with a 60 s wait and a first single sign-on sign-in there is asked to sign in again; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead |
+| No retention of their own     | an org or namespace with its own retention is refused: this deployment's TTLs would apply its defaults until its reconcile ran                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| First-boot steps passed       | under the Postgres authority, each deployment's one-time steps of its first Postgres-mode boot: the copy carries the team's Postgres rows as those steps left them. The team's memory rows must be sealed too, which a server's boot of this build does once and `loom migrate` does not. Start a server on the team's deployment and wait until it serves; here, this build's `loom migrate` or a server start runs the steps                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Room in Postgres' lock table  | under the Postgres authority, the copy is one transaction on this deployment's Postgres that reads the journal, the published document copies and every other table it carries whole, so its connection holds about 1,200 locks with the default settings, more than any other connection; the lock table is shared, so `max_locks_per_transaction = 1024` holds it ([Postgres](postgres.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| The team's sealing root       | `--source-secret-file`, a file holding the team's `LOOM_SEALING_SECRET` (or the root its key manager unwraps): the credentials the team saved (repository tokens, source passwords) are sealed again under this deployment's sealing root; a pass without it leaves them out, and a later pass with it copies them again, the last one included. Values still under the team's `LOOM_SEALING_SECRET_PREVIOUS` do not open: finish its reseal first. Once the last pass's Postgres copy commits, the orgs are served here and nothing is copied again: its report names each table whose credentials to set again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A bucket for its objects      | an original or a context offload the team keeps as an object (`document_object_store: s3`) is copied, inside the store, into this deployment's bucket under its own prefix, before the row naming it lands: this deployment needs `document_s3_bucket`, credentials that read the team's bucket, and a prefix whose roots (the originals' and the offloads' beside them, `<prefix>-offloads`) neither hold nor sit under the team's, since an erasure deletes an org's objects by prefix under both                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ```bash
 export LOOM_ABSORB_CH_PASSWORD=...           # the team's ClickHouse password
@@ -528,7 +611,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 ## Procedure
 
-1. Finish the source's erasures: the export refuses while one has not completed. It also
+1. Finish the source's erasures that can reach the
+   [selected namespaces](#wait-for-an-erasure-in-progress). The export also
    refuses in these cases. The first two are checked before it writes and again after
    its last read, and reported in one refusal that names every selected namespace holding
    either, then what it found there:
@@ -556,8 +640,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
 2. Stop writes to the source, and let the work it queued finish: captures waiting in the
    capture inbox (`SELECT count() FROM loom.capture_inbox WHERE org = 'acme'` reads 0),
    document ingestions, memory extraction and webhook deliveries. The bundle holds the
-   rows at the moment each section is read. An erasure requested while the export reads
-   refuses the export at its end, which removes what it wrote. One the source runs after
+   rows at the moment each section is read. A new erasure that can reach the exported
+   rows stops the export at its final check and removes the partial bundle.
+   An erasure the source runs after
    the export does not reach the bundle: export again, or run the same erasure on the
    target once the import finishes.
 3. Export, on the source:
@@ -826,9 +911,11 @@ a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds s
 org fails: upload it again once each completes and is a few minutes old. A failed
 erasure that has used up its attempts runs again only when an operator resumes it:
 `loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
-waiting for a replay after a restore runs with `loom reconcile`. An import already
-applying when such an erasure is requested still writes the rest of its bundle, as any
-write after an erasure lands: the worker logs the erasures to request again.
+waiting for a replay after a restore runs with `loom reconcile`. If the
+command reports that an erasure remains abandoned, let the import
+finish and retry `--resume`. When a
+destination erasure interrupts a ClickHouse import, it includes rows
+already written in its scope. The worker discards the interrupted plan.
 
 A session erasure, a writer's delete of one of their sessions, is an erasure of the org
 too: it drops the org's stored bundles and fails a running export, upload or import,
@@ -943,8 +1030,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
-  the receipt counts its entries as `memories_publication_pending`, as admission's
-  answer for each is lost.
+  the receipt counts the entries it stored as `memories_publication_pending`, and those it
+  did not as above. When the call does not know what it stored, all its entries are
+  counted as pending.
 - **Deletion refusals.** The source's record of the values its users and erasures
   deleted (fingerprints, no text) lands once a namespace's memories and documents have,
   so the target refuses a later write of such a value as the source does (`forgotten`).

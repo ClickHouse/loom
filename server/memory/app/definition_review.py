@@ -18,6 +18,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
@@ -33,6 +34,7 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.delete_marks import correction_of
 from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.redaction_lineage import same_text
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -200,13 +202,17 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
 
     A definition's drafts are found by the text's hash or the row's `candidate-id:` tag.
     The fact an accepted curator draft became names its candidate in its `source_trace`
-    under any key, so that candidate is read by id and no page is scanned."""
+    under any key, so that candidate is read by id and no page is scanned. Drafts and
+    plans are filed under the target a caller names, while the version they published
+    may be stored in its derived shadow, so they are read under the target."""
     from server.core.ch import set_query_tag
     from server.memory.app import curator_draft_review
     from server.memory.store import learnings
 
-    if head is not None and head.content_sha256 == target.content_sha256:
+    # The drafts are the head's while it holds the redacted text.
+    if head is not None and same_text(target.content_sha256, head.content_sha256):
         return
+    home = target_of(target.namespace)
     # A version an accepted plan published, the named one or a copy scrubbed with it:
     # the plan item holds the same text.
     traces = {target.source_trace}
@@ -226,13 +232,13 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
         if published is not None:
             from server.knowledge.app import corrections
 
-            await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
+            await corrections.redact_item(org, home, *published, target.content_sha256)
     drafted = curator_draft_review.candidate_of(target.agent, target.source_trace)
     if drafted:
         set_query_tag("memory.redact.candidates")
-        candidate = await learnings.find_candidate(org, target.namespace, drafted)
+        candidate = await learnings.find_candidate(org, home, drafted)
         if candidate is not None and candidate.get("source_kind") == CURATOR_DRAFT_KIND:
-            await _scrub(org, target.namespace, drafted)
+            await _scrub(org, home, drafted)
         return
     if (target.agent, target.user_id, target.session_id) != (
         "-",
@@ -244,7 +250,7 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
     after = ""
     while True:
         set_query_tag("memory.redact.candidates")
-        rows = await learnings.private_candidates_after(org, target.namespace, after)
+        rows = await learnings.private_candidates_after(org, home, after)
         if not rows:
             return
         for row in rows:
@@ -258,5 +264,5 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
                 matches = False
             if not matches and cid not in tagged:
                 continue
-            await _scrub(org, target.namespace, cid)
+            await _scrub(org, home, cid)
         after = rows[-1]["candidate_id"]

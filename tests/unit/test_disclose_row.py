@@ -126,9 +126,10 @@ def test_a_row_not_served_drops_its_namespace(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.fixture
 def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    """The caller's own row kept in the target `t`'s shadow, every check of the disclosure
-    passed: each decision, each copy written (its namespace) and each record (the id it
-    names), with the copy's write answering `copied`."""
+    """The caller's own row kept in the target `t`'s shadow, the version memory.set is
+    served, every check of the disclosure passed, beside no pinned row: each decision, each
+    copy written (its namespace) and each record (the id it names), with the copy's write
+    answering `copied`."""
     seen: dict[str, list[Any]] = {
         "decided": [],
         "stored": [],
@@ -149,6 +150,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         source_trace="",
         source_class="asserted",
         memory_type="fact",
+        tags=[],
         valid_at=None,
         valid_to=None,
         sensitivity="",
@@ -166,6 +168,12 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def gate(op: str) -> None:
         return None
+
+    async def beside_no_pin(r: Any, target: str) -> None:
+        return None
+
+    async def served_the_row(read: Any, target: str) -> bool:
+        return True
 
     async def revised(org: str, r: Any) -> RevisedRow:
         return RevisedRow(items=(P,), kept=True, person=PERSON, home="t")
@@ -186,8 +194,15 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclose_row, "_refuse_beside_pin", beside_no_pin)
+    monkeypatch.setattr(disclose_row, "_confirm_serves_row", served_the_row)
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
-    monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
+    # The input carries the row's type and tags, as `set_input_from_row` copies them.
+    monkeypatch.setattr(
+        disclose_row,
+        "set_input_from_row",
+        lambda r, **kw: SimpleNamespace(memory_type=r.memory_type, tags=list(r.tags), **kw),
+    )
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
     monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close_on_disclosure)
     monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
@@ -379,7 +394,19 @@ def test_a_keyed_confirm_sent_again_reaches_the_handler_again(
         session_content=False,
     )
     assert op.handler is handle_memory_update_by_id
-    wired = wire(monkeypatch, [op])
+    from server.observability import events
+    from server.transport import http
+
+    committed: list[Any] = []
+
+    async def write(event: Any) -> None:
+        committed.append(event)
+
+    # A disclosure serves mirrored items. Keep the required ledger write in the request tail.
+    emit = http._emit_event
+    wired = wire(monkeypatch, [op], tail=True)
+    monkeypatch.setattr(http, "_emit_event", emit)
+    monkeypatch.setattr(events, "write_marked_request_event", write)
     body = {
         "org": "o",
         "memory_id": "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10",
@@ -393,6 +420,8 @@ def test_a_keyed_confirm_sent_again_reaches_the_handler_again(
     assert first.json()["updated"] is True and again.json()["updated"] is True
     assert "X-Idempotent-Replay" not in first.headers
     assert "X-Idempotent-Replay" not in again.headers
+    assert first.json()["mirrored"] is True and again.json()["mirrored"] is True
+    assert [event.mirror_marked for event in committed] == [True, True]
     assert wired.stored == {}
     assert kept["decided"] == [False, False] and kept["written"] == ["t", "t"]
     assert kept["recorded"] == [("m2", 41), ("m2", 41)]

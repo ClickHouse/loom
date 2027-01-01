@@ -68,11 +68,14 @@ hash, and the reason when you may not accept. With `--apply` it prints one line 
 `applied` with the key and the version (`v<version> (promoted)` for a definition,
 `revision <n> (under test)` for a procedure) or `refused` with the write's code, one
 line a report the plan resolves as `show` prints it, and the plan's state. A report is
-resolved on the revision readers are served of what its change published, which can be
-later than the change's `v<version>`; one that stays open holds the plan
-`partly_applied` and is tried again by the same command, or is closed by resolving or
-dismissing the report itself. A plan whose target or cited document changed since it was
-written is refused as stale; a refused change is tried again by the same command.
+resolved on the revision readers are served of what its change published: a version of
+the row, which can be later than the version the change's line prints. A procedure's
+line prints the procedure's own revision number instead, so its `revision <n>` and the
+`revision <n>` of its report's line are numbers of two kinds. A report that stays open
+holds the plan `partly_applied` and is tried again by the same command, or is closed by
+resolving or dismissing the report itself. A plan whose target or cited document changed
+since it was written is refused as stale; a refused change is tried again by the same
+command.
 
 `--json` prints the operation's answer. Without it, what the answer says the server did
 not apply or could not read is printed on standard error, after the text; `show` and

@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -209,14 +209,23 @@ def mirrors_reached(scope: _NS) -> int:
 
 
 async def _step_verify_residue(
-    org: str, scope_type: str, scope_value: str | Sequence[str], holder: dict[str, Any]
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    holder: dict[str, Any],
+    row: RequestRow | None = None,
 ) -> int:
     """Verified forgetting: count what is still live in scope across every
     substrate the read paths touch. Fills `holder` for the terminal
     checkpoint; zero is the only pass. A namespace scope also counts the objects left
-    in the document bucket, current and noncurrent, and leaves what the bucket does with
-    an erased original (`holder["bucket"]`) and how many mirrors it reached
-    (`holder["mirrors"]`, the ones `erased_scope` added) for the receipt."""
+    in the document bucket, current and noncurrent, and, by the plan its request `row`
+    holds, the rows of other namespaces its label names reach that the plan admits
+    (`label_reach.residue`), and leaves what the bucket does with an erased original
+    (`holder["bucket"]`) and how many mirrors it reached (`holder["mirrors"]`, the ones
+    `erased_scope` added) for the receipt. A namespace scope without its `row` raises
+    before any count: a census that left those rows out could pass over them."""
+    if scope_type == "namespace" and row is None:
+        raise ValueError("a namespace census needs its request row")
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org,
@@ -228,6 +237,7 @@ async def _step_verify_residue(
     if scope_type == "namespace":
         counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
         per_table.update(counts)
+        per_table.update(await label_reach.residue(org, scope_value, cast(RequestRow, row)))
         holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -856,6 +866,10 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+# How many purges in a row may find no mutation to wait for and still leave a key: a purge
+# sends its mutations in two rounds, the entity rows' and then the history's, and each can
+# end before the wait after it reads it.
+_PURGE_ROUNDS: Final = 2
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
@@ -875,9 +889,10 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails counting the records left, as a Loom error, whose text the ledger
-    keeps, and the saga runs it again, which finds the key by its history."""
+    the saga abandoned for a person to see. With none of them left, the step purges
+    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
+    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
+    saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -885,7 +900,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     saga, _ = current_saga()
     tag = step_tag()
     deadline = time.monotonic() + settings.erasure_mutation_wait_s
-    left, idle = every, False
+    left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
             org,
@@ -901,15 +916,17 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
+        if done:
+            idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
         if time.monotonic() >= deadline:
             raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
         if await _mutations_waited(tag, deadline):
-            idle = False
-        elif idle:
+            idle = 0
+        elif idle >= _PURGE_ROUNDS:
             raise BackendUnavailableError(unconfirmed)
         else:
-            idle = True
+            idle += 1
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
@@ -3068,6 +3085,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
@@ -3091,8 +3109,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
     # row was shown. After the summaries' tombstone, so no new answer can quote one. The
     # cache and the precedents match the user's memory and summary keys and the
-    # current-state observation of each; a step that deletes a row an answer lists under
-    # the row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # current-state observation of each, and the cache step then deletes the org's
+    # responses that list no key; a step that deletes a row an answer lists under the
+    # row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
     # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
@@ -3307,6 +3326,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_pairs.delete", memory_steps.delete_entity_pairs_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
+    ("memory_folds.delete", memory_steps.delete_memory_folds_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_namespace),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_namespace),

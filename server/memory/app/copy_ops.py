@@ -5,7 +5,8 @@ it, which the embedding worker embeds.
 
 Every copy computes its own label from the row it copies (`labels.label_for_copy`): a copy
 whose label names a namespace is stored in the destination's derived shadow, and its
-removals are entered in the destination's summary."""
+removals are entered in the destination's summary. A copy of a decision's or another kind's
+row whose label would store it there is refused by `labels.label_for_copy`."""
 
 from __future__ import annotations
 
@@ -13,9 +14,10 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, naming, pg, pg_lease
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.hashing import served_row_value
@@ -27,6 +29,7 @@ from server.embedding.documents import document_vectors
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
+from server.llm.embedding_route import Stored
 from server.memory.api.models_lifecycle import (
     MemoryCopyToInput,
     MemoryCopyToOutput,
@@ -35,23 +38,29 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
+from server.memory.domain import admission, lock, protection, review_policy, trust
 from server.memory.domain import labels as label_rules
-from server.memory.domain import lock, protection, trust
-from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.copy_outcome import (
+    Outcome,
+    deciding_copy,
+    outcome_with,
+    source_exclusion,
+)
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
-from server.memory.store import early_admission, protection_gate
+from server.memory.store import pg_memory, protection_gate, review_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.domain.labels import LabelSet, Pair
-    from server.memory.store import MemoryRow
+    from server.memory.store import IdentityKey, MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
@@ -177,8 +186,10 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     excerpt, embed_text, key_text = embedding_texts(
         row["memory_type"], value, row["value"], row["memory_key"]
     )
+    # The copy's text is the namespace's it lands in.
+    stored = Stored(row["org"], row["namespace"], row.get("reach_removed") or ())
     vectors = await document_vectors(
-        embedder, [embed_text, key_text] if key_text else [embed_text], path="memory"
+        embedder, [embed_text, key_text] if key_text else [embed_text], path="memory", stored=stored
     )
     document = search_document_row(
         row,
@@ -193,26 +204,61 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     return {**document, **{c: row[c] for c in ("created_at", *ROW_SIGNALS)}}
 
 
-async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
+async def _write_copy(
+    row: dict[str, Any],
+    document: dict[str, Any] | None,
+    *,
+    ch: Any,
+    policy: Mapping[tuple[str, str], int] | None,
+) -> bool:
     """Store a copy a person asked for with its search document (`search_document`), so a
     search finds it as soon as the call answers, as one memory.set wrote; a copy that has
     none is stored alone. Whether it reached ClickHouse: False while its publication is
-    pending under the Postgres authority, which the caller answers after its audit."""
+    pending under the Postgres authority, which the caller answers after its audit.
+    `policy`: the policy generations the copy took before it read a rule its commit
+    keeps (`_policy`), so a rule changed since refuses the commit."""
     import server.memory.store as memory_repo
 
-    document = await search_document(row, value)
     if document is None:
         try:
-            await memory_repo.insert_memory_versions([row], ch=ch)
+            await memory_repo.insert_memory_versions([row], ch=ch, policy=policy)
         except pg_lease.PublicationPending:
             return False
         return True
-    published = await memory_repo.insert_documented_versions([row], [document], ch=ch)
+    published = await memory_repo.insert_documented_versions(
+        [row], [document], ch=ch, policy=policy
+    )
     # Its version was drawn before the embedding call: a slow one indexes its own BM25
     # stats, as memory.set's does (under Postgres the lane that sends it does).
     if not pg.enabled():
         after_write.index_late_rows([document], ch=ch)
     return published
+
+
+async def copy_heads(keys: Sequence[IdentityKey], *, ch: Any) -> dict[IdentityKey, MemoryRow]:
+    """The heads at a copy's identity under both names, a deleted one too, read with
+    sequential consistency and the decision settings: they decide what the copy replaces
+    and whose links it retires."""
+    import server.memory.store as memory_repo
+
+    with decision_reads():
+        return await memory_repo.memory_rows_by_identity_keys(
+            keys, ch=ch, sequential=True, include_tombstoned=True
+        )
+
+
+class Proposed(NamedTuple):
+    """What a copy rule's call did with one candidate, an evaluation or a write
+    (`copy_one`): its outcome, and the source's copy it was judged beside
+    (`deciding_copy`), or the locked copy a write would replace, with the name it is
+    stored under and its label columns, which decided the outcome unless it is a
+    collision; None for an outcome no copy decided, a proposal written included.
+    `everyone` holds when the proposal written is stored under the destination's own name
+    with no label set and no removal entry, so every reader of the destination reads it."""
+
+    outcome: Outcome
+    decided_by: Mapping[str, Any] | None = None
+    everyone: bool = False
 
 
 async def copy_one(
@@ -222,32 +268,46 @@ async def copy_one(
     origin: str,
     selects: Callable[[MemoryRow], bool],
     scope: ReadFilters,
+    source_label: LabelScope,
     actor: str,
     audit_actor: str,
     trigger: str,
     now: datetime,
     ch: Any,
-) -> Outcome:
+) -> Proposed:
     """Propose `read`, a source memory an evaluation judged new, as `namespace`'s copy of
     it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
-    nothing.
+    nothing (`Proposed`).
 
-    The run's caller names who it runs for and reads no request state here: the source
-    is read in `scope`, the proposal is stored under `actor`, the rule's owner, and the
-    audit row is written under `audit_actor`, the subject that asked for the run, with
-    `trigger`, what started it.
+    The run's caller names who it runs for: the source is read in `scope` and kept only
+    where `source_label`, the label scope the evaluation read the source's own rows in,
+    admits it; the proposal is stored under `actor`, the rule's owner, and the audit row is
+    written under `audit_actor`, the subject that asked for the run, with `trigger`, what
+    started it. The label scope of the destination the run's evaluation read
+    (`label_scope.scope`) says whether the caller is served a version the copy supersedes.
 
-    The source is read again in that scope: one that is gone, is another row than the
-    one evaluated (another id, or the same id in another namespace), holds another text,
-    is excluded or that `selects` no longer selects is `refused: changed`. The copy's
-    label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
-    that names a namespace is stored in the destination's derived shadow, its label
-    entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`destination_outcome`), and the insert holds
-    the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    The source is read again in that scope, under the request's label scope as every key
+    read is (`memory_repo.get_by_key`): one that is gone, is another row than the one
+    evaluated (another id, or the same id in another namespace), is a row `source_label`
+    leaves out, holds another text, is excluded or that `selects` no longer selects is
+    `refused: changed`. The copy's label is computed from the source as the owner's copy
+    (`labels.label_for_copy`): a copy that names a namespace is stored in the destination's
+    derived shadow, its label entries first. The heads at the copy's identity under both
+    names are read with sequential consistency and judged again
+    (`copy_outcome.outcome_with`), and the insert holds the key to the head under the name
+    it is stored in, so two runs at once write one copy; a live version under the other name
+    is superseded, as private work when the caller is not served it
+    (`labels.supersede_unserved`), so the run sends and counts what it does with no such
+    version; a run with no caller supersedes it as its own work. A label that cannot be
+    stored, or that stores a kind's or a decision's row apart, refuses before the
+    destination is read. A copy stored in the shadow over a deleted head, a head of another
+    id, or a live head under a label that leaves out an entry, a removal or an item of the
+    head's, or with its copy's id from the other name over no head there and wider than
+    every live head of that id at another identity, or than none (`labels.landings_wider`),
+    has its id's links to the turns stored there retired before its insert and again once
+    it was sent. A lock on a row the copy would replace answers `refused` with `held` beside
+    that row. The destination's blacklist, a retirement that fails before the insert and the
+    fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -265,25 +325,25 @@ async def copy_one(
     # derived shadow at the same identity, which the read picks over the namespace's
     # own. That row was never this proposal's source.
     if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     if (
-        src.content_sha256 != read.content_sha256
+        not label_scope.admits(src, source_label)
+        or src.content_sha256 != read.content_sha256
         or source_exclusion(src, now=now) is not None
         or not selects(src)
     ):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
-    heads = await memory_repo.memory_rows_by_identity_keys(
-        keys, ch=ch, sequential=True, include_tombstoned=True
-    )
+    heads = await copy_heads(keys, ch=ch)
     head, other = heads.get(keys[0]), heads.get(keys[1])
     at_key = [h.model_dump() for h in (head, other) if h is not None]
-    outcome = destination_outcome(src, at_key)
+    copy = deciding_copy(src, at_key)
+    outcome = outcome_with(src, at_key, copy)
     if outcome.status != "would_apply":
-        return outcome
+        return Proposed(outcome, copy)
     value = json.dumps(src.value)
     await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A live head the copy replaces, under either name, is this source's undecided or
@@ -291,8 +351,11 @@ async def copy_one(
     # resets the lock columns, so it never lands over a locked row.
     live = [h for h in (head, other) if h is not None and h.tombstoned_at is None]
     replaced = live[0] if live else None
-    for held in live:
-        lock.assert_unlocked(held, "value", op="memory.copy_rule.run")
+    # A lock on the copy the write would replace decides the outcome, as the copy's state
+    # does: the write is `held`, beside that row.
+    locked = next((h for h in live if lock.refuses(h, "value")), None)
+    if locked is not None:
+        return Proposed(Outcome("refused", "held", str(locked.memory_id)), locked.model_dump())
     memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
     if labels.carries_label(label):
         await labels.record_write(src.org, namespace, label, actor=actor)
@@ -313,10 +376,28 @@ async def copy_one(
         origin=origin,
         label=labels.label_columns(label),
     )
-    # `exact`: the key is held to the head read, under the fences every memory insert
-    # takes (a deleted value's refusal, an unfinished erasure, the review fence).
-    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
-    await labels.supersede_other_name(_superseded(label, other), "memory.copy_rule.run")
+    # A copy that replaces a version in the shadow under a label admitting more readers
+    # would serve the turns that version's links name to them (`labels.links_retired`);
+    # one that carries its copy's id from the other name onto no head there is judged by
+    # the live heads of that id under its key at other identities, or retires with none,
+    # which the request may not be served, so they are read as private work. A fresh id
+    # has no link.
+    shadowed = False
+    if naming.is_shadow(store) and (head is not None or replaced is not None):
+        with labels.privately(True):
+            (shadowed,) = await labels.landings_wider([(head, row)], ch=ch)
+    wider = [row] if shadowed else []
+    async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
+        # `exact`: the key is held to the head read, under the fences every memory insert
+        # takes (a deleted value's refusal, an unfinished erasure, the review fence).
+        await memory_repo.insert_versions_over_heads(
+            [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
+        )
+    superseded = _superseded(label, other)
+    if superseded and label_scope.admits(other, await label_scope.scope(src.org, [namespace])):
+        await labels.supersede_other_name(superseded, "memory.copy_rule.run")
+    else:
+        await labels.supersede_unserved(superseded, "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
     await audit.emit(
@@ -341,7 +422,8 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    return Outcome("applied", "", memory_id)
+    everyone = store == namespace and not label.label_set_id and not label.reach_removed
+    return Proposed(Outcome("applied", "", memory_id), everyone=everyone)
 
 
 async def handle_memory_cross_promote(
@@ -350,7 +432,7 @@ async def handle_memory_cross_promote(
     """Copy a source memory into the target namespace with cross_promoted_from_*
     lineage set. Requires admin on both source and target, and enforces the
     target's blacklist. The copy is stored with its search document, embedded in the
-    call under this deployment's embedder (`_write_copy`).
+    call under this deployment's embedder (`_stored_copy`).
     """
     import uuid as _uuid
 
@@ -413,7 +495,7 @@ async def handle_memory_cross_promote(
 
     # A full version row through the builder: the copy keeps the source's facets and
     # attestation and resets its lifecycle.
-    row, superseded = await _shared_row(
+    row, published = await _stored_copy(
         src,
         label,
         user,
@@ -430,8 +512,6 @@ async def handle_memory_cross_promote(
         op="memory.cross_promote",
         ch=ch,
     )
-    published = await _write_copy(row, src.value, ch=ch)
-    await labels.supersede_other_name(superseded, "memory.cross_promote")
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -476,7 +556,7 @@ async def handle_memory_copy_to(
     can WRITE — no ADMIN required — and is addressed by (namespace, memory_key)
     the way the UI holds memories. Non-destructive: the source row stays; the
     target row records cross_promoted_from_* lineage and is stored with its search
-    document, embedded in the call under this deployment's embedder (`_write_copy`).
+    document, embedded in the call under this deployment's embedder (`_stored_copy`).
     """
     import json as _json
     import uuid as _uuid
@@ -540,7 +620,7 @@ async def handle_memory_copy_to(
     )
 
     # A full version row through the builder.
-    row, superseded = await _shared_row(
+    row, published = await _stored_copy(
         src,
         label,
         user,
@@ -557,8 +637,6 @@ async def handle_memory_copy_to(
         op="memory.copy_to",
         ch=ch,
     )
-    published = await _write_copy(row, src.value, ch=ch)
-    await labels.supersede_other_name(superseded, "memory.copy_to")
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -597,13 +675,126 @@ async def _shared_label(
     (`labels.label_for_copy`, as the caller's write into `namespace`), and the user the
     copy is filed under: the person of a label's person entry, as every labelled write is
     filed (`labels.person_user`), '-' otherwise. None and '-' with auth off, where no write
-    is labelled. Raises the label's refusal (422 `label_too_wide`, `derived_from_mirror`;
-    503 `derivation_pending`, `rollout_incomplete`) before anything is written."""
+    is labelled. Raises the label's refusal (422 `label_too_wide`, with cause `record` for a
+    kind's or a decision's row the label stores apart, `derived_from_mirror`; 503
+    `derivation_pending`, `rollout_incomplete`) before anything is written."""
     if not settings.auth_actually_required():
         return None, "-"
     ctx = labels.WriteContext.current(org, namespace, op)
     label = await labels.label_for_copy(org, src, namespace, ctx)
     return label, await labels.person_user(ctx, label, "-") or "-"
+
+
+async def _stored_copy(
+    src: MemoryRow,
+    label: LabelSet | None,
+    user: str,
+    *,
+    org: str,
+    namespace: str,
+    actor: str,
+    op: str,
+    ch: Any,
+    **fields: Any,
+) -> tuple[dict[str, Any], bool]:
+    """The copy `_shared_row` builds, embedded (`search_document`), committed with its label
+    state (`_committed_copy`), whether it reached ClickHouse, then the versions of its key
+    under the other name tombstoned, those the caller is not served as private work
+    (`labels.supersede_others`). It is embedded before the policy generations are
+    taken and before any rule is read, so no rule or generation is held across the call."""
+    shared = await _shared_row(
+        src, label, user, org=org, namespace=namespace, actor=actor, op=op, ch=ch, **fields
+    )
+    document = await search_document(shared.row, src.value)
+    published = await _committed_copy(
+        shared, document, label, org=org, namespace=namespace, actor=actor, ch=ch
+    )
+    await labels.supersede_others(shared.pair, shared.superseded, op)
+    return shared.row, published
+
+
+async def _committed_copy(
+    shared: _Shared,
+    document: dict[str, Any] | None,
+    label: LabelSet | None,
+    *,
+    org: str,
+    namespace: str,
+    actor: str,
+    ch: Any,
+) -> bool:
+    """Store the label state of `shared` (`_store_label_state`) and commit its row with
+    `document` (`_write_copy`), in one pass of the namespace's rules
+    (`review_policy.known`): the rule read for a protected version of the key is the one
+    the commit judges the copy by, so such a version, served or not, costs no read of its
+    own. The commit judges a version the request is not served as one of another text
+    (`admission.unserved`), so the copy sends the same statements whether or not such a
+    version holds its text.
+
+    Under the Postgres authority the policy generations are taken before the pass, where
+    the commit reads a rule (`_policy`). A generation that moved by the commit, the label
+    state's own where it is new to the namespace (`grant_cache.changed`) or a rule or
+    access change, refuses the commit, and the pass runs again over the generations as
+    they are, as memory.set's does, at most LOOM_PG_ADMISSION_ROUNDS passes in all. A
+    commit refused on the last pass, or where no generation moved, answers 503
+    `ADMISSION_CONTENDED`."""
+    policy = await _policy(shared.row)
+    left = settings.pg_admission_rounds
+    while True:
+        left -= 1
+        try:
+            with review_policy.known(), admission.unserved(shared.pair.hidden):
+                await _store_label_state(
+                    shared, label, org=org, namespace=namespace, actor=actor, ch=ch
+                )
+                return await _write_copy(shared.row, document, ch=ch, policy=policy)
+        except pg_memory.AdmissionContendedError:
+            moved = await _policy(shared.row) if left and policy else None
+            if moved is None or moved == policy:
+                raise
+            policy = moved
+
+
+async def _policy(row: Mapping[str, Any]) -> dict[tuple[str, str], int] | None:
+    """Under the Postgres authority, the policy generations of each organisation whose
+    rules the commit of `row` reads (`review_gate.orgs_asked`), which the commit takes
+    before its own read of them and so reads none when they are handed to it. None on
+    ClickHouse and where the commit reads no rule."""
+    if not pg.enabled():
+        return None
+    generations: dict[tuple[str, str], int] = {}
+    for org in review_gate.orgs_asked([row]):
+        generations.update(await pg_memory.policy_generations(org))
+    return generations or None
+
+
+async def _store_label_state(
+    shared: _Shared,
+    label: LabelSet | None,
+    *,
+    org: str,
+    namespace: str,
+    actor: str,
+    ch: Any,
+) -> None:
+    """For a copy whose label carries one, judge its row by the namespace's protection over
+    the live versions of its key, which judges any other at the commit, a version the
+    request is not served as one of another text, as the commit does
+    (`admission.unserved`), then store the label's set and removal entries
+    (`labels.record_write`)."""
+    if label is None or not labels.carries_label(label):
+        return
+    await protection_gate.refuse_row(shared.row, shared.pair.live, ch=ch)
+    await labels.record_write(org, namespace, label, actor=actor)
+
+
+class _Shared(NamedTuple):
+    """A copy's row (`_shared_row`), the live versions of its key under the other name it
+    supersedes once it is in, and the versions of its key the request reads."""
+
+    row: dict[str, Any]
+    superseded: list[MemoryRow]
+    pair: Pair[MemoryRow]
 
 
 async def _shared_row(
@@ -619,19 +810,21 @@ async def _shared_row(
     op: str,
     ch: Any,
     **fields: Any,
-) -> tuple[dict[str, Any], list[MemoryRow]]:
+) -> _Shared:
     """The row `copied_memory_row` builds of `src` and `fields` for a copy into `namespace`
     the caller asked for by `op`, stored in the namespace's derived shadow with its label
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
-    supersedes once the row is in: none for a kept copy, and never a kept version
-    (`Pair.others`). A copy whose row would land on a version of its row key it does not
-    revise, a kept copy over the shared version or a copy over a kept one, is refused
-    (`labels.refuse_over_other_side`). The versions it replaces or supersedes are judged
-    first (`_refuse_held`, then for a labelled copy the namespace's protection, which
-    judges any other at its commit, then the commit's admission where a version the
-    request is not served has the copy's text), then a labelled label's set and removal
-    entries are written (`labels.record_write`)."""
+    supersedes once the row is in, those the caller is not served as private work
+    (`labels.supersede_others`): none for a kept copy, and never a kept version
+    (`Pair.others`); and the versions of its key. A copy whose row would land on a version
+    of its row key it does not revise, a kept copy over the shared version or a copy over a
+    kept one, is refused (`labels.refuse_over_other_side`); so is a copy stored apart that
+    would supersede a kind's or a decision's row of the namespace the caller reads, whose
+    record stays beside the namespace's versions (`labels.retires_kind_row`, 422
+    `label_too_wide`, cause `record`), and one over a version it replaces or supersedes
+    that is held (`_refuse_held`). Nothing is written: the label state is stored in the
+    copy's pass (`_store_label_state`)."""
     import server.memory.store as memory_repo
 
     stored, columns = namespace, None
@@ -643,6 +836,8 @@ async def _shared_row(
     pair = await labels.key_pair(identity, memory_key, scope=request_scope())
     under = next((r for r in pair.live if r.namespace == stored), None)
     labels.refuse_over_other_side(pair, under, label)
+    if label is not None and labels.retires_kind_row(pair, stored, label):
+        raise labels.not_carried(labels.KIND_COPY_OVER_TEXT, label.names, cause="record")
     superseded = list(pair.others(stored, kept=labels.is_kept(label)))
     row = copied_memory_row(
         src,
@@ -656,13 +851,7 @@ async def _shared_row(
         **fields,
     )
     await _refuse_held(row, pair, [r for r in (under, *superseded) if r is not None], op, ch=ch)
-    if label is not None:
-        if carried := labels.carries_label(label):
-            await protection_gate.refuse_row(row, pair.live, ch=ch)
-        await early_admission.refuse_hidden_text(row, pair, ch=ch)
-        if carried:
-            await labels.record_write(org, namespace, label, actor=actor)
-    return row, superseded
+    return _Shared(row, superseded, pair)
 
 
 def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryRow]:
@@ -682,9 +871,10 @@ async def _refuse_held(
     other name it supersedes, refuses it while locked (423) or pinned (409
     PINNED_CONFLICT, with the request that puts the change in front of a person), naming
     nothing of one the caller is not served, while a version it leaves as it was (a kept
-    one beside it) refuses nothing; and a pinned row of another identity in the target
-    refuses a new text beside it (`pin_guard.refuse_beside_pin`, which reads the target
-    as memory.set reads it, whichever name the copy is stored under)."""
+    one beside it) refuses nothing; and a pinned row of another identity refuses a new text
+    beside it (`pin_guard.refuse_beside_pin`, which reads the holders memory.set reads for
+    a row of the copy's label set: the target's, and for a labelled copy those of its set
+    in the shadow)."""
     key = str(row["memory_key"])
     for held in touched:
         hidden = any(held is h for h in pair.hidden)

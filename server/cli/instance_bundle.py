@@ -45,12 +45,15 @@ HISTORY_VERSION = 5
 PLAIN_ACTIVITY_VERSION = 6
 # A reader of plain activity would drop the user and make claimed work runnable.
 ACTIVITY_VERSION = 7
-MIRRORED_VERSION = 8
+EXACT_MIRRORED_VERSION = 8
+# A subset proof needs a reader that checks every grant on the destination.
+MIRRORED_VERSION = 9
+MIRRORED_VERSIONS = (EXACT_MIRRORED_VERSION, MIRRORED_VERSION)
 ACTIVITY_SECTIONS = frozenset({"turns", "todos", "review_tasks"})
 
 
 def carries_activity(manifest: Mapping[str, Any]) -> bool:
-    return manifest.get("version") in (PLAIN_ACTIVITY_VERSION, ACTIVITY_VERSION, MIRRORED_VERSION)
+    return manifest.get("version") in (PLAIN_ACTIVITY_VERSION, ACTIVITY_VERSION, *MIRRORED_VERSIONS)
 
 
 def carries_history(manifest: Mapping[str, Any]) -> bool:
@@ -60,7 +63,7 @@ def carries_history(manifest: Mapping[str, Any]) -> bool:
 
 
 def sections(version: int) -> frozenset[str]:
-    if version == MIRRORED_VERSION:
+    if version in MIRRORED_VERSIONS:
         return SECTIONS | ACTIVITY_SECTIONS | {"mirrored_turns"}
     if version == PLAIN_ACTIVITY_VERSION:
         return SECTIONS | {"turns", "todos"}
@@ -75,6 +78,14 @@ _CHUNK = 1 << 20
 class TransferRefused(ValueError):
     """An export or import refused before it is done; the message says what settles it.
     The CLI exits with it, the transfer worker records it on the transfer."""
+
+
+class ImportBusy(TransferRefused):
+    """A queued import waits without spending an attempt."""
+
+
+class DestinationErasure(TransferRefused):
+    """An unfinished request will scan the destination after the importer stops."""
 
 
 class BundleError(TransferRefused):
@@ -396,8 +407,8 @@ class Bundle:
         ):
             raise BundleError(
                 f"the bundle is version {manifest.get('version')}; this build reads {VERSION}, "
-                f"{HISTORY_VERSION}, {PLAIN_ACTIVITY_VERSION}, {ACTIVITY_VERSION} "
-                f"and {MIRRORED_VERSION}"
+                f"{HISTORY_VERSION}, {PLAIN_ACTIVITY_VERSION}, {ACTIVITY_VERSION}, "
+                f"{EXACT_MIRRORED_VERSION} and {MIRRORED_VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):

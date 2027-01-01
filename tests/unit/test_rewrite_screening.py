@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.errors import SecretRefusedError
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
@@ -145,6 +146,27 @@ async def test_a_rewrite_takes_its_sources_policy_and_patterns_and_masks_where_i
     assert (pol.policy, pol.allow, pol.source_name) == ("redact", (), "zoom")
 
 
+async def test_a_document_stored_in_a_derived_shadow_screens_under_its_targets_source(
+    stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No source is registered under a shadow's name: fails when a labelled document's
+    rewrite or metadata edit looks its source up there, and so screens with the default
+    and none of the source's allow patterns."""
+    read: list[str] = []
+
+    async def get_source(org: str, ns: str, name: str, **_: Any) -> Any:
+        read.append(ns)
+        if (ns, name) != (NS, "zoom"):
+            return None
+        return SimpleNamespace(org=org, namespace=ns, name=name, kind="zoom", source_id="s-zoom")
+
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    screening._owner_policies.clear()
+    pol = await screening.owner_policy(ORG, naming.shadow_of(NS), ["source:zoom"])
+    assert (pol.policy, pol.source_name, read) == ("redact", "zoom", [NS])
+    assert pol.allow[0].fullmatch(CLOUD)
+
+
 class _Stop(Exception):
     """Ends the write once its screened body reaches `prepare_text`."""
 
@@ -244,8 +266,9 @@ async def test_erasing_one_of_two_speakers_retires_its_held_value_and_cuts_the_o
     )
     args = {"org": ORG, "namespace": NS, "source_uri": URI, "chunk_of": lambda _: 0}
     author = {"agent": "-", "user_id": "-", "session_id": "-", "source_class": "imported"}
+    label = held_items.label_of({})
     rows = await screening.held_rows(
-        first, revision=2, author=author, actor="sync", at=_at(), **args
+        first, revision=2, author=author, actor="sync", at=_at(), label=label, scope=None, **args
     )
     stores["held"] = rows
     assert len(rows) == 2 and any(sw.SHIP in r["preview"] for r in rows)
@@ -291,7 +314,7 @@ async def test_erasing_one_of_two_speakers_retires_its_held_value_and_cuts_the_o
     )
     assert second.held == () and _held(OTHER) in second.content
     kept = await screening.held_rows(
-        second, revision=3, author=author, actor="sync", at=_at(), **args
+        second, revision=3, author=author, actor="sync", at=_at(), label=label, scope=None, **args
     )
     stores["held"] = [r for r in stores["held"] if r["match_hmac"] != kept[0]["match_hmac"]] + kept
     await screening.retire_dropped(ORG, NS, {URI: (second, d.row)})

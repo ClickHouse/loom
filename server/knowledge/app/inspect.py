@@ -39,14 +39,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
 
-from server.core import label_scope, pg
+from server.auth.fail_closed import private_answer
+from server.core import label_scope, naming, pg
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
@@ -1205,10 +1204,11 @@ class _Inspect:
                 extraction=_extraction(r),
                 jobs=jobs_by_uri.get(uri),
             )
+            doc._stored_in = ns
             if chunks is not None:
                 doc.chunks = _document_chunks(c)
             out.append(doc)
-        await asyncio.gather(self.revisions(out, stored, names), self.links(out))
+        await asyncio.gather(self.revisions(out, names), self.links(out))
         return out
 
     async def living(
@@ -1240,7 +1240,8 @@ class _Inspect:
         return totals, repos
 
     async def document_living(self, listed: list[InspectDocument]) -> None:
-        """Set the listed documents' anchors and marks; a failed read leaves them null.
+        """Set the listed documents' anchors and marks, each read under the name that
+        stores it (`inspect_living.document_living`); a failed read leaves them null.
         Filters `listed` through the cached withhold bound before the read, as every
         reader of the document store does (`one` and `listed` already left those copies
         out)."""
@@ -1249,7 +1250,7 @@ class _Inspect:
         docs = [d for d in listed if d.source_uri in shown]
         await self.guarded(
             "listed.anchors_and_marks",
-            lambda: inspect_living.document_living(i.org, i.namespace, docs, self.review_rules),
+            lambda: inspect_living.document_living(i.org, docs, self.review_rules),
             None,
         )
 
@@ -1271,16 +1272,11 @@ class _Inspect:
             )
         return out
 
-    async def revisions(
-        self,
-        listed: list[InspectDocument],
-        stored: list[str],
-        names: Names | None,
-    ) -> None:
+    async def revisions(self, listed: list[InspectDocument], names: Names | None) -> None:
         """Set each listed document's `revisions`: its ingestions, newest first, at most
-        `REVISIONS_LISTED`, each with when it was retired and its change note. `stored`
-        names the namespace that stores each document and `names` what each name holds at
-        each address (`names_at`), which say whose ingestions are its own
+        `REVISIONS_LISTED`, each with when it was retired and its change note. The name
+        that stores each document (`InspectDocument._stored_in`) and what each name holds
+        at each address (`names`, `names_at`) say whose ingestions are its own
         (`serving.in_history_of`). A failed read leaves them null, and a document that
         has more is counted in `skipped`."""
         i = self.inp
@@ -1306,13 +1302,13 @@ class _Inspect:
             return
         rows, retired, notes = found
         cut = 0
-        for doc, ns in zip(listed, stored, strict=True):
+        for doc in listed:
             there = names.get(doc.source_uri, {})
             own = [
                 r
                 for r in rows
                 if str(r["source_uri"]) == doc.source_uri
-                and serving.in_history_of(ns, str(r["namespace"]), there)
+                and serving.in_history_of(doc._stored_in, str(r["namespace"]), there)
             ]
             cut += len(own) > past_store.REVISIONS_LISTED
             doc.revisions = [
@@ -1339,9 +1335,11 @@ class _Inspect:
 
     async def links(self, listed: list[InspectDocument]) -> None:
         """Set each listed document's `derived_from`, as `knowledge.get` serves it, and
-        `derived_into`; a failed read leaves them null."""
+        `derived_into`, each read under the name that stores the document: a labelled
+        document's edges are its derived shadow's, and a page names the shared document
+        when it names the address. A failed read leaves them null."""
         i = self.inp
-        keys = [(i.namespace, d.source_uri) for d in listed]
+        keys = [(d._stored_in, d.source_uri) for d in listed]
 
         async def read() -> tuple[
             dict[links_read.Key, list[DerivedFromOut]], dict[links_read.Key, links_read.Into]
@@ -1387,43 +1385,64 @@ class _Inspect:
             extraction=_extraction(r),
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
+        doc._stored_in = str(r["namespace"])
         await asyncio.gather(
-            self.revisions([doc], [str(r["namespace"])], names),
-            self.guarded("stale_history", lambda: self.history(doc), None),
+            self.revisions([doc], names),
+            self.guarded("stale_history", lambda: self.history(doc, names), None),
             self.document_living([doc]),
             self.links([doc]),
         )
         return [doc]
 
-    async def history(self, doc: InspectDocument) -> None:
+    async def history(self, doc: InspectDocument, names: Names | None) -> None:
         """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
-        first, at most `HISTORY_MAX`, as the caller may read them."""
+        first, at most `HISTORY_MAX`, as the caller may read them. Its episodes are those
+        of the name that stores it and of the other name at its address when its
+        ingestions there are in its history (`serving.in_history_of` over `names`, as its
+        revisions take them): a document a write moved between the namespace and its
+        derived shadow keeps the episodes it left under the other name, and none of the
+        open marks a failed or deferred delete left there (`marks_read.marks_for`'s
+        `lent`). A shadow address holds in turn documents of label sets the caller may not
+        read, so each of its episodes carries the label of the document version it
+        describes and is read under the caller's label condition
+        (`document_marks.history_reads`). Left null when what each name holds could not be
+        read."""
         # not served: the row's owner alone
+        if names is None:
+            return
         i = self.inp
-        key = (i.namespace, i.source_uri)
+        stored, uri = doc._stored_in, doc.source_uri
+        # An address holds the target and its shadow alone.
+        target = naming.target_of(stored)
+        other = naming.shadow_of(target) if target == stored else target
+        lends = serving.in_history_of(stored, other, names.get(uri, {}))
+        keys = [(stored, uri), *([(other, uri)] if lends else [])]
+        # The other name's document is deleted: its episodes alone are lent.
         page = await marks_read.marks_for(
-            i.org, [key], tracking=False, history=True, replaced_by=True
+            i.org, keys, tracking=False, history=True, replaced_by=True, lent=keys[1:]
         )
-        served = marks_read.served(page)[key]
+        served = marks_read.served(page)
         row = None
-        if any(m.closed is None for m in served.marks):
+        if any(m.closed is None for m in served[keys[0]].marks):
             # only an open episode's note names where its text is fixed and who may fix it
-            row = await documents_repo.get_one(
-                i.org, i.namespace, i.source_uri, include_superseded=True
-            )
-        owner = text_owner_of(row, uri=i.source_uri, repo_names=page.names)
+            found = await documents_repo.get_one(i.org, stored, uri, include_superseded=True)
+            # A row written since under a label the caller does not hold words nothing.
+            if found is not None and await label_scope.admits_row(i.org, i.namespace, found):
+                row = found
+        owner = text_owner_of(row, uri=uri, repo_names=page.names)
         verdict: ReaderVerdict = "publish"
         if row is not None:
             rules = await self.review_rules()
+            # A document stored in the shadow is written under its target's rules.
             verdict = document_rules.reader_verdict(
-                ReaderDoc(*key, owner.kind, row.protected_by),
+                ReaderDoc(stored, uri, owner.kind, row.protected_by),
                 rules.get(i.namespace, NO_RULES),
                 actor=document_rules.review_actor(),
             )
         mode = mark_notes.write_mode(owner, verdict)
         # Over MCP the notes name a copied path by its field, which the reply fences.
         noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
-        outs = marks_read.mark_outs(served, owner=noted, mode=mode)
+        outs = [o for k in keys for o in marks_read.mark_outs(served[k], owner=noted, mode=mode)]
         outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
         doc.stale_history = outs[: marks_read.HISTORY_MAX]
         doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
@@ -1669,7 +1688,8 @@ async def _effects_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutp
 
 
 async def _cascade(org: str, namespace: str) -> CascadeCounts:
-    """The namespace's decisions the cascade retired, deleted or kept."""
+    """The namespace's decisions the cascade retired, deleted or kept, of those whose row
+    the caller is served (`decision_lineage.cascade_counts`)."""
     t = await decision_lineage.cascade_counts(org, namespace)
     return CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
 
@@ -1810,7 +1830,7 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
     if input.source_uri:
         return await _document_inspect(input)
     plan = await source_access.prepare(input.org, [input.namespace])
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         output = await _ordinary_inspect(input, checks=not plan.marked)
         if not plan.marked:
             return output
@@ -1883,9 +1903,10 @@ async def _ordinary_inspect(
             ingest_findings.append(incomplete)
         hidden = await run.hidden_text()
         listed = await run.listed(model)
-        # The decision rows and the audit's findings are memory rows: under Postgres they are
-        # read once ClickHouse holds what the namespace committed, in one wait the audit
-        # does not repeat, and none at all once Postgres was found down (already said).
+        # The decision rows, the audit's findings and the rows the cascade's counts judge
+        # their edges by are memory rows: under Postgres they are read once ClickHouse
+        # holds what the namespace committed, in one wait the audit does not repeat, and
+        # none at all once Postgres was found down (already said).
         published = pg_validation.published_reads(
             input.org,
             [input.namespace],
@@ -1895,10 +1916,12 @@ async def _ordinary_inspect(
         async with published:
             decisions = await run.decisions(listed)
             memory_findings = await run.memory_findings()
+            cascade = await run.guarded(
+                "cascade", lambda: _cascade(input.org, input.namespace), None
+            )
         anchors, repositories = await run.living(listed, computed_at.date())
         for t in repositories:
             t.precision = run.precision.get(t.repo)
-        cascade = await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
         return KnowledgeInspectOutput(
             org=input.org,
             namespace=input.namespace,

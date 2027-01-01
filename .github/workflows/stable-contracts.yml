@@ -18,6 +18,7 @@ on:
       - tests/unit/snapshots/stable_op_contracts.json
       - server/operations/deprecations.py
       - server/operations/stable_contracts.py
+      - scripts/__init__.py
       - scripts/gates/stable_contract_changelog.py
       - scripts/release/prepare.py
       - scripts/codegen/contract_vectors.py
@@ -33,6 +34,8 @@ permissions:
 
 jobs:
   changelog:
+    # A body edit can arrive after the close listener has retired the checks.
+    if: github.event.pull_request.state == 'open'
     name: changelog, released deprecation rows and base requests
     runs-on: ubuntu-latest
     timeout-minutes: 15

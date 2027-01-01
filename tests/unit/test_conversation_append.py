@@ -426,6 +426,57 @@ async def test_append_answers_pending_and_its_vector_follows(store, embedder) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("imported", [False, True])
+async def test_inline_data_is_removed_before_storage_and_embedding(store, embedder, imported):
+    from server.knowledge.app import conversations as h
+
+    text = (
+        "look ![](data:image/png;base64,"
+        + "A" * 32000
+        + ") after ✨ DATA:audio/wav;BASE64,YQ==. YQ=="
+    )
+    expected = (
+        "look ![](data:image/png;base64,[elided]) after ✨ DATA:audio/wav;BASE64,[elided]. YQ=="
+    )
+    if imported:
+        await h.handle_conversation_import(_import(text))
+    else:
+        await h.handle_conversation_append(_turn(text))
+        await after_write.drain(timeout_s=1.0)
+    assert [row.content for row in store.messages] == [expected]
+    assert embedder.texts == [expected]
+    assert [row["content_excerpt"] for row in store.embeddings] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_different_inline_images_keep_distinct_message_ids(store, embedder):
+    from server.knowledge.app import conversations as h
+
+    for data in ("YQ==", "Yg=="):
+        turn = _turn("data:image/png;base64," + data).model_copy(update={"msg_id": ""})
+        await h.handle_conversation_append(turn)
+    await after_write.drain(timeout_s=1.0)
+    assert len({row.msg_id for row in store.messages}) == 2
+
+
+@pytest.mark.asyncio
+async def test_inline_data_cannot_change_a_turns_sensitivity(store, embedder):
+    from server.core.errors import ValidationError
+    from server.knowledge.app import conversations as h
+
+    with pytest.raises(ValidationError, match="sensitivity"):
+        await h.handle_conversation_import(_import("data:text/plain;base64,4111111111111111"))
+    assert (store.messages, embedder.texts) == ([], [])
+
+    out = await h.handle_conversation_import(_import(f"{OPENAI_KEY} data:image/png;base64,YQ=="))
+    assert out.not_indexed == "high_sensitivity"
+    assert [row.content for row in store.messages] == [
+        f"{OPENAI_KEY} data:image/png;base64,[elided]"
+    ]
+    assert embedder.texts == []
+
+
+@pytest.mark.asyncio
 async def test_import_embed_failure_reports_not_indexed(store, embedder) -> None:
     """The turn is stored with a vectorless embedding row, and the reply says so."""
     from server.knowledge.app import conversations as h
@@ -474,6 +525,20 @@ async def test_instance_import_saves_once_and_respects_a_later_unsave(store, emb
     assert retry.reason == "duplicate"
     [existing] = store.messages
     assert not existing.is_saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", ["YQ==", "4111111111111111"])
+async def test_instance_import_keeps_the_stored_text_of_inline_data(
+    store, embedder, payload
+) -> None:
+    from server.knowledge.app import conversations as h
+
+    turn = _import(f"before data:image/png;base64,{payload} after")
+    for writer in ("human:reader", ""):
+        store.messages.clear()
+        assert (await h.import_turn(turn, mapped_writer=writer)).stored
+        assert [row.content for row in store.messages] == [turn.content]
 
 
 @pytest.mark.asyncio
@@ -1340,6 +1405,42 @@ async def test_a_text_the_provider_refuses_spends_the_walks_try(
     [row] = store.embeddings
     assert row["embed_last_error"] == f"{type(refusal).__name__}: {refusal}"
     assert row["embed_attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_walks_embed_waits_for_an_unfinished_erasure_before_its_call(
+    store, embedder, monkeypatch
+) -> None:
+    """Fails when the walk embeds a turn an unfinished erasure may reach: the call is
+    spent, and the vector's insert refuses it after the call. The ledger is read for the
+    turn's namespace and thread before the embed, and nothing is stored."""
+    from server.core.errors import ErasureUnfinished
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store import erasure_hold
+
+    _lose_the_vector(monkeypatch)
+    await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    await after_write.drain(timeout_s=1.0)
+    monkeypatch.setattr(conversation_repo, "insert_embedding", store.insert_embedding)
+    calls: list[list[str]] = []
+    asked: list[tuple[object, ...]] = []
+
+    async def embeds(texts):
+        calls.append(list(texts))
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+    async def held(org, namespace, *, what, sessions=(), conn=None, ch=None):
+        asked.append((org, namespace, sessions))
+        raise ErasureUnfinished(f"{what} waits", whole_namespace=True)
+
+    monkeypatch.setattr(embedder, "embed_many", embeds)
+    monkeypatch.setattr(erasure_hold, "hold", held)
+    with pytest.raises(ErasureUnfinished):
+        await h.finish_turn_embedding(h.TurnKey("dev", "x", "a", "t", "m4"))
+    assert asked == [("dev", "x", ("t",))]
+    assert calls == []
+    assert store.embeddings == []
 
 
 def _probe_failures() -> list[tuple[Exception, Exception, str]]:

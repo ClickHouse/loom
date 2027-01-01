@@ -48,10 +48,12 @@ def _on_cluster(topology: Topology) -> str:
 async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject: str) -> None:
     """A SYSTEM statement bounded by what is left of `budget`. On several hosts it carries
     `ON CLUSTER` (`_on_cluster`) and each host's status is read back: every listed host must
-    answer, each with status 0 (pinned with `distributed_ddl_output_mode = 'throw'`, so a
-    profile's `never_throw` hides none). One that does not finish in time refuses as the
-    budget when the budget is spent, else with the server's error and the hosts it did not
-    finish on: a replica that cannot sync."""
+    answer, each with status 0. The output mode is pinned
+    (`null_status_on_timeout_only_active`), so a profile's mode changes nothing: a host that
+    does not finish in time answers a NULL status, one that Keeper does not list as active
+    answers it at once, and one that fails raises its own error, which names it. One that
+    does not finish refuses as the budget when the budget is spent, else naming the hosts it
+    did not finish on: a replica that cannot sync."""
     seconds = max(1, int(budget.require(subject)))
     # `receive_timeout` bounds SYNC REPLICA's own wait.
     bounds = {"max_execution_time": seconds, "receive_timeout": seconds}
@@ -64,8 +66,14 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
             sql,
             settings={
                 **bounds,
-                "distributed_ddl_output_mode": "throw",
-                "distributed_ddl_task_timeout": seconds,
+                # A row for each host, NULL for one that did not finish in time, and at once
+                # for one that is down (no active DDL worker in Keeper): the client asks for
+                # the whole body (`wait_end_of_query`), so an error would come with none of
+                # the rows. The DDL wait checks its bound between polls up to a second apart
+                # and counts it from when Keeper queued the task, so its bound ends three
+                # seconds inside the statement's.
+                "distributed_ddl_output_mode": "null_status_on_timeout_only_active",
+                "distributed_ddl_task_timeout": max(1, seconds - 3),
                 "default_format": "JSONEachRow",
             },
         )
@@ -76,11 +84,18 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
         # The statement was given the budget's whole seconds, so up to one is left over.
         if budget.left() <= 1:
             raise Refused([_out_of_budget(subject, budget.seconds)]) from None
-        done = {str(r.get("host")) for r in getattr(e, "rows", ()) if str(r.get("status")) == "0"}
-        unfinished = ", ".join(sorted(topology.hosts - done)) or "this server"
+        # A timeout before the statement's bound (a host's own code 159): it comes with no
+        # host's row, so every listed host is named.
+        hosts = ", ".join(sorted(topology.hosts)) or "this server"
         raise Refused(
-            [Refusal(subject, f"{what} did not finish on {unfinished}: {error_line(e)}")]
+            [Refusal(subject, f"{what} did not finish on {hosts}: {error_line(e)}")]
         ) from e
+    late = sorted(str(r.get("host")) for r in rows if r.get("status") is None)
+    if late:
+        if budget.left() <= 1:
+            raise Refused([_out_of_budget(subject, budget.seconds)])
+        raise Refused([Refusal(subject, f"{what} did not finish on {', '.join(late)}")])
+    # A guard for a server that sends a failed host's row: under the pinned mode it raises.
     failed = [r for r in rows if int(r["status"]) != 0]
     if failed:
         raise Refused(
@@ -101,11 +116,7 @@ async def _system(ch: Any, sql: str, topology: Topology, budget: Budget, subject
 class BodyError(DatabaseError):
     """An error ClickHouse wrote into a response body after it began streaming rows: a
     server error as the driver raises one, its text keeping the server's `Code: <n>.`, so it
-    is judged transient or not, and by code, as any other. `rows` are the rows before it."""
-
-    def __init__(self, text: str, rows: list[dict[str, Any]] | None = None) -> None:
-        super().__init__(text)
-        self.rows = list(rows or [])
+    is judged transient or not, and by code, as any other."""
 
 
 def _body_rows(lines: Iterable[str], key: str) -> list[dict[str, Any]]:
@@ -123,6 +134,6 @@ def _body_rows(lines: Iterable[str], key: str) -> list[dict[str, Any]]:
             row = None
         if not isinstance(row, dict) or key not in row:
             exception = row.get("exception") if isinstance(row, dict) else None
-            raise BodyError(str(exception or "\n".join(lines[i:]))[:2000], rows)
+            raise BodyError(str(exception or "\n".join(lines[i:]))[:2000])
         rows.append(row)
     return rows

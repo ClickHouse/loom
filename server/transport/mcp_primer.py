@@ -34,6 +34,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name, quoted_names, shown_name
 from server.core.read_envelope import Applied
 from server.core.request_ids import bind_request
+from server.identity.domain.read_scope import token_read_narrowed
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -68,6 +69,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     code_only_listing,
+    graph_listing,
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
@@ -436,9 +438,14 @@ async def _profile_section(
     sections it serves are recorded as the run's reads (`_recorded_render`). The profile
     then ends with the left-out line, named for ``toolset`` and ``schema_profile``, and the
     line naming the caller's own inlined sections that carry per-item entries
-    (`_own_sections_line`)."""
+    (`_own_sections_line`). No op gate resolves this render's scope, so a token that reads
+    below the whole namespace holds the request's store figures back here, before its
+    first statement, as `gates.read_scope` does for an op: the granules its read takes
+    hold other users' profile rows."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
+    if token_read_narrowed(auth):
+        request_work.withhold_store_parts()
     try:
         from server.identity.app.namespace_classification import is_restricted
         from server.identity.app.per_item_facts import request_facts
@@ -622,8 +629,7 @@ def _bound_coding_connection(toolset: str | None) -> bool:
 
 
 _LINKED_LESSON_REUSE = (
-    "For a repeat source lookup, set `include_lessons: false` when you already have "
-    "the linked lessons for that scope. "
+    "For a repeat source lookup, set `include_lessons: false` if you have this scope's lessons. "
 )
 
 
@@ -1106,6 +1112,17 @@ def _coding_instructions(
     descriptions carry their routing."""
     from server.settings import settings
 
+    if graph_listing(toolset, schema_profile):
+        return (
+            "Use loom_op for questions about the indexed repository. "
+            "A broad tour is one code.context_pack operation with empty arguments. "
+            "Use the revision, evidence and next fields in structuredContent. "
+            "When next.action is answer, finish the tour from this response. "
+            "Cite the paths, spans and tests already returned without confirming them "
+            "again through other tools. Distinguish inferred behavior from source facts. "
+            "The paths are a selection. Inspect missing details for a more specific question. "
+            "Use local tools for working tree changes, tests, edits and Git."
+        )
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
         resolve_schema_profile(schema_profile, settings.mcp_schema_profile) == "compact"
     )
@@ -1135,11 +1152,13 @@ def _coding_instructions(
     route_hint = "Use " + "; ".join(routes) + ". " if routes else ""
     if compact:
         lead = "\n\nUse Loom first for unchanged indexed code and tests. "
+        if tool["code.context_pack"]:
+            lead += f"For tours call {tool['code.context_pack']}({{}}) once and answer from it. "
         follow = (
-            "Batch lookups, check revision and `code_state`, and reuse source and notes. "
-            "Find deferred tools with ToolSearch. Use local tools for edits, tests, Git, "
-            "working-copy changes, unindexed paths, explicit requests, "
-            "and evidence Loom cannot supply."
+            "Reuse `structuredContent`. Batch only missing lines "
+            "and omit `token_budget` for ranges. "
+            "Check `code_state`. Use ToolSearch. "
+            "Work locally for edits, tests, Git, unindexed paths or on request."
         )
     else:
         lead = "\n\nUse Loom first to search and read unchanged indexed source, including tests. "

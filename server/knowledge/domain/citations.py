@@ -23,22 +23,13 @@ import functools
 import re
 import unicodedata
 from collections.abc import Iterable
+from operator import itemgetter
 from typing import Final, Literal, get_args
 
 from server.core.hashing import sha256_text
+from server.core.word_edges import INSIDE_A_WORD as _INSIDE_A_WORD
+from server.core.word_edges import WORD as _WORD
 
-# A word character of the edge rule: what `\w` matches, less the letters and digits of
-# scripts written without spaces between words: Thai and Lao, Myanmar, Khmer, hiragana,
-# katakana and Han ideographs. Half-width katakana is not listed: the compared form
-# folds it to these ranges.
-_UNSPACED = (
-    r"\U00000e00-\U00000eff\U00001000-\U0000109f\U00001780-\U000017ff"
-    r"\U00003040-\U000030ff\U000031f0-\U000031ff\U00003400-\U00004dbf"
-    r"\U00004e00-\U00009fff\U0000a9e0-\U0000a9ff\U0000aa60-\U0000aa7f"
-    r"\U0000f900-\U0000faff\U00020000-\U0003ffff"
-)
-_WORD = rf"[^\W{_UNSPACED}]"
-_INSIDE_A_WORD = re.compile(rf"(?<={_WORD})(?={_WORD})")
 _WORD_RUN = re.compile(rf"({_WORD}+)")
 # What no compared text holds (its whitespace is single spaces): the mark `_marked` puts
 # at each end of every run of word characters.
@@ -199,25 +190,37 @@ def passage(canonical: str, token: str) -> tuple[str, list[list[int]]]:
 # a line break: its whitespace is single spaces.
 EXCERPT_BREAK = "\n\n"
 
+# One passage in a text passages are joined into: its `(start, end)` in code points of
+# that text, and the stored words it was cut from, None when they are not known.
+CutFrom = tuple[int, int, str | None]
+
 
 def joined_passages(
-    found: Iterable[tuple[str, str, list[list[int]]]],
-) -> tuple[str, list[list[int]]]:
-    """One passage for several quotes of one compared text, and each quote's
-    `[start, end]` in code points of it, in order and apart from each other. `found`
-    holds, per quote, its token and what `passage` answered for it. The excerpts are
-    put in the text's order; two that overlap or touch are one excerpt, two that do not
-    are set apart by `EXCERPT_BREAK`; quotes that overlap are one span."""
+    found: Iterable[tuple[str, str, list[list[int]], str | None]],
+) -> tuple[str, list[list[int]], list[CutFrom]]:
+    """One passage for several quotes of one compared text, each quote's `[start, end]`
+    in code points of it, in order and apart from each other, and where each quote's own
+    passage stands in it, with the stored words that passage was cut from. `found`
+    holds, per quote, its token, what `passage` answered for it and those stored words.
+    The excerpts are put in the text's order; two that overlap or touch are one excerpt,
+    two that do not are set apart by `EXCERPT_BREAK`; quotes that overlap are one
+    span."""
     # Each excerpt by where it starts in the text: the token's start less the quote's
-    # start in the excerpt.
+    # start in the excerpt. The stored words ride beside it and order nothing.
     placed = sorted(
-        (token_start(token) - spans[0][0], text, spans[0]) for token, text, spans in found if spans
+        (
+            ((token_start(token) - spans[0][0], text, spans[0]), source)
+            for token, text, spans, source in found
+            if spans
+        ),
+        key=itemgetter(0),
     )
     joined = ""
     # Where the excerpt being written starts in the text and in `joined`, and its end.
     low = at = high = 0
     marks: list[list[int]] = []
-    for start, text, (first, last) in placed:
+    cuts: list[CutFrom] = []
+    for (start, text, (first, last)), source in placed:
         if not joined or start > high:
             joined += EXCERPT_BREAK * bool(joined)
             low, at = start, len(joined)
@@ -226,13 +229,14 @@ def joined_passages(
             joined += text[max(0, high - start) :]
         high = max(high, start + len(text))
         marks.append([at + start - low + first, at + start - low + last])
+        cuts.append((at + start - low, at + start - low + len(text), source))
     spans: list[list[int]] = []
     for first, last in sorted(marks):
         if spans and first <= spans[-1][1]:
             spans[-1][1] = max(spans[-1][1], last)
         else:
             spans.append([first, last])
-    return joined, spans
+    return joined, spans, cuts
 
 
 # What a citation's check says of it, whichever form the citation came in: the source

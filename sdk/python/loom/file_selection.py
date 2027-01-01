@@ -131,19 +131,25 @@ class FileSelection:
         if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
             return request.pair, ()
         openings = {row["path"]: dict(row) for row in self.preview["results"]}
-        if (
+        python_preview = (
             pair_first
-            and sources._declaration_sites
             and not sources.catalog._links_omitted
             and all(p.endswith(".py") and not _TEST_PATH.search(p) for p in preview)
-        ):
-            from loom import file_exception_preview, file_result_preview
+        )
+        if python_preview and sources._declaration_sites:
+            from loom import file_constructor_preview, file_exception_preview, file_result_preview
 
             if pair := file_exception_preview.suggest(request, texts, openings):
                 return pair, ()
-            if len(preview) >= 2 and (
-                pair := file_result_preview.suggest(request, texts, openings)
-            ):
+            if len(preview) >= 2:
+                if pair := file_result_preview.suggest(request, texts, openings):
+                    return pair, ()
+                if pair := file_constructor_preview.suggest(request, texts, openings):
+                    return pair, ()
+        if python_preview and len(preview) >= 2 and sources.catalog._links:
+            from loom import file_wrapper_preview
+
+            if pair := file_wrapper_preview.suggest(request, texts, openings):
                 return pair, ()
         if (
             pair_first
@@ -156,6 +162,10 @@ class FileSelection:
             if pair := file_callback_preview.suggest(request, texts, openings):
                 return pair, ()
         result = suggest(request, texts, openings, pair_first=pair_first)
+        if not result and sources.catalog._links and "__getattr__" in sources.catalog._owners:
+            from loom import file_attribute_preview
+
+            result = file_attribute_preview.suggest(request, texts, openings)
         return (result, ()) if isinstance(result, LinkedPair) else (None, result)
 
     def _catalog_preview(
@@ -964,7 +974,7 @@ def source_command(query: str, owners: Collection[str]) -> str:
     return command_text(join_locations(inline_names(query, owners)))
 
 
-def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+def _locations(query: str, paths: tuple[str, ...], *, same_owner: bool = False) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
     if not paths or (len(paths) > 1 and (_EXCLUSION.search(query) or _context_only(query))):
         return ()
@@ -977,6 +987,10 @@ def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
         elif expected != "1" and len(paths) == 1:
             # A filename cannot establish that both declarations are in it.
             return ()
+    # Two independently checked operations may lead to the same file.
+    # An explicit request for a number of files still takes precedence.
+    if same_owner and len(paths) == 1:
+        return paths
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):

@@ -45,7 +45,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
+from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -70,6 +70,7 @@ from server.erasure.api.erasure import (
     WaitingOnHold,
 )
 from server.erasure.app import (
+    count_state,
     hold_waits,
     label_reach,
     person_export,
@@ -86,7 +87,8 @@ from server.erasure.app.saga import (
 )
 from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
-from server.erasure.domain import export_pages
+from server.erasure.domain import count_readers, export_pages
+from server.erasure.domain.count_readers import CountState, Cut, apply_cut, state_in, state_of
 from server.erasure.domain.failure_reason import (
     caller_audit_subject,
     kept_as_stored,
@@ -100,9 +102,11 @@ from server.erasure.domain.receipts import (
     HELD_OUTSIDE,
     REACHED_AT,
     codes_only,
+    counts_withheld,
     outside_left,
     reached_namespaces,
     reached_stamp,
+    uncounted,
 )
 from server.erasure.domain.scope_sentences import (
     ADDED_NAMESPACES_LABEL,
@@ -145,15 +149,21 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.ledger import REACHED_NAMESPACES
-from server.erasure.store.rows import RequestStatusRow
+from server.erasure.store.rows import RequestRow, RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces
 from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
-from server.knowledge.app import removal_requests
+from server.knowledge.app import legal_holds, removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
+from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
+from server.knowledge.domain.legal_holds import NO_COUNTS
+from server.memory.app.copy_rule_audit import (
+    counted_sources,
+    readable_names,
+    scoped_ledger_row,
+)
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -320,7 +330,34 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         )
 
 
-async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
+async def _run_recorded(
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    now: datetime,
+    *,
+    answers_its_id: bool = True,
+) -> ErasureRequestOutput:
+    """The first run of a saga `begin_erasure` recorded, which answers its id even when it
+    raises: an error would hide from the caller an erasure that will run."""
+    return await run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        answers_its_id=answers_its_id,
+    )
+
+
+async def handle_erasure_request(
+    input: ErasureRequestInput, *, answers_its_id: bool = True
+) -> ErasureRequestOutput:
+    """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
+    reads an error as its failure (`namespace_purge.erase_namespaces`). A session scope's
+    answer carries no count, nor does a namespace, namespace-list or user scope's to a
+    caller with a principal (`receipts.counts_withheld`), whose request holds its store
+    figures back too: its steps read and delete rows the caller is not served."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -348,6 +385,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 f"of org {quoted_name(input.org)} signed in itself; principal "
                 f"{quoted_name(auth.subject)} doesn't have it"
             )
+    withheld = _withhold_store_figures(input.scope_type)
     if input.scope_type == "session":
         await require_session_rollout()
     if input.reference:
@@ -361,29 +399,101 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             detail = await label_reach.plan_detail(
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
+            # Before any step: what decides which counts a reader is told.
+            detail = await count_state.with_recorded(
+                detail, input.org, input.scope_type, input.scope_value
+            )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now, answers_its_id=answers_its_id)
     out.ignored_args = ignored
     if input.scope_type == "user_id":
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.request", input.org, input.scope_value
         )
     if row.get("mirror_marked"):
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    left_out = None
+    if withheld:
+        left_out = await _CountsTold(input.org, auth).cut(
+            {**row, "scope_type": input.scope_type},
+            state_of(str(row.get("detail") or "")),
+            status=out.status,
+            completed_at=out.completed_at,
+            steps=[s.step for s in out.steps],
+            stores=[*(out.census or {}), *(c.store for c in out.copies_reached or [])],
+        )
+        dumped = out.model_dump()
+        told = uncounted(dumped) if left_out is None else apply_cut(dumped, left_out)
+        out = ErasureRequestOutput.model_validate(told)
     # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
     with ch.sequential_reads():
         held = await _hold_fields(
             "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
         )
     if (fields := held.get(erasure_id)) is not None:
-        _set_hold_fields(out, fields)
+        _set_hold_fields(out, fields, withheld=withheld and left_out is None)
     return out
+
+
+class _CountsTold:
+    """The counts of an org's namespace and namespace-list receipts that the caller with a
+    principal `auth` is not told (`count_readers.cut_for`), for one request. Decided from
+    the state each ledger row recorded, checked first, and from the caller's scope, read
+    only for a state that lets a count through and once for each set of hidden names the
+    request's states hold; never from a count."""
+
+    def __init__(self, org: str, auth: AuthInfo | None) -> None:
+        self.org, self.auth = org, auth
+        self._readers: dict[tuple[str, ...], count_readers.Reader] = {}
+
+    async def cut(
+        self,
+        row: Mapping[str, Any],
+        state: CountState | None,
+        *,
+        status: str,
+        completed_at: datetime | None,
+        steps: Collection[str] = (),
+        stores: Collection[str] = (),
+    ) -> Cut | None:
+        """The counts of the receipt whose ledger row is `row` and recorded state `state`
+        that the caller is not told; None when it is told none. `steps` and `stores` are
+        the receipt's steps and its census keys and stores reached, none for a list row,
+        which holds only counts of the erased namespaces. Each caller answers a
+        mirror-marked row with codes alone before it asks."""
+        scope_type = str(row.get("scope_type") or "")
+        if self.auth is None or scope_type not in count_readers.SCOPES or state is None:
+            return None
+        stamp = reached_stamp(completed_at) if completed_at is not None else ""
+        if not state.vouches(stamp):
+            return None
+        if (reader := self._readers.get(state.hidden)) is None:
+            reader = await count_state.reader(self.org, self.auth, state)
+            self._readers[state.hidden] = reader
+        return count_readers.cut_for(
+            scope_type, status, state, reader, completed_stamp=stamp, steps=steps, stores=stores
+        )
+
+    async def tells_row(self, row: Mapping[str, Any]) -> bool:
+        """Whether the counts of an `erasure.list` row are told: from its state as the list
+        statement extracts it (`count_state`), with no step or store, since a row holds
+        only counts of the erased namespaces."""
+        state = state_in(str(row.get("count_state") or ""))
+        status, completed_at = str(row["status"]), row.get("completed_at")
+        return await self.cut(row, state, status=status, completed_at=completed_at) is not None
+
+
+def _withhold_store_figures(scope_type: str) -> bool:
+    """Hold the request's store figures back (`request_work.withhold_store_parts`) when the
+    current caller is answered a receipt of `scope_type` without its counts
+    (`receipts.counts_withheld`), decided by the scope and `current_auth()` before the saga
+    reads a row: its steps and census read and delete rows the caller is not served.
+    Returns whether the counts are withheld. `erasure.request` and each op that runs a
+    saga here (`collection.delete`, `person.remove`, `conversation.delete`) call it first."""
+    withheld = counts_withheld(scope_type, caller=auth_context.current_auth() is not None)
+    if withheld:
+        request_work.withhold_store_parts()
+    return withheld
 
 
 async def _request_speaker(
@@ -410,8 +520,12 @@ async def _request_speaker(
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
     erasure_id = await _run_for_report(input, report, started_s, detail)
-    with ch.sequential_reads():
-        row = await erasure_ledger.fetch_request_status(erasure_id)
+    row = None
+    try:
+        with ch.sequential_reads():
+            row = await erasure_ledger.fetch_request_status(erasure_id)
+    except Exception as e:  # noqa: BLE001 — the caller must get the id of an erasure that runs
+        log.warning("erasure %s: its request time was not read: %s", erasure_id, e)
     return ErasureRequestOutput(
         erasure_id=erasure_id,
         status="in_progress",
@@ -468,16 +582,11 @@ async def erase_session(
         scope_value=json.dumps({"namespace": namespace, "session_id": session_id}, sort_keys=True),
         requester=requester,
     )
+    _withhold_store_figures(input.scope_type)
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 async def erase_namespace(org: str, namespace: str, *, requester: str) -> ErasureRequestOutput:
@@ -490,22 +599,32 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         scope_value=json.dumps({"namespaces": [namespace]}),
         requester=requester,
     )
+    _withhold_store_figures(input.scope_type)
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
+        detail = await count_state.with_recorded(detail, org, input.scope_type, input.scope_value)
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now)
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
         else out
     )
+
+
+async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureRequestOutput:
+    """A `user_id` erasure run to its end, for an op that removes the user (`person.remove`,
+    whose caller is an org admin of the org on its own token). The answer is the saga's,
+    without the writes left and the hold fields `erasure.request` reads for its caller."""
+    input = ErasureRequestInput(
+        org=org, scope_type="user_id", scope_value=user_id, requester=requester
+    )
+    _withhold_store_figures(input.scope_type)
+    await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
@@ -795,15 +914,17 @@ async def _as_answered(
     """The ledger rows and the audit rows the caller is served as it reads them: an
     erasure failure an older build wrote with the driver's text is cut, a copy's source is
     named only to a caller who reads it, with one check per source of the rows given (each
-    call passes the rows of one page of one section), the namespaces of a changed default
-    label, the namespace at the other end of a document move, the namespaces a
-    declassification dropped, the namespace a restored snapshot was taken from and the
-    namespace of a forked procedure's original only to one who reads them, the namespaces
-    an account's, a token's or a consent's row lists as held only as the caller's read of
-    the whole org shows them, beside the namespace the row is filed under, and a
-    repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
-    a restricted namespace a check passes leaves no access row (`readable_names`)."""
+    call passes the rows of one page of one section), a legal hold op's counts are served
+    only where the caller's labels hide no row they count
+    (`legal_holds.audit_counts_shown`), the namespaces of a changed default label, the
+    namespace at the other end of a document move, the namespaces a declassification
+    dropped, the namespace a restored snapshot was taken from and the namespace of a
+    forked procedure's original only to one who reads them, the namespaces an account's, a
+    token's or a consent's row lists as held only as the caller's read of the whole org
+    shows them, beside the namespace the row is filed under, and a repository group
+    edit's members, or a trunk access change's branches, only to one `code.repos` lists
+    them to. With `notes` false, for rows the call only decides about, a restricted
+    namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -824,6 +945,20 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
+    counted = await counted_sources(org, events, readable, op="erasure.export")
+    # An erasure's or a source purge's counts go only to a request that reads every copy.
+    reads_counts = auth_context.reads_every_copy()
+    # A hold op's counts, by the caller's label scope of the namespace the row is filed
+    # under.
+    holds = await legal_holds.audit_counts_shown(
+        org,
+        (
+            str(r.get("namespace"))
+            for r, (event, _) in zip(aud_rows, events, strict=True)
+            if event in HOLD_EVENTS
+        ),
+        op="erasure.export",
+    )
     audited = [
         {
             **r,
@@ -835,6 +970,9 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
+                counted_sources=counted,
+                reads_counts=reads_counts,
+                hold_counts=holds.get(str(r.get("namespace")), NO_COUNTS),
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)
@@ -1037,22 +1175,43 @@ async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _P
 
 
 async def _section_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
-    """One page of `section` from `after` (None: its first), each high row it serves
-    audited as a read by key is."""
+    """One page of `section` from `after` (None: its first) as read, with no row audited:
+    a memory row keeps its label columns (`_served`)."""
     if section == export_pages.RECEIPTS:
         return await _receipts_page(export, after)
     if section in export_pages.PERSON_SECTIONS:
         assert export.person is not None  # a person section is a `speaker` export's alone
         rows, nxt = await person_export.page(export.person, section, after, export.limit)
-        page: _Page = (cast(list[dict[str, object]], rows), nxt)
-    else:
-        page = await _user_page(export, section, after)
+        return cast(list[dict[str, object]], rows), nxt
+    return await _user_page(export, section, after)
+
+
+async def _read_pages(
+    export: _Export, sections: Sequence[str], after: Mapping[str, Any] | None
+) -> dict[str, _Page]:
+    """The page of each of `sections` from `after` as read (`_section_page`), in the order
+    of `sections`, the answer's."""
+    # The receipts first, then the chunks: each can refuse the export, the receipts by
+    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
+    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
+    # rows are read.
+    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
+    read = {section: await _section_page(export, section, after) for section in order}
+    return {name: read[name] for name in sections}
+
+
+async def _served(
+    export: _Export, section: str, rows: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """The rows of a section's page as the answer carries them, each high one audited as a
+    read by key is. Called once every section of the page is read, so a page that a read
+    refuses or fails writes no `memory.sensitive_read` row."""
     if subject := _HIGH_SUBJECTS.get(section):
-        await _audit_high_rows(export.org, page[0], subject, labelled=section == "memory")
+        await _audit_high_rows(export.org, rows, subject, labelled=section == "memory")
     if section == "memory":
         # Read for the audit rows alone: no reader is served a row's label columns.
-        page = ([{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in page[0]], page[1])
-    return page
+        return [{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in rows]
+    return rows
 
 
 async def _export_shown(
@@ -1156,7 +1315,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        subject_in(auth, input.org) if auth is not None else "",
+        auth_context.caller_in(input.org),
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1175,12 +1334,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.
@@ -1192,14 +1352,16 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
     carried = person.loom_users if person is not None else ()
+    read = await _read_pages(export, sections, cursor.after if cursor else None)
+    # A person's fields, beside the sections on its first page. Every read of the page
+    # comes before its first `memory.sensitive_read` row: one that refuses or fails
+    # leaves none of those written.
+    person_fields: dict[str, Any] = {}
+    if person is not None and cursor is None:
+        person_fields = person_export.fields(person, await person_export.matched_ids(person))
     pages: dict[str, ErasureExportSection] = {}
-    # The receipts first, then the chunks: each can refuse the export, the receipts by
-    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
-    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
-    # rows are read or its high rows audited as read.
-    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
-    for section in order:
-        rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
+    for section, (page_rows, nxt) in read.items():
+        rows = await _served(export, section, page_rows)
         follow = None
         if nxt is not None:
             at = export_pages.Cursor(section, nxt, as_of, issued, carried)
@@ -1207,13 +1369,9 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         pages[section] = ErasureExportSection(
             rows=rows, count=len(rows), truncated=follow is not None, next=follow
         )
-    pages = {name: pages[name] for name in sections}  # in the answer's order
     _note_exported(input, tuple(section.rows for section in pages.values()))
     counts = {name: section.count for name, section in pages.items()}
-    # The answer's sections, and a person's fields beside them on its first page.
-    body: dict[str, Any] = dict(pages)
-    if person is not None and cursor is None:
-        body |= person_export.fields(person, await person_export.matched_ids(person))
+    body: dict[str, Any] = {**pages, **person_fields}
     recorded: dict[str, Any] = {
         "scope_type": input.scope_type,
         "scope_value": _recorded_scope(input.org, input.scope_type, input.scope_value),
@@ -1378,6 +1536,9 @@ async def _authorize_status_read(
 
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
+    """`erasure.status` of one saga as the caller may read it (`_authorize_status_read`); a
+    session erasure's answers no count, nor does a namespace, namespace-list or user
+    erasure's to a caller with a principal (`receipts.counts_withheld`)."""
     with repositories_read_once():  # its views and hold waits read the registry once
         return await _erasure_status(input)
 
@@ -1465,7 +1626,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
@@ -1488,8 +1649,24 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
             [(out.erasure_id, scope_type, scope_value)],
         )
     ).get(out.erasure_id)
+    withheld = counts_withheld(scope_type, caller=auth is not None)
+    left_out = None
+    if withheld:
+        reached = out.copies_reached or []
+        left_out = await _CountsTold(str(row["org"]), auth).cut(
+            row,
+            state_of(str(row.get("detail") or "")),
+            status=str(out.status),
+            completed_at=row.get("completed_at"),
+            steps=[c.step for c in reached if c.step],
+            stores=[*(out.census or {}), *(c.store for c in reached)],
+        )
     if fields is not None:
-        _set_hold_fields(out, fields)
+        _set_hold_fields(out, fields, withheld=withheld and left_out is None)
+    if left_out is not None:
+        return ErasureStatusOutput.model_validate(apply_cut(out.model_dump(), left_out))
+    if withheld:
+        return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
 
 
@@ -1514,13 +1691,20 @@ async def _hold_fields(
 def _set_hold_fields(
     out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
     fields: hold_waits.HoldFields,
+    *,
+    withheld: bool,
 ) -> None:
-    out.held_skipped = fields.held_skipped
-    out.waiting_on_holds = (
-        None
-        if fields.waiting_on_holds is None
-        else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
-    )
+    """The hold fields on `out`; with `withheld` (`counts_withheld`) without their counts
+    (`uncounted`): the held documents count a derived shadow's of every label set."""
+    held: dict[str, Any] = {
+        "held_skipped": fields.held_skipped,
+        "waiting_on_holds": fields.waiting_on_holds,
+    }
+    if withheld:
+        held = uncounted(held)
+    out.held_skipped = held["held_skipped"]
+    waits = held["waiting_on_holds"]
+    out.waiting_on_holds = None if waits is None else [WaitingOnHold(**w) for w in waits]
     out.holds_partial = fields.holds_partial
 
 
@@ -1548,18 +1732,22 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
     return listed, truncated
 
 
-async def _written_left(
-    op: str, org: str, user_id: str
+async def written_left(
+    op: str, org: str, user_id: str, *, spellings: list[str] | None = None
 ) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
     """The memories the user wrote under their own account, deleted ones included, which a
     user erasure's scope (the rows filed under the user id) does not reach, in the
     namespaces an org-wide read shows the caller, and whether more namespaces hold one than
-    are listed. Their writers are the user's spellings and every token the person made,
-    directly or below a token of theirs, revoked or expired ones included
-    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
-    partial list or "none"."""
+    are listed. Their writers are the user's spellings, `spellings` (lower-cased) when given,
+    else each the directory ties to them as a user erasure reads them (`folded_spellings`),
+    and every token the person made, directly or below a token of theirs, revoked or expired
+    ones included (`writes_left.memories_written_left`). A caller with a principal is
+    counted the rows its org-wide label scope admits, the request's store figures decided
+    by that scope first (`request_work.decided_scope`): a lapsed removal hides a row from
+    it. `(None, False)` when a read failed: never a partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
+        label = None
         if auth_context.current_auth() is not None:
             hidden = set(await auth_context.org_wide_read_hidden(org))
             if "*" in hidden:
@@ -1569,10 +1757,13 @@ async def _written_left(
                 hidden=tuple(sorted(hidden)),
                 collections=None if collections is None else tuple(sorted(set(collections))),
             )
+            label = await request_work.decided_scope(org, None)
         if pg.enabled():
             await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        if spellings is None:
+            spellings = await folded_spellings(org, user_id)
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, await folded_spellings(org, user_id), shown=shown
+            org, user_id, spellings, shown=shown, label=label
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(
@@ -2107,7 +2298,9 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise. Every answer, an empty one included, says what a user
-    erasure erases."""
+    erasure erases; a session erasure's row answers no count, nor does a namespace,
+    namespace-list or user erasure's to a caller with a principal
+    (`receipts.counts_withheld`)."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
         out = await _erasure_list(input)
     out.user_erasure_sentence = USER_ERASURE_SENTENCE
@@ -2144,7 +2337,17 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor = encode_bound_cursor(
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
-    rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
+    caller = auth is not None
+    told = _CountsTold(input.org, auth)
+    withheld = [
+        bool(r.get("mirror_marked"))
+        or (counts_withheld(str(r["scope_type"]), caller=caller) and not await told.tells_row(r))
+        for r in rows
+    ]
+    rows = [
+        codes_only(r) if r.get("mirror_marked") else uncounted(r) if w else r
+        for r, w in zip(rows, withheld, strict=True)
+    ]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",
@@ -2171,8 +2374,9 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
                 reversals_count=int(r.get("reversals_count") or 0),
                 residue_count=int(r.get("residue_count") or 0),
                 verified_at=r.get("verified_at"),
+                counts_withheld=w,
             )
-            for r in rows
+            for r, w in zip(rows, withheld, strict=True)
         ],
         next_cursor=next_cursor,
         truncated=next_cursor is not None,
@@ -2200,5 +2404,5 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             included = _included_mirrors(str(r["scope_value"])) if found.lines else ()
             _set_derived_counts(row_out, found, included)
         if (f := fields.get(row_out.erasure_id)) is not None:
-            _set_hold_fields(row_out, f)
+            _set_hold_fields(row_out, f, withheld=row_out.counts_withheld)
     return out

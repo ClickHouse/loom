@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from server.core import instances
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _in_process
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._catalog import person, private_channel
@@ -199,10 +200,11 @@ async def test_no_document_is_written_at_a_card_address(served: Any, mint_test_t
     entry = {"source_uri": uri, "content": "Refunds take five days."}
     for op, body in (
         ("knowledge.add", entry),
-        # A bot's upsert that declares no derivation is refused `derivation_required` before
-        # the address is checked; text from outside Loom declares `labels: []`.
+        # A bot's upsert or batch entry that declares no derivation is refused
+        # `derivation_required` before the address is checked, the entry in its outcome;
+        # text from outside Loom declares `labels: []`.
         ("knowledge.upsert", {**entry, "labels": []}),
-        ("knowledge.bulk_add", {"entries": [entry]}),
+        ("knowledge.bulk_add", {"entries": [{**entry, "labels": []}]}),
     ):
         r = await post(served, writer, op, {"org": org, "namespace": ns, **body})
         assert r.status_code == 422, (op, r.text[:300])
@@ -246,9 +248,13 @@ def test_a_namespace_erasure_deletes_its_index_lines(
     assert r.status_code == 200, r.text[:500]
     out = r.json()
     assert out["status"] == "completed", out
-    [step] = [s for s in out["steps"] if s["step"] == "knowledge_catalog_index.delete"]
+    # The answer names the step without its rows; the audit row keeps the counts.
+    erasure_counts.withheld(out)
+    assert "knowledge_catalog_index.delete" in {s["step"] for s in out["steps"]}
+    steps, census = erasure_counts.kept(ch_client, out["erasure_id"])
+    step = steps["knowledge_catalog_index.delete"]
     assert int(step["rows_affected"]) == len(SOURCES) + 1  # the lines and the marker
-    assert out["census"]["loom.knowledge_catalog_index"] == 0
+    assert census["loom.knowledge_catalog_index"] == 0
     count = ch_client.query(
         "SELECT count() FROM loom.knowledge_catalog_index"
         " WHERE org = {org:String} AND namespace = {ns:String}",

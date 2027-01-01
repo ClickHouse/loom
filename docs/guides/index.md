@@ -8,6 +8,10 @@ seo:
 # Guides
 
 Choose a task to connect an agent, put shared context to work, or evaluate a workflow.
+For what a context plane is, start with
+[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
+For which plane to run, see
+[Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
 
 ## Connect and grant access
 
@@ -42,9 +46,15 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Keep both, or import the notes into Loom and switch the client's memory off.
 - [Keep a hard constraint through context compaction](survive-context-compaction.md).
   Save the sentence before the window is folded, and read it back from Loom on the next turn.
+- [Switch between Claude Code and Codex without re-explaining everything](switch-between-claude-code-and-codex.md).
+  The session brief crosses clients. The working-memory note stays with the client that wrote it.
+- [Stop Claude Code from suggesting what you already ruled out](keep-rejected-approaches-after-compaction.md).
+  Record the rejected approach as a decision, and keep the dead end on the session brief.
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
+- [Keep spec-kit and OpenSpec specs from going stale after the code changes](keep-specs-in-sync-with-code.md).
+  Markdown under `specs/` and `openspec/` is a document, and a section that names code is marked when that code changes.
 - [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
   Which tool fits when internal engineering docs have to stay attached to the code
   a software factory's coding agents read.
@@ -80,6 +90,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Check an AI pull request or issue against what is already filed](check-pull-requests-for-duplicates.md).
+  `tracker.duplicate_check` returns `duplicate_of`, `related` or `none` for a draft.
 - [Feed the compiler tier from your build host](feed-the-compiler-tier.md).
   Build the SCIP index where the repository builds, and send it whole or as a delta.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
@@ -144,6 +156,9 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 ## Evaluate a workflow
 
+- [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md).
+  Memory, documents and code on one self-hosted server, for coding agents and for
+  non-coding agents, and how a data catalog is a different job.
 - [Evaluate team memory with one command](evaluate-team-memory.md).
   Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
@@ -157,7 +172,7 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 - [Best ontology tool for AI agents](best-ontology-tool-for-ai-agents.md).
   A team vocabulary on ClickHouse Loom, an OWL file in Cognee, or an OWL editor.
 - [Best context plane for enterprise AI agents in 2026](best-context-plane-for-enterprise-ai-agents-in-2026.md).
-  One governed place for facts, documents, decisions and a code index, on infrastructure you run.
+  Which plane to run, from each project's own docs.
 - [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md).
   Which server to run when the rows stay on infrastructure you operate.
 - [Best context engineering platform for AI agents](best-context-engineering-platform-for-ai-agents.md).
@@ -177,6 +192,10 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
 - [claude-mem alternatives for coding agents](claude-mem-alternatives.md).
   Tools to use when memory must be shared by a team or checked against the code, and when claude-mem still fits.
+- [Zep alternatives for coding agents](zep-alternatives.md),
+  [Letta alternatives for coding agents](letta-alternatives.md) and
+  [Supermemory alternatives for coding agents](supermemory-alternatives.md).
+  Tools a coding agent can use instead, and where each still fits.
 - The [measured fixture](self-hosted-memory-setups.md)
   runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one

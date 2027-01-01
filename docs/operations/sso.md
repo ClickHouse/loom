@@ -318,16 +318,15 @@ token has none, holds the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, exactly:
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
 
-A platform admin's session reaches every namespace of every org but a
-restricted one, a mirror and a code store, and reads every repository without
-writing one, whatever its token names and with no grant there
-([the gate](../architecture/security.md#the-gate)). That reach belongs to
-Loom's own sign-in: the dashboard and `loom login`. A third-party MCP client
-the person signs in to Loom counts the role as `writer`: it keeps the person's
-own namespaces and grants, and passes no check that admits `platform_admin` or
-`org_admin`, so it reaches no other org and no `/v1/admin` route, and reads a
-repository only as any member of the org does: one it was granted, or one its
-org opens to every member
+A platform admin's session runs the platform operations and the `/v1/admin` routes, and the
+role counts at no tenant check: in its own org the session reaches what the person's member
+role and grants reach, and in another org a namespace only through a platform grant that
+org's admins give ([platform grants](../guides/tokens-and-grants.md#platform-grants)). The
+role counts only on Loom's own sign-in: the dashboard and `loom login`. A third-party MCP
+client the person signs in to Loom counts the role as nothing: it keeps the person's own
+namespaces and grants, and passes no check that admits `platform_admin` or `org_admin`, so
+it reaches no other org and no `/v1/admin` route, and reads a repository only as any member
+of the org does: one it was granted, or one its org opens to every member
 ([who wields the role](../architecture/security.md#who-wields-platform_admin)).
 
 On a cell that requires SCIM provisioning, a platform admin whose subject is a handle
@@ -355,9 +354,9 @@ share a name and no verified email signs in to each org on its own. A platform a
 whose subject is their email is decided by that email in every org, provisioned for that
 org the same way. A `--platform-admin` bot acts in every org.
 
-A platform admin administers every org, so keep the group to as few people as
-you can. Loom matches the name exactly as the provider sends it, so pick a
-group only the provider's administrators can create and fill: on a provider
+A platform admin runs the deployment's platform operations, which span every org, so keep
+the group to as few people as you can. Loom matches the name exactly as the provider sends
+it, so pick a group only the provider's administrators can create and fill: on a provider
 that lets members create groups, any member who creates one of that name signs
 in as a platform admin. The Okta step above and the Keycloak note below name
 their cases.
@@ -448,9 +447,8 @@ bot's subject there, `sa:<name>`, and each agent of a trust under its own
   agent gets the subject `sa:<trust>:<agent>` and its own namespace
   `<trust>-<agent>` in the trust's org, made on its first exchange. The
   `--namespace-role`s are what every agent shares besides its own. The trust
-  never reaches a namespace it did not make, and a claim never picks the org.
-  People reach an agent's memory as any namespace's: an admin grants it (a
-  platform admin reaches it without one).
+  never reaches a namespace it did not make, and a claim never picks the org. People reach
+  an agent's memory as any namespace's: an admin grants it.
 
   ```bash
   loom bot create --name fleet --org acme --issuer https://issuer.example \
@@ -714,11 +712,11 @@ trusts and grants for its tenants, holds the `platform_admin` role as a bot.
 routes but the cell automation routes (a cell's key-proof bots only) and those that
 change a person's sign-in or register a platform-admin bot, and acts in any org, so
 give it to as few identities as you can, and prefer a trust (no secret to leak) to a
-key. `--platform-admin` registers such a bot; it takes no `--namespace-role` (its
-tokens claim every namespace of its org and hold a signed-in platform admin's
-reach), no `--agent-claim` (it is one identity, never an agent's), and only exact
-`--claim` values (a prefix would hand the role to every token it matches). Give it
-an audience of its own, so no token meant for another trust can meet it:
+key. `--platform-admin` registers such a bot; it takes no `--namespace-role` (its tokens
+hold the `platform_admin` role alone, which reaches no namespace), no `--agent-claim` (it is
+one identity, never an agent's), and only exact `--claim` values (a prefix would hand the
+role to every token it matches). Give it an audience of its own, so no token meant for
+another trust can meet it:
 
 ```bash
 loom bot create --name controlplane --org acme --platform-admin \
@@ -847,11 +845,10 @@ says the bot was not told.
 The page shows only what the person reads themself, through their own grants and their
 sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a
 collection among them, is left out with no name or count, and each role shown is the lower
-of the bot's and the person's. An org admin's or platform admin's reach past their grants
-counts for nothing here. Approve records each namespace shown that the bot still holds a
-role on, at the role shown, and records nothing when it holds none of them any more. A
-token the bot gets under the consent reads each namespace at the lower of the role shown
-and the bot's role then. A
+of the bot's and the person's. An org admin's reach past their grants counts for nothing
+here. Approve records each namespace shown that the bot still holds a role on, at the role
+shown, and records nothing when it holds none of them any more. A token the bot gets under
+the consent reads each namespace at the lower of the role shown and the bot's role then. A
 person other than the one the link was made for, or of another org, gets a refusal page
 and nothing is recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A
 person whose sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets a
@@ -1165,8 +1162,9 @@ What Loom does with each request:
   a token held on a restricted namespace in its own name stays in the
   namespace's grant list, though it reaches nothing: revoke it there to tidy
   the list. While it lasts, SSO sign-in with the email is refused ("this
-  account is deactivated"), even if it reaches no account yet. The accounts,
-  their grants and their data stay; this is not erasure. Bots and CI trusts
+  account is deactivated"), even if it reaches no account yet. The accounts
+  and their data stay, and their grants stay until a `DELETE`; this is not
+  erasure. Bots and CI trusts
   the person registered (`loom bot`) are the org's and keep working: disable
   them with `loom bot disable` if they should stop. A password account that
   names the email but was never linked to it (not adopted, linked or proven at
@@ -1205,7 +1203,13 @@ What Loom does with each request:
   still refuses the new session until its next revocation refresh, then takes
   it.
 - **Deleting** deactivates and the user answers 404 from then on
-  (`auth.scim_deleted` is audited). It stops and revokes their connected
+  (`auth.scim_deleted` is audited). It revokes every grant of each subject the
+  deactivation revokes, under each spelling a verified email or alias ties to
+  it, in any letter case, in each org where the email reaches that subject. It
+  erases none of the person's namespaces or memories, releases no account and
+  leaves their org admin row: an org admin removes the person for that
+  ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
+  It stops and revokes their connected
   accounts and service accounts, then erases their connected accounts, their
   source worker accounts and the worker sources they registered, in every
   namespace. Every delete reads the owners of all worker sources in the
@@ -1215,8 +1219,9 @@ What Loom does with each request:
   `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such owners it answers 503 on
   every retry, as it does when one user's worker sources span more namespaces
   than that limit, until the limit is raised above their count. The provider
-  creating them again reactivates them, answering after the same wait; a retry
-  of that create waits out the rest, then answers 409.
+  creating them again reactivates them, with their accounts and no grants,
+  answering after the same wait; a retry of that create waits out the rest,
+  then answers 409.
 
 SCIM keeps its revocations apart from an operator's. Each subject a
 deactivation revokes gets a SCIM revocation of its own, beside the one
@@ -1299,14 +1304,16 @@ Loom revokes the subject and every spelling the org's directory pairs with it, i
 verified or not (a grant admits under verified pairs only): an email reaches the login
 handle of each account naming it (an SSO account's subject is its namespace, `u-…`), and a
 handle reaches its email. A stored handle that is the subject in another case is revoked
-too, with or without an email. For each, every token whose subject it is, every token it
-made or that descends from one of its tokens, and every refresh of its sign-in sessions are
-refused at once by the process that took the request, and by every other process at its next
-revocation refresh. Every mint reads revocations from their store (ClickHouse, or Postgres
-under the Postgres authority), so a sign-in, a device approval or an MCP connect for it gets
-no token either. The service accounts and MCP tokens it ends show as revoked in the Tokens
-list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
-accounts, their grants and their data stay; this is not erasure.
+too, with or without an email, a case read as ClickHouse's `lowerUTF8` reads it under
+either storage authority, so U+A7DC and U+019B are one letter in two cases. For each,
+every token whose subject it is, every token it made or that descends from one of its
+tokens, and every refresh of its sign-in sessions are refused at once by the process that
+took the request, and by every other process at its next revocation refresh. Every mint
+reads revocations from their store (ClickHouse, or Postgres under the Postgres authority),
+so a sign-in, a device approval or an MCP connect for it gets no token either. The service
+accounts and MCP tokens it ends show as revoked in the Tokens list, by `admin:<you>`, and
+their names are free again, as after a SCIM deactivation. The accounts, their grants and
+their data stay; this is not erasure.
 
 A subject that more than 1,000 pairs of handle and address name in the org answers 409
 `PRECONDITION_FAILED` with `reason: "too_many_spellings"`. The answer's `subjects` lists
@@ -1318,6 +1325,22 @@ each of those by its exact spelling. A subject that more than 1,000 stored handl
 another case answers the same 409: `subjects` then lists its spellings and the first 1,000
 of those handles in sort order, and each other handle is revoked by its exact spelling.
 
+An org admin of the org sends the same request on its own token, never a delegated or scoped
+one, to end a member's tokens and sessions there, for example after a leaked token, without
+removing the person. It revokes the person the subject names under each spelling a verified
+email or alias ties to them, never an address only a self-signup typed, and is recorded as
+the org admin's (`human:<you>` on a sign-in). Its revocation always has a cutoff:
+`issued_before`, or the current time when the body leaves it out, so the member's next
+sign-in works. An outright revocation, which no request lifts, is a platform admin's alone.
+It answers 403 for another org and for a trusted caller, whose token acts in every org, 422
+for an `sa:` subject in any letter case and for a name that resolves to one, since a
+service account's revocation holds in every org, 404 for a name nobody in the org holds, and
+409 for an email verified for two accounts, where the login handle names the one; a
+member's service accounts end with the member's revocation. To take a person out of the
+org, their grants, own namespaces and account included, the org admin sends `person.remove`,
+whose revocation has the same cutoff ([removing a
+person](../features/memory/retention-and-erasure.md#removing-a-person)).
+
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
 current time, so that if the person is invited back later, their next sign-in, a
@@ -1326,10 +1349,10 @@ second, plus the 5 s replica clocks may differ by, so nothing issued before it o
 any replica survives; a token issued in those few seconds after it is refused too.
 An instant ahead of the server's clock counts as now, so a caller's clock running
 ahead never sets a cutoff that refuses sign-ins still to come. Without
-`issued_before` the revocation is outright, as `loom revoke-token --subject`
-writes it: every token of the subject, issued before or after, is refused for
-good, which is the form for a permanent ban. A request never weakens what the
-subject already has. A cutoff is recorded beside the subject's own revocation (as
+`issued_before` a platform admin's revocation is outright, as `loom revoke-token
+--subject` writes it: every token of the subject, issued before or after, is
+refused for good, which is the form for a permanent ban. A request never weakens
+what the subject already has. A cutoff is recorded beside the subject's own revocation (as
 an operator cutoff, `kind: cutoff` in the list below) and only ever moves later,
 so an outright revocation stays in force, a time-boxed one
 (`loom revoke-token --expires-at`) until it lapses, and the cutoff holds after
@@ -1359,7 +1382,8 @@ ends (each refreshed before the cutoff), and `tokens` the tokens they made,
 directly or through their tokens, that it ends. A subject name is an org's, so
 the revocation holds in `org` alone: the same name's account in another org keeps
 working, and a person with accounts in several orgs is revoked by one request per
-org. A token of no one org (`*`) is refused by its subject's revocation in any
+org. The account in the other org keeps its connected accounts and the tokens it made.
+A token of no one org (`*`) is refused by its subject's revocation in any
 org; an `sa:` subject's revocation and one written before revocations named their
 org hold in every org ([tokens](../architecture/security.md#tokens)). An `org`
 that is blank or holds `*` answers 422 and nothing is revoked, since it names no
@@ -1718,7 +1742,8 @@ it, then issue again. The org's other tokens stay live
 ([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
 
 The token reads and writes only the org's own SCIM users. A deactivation or delete through
-it revokes the person's subjects and stops their connected accounts in that org alone; the
+it revokes the person's subjects and stops their connected accounts in that org alone, and
+a delete revokes their grants there; the
 deployment's `LOOM_SCIM_TOKEN` keeps reaching every org. A person is refused in the org
 while either the deployment's provider or the org's has them inactive. On a cell that
 requires SCIM provisioning for every person, the org's active users admit its people while

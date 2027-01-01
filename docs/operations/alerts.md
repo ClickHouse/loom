@@ -267,6 +267,12 @@ WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
 ORDER BY elapsed DESC
 ```
 
+`memory.set.supersede-hidden`, the tombstone of a version under the other name that a
+write's caller is not served, is read another way: it runs uncounted ([one current version
+per key](../architecture/labels.md#one-current-version-per-key)), so its statements carry
+the op alone as their `log_comment` (`Settings['log_comment'] = 'memory.set'`), with no
+request id and no step name, and it writes no `loom.write_trace` row.
+
 A write request's step also has one row in `loom.write_trace` once it ends (a pass's has
 none), so a stuck one has none yet, but the steps that ended around it show where the time
 went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names
@@ -302,7 +308,10 @@ sum by (loom_operation) (rate(loom_requests_total{job="loom/<name>",
 Then the slow op's request rows in `loom.agent_events` with `latency_ms > budget_ms`: the
 work keys in their `args` (`out_ch_elapsed_ms`, `out_ch_share_wait_ms`, `out_pg_wait_ms`)
 say where the time went, and `log_comment` in `system.query_log` names the op's slowest
-statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)).
+statements ([query attribution](monitoring.md#logs-traces-and-query-attribution)). The row
+of a held request leaves out `out_ch_elapsed_ms` and `out_pg_wait_ms` with its other
+statement figures ([held rows](../guides/debugging.md#1-capture-the-requests-ids)): find
+its statements in `system.query_log` by its request id.
 `POST /v1/admin/budget.violations` gives the same requests per namespace, sampled, without
 the restricted namespaces the caller may not read. A Loom
 far from its ClickHouse misses every budget by the round trip:
@@ -560,7 +569,9 @@ LLM is in force.
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
 that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
-or never end, raises only this alert: look for a pass held at its deadline or a process
+or never end, raises only this alert: look for a pass held at its deadline, a pass a lost
+lease cut after it held the workers' event loop (`LoopHeld`,
+[troubleshooting](troubleshooting.md#a-pass-holds-the-workers-event-loop)), or a process
 that stopped running it.
 
 ## LoomTraceOrphans
@@ -971,6 +982,11 @@ First steps:
   owner through `decision.record`, as the same agent, user and session, or once it is
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
+- A decision whose sensitivity is `high` counts in the gauge and in the log line, and has
+  no worklist entry and no row of the `owner_inactive` kind in the review queue: a
+  worklist entry and a review queue row serve such a decision without its people. Read
+  it by key (`memory.get`, an audited read) and review it with `decision.review`, as any
+  other.
 
 ## LoomDecisionMiningBudgetSpent
 
@@ -1136,7 +1152,8 @@ as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
 
 First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
 labels or is below the floor, with its source, id and version, for a namespace admin.
-`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+`knowledge.source.list` shows each extractor's `serving`; Review queue → Link audits shows
+the counts and the interval of the samples the admin can read.
 
 Causes and remedies:
 

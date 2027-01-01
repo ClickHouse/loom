@@ -16,6 +16,7 @@
       "!bench",
       "!var",
       "!scripts/**/*.json",
+      "!docs/lib/instructions-lint-fixture.json",
       "!schemas/loom-settings.schema.json",
       "!sdk/testdata/stable_op_vectors.json",
       "!sdk/testdata/refusal_vectors.json",

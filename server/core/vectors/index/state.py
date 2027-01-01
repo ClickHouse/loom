@@ -35,6 +35,12 @@ index row of a graph asked for with no `hnsw` method row (`verified_states`), ke
 long. The beats are the deployment's, so one read of them serves every org. Fail closed
 here too: a search that cannot read them reads no index.
 
+A read of the org's state or of the beats, which a request makes when this process holds
+none or an expired one, reads past the request's scope: every namespace of the org, every
+process sharing the store. It is the request's private work (`ch.uncounted_in_request`),
+so what the request counts in its `Server-Timing` and its ledger row is the same whatever
+other namespaces hold and whether another request read first.
+
 `request_reset`, `request_reset_every_index` and `request_restore_reset` are the writers
 of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_within` of the
 `purge_due` slot. The index build writes the `build` slot, and the graph slot once, when
@@ -70,7 +76,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import instances, naming, pg
-from server.core.ch import decision_reads, own_write_reads
+from server.core.ch import decision_reads, own_write_reads, uncounted_in_request
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.listed_names import quoted_name
@@ -1660,9 +1666,10 @@ class Verified(NamedTuple):
 
 
 _cache: dict[tuple[IndexSpec, str], tuple[float, _State]] = {}
-# How many times this process forgot each org's state. A read begun before a `forget`
-# keeps nothing, so it cannot cache rows from before a method set over newer ones.
-_forgets: dict[tuple[IndexSpec, str], int] = {}
+# How many times this process forgot each org's state, by its state table. A read begun
+# before a `forget` keeps nothing, so it cannot cache rows from before a method set over
+# newer ones.
+_forgets: dict[tuple[str, str], int] = {}
 # The fleet's newest beat below each spec's migration and below it or
 # `DEFAULT_GRAPH_MIGRATION` (`instances.Below`), with when this process read them, and
 # the state of each org read beside them.
@@ -1679,26 +1686,33 @@ def reset_cache() -> None:
 
 
 def forget(spec: IndexSpec, org: str) -> None:
-    """Drop what this process holds of the org's state: the process that changed a
-    namespace's method reads the change at its next write and search, every other one
-    within the cache period."""
-    _forgets[(spec, org)] = _forgets.get((spec, org), 0) + 1
-    _cache.pop((spec, org), None)
-    _verified.pop((spec, org), None)
+    """Drop what this process holds of the org's state, for every index whose rows the
+    spec's state table holds (memory's chunk index follows the memory scopes' rows): the
+    process that changed a namespace's method reads the change at its next write and
+    search, every other one within the cache period."""
+    table = (spec.state_table, org)
+    _forgets[table] = _forgets.get(table, 0) + 1
+    for key in {*_cache, *_verified}:
+        if (key[0].state_table, key[1]) == table:
+            _cache.pop(key, None)
+            _verified.pop(key, None)
 
 
 async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
     """One read of the org's state, kept for the cache period unless the process forgot
-    the org's state meanwhile; the store's error when it cannot be read."""
+    the org's state meanwhile; the store's error when it cannot be read. It reads every
+    namespace of the org, so it runs as the request's private work
+    (`ch.uncounted_in_request`)."""
     now = time.monotonic()
-    forgets = _forgets.get((spec, org))
-    # A fresh read is of rows another replica may just have written or deleted.
-    with own_write_reads() if fresh else nullcontext():
-        rows = await read_state(spec, org)
-    graphs = graphs_of(rows, spec)
-    width = await declared_width(spec) if graphs.indexed else 0
+    forgets = _forgets.get((spec.state_table, org))
+    with uncounted_in_request():
+        # A fresh read is of rows another replica may just have written or deleted.
+        with own_write_reads() if fresh else nullcontext():
+            rows = await read_state(spec, org)
+        graphs = graphs_of(rows, spec)
+        width = await declared_width(spec) if graphs.indexed else 0
     state = _State(spec, rows, graphs.indexed, width, graphs.asked)
-    if _forgets.get((spec, org)) == forgets:
+    if _forgets.get((spec.state_table, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
 
@@ -1834,7 +1848,9 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
     row's by the time between the two reads, so that time never makes a row look newer
     than a beat. Each read is timed from before it began, and the state is read with
     sequential consistency: a row written on another replica before the read is in it,
-    which is what a drop that waits `SEARCH_HOLD_SECONDS` after such a row relies on."""
+    which is what a drop that waits `SEARCH_HOLD_SECONDS` after such a row relies on.
+    Both reads are the request's private work (`ch.uncounted_in_request`): they read every
+    process sharing the store and every build unit of the org."""
     from server.core.ch import get_client
 
     try:
@@ -1842,15 +1858,16 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         fleet = _fleet.get(spec)
         if fleet is None or now - fleet[0] >= STATE_CACHE_SECONDS:
             later = max(spec.migration, DEFAULT_GRAPH_MIGRATION)
-            below = await instances.read_below_both(get_client(), spec.migration, later)
+            with uncounted_in_request():
+                below = await instances.read_below_both(get_client(), spec.migration, later)
             fleet = _fleet[spec] = (now, below)
             for key in [key for key in _verified if key[0] == spec]:
                 del _verified[key]
         hit = _verified.get((spec, org))
         if hit is not None:
             return hit
-        now, forgets = time.monotonic(), _forgets.get((spec, org))
-        with own_write_reads():
+        now, forgets = time.monotonic(), _forgets.get((spec.state_table, org))
+        with uncounted_in_request(), own_write_reads():
             states = await org_build_states(spec, org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
         log.warning(
@@ -1864,7 +1881,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         {(s.namespace, s.scope): s for s in states}, beats.age_ms, beats.later_age_ms, now
     )
     # A search that read the fleet again meanwhile keeps its own; a forget meanwhile, none.
-    if _fleet.get(spec) is fleet and _forgets.get((spec, org)) == forgets:
+    if _fleet.get(spec) is fleet and _forgets.get((spec.state_table, org)) == forgets:
         _verified[(spec, org)] = found
     return found
 

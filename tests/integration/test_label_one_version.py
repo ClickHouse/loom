@@ -48,9 +48,8 @@ from server.memory.api.models_records import (
 )
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import curation, handlers, labels, promote, records, update
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.write import handle_memory_set
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.integration._consolidation import SUMMARY, VALUES, consolidated, merge_answer
 from tests.integration._resources import unique_org
 
@@ -254,8 +253,9 @@ def _as_writer(actor: str) -> None:
     pipeline_actor_var.set(actor)  # the test's own task context, which no other test reads
 
 
+@pytest.mark.parametrize("conditional", [False, True])
 async def test_the_writer_of_a_row_it_no_longer_reads_revises_and_deletes_it(
-    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch
+    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch, conditional: bool
 ) -> None:
     """Fails when the own-writer clause does not reach memory.update_by_id or
     memory.delete: the writer whose reach no longer admits its labelled row could neither
@@ -270,7 +270,12 @@ async def test_the_writer_of_a_row_it_no_longer_reads_revises_and_deletes_it(
     )
     assert by_id.found is False
     revised = await update.handle_memory_update_by_id(
-        MemoryUpdateByIdInput(org=org, memory_id=out.memory_id, value="revised from r1")
+        MemoryUpdateByIdInput(
+            org=org,
+            memory_id=out.memory_id,
+            value="revised from r1",
+            if_match_sha256=out.content_sha256 if conditional else "",
+        )
     )
     assert revised.updated is True
     (head,) = [r for r in await _versions(ch, org, "k") if not r["gone"]]

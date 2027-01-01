@@ -1657,9 +1657,10 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        # The reporter, a service account, has read nothing yet: its request is content from
-        # outside Loom (`labels: []`), which a bot's write that read nothing declares.
-        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": []}
+        # The one read of the reporter, a service account, so far is preflight's
+        # `namespace.list_mine`, which lists the team namespace: a bot's write declares
+        # what it read, so the request names it.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": [self.team]}
         wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
@@ -1714,9 +1715,12 @@ class Factory:
             observation = self.fixture["curation.json"][OBSERVATION]
             closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
             self.held.reflected = self.held.reflected or number == 1
+        # Under the run, the reflection's readers follow from what the run read. Without the
+        # label they follow from all the token read, the reporter's own namespace included.
         ended = await self.send(
             REPORTER,
             "run.complete",
+            label_run=label,
             session_id=session,
             run_id=run_id,
             status="completed",
@@ -3107,6 +3111,7 @@ async def request_erasure(
     every later pass from asking again. A refusal removes the entry and is raised."""
     name = agent.namespace
     entry = {"namespace": name, "erasure_id": "", "status": REQUESTED, "residue_count": None}
+    entry["counts_withheld"] = False
     record["erasures"].append(entry)
     write_result(path, record)
     body = {"scope_type": "namespace", "scope_value": name, "requester": requester}
@@ -3121,9 +3126,19 @@ async def request_erasure(
         write_result(path, record)
         raise
     entry.update(erasure_id=str(receipt["erasure_id"]))
-    entry.update(status=receipt.get("status"), residue_count=receipt.get("residue_count"))
+    entry.update(receipt_fields(receipt))
     write_result(path, record)
     return entry
+
+
+def receipt_fields(answer: dict[str, Any]) -> dict[str, Any]:
+    """An erasure entry's status and residue count from an answer about the erasure. The
+    answer withholds a namespace erasure's counts from a caller with a principal
+    (`counts_withheld`), so the entry records that, with no residue count, rather than
+    the answer's 0."""
+    withheld = bool(answer.get("counts_withheld"))
+    residue = None if withheld else answer.get("residue_count")
+    return {"status": answer.get("status"), "residue_count": residue, "counts_withheld": withheld}
 
 
 async def requested(agent: Agent) -> dict[str, Any] | None:
@@ -3142,7 +3157,8 @@ async def requested(agent: Agent) -> dict[str, Any] | None:
 
 async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str) -> bool:
     """Erase the namespace of `agent`, or follow the erasure the file records for it,
-    until it stops running. Returns whether it completed with no residue. Raises
+    until it stops running. Returns whether it completed with no residue: a completed
+    erasure left none, and a residue count the answer withholds is not read. Raises
     LoomError when the request is refused, or a read is refused or gets no usable
     answer."""
     name = agent.namespace
@@ -3158,7 +3174,7 @@ async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str)
             say(f"{name}: erasure.list shows no erasure of it and none is asked again; {again}")
             return False
         entry.update(erasure_id=str(row["erasure_id"]))
-        entry.update(status=row.get("status"), residue_count=row.get("residue_count"))
+        entry.update(receipt_fields(row))
         write_result(path, record)
     found = False
 
@@ -3169,14 +3185,15 @@ async def erase(agent: Agent, path: str, record: dict[str, Any], requester: str)
         # not hold it yet: it replaces nothing the file records.
         if got.get("found"):
             found = True
-            entry.update(status=got.get("status"), residue_count=got.get("residue_count"))
+            entry.update(receipt_fields(got))
         return found and entry["status"] != "in_progress"
 
     await poll(ended, bool, ERASURE_READS, ERASURE_POLL_S)
     write_result(path, record)
     shown = entry["status"] if found else "not found by erasure.status"
     say(f"{name}: erasure {entry['erasure_id']} {shown}")
-    return found and (entry["status"], entry["residue_count"]) == ("completed", 0)
+    counted = entry.get("counts_withheld") or entry["residue_count"] == 0
+    return found and entry["status"] == "completed" and bool(counted)
 
 
 async def marked(agent: Agent, marker: str) -> bool | None:

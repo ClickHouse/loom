@@ -136,9 +136,14 @@ class AuditListRow(ProjectedRow):
     actor: str
     # JSON string; caller decides whether to deserialize. An `erasure.failed` `error` or
     # `erasure.abandoned` `last_error` is cut by `failure_reason.shown_reason` to the
-    # forms the saga writes: no driver's text. A `memory.copy_rule.run` row's counts of
-    # the rule's source namespace are withheld from a caller who does not read that
-    # source, and the subject then carries `source_counts: "withheld"`. The labels of the
+    # forms the saga writes, or to a fixed sentence when it holds text in none of them:
+    # no driver's text. A `memory.copy_rule.run` row's counts of the rule's source
+    # namespace are withheld from a caller who does not read that source or does not hold
+    # every removal entry of it, and the subject then carries `source_counts:
+    # "withheld"`. An erasure's `erasure.completed`, `erasure.failed` and
+    # `erasure.abandoned` subjects leave its counts out for a caller with a principal, as
+    # its receipt does, and so does a `knowledge.source.copies_purged` subject, its copies
+    # removed, purged and deferred null and its `hold_ids` left out. The labels of the
     # labelled rows a subject names (`row_labels`) are never returned, and a row whose
     # labels the caller's label scope does not admit is not listed, nor the read of a
     # per-item decision by a caller the item's current list does not admit. `row_hash`

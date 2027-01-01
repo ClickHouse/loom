@@ -254,3 +254,27 @@ async def test_wholly_ordinary_page_and_cursor_retain_no_displaced_mirror(world,
     count = plan.check.await_count
     assert await checked.current() is checked.output and not checked.lost
     assert plan.check.await_count == count
+
+
+async def test_a_label_condition_that_could_not_verify_marks_a_list_whose_plan_binds_a_mirror(
+    world, monkeypatch
+):
+    """Fails when the private work a list whose plan binds a mirror runs its row reads in
+    drops the mark of a label condition that rests on a gate read that could not verify,
+    which keeps no mark of its own (`namespace_labels._scope`): the rows it covers are left
+    out, and the request counted as answered."""
+    from server.core import request_work
+    from server.knowledge.app import list_living
+    from tests.unit._unverified_label import unverified_label_condition
+
+    unverified, read_living = unverified_label_condition(monkeypatch), list_living.read_living
+
+    async def living(org, rows, selection):
+        await unverified()
+        return await read_living(org, rows, selection)
+
+    monkeypatch.setattr(list_living, "read_living", living)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        checked = await app.checked_knowledge_list(request())
+    assert checked.marked and bag.answered_unverified

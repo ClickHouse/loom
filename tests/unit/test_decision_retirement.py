@@ -5,8 +5,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +32,7 @@ def local(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> KeptCH:
         pytest.skip("clickhouse binary not installed")
     from server.core import ch as ch_mod
     from server.memory.store import key_write_lock
+    from tests.unit.claims_fake import HeldLease
 
     ch = KeptCH(
         tmp_path,
@@ -46,12 +46,11 @@ def local(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> KeptCH:
         *(ddl(t) for t in ("blacklist", "blacklist_version")),
     )
 
-    @asynccontextmanager
-    async def _no_lease(*_key: str) -> AsyncIterator[None]:
-        yield
+    async def take(name: str, **kw: Any) -> HeldLease:
+        return HeldLease(name)
 
-    # memory.delete_version holds the key's write lock, a lease this database does not keep.
-    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _no_lease)
+    # The local store has no lease table. Keep the real key and record locks.
+    monkeypatch.setattr(key_write_lock.key_write_locks, "take", take)
     monkeypatch.setattr(ch_mod, "_ch", ch)
     return ch
 
@@ -93,7 +92,7 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
 
     seen: list[Any] = []
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         seen.append(inp)
         if before is not None:
             await before(len(seen))
@@ -913,6 +912,19 @@ async def test_a_delete_after_the_outcome_read_refuses_the_outcome(
     assert await memory_repo.get_by_key(identity, _KEY, strong=True, scope=WHOLE_NAMESPACE) is None
 
 
+async def _record_during_outcome(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """A writer on a replica that does not yet take the record lease can still
+    land between an outcome's last record check and its row write."""
+    from contextlib import nullcontext
+
+    from server.memory.app import decision as h
+    from server.memory.store import records
+
+    with monkeypatch.context() as other:
+        other.setattr(records, "decision_record_lock", lambda *_: nullcontext())
+        await h.handle_decision_record(record_input(**fields, caused_by=[], influenced_by=[]))
+
+
 @pytest.mark.asyncio
 async def test_an_outcome_after_a_re_record_answers_a_conflict(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
@@ -928,14 +940,11 @@ async def test_an_outcome_after_a_re_record_answers_a_conflict(
 
     async def _re_record_first(call: int) -> None:
         if call == 1:
-            await h.handle_decision_record(
-                record_input(
-                    category="deploy",
-                    scenario="Roll back or hotfix the image?",
-                    reasoning="the new image is already canaried",
-                    caused_by=[],
-                    influenced_by=[],
-                )
+            await _record_during_outcome(
+                monkeypatch,
+                category="deploy",
+                scenario="Roll back or hotfix the image?",
+                reasoning="the new image is already canaried",
             )
 
     seen = _set_into(local, monkeypatch, before=_re_record_first)
@@ -969,9 +978,7 @@ async def test_an_outcome_after_a_same_text_re_record_answers_a_conflict(
     async def _re_record_inside_the_outcome(_call: int) -> None:
         if "decision:outcome-known" in seen[-1].tags and not re_recorded:
             re_recorded.append(True)
-            await h.handle_decision_record(
-                record_input(**scenario, run_id="r2", caused_by=[], influenced_by=[])
-            )
+            await _record_during_outcome(monkeypatch, **scenario, run_id="r2")
 
     seen = _set_into(local, monkeypatch, before=_re_record_inside_the_outcome)
     await h.handle_decision_record(record_input(**scenario, caused_by=[], influenced_by=[]))
@@ -1001,16 +1008,16 @@ async def test_an_outcome_after_a_re_record_before_its_write_writes_nothing(
     scenario = {"category": "deploy", "scenario": "Roll back or hotfix the image?"}
     _set_into(local, monkeypatch)
     await h.handle_decision_record(record_input(**scenario, caused_by=[], influenced_by=[]))
-    checked = h.checked_text
+    rewrite = h.rewrite_decision
 
-    async def _re_record_then_check(org: str, namespace: str, statement: str, **kw: Any) -> Any:
-        if "Realized: " in statement:
-            await h.handle_decision_record(
-                record_input(**scenario, run_id="r2", caused_by=[], influenced_by=[])
-            )
-        return await checked(org, namespace, statement, **kw)
+    async def _re_record_then_rewrite(*args: Any, **kw: Any) -> Any:
+        await h.handle_decision_record(
+            record_input(**scenario, run_id="r2", caused_by=[], influenced_by=[])
+        )
+        return await rewrite(*args, **kw)
 
-    monkeypatch.setattr(h, "checked_text", _re_record_then_check)
+    # A concurrent writer can reach the key before the outcome takes the lease.
+    monkeypatch.setattr(h, "rewrite_decision", _re_record_then_rewrite)
     with pytest.raises(PreconditionFailedError):
         await h.handle_decision_outcome(
             DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
@@ -1277,6 +1284,12 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
     assert await _history() == ["tombstoned", "active"]
 
 
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
 def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
     """memory.set reduced to its real pin guard against the caller's live row and the pinned
     row that holds the key, and its insert."""
@@ -1297,9 +1310,11 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
         held = await conflict_candidates.pinned_key_holders(
-            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"]
+            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"], held_now=_not_held
         )
-        await _guard_existing_row(existing, inp, "", held.get((inp.memory_key, "everywhere")))
+        await _guard_existing_row(
+            existing, inp, "", held.get((inp.memory_key, "everywhere")), label=None
+        )
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(pinned=inp.pinned, value=json.dumps(inp.value), memory_key=inp.memory_key)
         await ch.insert("loom.memory", [row])
@@ -1443,7 +1458,7 @@ async def test_an_outcome_meeting_a_pin_after_its_read_asks_for_another_call(
         existing = await memory_repo.get_by_key(
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
-        await _guard_existing_row(existing, inp, "")
+        await _guard_existing_row(existing, inp, "", label=None)
         raise AssertionError("the pin guard let an unpinned write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _pin_then_set)

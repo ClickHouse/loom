@@ -4,7 +4,8 @@ The evaluator asks a coding agent to fix a public issue in its ordinary checkout
 Harbor runs its built-in Claude Code agent, collects its native trajectory and
 passes the resulting implementation to a separate hidden verifier. The evaluator
 provides no custom coding loop, source tools, hooks, forced retrieval or completion
-review. Claude chooses its reads, edits, commands, retrieval and stopping point.
+review. Claude chooses its reads, edits, commands, retrieval and stopping point, unless
+a per-attempt budget cap ends the session first.
 
 ## Shared execution and project profiles
 
@@ -15,11 +16,52 @@ implemented profile is a Python E2E evaluation of Flask. Language and source-roo
 lists allow a future profile to describe a repository with several languages.
 
 The public command builds pinned dependencies and isolated services, prepares the
-indexes and historical memory, qualifies the grading contract and starts Harbor.
-It records exact owned resources for cleanup. Native coding runs are uncapped: a
-gateway allowance is refused, and the corrections study's `--max-spend-usd` is a
-controller stop between attempts. Provider credentials and raw sessions stay outside
-public result bundles.
+indexes and historical memory, qualifies the grading contract and starts Harbor. It
+records exact owned resources for cleanup. Provider credentials and raw sessions
+stay outside public result bundles.
+
+`run --attempt-budget-usd <usd>` ends each coding session once Claude Code's
+reported spend passes that amount, so a session can spend more than the amount;
+`plan --attempt-budget-usd <usd>` shows the value among the solver options. Without
+the flag, coding sessions have no dollar cap.
+
+- A stopped attempt is graded and kept as an agent error with `budget_stopped` set;
+  the per-arm summaries and the report count these stops. The attempt's session
+  token totals stay unknown, because Claude Code's result has zero top-level usage.
+  Claude Code can stop before it runs a tool its last response asked for, so after a
+  stop, a tool call counts only when the main stream or the trajectory records its
+  result. The attempt's whole cost still counts in the paired cost targets, so the
+  cap, like the model, defines its own cohort; `summary.json`, the comparison
+  report, the chart page and `results.json` state it.
+- The cap never covers the blind judge, Loom's own model calls or setup.
+- The corrections study refuses the flag. `plan` and `run` refuse it with
+  `--disable-prompt-caching`, and `run` with `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST`
+  set: those prompt-cache checks accept an attempt only when Claude Code reported its
+  session token totals, which a stopped session lacks. `--budget-usd`, a gateway
+  allowance, is refused.
+
+`run --max-spend-usd <usd>` is required. In the primary study, before each live
+attempt and each blind judgment, the controller stops the run when the spend so far
+plus one more at the $3.60 planning figure could pass that amount. The spend so far is
+metered setup and Loom spend, reservations in flight, and each finished attempt's and
+judgment's reported cost; one whose cost is unknown counts at the planning figure. The
+check bounds only what it sees:
+
+- The last attempt or judgment it admits can pass the amount by what it costs over
+  $3.60. `--attempt-budget-usd` limits only the solver session's share of that.
+- An attempt or judgment whose cost goes unreported counts at $3.60, whatever it cost.
+- Setup spend before the first attempt is metered but not checked.
+
+The launcher refuses an amount below $3.60, which admits no attempt. For the run to
+reach its end, the amount must hold the setup spend plus the plan's attempts and blind
+judgments (`blind_judges.requests` in `plan`) at $3.60 each. A stopped run exits with
+status 3 and does not resume: `resume` refuses its unfinished live phase. The
+corrections study stops between attempts with its own repeat rule.
+
+A primary run writes its totals to `spending-summary.json` in the output directory
+before any provider request, at the start of the live job and after each attempt and
+judgment. The launching user can read that file, while the study folder beside it
+stays the controller's alone, so an operator can watch the spend during the run.
 
 ## Treatments
 
@@ -68,11 +110,13 @@ are measured against the unchanged base. A posthoc blind judge sees the original
 issue, public historical facts and candidate source differences; it cannot send
 feedback to the coding agent.
 
-Harbor's trajectory supplies total tool calls, Loom calls, input/output/cache
-tokens, generation cost and agent time, including recorded subagent activity.
-Tokens already include cache usage in native prompt totals; reporting does not
-add cache tokens twice. Explicit test commands are observable in shell calls;
-tests hidden inside scripts are not classified as test runs.
+Harbor's trajectory supplies total tool calls, Loom calls and generation cost,
+including recorded subagent activity. Session input, output and cache token totals
+come from the result event Claude Code prints when the session ends, and agent time
+is the agent execution interval in Harbor's trial result. Tokens already include
+cache usage in native prompt totals; reporting does not add cache tokens twice.
+Explicit test commands are observable in shell calls; tests hidden inside scripts
+are not classified as test runs.
 
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope

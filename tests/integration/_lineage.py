@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
+from tests.integration._stores import drain
 
 if TYPE_CHECKING:
     from server.knowledge.domain.discussion import Participant
@@ -259,7 +260,9 @@ async def extract(
 ) -> ExtractReport:
     """Mine the document as the source sync worker does, comparing the decisions
     `compare_again` names with the link scopes again, as the decision mining worker does
-    for a row asked to; the run's report, with no error or refusal."""
+    for a row asked to; the run's report, with no error or refusal. The work the writes left
+    to run has ended: a test that then blocks this loop on a call to the server would leave
+    it paused, in a Postgres transaction whose locks that call waits for."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.app.decision_extract import extract_document
     from server.memory.domain.provenance import pipeline_actor
@@ -271,6 +274,7 @@ async def extract(
         )
     assert report.error == "" and not report.refused, report
     assert not report.edges_unwritten and not report.edges_moved, report
+    await drain()
     return report
 
 
@@ -313,6 +317,7 @@ async def record_as_extractor(
     from server.memory.domain.decision_scope import item_scope
     from server.memory.domain.provenance import pipeline_actor
 
+    scope = item_scope(collection, namespace, "", item) if item else None
     with pipeline_actor(SYNC_WORKER_ACTOR):
         out = await handle_decision_record(
             DecisionRecordInput(
@@ -328,7 +333,8 @@ async def record_as_extractor(
                 source_resource_id=citation,
                 valid_at=valid_at,
             ),
-            scope=item_scope(collection, namespace, "", item) if item else None,
+            key=scope.key("design:fake", scenario) if scope else None,
+            scope=scope,
             origin_item=item,
         )
     return str(out.memory_key)

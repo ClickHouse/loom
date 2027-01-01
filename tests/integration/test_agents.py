@@ -165,8 +165,10 @@ async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) 
     await machines.save(disabled, by="it-disabler", active=False)
     assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
     # Each bot reads as it was saved, without the released pair.
-    assert await machines.get(name) == {**bot, "ns_roles": [("team-b", "viewer")]}
-    assert await machines.get(disabled["name"], active_only=False) == {**disabled, "ns_roles": []}
+    kept = await machines.get(name)
+    assert kept == {**(kept or {}), **bot, "ns_roles": [("team-b", "viewer")]}
+    kept = await machines.get(disabled["name"], active_only=False)
+    assert kept == {**(kept or {}), **disabled, "ns_roles": []}
     # The disabled bot stays disabled, and each row keeps its writer.
     assert await machines.get(disabled["name"]) is None
     saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}

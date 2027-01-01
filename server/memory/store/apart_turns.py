@@ -1,6 +1,6 @@
 """The turns a capture stored apart beside the facts it stored apart (`extract.handler._turns`),
-as a rollback retires a fact's links to them (`retire_turn_links`) and as a person erasure
-that erases a fact deletes them (`derived_erasure.purge_turns`): the
+as a declassification retires a fact's links to them (`retire_links`) and as a person
+erasure that erases a fact deletes them (`derived_erasure.purge_turns`): the
 evidence rows the links of the fact's versions name (`loom.memory_belief_sources`, by memory
 id), and the raw-turn chunks that copy one of those turns (`loom.memory_chunk_sources`),
 whichever fact a chunk names as its parent. A turn another fact of the capture links goes
@@ -23,11 +23,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core import governance_journal
-from server.core.ch import decision_reads, mutate_org, sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks as slices
 from server.core.ch_params import chunks_multi, pair_widths
 from server.core.ch_writes import batched_insert_settings
@@ -89,49 +88,39 @@ _COPYING = f"""
         SELECT DISTINCT evidence_id, user_id FROM loom.memory_evidence WHERE {_TURNS_AT}
     ) AS e ON c.evidence_id = e.evidence_id
 """
-# The links of memories stored in a shadow, each (memory_key, memory_id) of `{memories}`,
-# that a reader may serve, every link as its latest version holds it, with the time that
-# version was written. The readers that follow a memory's links by its id differ on a link
-# with a live version above a tombstone: `evidence_reads._belief_links` and
-# `payload._source_passages` take its newest tombstone (`argMax` skips the live version's
-# NULL), `deep_evidence._links_sql` its newest version. So a link is live here when its
-# newest live version is at or above its newest tombstone, as one a restoration wrote
-# above a tombstone it did not delete is, and a retirement tombstones it above both.
-_LIVE_LINKS_OF = """
-    SELECT memory_key, toString(memory_id) AS mid, toString(evidence_id) AS eid,
+# The live links of memories stored in a shadow, by key and id, each as its latest version
+# holds it, with the time that version was written. Liveness is the latest version's:
+# `argMax` skips NULL values, so `argMax(tombstoned_at, ...)` would read a link written
+# again after its tombstone as gone, and no retirement would take it.
+_LIVE_LINKS = """
+    SELECT memory_key AS key, toString(memory_id) AS mid, toString(evidence_id) AS eid,
            argMax(support_type, created_at) AS support_type,
            argMax(char_start, created_at) AS char_start,
            argMax(char_end, created_at) AS char_end,
-           max(created_at) AS at
+           max(created_at) AS at,
+           argMax(tombstoned_at IS NULL, created_at) AS live
     FROM loom.memory_belief_sources
     WHERE org = {org:String} AND namespace = {ns:String}
-      AND (memory_key, memory_id) IN {memories:Array(Tuple(String, UUID))}
+      AND (memory_key, memory_id) IN {rows:Array(Tuple(String, UUID))}
     GROUP BY memory_key, memory_id, evidence_id
-    HAVING maxIf(created_at, tombstoned_at IS NULL) >= maxIf(created_at, tombstoned_at IS NOT NULL)
-"""
-# The tombstones a retirement wrote, each (memory_key, memory_id, evidence_id, created_at,
-# tombstoned_at) of `{tombs}`: those still stored, which a restoration reads before it
-# writes the links live again, and then deletes.
-_TOMBS_AT = """org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NOT NULL
-      AND (memory_key, memory_id, evidence_id, created_at, assumeNotNull(tombstoned_at))
-          IN {tombs:Array(Tuple(String, UUID, UUID, DateTime, DateTime))}"""
-_TOMBS_LEFT = f"""
-    SELECT memory_key, toString(memory_id) AS mid, toString(evidence_id) AS eid, created_at
-    FROM loom.memory_belief_sources
-    WHERE {_TOMBS_AT}
-"""
-# Not waited for: until it runs, the readers that take a link's newest tombstone read it
-# retired, and the next retirement tombstones it again (`_LIVE_LINKS_OF`).
-_UNRETIRE = f"""
-    DELETE FROM loom.memory_belief_sources
-    WHERE {_TOMBS_AT}
-    SETTINGS lightweight_deletes_sync = 0
+    HAVING live
 """
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
-_TURNS_STORED = """
+# A link carries neither the user nor the session its turn is stored under, so the read
+# goes by the ids alone, through the `evidence_id_bloom` skip index.
+_STORED_TURNS = """
     SELECT DISTINCT toString(evidence_id) AS eid
     FROM loom.memory_evidence
     WHERE org = {org:String} AND namespace = {ns:String} AND evidence_id IN {eids:Array(UUID)}
+"""
+# Those of the tombstones a retirement wrote that are still stored, each by (memory_key,
+# memory_id, evidence_id, created_at, tombstoned_at).
+_TOMBS_LEFT = """
+    SELECT memory_key, toString(memory_id) AS mid, toString(evidence_id) AS eid, created_at
+    FROM loom.memory_belief_sources
+    WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NOT NULL
+      AND (memory_key, memory_id, evidence_id, created_at, assumeNotNull(tombstoned_at))
+          IN {tombs:Array(Tuple(String, UUID, UUID, DateTime, DateTime))}
 """
 
 
@@ -177,40 +166,70 @@ async def linked(
     return out
 
 
-async def retire_turn_links(
-    org: str, shadow: str, memories: Collection[tuple[str, str]], *, ch: _CHClient | None = None
+async def retire_links(
+    org: str,
+    shadow: str,
+    memory_key: str,
+    memory_id: str,
+    *,
+    only: Collection[str] | None = None,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Tombstone the live links of the memory `memory_id`, stored in `shadow` under
+    `memory_key`, that name a turn stored in `shadow` (`retire_links_of`). With `only`,
+    just the links to those evidence ids: a capture or repair that links the row retires
+    its own links again when the row's head no longer stands for the version it linked
+    (`evidence.unlink_moved`, `labels.stands_for`)."""
+    await retire_links_of(org, shadow, [(memory_key, memory_id)], only=only, through=through, ch=ch)
+
+
+async def retire_links_of(
+    org: str,
+    shadow: str,
+    rows: Sequence[tuple[str, str]],
+    *,
+    only: Collection[str] | None = None,
+    through: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Tombstone the links a reader may serve (`_LIVE_LINKS_OF`) of each of `memories`, a
-    (memory_key, memory_id) stored in `shadow`, that name a turn stored in `shadow`: the
-    turns a capture stored apart beside the memory, read under the label its version had
-    then. A read follows a memory's links by its id and judges such a turn by the label of
-    the version it reads, so a rollback retires them before it writes a version that would
-    serve them under another reach (`namespace_rollback.apply_rollback`). A link to a turn
-    of the target, which every reader of the shadow reads, stays, and so does a
-    consolidation's link to a source memory, which names no turn. Each tombstone is written
-    above its link's latest version, in one waited insert; a person erasure still finds the
-    turns through them (`linked` reads every version). The reads decide what readers are
-    served, so they read with sequential consistency and the decision settings: one read of
-    the links and one of the turns, a slice of each list at a time. Returns the tombstones
-    written, which `restore_turn_links` takes back."""
-    wanted = sorted(set(memories))
+    """Tombstone the live links of the memories `rows`, (memory_key, memory_id) each,
+    stored in `shadow`, that name a turn stored in `shadow`: the turns a capture stored
+    apart beside a row, under the label the row had then. A read judges such a turn by the
+    label of the memory version whose link it follows, so a write that stores a row's id
+    under a label that admits more readers retires them, before its insert and again once
+    the insert is sent (`labels.links_retired`, `labels.retire_narrowed_links`). With
+    `through`, a link whose latest version was written after it stays: the repair of a
+    retirement that failed retires the links written before it, not a later capture's of
+    a version that stands (`projection_failures.LINKS_RETIRE`). A link to a turn of the
+    target, which every reader of the shadow reads, stays, and so does a consolidation's
+    link to a source memory, which names no turn. Each tombstone is written above its
+    link's latest version, in one waited insert; a person erasure still finds the turns
+    through them (`linked` reads every version). One read of the links and one of their
+    turns for as many rows as a parameter carries. The reads decide what readers are
+    served, so they read with sequential consistency and the decision settings. Returns the
+    tombstones written, which `restore_turn_links` takes back."""
+    wanted = sorted({(str(key), str(mid)) for key, mid in rows})
     if not wanted:
         return []
     client = ch or _default_client()
-    at: dict[str, Any] = {"org": org, "ns": shadow}
+    params: dict[str, Any] = {"org": org, "ns": shadow, "rows": wanted}
     with sequential_reads(), decision_reads():
-        links = await query_all_sliced(
-            client, _LIVE_LINKS_OF, at | {"memories": wanted}, "memories"
-        )
+        links = await query_all_sliced(client, _LIVE_LINKS, params, "rows")
+        if only is not None:
+            links = [r for r in links if str(r["eid"]) in only]
+        if through is not None:
+            links = [r for r in links if to_naive_utc(r["at"]) <= through]
         eids = sorted({str(r["eid"]) for r in links})
-        found = await query_all_sliced(client, _TURNS_STORED, at | {"eids": eids}, "eids")
+        at = {"org": org, "ns": shadow, "eids": eids}
+        found = await query_all_sliced(client, _STORED_TURNS, at, "eids")
     stored = {str(r["eid"]) for r in found}
     now = naive_utc_now_seconds()
-    rows = [
+    tombstones = [
         {
             "org": org,
             "namespace": shadow,
-            "memory_key": str(r["memory_key"]),
+            "memory_key": str(r["key"]),
             "memory_id": str(r["mid"]),
             "evidence_id": str(r["eid"]),
             "support_type": str(r["support_type"]),
@@ -224,25 +243,25 @@ async def retire_turn_links(
         for r in links
         if str(r["eid"]) in stored
     ]
-    if rows:
-        await client.insert("loom.memory_belief_sources", rows, settings=batched_insert_settings())
-    return rows
+    if tombstones:
+        await client.insert(
+            "loom.memory_belief_sources", tombstones, settings=batched_insert_settings()
+        )
+    return tombstones
 
 
 async def restore_turn_links(
     org: str, shadow: str, retired: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
 ) -> None:
-    """Make live again each link `retire_turn_links` retired whose tombstone is still
-    stored, `retired` being the tombstones it returned: a rollback batch whose write landed
-    nothing leaves its memories' heads as they were, which served those links. A link an
-    erasure deleted since is not written again, where no census would find it. The readers
-    that take a link's newest tombstone would serve nothing above it, and the deep pass
-    takes the newest version (`_LIVE_LINKS_OF`), so each link is written live a second above
-    its tombstone, which a merge keeps, then exactly those tombstones are deleted, a
-    lightweight delete the request does not wait for: a link another write retired since
-    stays retired. One read of the tombstones, with sequential consistency and the
-    decision settings, a waited insert and the delete, a slice of the tombstones at a
-    time."""
+    """Make live again each link `retire_links_of` retired whose tombstone is still stored,
+    `retired` being the tombstones it returned: a rollback batch whose write landed nothing
+    leaves its memories' heads as they were, which served those links. A link an erasure
+    deleted since is not written again, where no census would find it. Each is written live
+    a second above its tombstone, the latest row the readers take
+    (`named_memories.latest_links_sql`) and the one a merge keeps; a link another write
+    retired or linked again since keeps that write's later row. One read of the tombstones,
+    a slice at a time, with sequential consistency and the decision settings, and one
+    waited insert."""
     tombs = [
         (
             str(r["memory_key"]),
@@ -256,24 +275,20 @@ async def restore_turn_links(
     if not tombs:
         return
     client = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": shadow}
+    params: dict[str, Any] = {"org": org, "ns": shadow, "tombs": tombs}
     with sequential_reads(), decision_reads():
-        found = await query_all_sliced(client, _TOMBS_LEFT, params | {"tombs": tombs}, "tombs")
+        found = await query_all_sliced(client, _TOMBS_LEFT, params, "tombs")
     left = {
         (str(r["memory_key"]), str(r["mid"]), str(r["eid"]), to_naive_utc(r["created_at"]))
         for r in found
     }
-    back = [(r, t) for r, t in zip(retired, tombs, strict=True) if t[:4] in left]
-    if not back:
-        return
     live = [
-        {**r, "created_at": t[3] + timedelta(seconds=1), "tombstoned_at": None} for r, t in back
+        {**r, "created_at": t[3] + timedelta(seconds=1), "tombstoned_at": None}
+        for r, t in zip(retired, tombs, strict=True)
+        if t[:4] in left
     ]
-    await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
-    # A replace: each deleted tombstone is superseded by the live version just written.
-    with governance_journal.not_journalled("rollback.links_back"):
-        for part in slices([t for _, t in back]):
-            await mutate_org([org], _UNRETIRE, params | {"tombs": part}, client=client)
+    if live:
+        await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
@@ -295,4 +310,4 @@ def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:
     return out
 
 
-__all__ = ["Turns", "linked", "restore_turn_links", "retire_turn_links", "scrubs"]
+__all__ = ["Turns", "linked", "restore_turn_links", "retire_links", "retire_links_of", "scrubs"]

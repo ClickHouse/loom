@@ -141,8 +141,8 @@ describe("MembersDialog on a repository", () => {
     expect(toast).toHaveBeenCalledWith("bob keeps maintainer access with no end date", "ok");
   });
 
-  // An org or platform admin's own reach covers no repository (`authz._reach_covers`): its
-  // rows decide who changes its readers.
+  // An org admin's own reach covers no repository (`authz._reach_covers`), and
+  // platform_admin gives no reach: its rows decide who changes its readers.
   it("keeps a platform admin with no grant there from changing the readers, and says what it needs", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["PLATFORM_ADMIN"], reads_org: true },
@@ -175,7 +175,14 @@ describe("MembersDialog on a repository", () => {
   // above, that the readers stay this caller's to change.
   it("lets an org admin's own token change the readers with no grant there", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      whoami: {
+        authenticated: true,
+        subject: "olga",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [row("carol", "admin"), row("bob", "viewer")] } as never);
     render(dialog());

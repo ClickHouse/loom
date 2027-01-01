@@ -1,6 +1,8 @@
 """A user's spellings as a user erasure's Postgres statements bind them, so that each
-matches a person as its ClickHouse-only statement does with lowerUTF8
-(`trust.names_user`), whatever the database's locale.
+matches a stored name that `str.lower()` lowers to it, whatever the database's locale. A
+ClickHouse-only statement folds the stored name and the spelling with lowerUTF8 instead
+(`ch_params.spelled`); the two agree but on a capital Python keeps and lowerUTF8 lowers (such
+as U+A7DC), which the Postgres tables keep apart from its lower case.
 
 Postgres's lower() follows the database's locale, and under C it keeps `É` as it is. So a
 statement folds a person under "C" (`predicates.pg_names_user`), which lowers ASCII letters
@@ -19,12 +21,10 @@ from __future__ import annotations
 from collections.abc import Container, Iterable, Mapping, Sequence
 from typing import Any
 
-from server.core.ascii_case import ascii_lower
+from server.core.ascii_case import DOTTED_I, ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
 from server.memory.domain.trust import principal_subject
 
-# What `İ` lowers to: the one character `str.lower()` turns into two.
-_DOTTED_I = "i\u0307"
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
 _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 # A memory head's writer.
@@ -47,7 +47,7 @@ PEOPLE: Mapping[str, Sequence[str]] = {**DOCUMENT_PEOPLE, **MEMORY_PEOPLE}
 
 
 def lowers_to(value: str, wanted: Container[str]) -> bool:
-    """Whether `value` lowers to one of `wanted` as lowerUTF8 lowers it."""
+    """Whether `value`, lowered by `str.lower()`, is one of `wanted`."""
     return value.lower() in wanted
 
 
@@ -71,9 +71,9 @@ def like_pattern(name: str) -> str | None:
     case stand for any one character (`_`), since a character beyond ASCII may lower to
     them. The `i̇` that `İ` lowers to stands for any run (`%`), and every other character
     stands for itself."""
-    if _DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
+    if DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
         return None
-    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
+    return "%".join("".join(map(_like_char, part)) for part in name.split(DOTTED_I))
 
 
 def _lowered_from_wide(c: str) -> bool:

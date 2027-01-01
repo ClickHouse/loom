@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import itertools
+import logging
 import shlex
 from collections.abc import Iterator, Sequence
 from datetime import timedelta
@@ -31,7 +32,7 @@ from server.auth.namespace_labels import (
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
-from server.core import label_scope, per_item_scope, request_work
+from server.core import ch, label_scope, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -83,6 +84,7 @@ STABLE = SimpleNamespace(
     input_model=MemorySetInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 EXPERIMENTAL = SimpleNamespace(
     name="knowledge.upsert",
@@ -90,6 +92,7 @@ EXPERIMENTAL = SimpleNamespace(
     input_model=KnowledgeUpsertInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 WM_APPEND = SimpleNamespace(
     name="working_memory.append",
@@ -97,6 +100,7 @@ WM_APPEND = SimpleNamespace(
     input_model=WorkingMemoryAppendInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 INGEST = SimpleNamespace(
     name="knowledge.source.worker.put",
@@ -104,6 +108,7 @@ INGEST = SimpleNamespace(
     input_model=KnowledgeSourceWorkerPutInput,
     stores_content=False,
     per_item_only=False,
+    ingest=True,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
@@ -787,8 +792,8 @@ def _cite_stored_documents(
     names and addresses each head read asks for."""
     asked: list[tuple[str, tuple[str, ...]]] = []
 
-    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
-        return list(uris)
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()  # nothing withheld
 
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         asked.append((namespace, tuple(uris)))
@@ -807,7 +812,7 @@ def _cite_stored_documents(
         return {}
 
     monkeypatch.setattr(document_reads, "readable_heads", READABLE_HEADS)
-    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", current)
     monkeypatch.setattr(source_access, "prepare", prepare)
@@ -1102,7 +1107,7 @@ async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_o
 
     async def label() -> tuple[Any, tuple[int, int, int]]:
         bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with request_work.http_owner({}), request_work.bind(bag):
             got = await _label(refs=("memory:r1/k",))
         return got, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
 
@@ -1114,6 +1119,35 @@ async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_o
     hidden = await label()
     assert hidden == missing and hidden[0].entries == () and missing[1] == (0, 0, 0)
     assert (world.item_reads, world.set_reads, world.state_reads) == reads
+
+
+async def test_a_cited_heads_read_logs_once_it_ends_and_names_the_op(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the read of the cited memories' heads in the shadow, uncounted in the
+    request (`labels._cited_rows`), drops a record it logs or sends an empty `log_comment`:
+    the request counts neither its statement nor its bytes, but an operator still finds its
+    records once it ends and its statements in `system.query_log` under the op."""
+    sent: list[str] = []
+
+    async def heads(org: str, at: str, keys: list[str], **_: Any) -> Any:
+        sent.append(ch.query_settings().get("log_comment", ""))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100})
+        logging.getLogger("server.core.ch").warning("the cited heads read ran short")
+        return []
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", heads)
+    bag = request_work.RequestWork()
+    with (
+        caplog.at_level(logging.WARNING, logger="server.core.ch"),
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch.query_tag("memory.set req-1"),
+    ):
+        assert await labels._cited_rows("acme", "r1", ["k"]) == []
+    assert sent == ["memory.set"]
+    assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+    assert [r.getMessage() for r in caplog.records] == ["the cited heads read ran short"]
 
 
 async def test_an_unverifiable_item_reach_is_derivation_pending(
@@ -1951,6 +1985,7 @@ async def test_a_content_write_in_no_run_of_its_own_reads_its_keys_without_a_cha
         input_model=MemorySetInput,
         stores_content=True,
         per_item_only=False,
+        ingest=False,
     )
     auth = AuthInfo(PERSON.subject, ORG, ("c",), (Role.WRITER,), False, token_id=PERSON.token_id)
     ctx = labels.WriteContext(ORG, "c", content, auth, PERSON, "")

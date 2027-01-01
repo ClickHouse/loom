@@ -583,3 +583,36 @@ async fn a_route_answer_refused_for_its_status_is_logged_as_a_final_failure() {
         assert!(!text.contains(&server.url));
     }
 }
+
+/// Fails when a call goes out on a connection idle past the client's limit, which drops it
+/// before a server closes it at 5 seconds.
+#[tokio::test]
+async fn a_connection_idle_for_four_seconds_is_not_used_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let answer = response(200, json!({"found":false}), "")
+            .replace("Connection: close", "Connection: keep-alive");
+        let mut kept = Vec::new();
+        // The first connection carries two calls, and stays open; the second carries one.
+        for calls in [2, 1] {
+            let (mut stream, _) = listener.accept().unwrap();
+            for _ in 0..calls {
+                read_request(&mut stream);
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+            kept.push(stream);
+        }
+    });
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&url)
+        .api_key("")
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    client.get("first").await.unwrap();
+    client.get("right-after").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(4200)).await;
+    client.get("after-idle").await.unwrap();
+    server.join().unwrap();
+}

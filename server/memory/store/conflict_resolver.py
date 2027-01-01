@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -227,23 +228,28 @@ async def unjudged_conflicted_rows(
 
 async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
     """Whether `org` has an erasure the queue leaves it out for: read again right
-    before each write, since one can be requested while a row's call is in flight."""
+    before each write, since one can be requested while a row's call is in flight. A
+    decision statement."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT count() AS n FROM ({ERASING_ORGS_SQL}) WHERE org = {{org:String}}"
-        " SETTINGS select_sequential_consistency = 1",
-        {"org": org},
-    )
+    with decision_reads():
+        rows = await ch.query_all(
+            f"SELECT count() AS n FROM ({ERASING_ORGS_SQL}) WHERE org = {{org:String}}"
+            " SETTINGS select_sequential_consistency = 1",
+            {"org": org},
+        )
     return bool(rows and int(rows[0]["n"]))
 
 
 async def erasing_orgs(*, ch: _CHClient | None = None) -> list[str]:
-    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out."""
+    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out. A
+    decision statement."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) SETTINGS select_sequential_consistency = 1",
-        {},
-    )
+    with decision_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) "
+            "SETTINGS select_sequential_consistency = 1",
+            {},
+        )
     return sorted(str(r["org"]) for r in rows)
 
 
@@ -477,10 +483,16 @@ async def cluster_peers(
     if not found:
         return Cluster([], frozenset())
     rows = await ch.query_all(_PEER_ROWS_SQL, params={**params, "ids": list(found)})
+    # A verdict names each side by ID. Count before filtering or ranking:
+    # a restored copy could otherwise appear unique or take a flag's place.
+    counts = Counter(str(r["memory_id"]) for r in rows)
+    target = str(row.get("memory_id") or "")
     peers = [
         {**dict(r), "similarity": 1.0 - float(found[key_identity(r)]["dist"])}
         for r in rows
         if key_identity(r) in found
+        and str(r["memory_id"]) != target
+        and counts[str(r["memory_id"])] == 1
         and (
             str(r["memory_id"]) in prefer
             or (

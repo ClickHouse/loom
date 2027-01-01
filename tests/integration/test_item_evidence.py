@@ -82,6 +82,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     connected = CHClient()
     await connected.connect()
     monkeypatch.setattr(ch, "get_client", lambda: connected)
+    monkeypatch.setattr(run_reads, "get_client", lambda: connected)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(run_reads, "gate", _open)
     monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)

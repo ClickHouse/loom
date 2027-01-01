@@ -324,7 +324,7 @@ function MemoryList({
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
   // On a repository's trunk the role is the repository's own, as its Access tab reads it: an
-  // org or platform admin's own reach covers no repository.
+  // org admin's own reach covers no repository.
   const roleRead = useRoleRead(identity.org, identity.namespace, !!repository);
   const role = roleRead.role;
   const whoami = useStore((s) => s.whoami);

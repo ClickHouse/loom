@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from fastapi import HTTPException
+
+from server.memory.domain.decision_people import BESIDE_NAME
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.files import detect_value_files
+from server.memory.domain.record_values import coerce_record_value
 from server.memory.domain.triples_follow_rows import named_in
 
 MAX_ALTERNATIVES = 10
@@ -100,6 +104,12 @@ def clean_alternatives(items: list[str], *, cut: bool = True) -> list[str]:
     return out
 
 
+def _as_stored(name: str, value: Any) -> Any:
+    """A payload's value as the record stores it: the alternatives, a list, as one text
+    with a line for each."""
+    return "\n".join(value) if name == "alternatives" and isinstance(value, list) else value
+
+
 def record_fields(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Shape a decision payload into memory.record.write field inputs.
     Absent optional fields are written as state='absent' so a later revision
@@ -107,14 +117,62 @@ def record_fields(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     fields: dict[str, dict[str, Any]] = {}
     for spec in SCHEMA_FIELDS:
         name = spec["name"]
-        val = payload.get(name)
-        if name == "alternatives" and isinstance(val, list):
-            val = "\n".join(val)
+        val = _as_stored(name, payload.get(name))
         if val is None or (isinstance(val, str) and not val.strip()):
             fields[name] = {"state": "absent"}
         else:
             fields[name] = {"value": val, "state": "value"}
     return fields
+
+
+def _judged(spec: Mapping[str, Any], value: Any) -> None:
+    """Raise the refusal a record write answers for `value` in the decision field `spec`,
+    as the code declares the field."""
+    coerce_record_value(
+        value,
+        str(spec["type"]),
+        field_name=str(spec["name"]),
+        enum_values=list(spec.get("enum_values") or []),
+    )
+
+
+def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, Any]:
+    """`payload`, the record of a version written over a stored record, as the version
+    restates it. `sent` names the fields the version's caller set, every field for a
+    first version; a value under any other name is the stored record's, as stored or in
+    the form its composer builds from it (a text stripped, a person read back, the
+    alternatives cleaned), and one its field refuses is left out (None, which the record
+    stores `absent`). A record write refuses such a value for what its caller sends; one
+    read back from a stored record is the record's, and a version restates only what its
+    fields take. A value under a name of `sent` stays, for the write to judge, also when
+    it equals the stored one. The two are told by the name alone, never by comparing the
+    values, so each composer names in `sent` every field its caller can set. The
+    alternatives are judged as the text the record stores. A person's name left out takes
+    the reference and basis beside it: the reference names the person too, and a read
+    takes the person from it first."""
+    out = dict(payload)
+    for spec in SCHEMA_FIELDS:
+        name = spec["name"]
+        value = _as_stored(name, out.get(name))
+        if name in sent or not isinstance(value, (str, int, float)) or value == "":
+            continue
+        try:
+            _judged(spec, value)
+        except HTTPException:
+            out[name] = None
+            out.update({key: None for key in BESIDE_NAME.get(name, ()) if key in out})
+    return out
+
+
+def check_values(payload: Mapping[str, Any]) -> None:
+    """Raise the refusal a record write answers for a value of the record `payload` its
+    field refuses, by the decision's fields as the code declares them. A decision write
+    runs it before it writes the row, so a refused value stores neither row nor record."""
+    fields = record_fields(dict(payload))
+    for spec in SCHEMA_FIELDS:
+        field = fields[spec["name"]]
+        if field["state"] == "value":
+            _judged(spec, field["value"])
 
 
 _TEXT_FIELDS = ("category", "scenario", "outcome", "reasoning")
