@@ -5,16 +5,17 @@ ClickHouse, or 503 PROJECTION_BEHIND) waits for what is owed; one made for a cal
 in a name whose rows the caller's label scope may leave out, for the revisions it reads
 alone (`admit_readable`). A `memory.search` reads from Postgres instead the gap of each
 namespace its caller reads whole (`server.memory.app.search.overlay`) and waits here only
-for a namespace past the overlay's cap that holds an owed delivery and the markers its
-overlay does not stand for (`admit_seen`), and, in a namespace whose rows the caller's
-scope may leave out, which it does not overlay, for the revisions the caller reads
-(`admit_readable`). Each memory hit is served only while the head of its own key still shows
-what its document was built from (`validate`, `stale_flags`); a page is refilled once from
-the ranked remainder and counts what it dropped (`stale_dropped`). A hit whose key's head
-the caller's label scope leaves out answers as one of a key with no head, as a read by key
-answers it: it is dropped and counted nowhere, and a page reads on for its place only as
-private work. What is checked and what is not: docs/architecture/storage-authority.md,
-"Search".
+for the markers its overlay does not stand for (`admit_seen`); for a namespace past the
+overlay's cap that holds an owed delivery, at its barrier (`admit_seen`) or, under a read
+scope narrowed to a user or a session, by the revisions the caller reads
+(`admit_readable`); and, in a namespace whose rows the caller's scope may leave out, which
+it does not overlay, for the revisions the caller reads (`admit_readable`). Each memory
+hit is served only while the head of its own key still shows what its document was built
+from (`validate`, `stale_flags`); a page is refilled once from the ranked remainder and
+counts what it dropped (`stale_dropped`). A hit whose key's head the caller's label scope
+leaves out answers as one of a key with no head, as a read by key answers it: it is
+dropped and counted nowhere, and a page reads on for its place only as private work.
+What is checked and what is not: docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.core import label_scope, naming, pg, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import coverage_tally
 from server.memory.app import provenance
 from server.memory.app.pg_admission import (
@@ -197,39 +199,42 @@ async def admit_readable(
     parked: pg_memory.Parked | None = None,
     published_history: bool = False,
     marked: bool = False,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> bool:
     """`admit`'s wait over the revisions of `namespaces` whose journal rows `scope` admits
-    alone, for a read that serves its caller what it reads of names holding rows it may not
-    read, and whether the rest of the read goes sequentially: one of them still owed, or on
-    a replicated ClickHouse holding a marker. An owed delivery of a revision it leaves out
-    is not waited for, and on self-managed replicas only the delivery markers of the
-    revisions it keeps, those their publication leaves included, are confirmed
-    (`wait_kept`); with `marked` the markers are read without a replicated ClickHouse too,
-    and one makes the read sequential. A revision whose journal row is not found is kept. A
-    probe that stops at the first row of each name (`pg_memory.unpublished_any`) finds
-    whether there is anything to judge, and only then does the read that judges them run
-    (`pg_memory.unpublished`). That read takes at most `pg_memory.UNPUBLISHED_MAX` rows of
-    each name, whoever reads them: a name holding more owed deliveries or markers is read
-    again until the deadline, so past it the read answers 503 for a backlog of that size, as
-    a wait for every revision did, and one holding more parked deliveries holds a parked one
-    it keeps, which no retry changes. The wait runs until `deadline` (monotonic), moved on
-    by the time those reads take, so they are not taken from it, and fails closed: 503
-    PROJECTION_BEHIND past it while one it keeps is owed or unconfirmed. With `parked`, a
-    parked delivery of a revision it keeps, found by that read or parked while the wait ran
-    (of the kind `parked` names), names `memory.search: writes_parked` in `degraded`, as
-    `admit` names one; with `published_history` as well (`admit_review_rows`), either
-    answers 503 instead. Those reads' conditions pass over every revision of `namespaces`,
-    so the wait runs as private work: it counts in no `Server-Timing` and leaves no span,
-    metric or log record of its own until it ends (`diagnostics.private_work`). Once it
-    ends, a wait that waited records its time and outcome in `loom.pg.search_wait_ms`, as
-    `admit_seen` records a wait at the barrier (`_Waited` says when it waited)."""
+    alone, and that lie inside the read scope `read` (the search overlay passes its
+    caller's, which may narrow them to a user or a session), for a read that serves its
+    caller what it reads of names holding rows it may not read, and whether the rest of the
+    read goes sequentially: one of them still owed, or on a replicated ClickHouse holding a
+    marker. An owed delivery of a revision it leaves out is not waited for, and on
+    self-managed replicas only the delivery markers of the revisions it keeps, those their
+    publication leaves included, are confirmed (`wait_kept`); with `marked` the markers are
+    read without a replicated ClickHouse too, and one makes the read sequential. A revision
+    whose journal row is not found is kept. A probe that stops at the first row of each name
+    (`pg_memory.unpublished_any`) finds whether there is anything to judge, and only then
+    does the read that judges them run (`pg_memory.unpublished`). That read takes at most
+    `pg_memory.UNPUBLISHED_MAX` rows of each name, whoever reads them: a name holding more
+    owed deliveries or markers is read again until the deadline, so past it the read answers
+    503 for a backlog of that size, as a wait for every revision did, and one holding more
+    parked deliveries holds a parked one it keeps, which no retry changes. The wait runs
+    until `deadline` (monotonic), moved on by the time those reads take, so they are not
+    taken from it, and fails closed: 503 PROJECTION_BEHIND past it while one it keeps is
+    owed or unconfirmed. With `parked`, a parked delivery of a revision it keeps, found by
+    that read or parked while the wait ran (of the kind `parked` names), names
+    `memory.search: writes_parked` in `degraded`, as `admit` names one; with
+    `published_history` as well (`admit_review_rows`), either answers 503 instead. Those
+    reads' conditions pass over every revision of `namespaces`, so the wait runs as private
+    work: it counts in no `Server-Timing` and leaves no span, metric or log record of its
+    own until it ends (`diagnostics.private_work`). Once it ends, a wait that waited records
+    its time and outcome in `loom.pg.search_wait_ms`, as `admit_seen` records a wait at the
+    barrier (`_Waited` says when it waited)."""
     if not pg.enabled() or not namespaces:
         return False
     waited = _Waited()
     try:
         found = await _admit_found(
             org,
-            _readable_find(org, namespaces, owed, scope=scope, parked=parked),
+            _readable_find(org, namespaces, owed, scope=scope, parked=parked, read=read),
             owed=owed,
             deadline=deadline,
             parked=parked,
@@ -290,12 +295,15 @@ def _readable_find(
     *,
     scope: LabelScope,
     parked: pg_memory.Parked | None,
+    read: ReadFilters = WHOLE_NAMESPACE,
 ) -> _Find:
     """The find of `admit_readable` and `unsettled`: the revisions of `namespaces` whose
-    journal rows `scope` admits (`_unpublished`)."""
+    journal rows `scope` admits, inside the read scope `read` (`_unpublished`)."""
 
     async def find(marked: bool) -> pg_memory.Pending | None:
-        return await _unpublished(org, namespaces, owed, scope=scope, marked=marked, parked=parked)
+        return await _unpublished(
+            org, namespaces, owed, scope=scope, marked=marked, parked=parked, read=read
+        )
 
     return find
 
@@ -458,16 +466,17 @@ async def _unpublished(
     scope: LabelScope,
     marked: bool,
     parked: pg_memory.Parked | None,
+    read: ReadFilters,
 ) -> pg_memory.Pending | None:
-    """What `pg_memory.unpublished` finds of `namespaces` under `scope`, sent once its probe
-    (`pg_memory.unpublished_any`) found something: None while a name holds more owed
-    deliveries or markers than it reads."""
+    """What `pg_memory.unpublished` finds of `namespaces` under `scope` and `read`, sent
+    once its probe (`pg_memory.unpublished_any`) found something: None while a name holds
+    more owed deliveries or markers than it reads."""
     if not await pg_memory.unpublished_any(
         org, namespaces, owed, marked=marked, parked=parked is not None
     ):
         return pg_memory.Pending([], False)
     return await pg_memory.unpublished(
-        org, namespaces, owed, marked=marked, scope=scope, parked=parked
+        org, namespaces, owed, marked=marked, scope=scope, parked=parked, read=read
     )
 
 
@@ -587,8 +596,10 @@ async def admit_seen(
     """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
     read under `listing`), and whether the rest of the read goes sequentially. The search
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
-    namespaces past its cap that hold an owed delivery, and confirms the markers of
-    `namespaces`, those it does not overlay, up to `seen.marked`.
+    namespaces past its cap that hold an owed delivery, but under a read scope narrowed to
+    a user or a session, where it waits for the revisions the caller reads there
+    (`admit_readable`), and confirms the markers of `namespaces`, those it does not overlay,
+    up to `seen.marked`.
     With `require_published_history`, which `admit_review_rows` passes, every delivery
     through that generation must be published, including any that parked while the wait
     ran. `deadline`, as `admit` takes it."""

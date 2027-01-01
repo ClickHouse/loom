@@ -1085,7 +1085,8 @@ def unattended_loader() -> label_scope.Loader | None:
     curator prepared. It is the scope of no principal (`principal_loader`), whoever
     asked for the write: the rows every reader of the namespace reads, so such a write
     is judged beside, and supersedes, no row whose removal lapsed, and while the
-    removals are unread no row that carries one. No stored identity decides it, so none
+    removals are unread no row that carries one. The weekly reminder counts in it too,
+    since the readers of its inbox are not known. No stored identity decides it, so none
     can widen it. None with auth off, where every caller reads every row."""
     if not settings.auth_actually_required():
         return None
