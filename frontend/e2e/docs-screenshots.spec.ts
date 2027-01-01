@@ -987,6 +987,7 @@ async function installDemoApi(page: Page): Promise<void> {
           // An org admin of the org who also runs the deployment, so every page shows whole.
           roles: ["ORG_ADMIN", "PLATFORM_ADMIN"],
           reads_org: true,
+          org_reach: true,
           is_service_account: false,
         });
       case "/v1/namespace.list_mine":

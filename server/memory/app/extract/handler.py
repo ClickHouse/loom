@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -500,7 +500,7 @@ async def _project_extraction(
     turns: _Turns,
     *,
     written: list[_BulkSetResult],
-    apart_links: list[tuple[str, str, str]],
+    apart_links: list[ApartLink],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary, user corrections — run together; returns the belief-source
@@ -953,7 +953,7 @@ async def _set_from_messages(
             state.skipped_dedup,
         )
     written = [_BulkSetResult.model_validate(w) for w in state.written]
-    apart_links = _apart_links(written, state.apart, input.user_id)
+    apart_links = _apart_links(written, state.apart, input.user_id, state.stored_labels)
     evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     _ing_clock.mark("evidence_write")  # only what the pipeline did not cover
     belief_source_links = await _project_extraction(
@@ -1199,12 +1199,25 @@ async def _after_queued_windows(input: MemorySetFromMessagesInput) -> None:
 
 
 def _apart_links(
-    written: Iterable[_BulkSetResult], apart: frozenset[str], user_id: str
-) -> list[tuple[str, str, str]]:
-    """`(memory_key, memory_id, user)` of each written row stored apart with a memory id,
-    linked by that id (`apart_links`); its user is its kept user, else `user_id`."""
+    written: Iterable[_BulkSetResult],
+    apart: frozenset[str],
+    user_id: str,
+    stored_labels: Mapping[str, tuple[int, tuple[str, ...]]] | None = None,
+) -> list[ApartLink]:
+    """Each written row stored apart with a memory id, linked by that id (`ApartLink`): its
+    user is its kept user, else `user_id`; its version the one the write answered and its
+    label columns those of the row stored (`_BulkSetResult._stored_label`, or by id in
+    `stored_labels` for results read back from the pipeline's state), by which a failed
+    link's repair tells whether a later version still stands for it."""
+    labels_by_id = stored_labels or {}
     return [
-        (r.memory_key, r.memory_id, _kept_user(r.withheld) or user_id)
+        ApartLink(
+            memory_key=r.memory_key,
+            memory_id=r.memory_id,
+            user_id=_kept_user(r.withheld) or user_id,
+            version=r.version,
+            label=r._stored_label or labels_by_id.get(r.memory_id),
+        )
         for r in written
         if r.memory_key in apart and r.memory_id
     ]
@@ -1256,6 +1269,7 @@ def _observe_task_result(task: asyncio.Task[Any]) -> None:
 # them at the bottom here does not cycle.
 from server.memory.app.extract.evidence import (  # noqa: E402  (re-export)
     SCOPE_CITED,
+    ApartLink,
     _best_support_span,
     _evidence_ids_by_memory_key,
     _evidence_refs_by_memory_key,

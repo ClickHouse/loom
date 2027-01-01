@@ -13,10 +13,11 @@ live in the mirror of a collection the reader reads, resolves only once the list
 item it governs from admits the reader now (`decision_mirror.admitted_items`), and is shown
 under the collection, at its address there, with `access: per_item`; its links are still
 read at its stored address. It carries that item (`DecisionEnd.item`), which an answer
-that serves it notes as a read of the item (`item_links_read.ServedRow`): a links read
-resolves the owners of its rows before its owner check drops some of them, and the ends of
-rows it keeps, which an answer need not serve, so what its resolution notes stays out of
-the request (`item_links_read._held_ends`). Any other decision of a mirror resolves
+that serves or counts a link of it notes as a read of the item
+(`item_links_read.ServedRow`): a links read resolves the owners of its rows before its
+owner check drops some of them, and the ends of rows it keeps, which an answer need not
+serve, so what its resolution notes stays out of the request
+(`item_links_read._held_ends`). Any other decision of a mirror resolves
 nothing: a link that names it is left out with no count. Each read is a decision
 statement: what it answers decides which links are served. When the decisions cannot be
 read, none resolves: a links read drops their links, still answers and names
@@ -71,7 +72,8 @@ class DecisionEnd:
     # `per_item` for a per-item decision; '' otherwise.
     access: str = ""
     # The address in the mirror of the item a per-item decision governs from, whose list
-    # admitted the reader; '' otherwise.
+    # admitted the reader, which an answer that serves or counts a link of the decision
+    # notes as an item read; '' otherwise.
     item: str = ""
 
 

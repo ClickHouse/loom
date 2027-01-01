@@ -299,6 +299,10 @@ export interface WhoAmI {
    *  grants: an org admin's reach, or a `*` claim (`readsOrg`); absent from an older
    *  replica. */
   reads_org?: boolean;
+  /** The token holds an org admin's own reach over its org (`authz.org_reach`): org_admin on a
+   *  token of the org that its principal uses itself, never a scoped, delegated or acting-for
+   *  token or a third-party client's session (`holdsOrgAdmin`). */
+  org_reach?: boolean;
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;

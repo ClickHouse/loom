@@ -85,7 +85,7 @@ class _Writes:
     indexed: list[dict[str, Any]] = field(default_factory=list)
     source: MemoryRow = field(default_factory=lambda: _row("A"))
     # False while the publication is pending: `insert_documented_versions` answers it, and
-    # `insert_memory_versions` raises PublicationPending, as commit_and_publish does.
+    # `insert_memory_versions` raises PublicationPending, as its publish does.
     published: bool = True
     # The policy generations each write was handed.
     policies: list[Any] = field(default_factory=list)
