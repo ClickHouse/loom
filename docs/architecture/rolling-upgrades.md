@@ -36221,6 +36221,77 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mcp_worker_setup_link.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1367. **The scans that `context.pack`, `profile.render` and `memory.stack` read beside a
+      search hold the request's store figures back as rule 1169's reads do** (no
+      migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`,
+      `request_work.scope_and_withhold`). From N, these reads also hold back the statement
+      count, rows and bytes read of their request under rule 1169's conditions, under
+      either memory authority: the read of the caller's own session and branch rows for a
+      startup pack's ended count (`scope_ended.own_scoped_rows`), the profile render
+      (`profile.render`, which a pack's `profile` section, `memory.stack` and the MCP
+      primer call), the stack's pinned and recent sections (`stack._stack_pinned`,
+      `_stack_recent`) and the runs manifest (`runs_manifest.fetch_manifest_rows`), each
+      under a scope whose condition reads a label column, or under the plain filter of its
+      target, whose merged granule can hold the derived shadow's first rows beside the
+      target's last, in an org that may hold a labelled row; and the profile render's read
+      of the label sets of the shadow's profile rows before its scope loads
+      (`profile._section_sets`), which takes every set of the shadow, in an org that may
+      hold a labelled row. N-1 holds nothing back for these reads: a request whose only
+      such scans are these, such as `profile.render` called alone, a pack of the `profile`
+      or `runs` sections without `memories`, a startup pack that leaves the search out, or
+      `memory.stack` whose profile render failed, reports them in the `ch` part of its
+      `Server-Timing` and in its ledger row's `out_ch_*`. So while both builds serve, a
+      request N-1 serves keeps those figures, which grow with a row of the namespace that
+      the caller is not served, and the same request served by N reports none. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1368. **A tombstone a labelled write left under the namespace is judged by the row it
+      moved into the derived shadow** (no migration, no setting, no wire field; no
+      stored row changes shape; `documents.label_hidden` with `deleted_heads`). On N the
+      reads of a namespace that answer from a deleted head (a `document` rule's address,
+      a removal request's link, `knowledge.source.locate`'s heads,
+      `documents.known_uris`, `document_state.admitted_head_facts`, a held item's
+      release or purge, a links read's replacers, an exclusion's thread parts) read the
+      address under the namespace and its shadow and leave it out when the caller does
+      not read the set of the shadow row that outranks the tombstone. A person's kept
+      version the caller does not read decides nothing on N. N-1 judges the tombstone by
+      its removal entries alone, so for such a caller it resolves a `document` rule on
+      the address, resolves a message link to that thread and answers the removal
+      request 404, and locates the address as a deleted document, where N answers as for
+      an address that holds nothing. A caller who reads the set, and every address whose
+      shadow holds no row the caller does not read, live or deleted, are answered the
+      same on both builds. Nothing is written differently, so a rollback needs no step.
+      `tests/unit/test_document_address.py`, `tests/unit/test_removal_requests.py` and
+      the two-world cases of each reader's own tests check N's side; the mixed-version
+      gate does not check this rule.
+
+1369. **A queued `memory.set_from_messages` replay and the observe worker's distillation of
+      a session are judged beside only the rows every reader of the namespace reads** (no
+      migration, no setting, no stored form, no wire field; `label_scope.judged_as`,
+      `namespace_labels.unattended_loader`). N binds the label scope of no principal around
+      both, whoever asked for the write, the distillation's transition events, hint and
+      procedure as well as its facts, so their conflict check, the existing memories the
+      extractor is shown, the batch's read of its keys' versions, same-key supersession and
+      the read of the session's earlier procedures take no row whose removal lapsed, and
+      while the removals are unread no row that carries one. N-1 replays and distills with
+      the plain filter and weighs every row, the lapsed ones included. While both serve, a
+      write N-1 replays or distills can be merged into such a row, stored as its duplicate,
+      flagged `conflicted` beside it, refused by it when it is pinned, or retire it under
+      `newest_wins`, and N-1 tombstones an earlier procedure of the session that carries
+      such an entry, as before the upgrade, where N judges the same write beside no such
+      row, leaves that procedure live and writes a fact over a key whose live version
+      carries a lapsed entry alone, not with the batch. A row N-1 judged so keeps its status
+      and links after the upgrade. The statement of the rule on same-key supersession in a
+      request that a write run with no caller bound judges over every row of the key on both
+      builds holds for N-1 alone. In a namespace with a lapsed entry, N's replay reads its
+      peers under the removal condition, so it scans rather than asks the namespace's graph
+      or clusters for keys, as a request does. Neither build stores anything new, so a
+      rollback needs no step. `tests/unit/test_queued_write_label_scope.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 1367. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
       below a head ClickHouse does not hold say so in their `note`** (no migration, no
       setting, no stored form; the answer field `note` of a `knowledge.bulk_add` entry's

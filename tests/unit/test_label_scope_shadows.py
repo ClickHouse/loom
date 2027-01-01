@@ -137,6 +137,42 @@ def test_a_scope_without_shadows_reads_the_namespace_alone() -> None:
     assert label_scope.namespaces_sql(scope, params) == "(namespace = {ls_t0:String})"
 
 
+def test_the_purged_label_condition_reads_the_same_with_the_memory_table_named() -> None:
+    """The cascade counts' condition over a purge's recorded label
+    (`decision_sources._admitted_purges`) names `loom.memory` and renders as with no table:
+    with no shadow read, the table brings no own-row term and no requested version. The whole
+    scope, which holds an own-only set, a requested version and a capped shadow, renders
+    differently with the table named; the condition reads the namespace's own rows alone."""
+    requested = label_scope.RequestedRow("00000000-0000-0000-0000-000000000001", R12, "a" * 64, "c")
+    scope = _scope(
+        (R1,),
+        unheld={"c": ("e1#0:everyone",)},
+        capped=frozenset({"c~derived"}),
+        own_only={"c~derived": frozenset({R12})},
+        own_actor="me",
+        requested={"c~derived": (requested,)},
+    )
+    bare: dict[str, Any] = {}
+    named: dict[str, Any] = {}
+    assert label_scope.namespaces_sql(scope, bare) != label_scope.namespaces_sql(
+        scope, named, table="loom.memory"
+    )
+    own = label_scope.without_shadows(scope)
+    bare, named = {}, {}
+    sql = label_scope.namespaces_sql(own, bare, alias="purged_label", prefix="lp")
+    assert (
+        label_scope.namespaces_sql(
+            own, named, alias="purged_label", prefix="lp", table="loom.memory"
+        )
+        == sql
+    )
+    assert named == bare
+    assert sql == (
+        "(((purged_label.namespace = {lp_t0:String})"
+        " AND NOT hasAny(purged_label.reach_removed, {lp_u0:Array(String)})))"
+    )
+
+
 def test_a_write_is_judged_beside_the_rows_of_its_own_readers() -> None:
     read = _scope((R1, R12), capped=frozenset({"c~derived"}))
     # An unlabelled write: the target's rows alone.

@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
 from server.auth.fail_closed import private_answer
-from server.core import label_scope, scan_slots, usage_counters
+from server.core import label_scope, request_work, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
@@ -270,7 +270,10 @@ async def _raise_to_usage_totals(
 
 
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
-    """Section 2: pinned memories."""
+    """Section 2: pinned memories. The scan reads by the namespace names and applies the
+    label condition after the merge, so it holds the request's store figures back by the
+    scope and the org (`request_work.scope_and_withhold`), whether or not the
+    profile render before it held them."""
     params: dict[str, Any] = {
         "org": input.org,
         "agent": input.agent,
@@ -281,7 +284,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label = await label_scope.scope(input.org, [input.namespace])
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     names = label_scope.key_sql(label, params, table="loom.memory")
     # Each row carries every column its trust fields fold (`pinned` among them), so the
@@ -365,7 +368,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     """Section 3, `recent_recall` on the wire: the most used memories, then the newest
     (excludes pinned, already returned, and undecided, refuted or set-aside rows, which are
     standing context in no mode, and another repository's). Returns the first excerpt it
-    serves, the knowledge section's fallback query."""
+    serves, the knowledge section's fallback query. It holds the request's store figures
+    back as the pinned section does."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # The section is query-independent: it puts the same rows into every pack. A `medium`
     # row (a contact detail) is collateral here, not context: unfiltered, a plain
@@ -385,9 +389,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label_where = await label_scope.where(
-        params, org=input.org, targets=[input.namespace], table="loom.memory"
-    )
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
+    label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     # The pick orders by the score as last folded, from this writer's rows of the fold's
     # table, each row's own memory's under the name it is stored in; the rows served are
     # raised to their usage totals.

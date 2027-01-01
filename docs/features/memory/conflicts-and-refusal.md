@@ -36,12 +36,18 @@ Same-key supersession under `newest_wins` and the value-update pass read the req
 scope, so under a namespace-wide token they can retire another user's row. In a write
 made in a request, same-key supersession never retires or flags a row a
 [label removal](../../architecture/labels.md#reading-labelled-rows) hides from the caller,
-and its records never name one: such a row stays live beside the write. A write that runs
-with no caller bound, such as the replay of a queued `memory.set_from_messages` or the
-observe worker's extraction, judges same-key supersession over every row of the key, as its
-conflict check does, so a deferred extraction can still retire or flag a row its caller's
-labels hide. A write is
-compared only with rows of its own scope ([scoped
+and its records never name one: such a row stays live beside the write. The replay of a
+queued `memory.set_from_messages` (`defer`, or an agent on the operator's
+`extraction_defer_agents` list) and the observe worker's distillation of a session (its
+facts, transition events, hint and procedure) run in no request and are judged, their
+conflict check and same-key supersession alike, as a reader that holds no lapsed removal:
+beside the rows every reader of the namespace reads, whoever asked for the write. An
+enqueuer that holds a lapsed entry gets no more from a queued write than any other reader:
+the write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads. A fact at a key whose own live version carries such an entry replaces
+that version, or is refused by its pin, as the same write made in a request does.
+
+A write is compared only with rows of its own scope ([scoped
 memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,

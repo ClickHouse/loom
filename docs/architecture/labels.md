@@ -816,8 +816,15 @@ and a namespace read through its clusters is scanned, named `filtered`, until th
 can be read again. A failed read is logged once until a read succeeds, and tried again a
 watermark poll interval later rather than on every request. A request with no caller (a
 worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
-process with no loader, such as the CLI. A serving replica reports not ready until the
-loader is installed.
+process with no loader, such as the CLI. Two writes that run in no request, the replay of
+a queued `memory.set_from_messages` and the observe worker's distillation of a session
+(its facts, transition events, hint and procedure), read in the scope of no principal
+whoever asked for them, in the workers process too (`label_scope.judged_as`,
+`namespace_labels.unattended_loader`, [deferred and ambient
+extraction](memory-architecture.md#deferred-and-ambient-extraction)): only the rows every
+reader of the namespace reads. A read there whose scope was never loaded is refused, as
+under an installed loader (`label_scope.scoped`). A serving replica reports not ready
+until the loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
@@ -1600,28 +1607,40 @@ served sum (`served.read_sum`, under the condition it sums by, with no requested
 their own as well, as do the served figures of `namespace.summary` and the sharing summary
 (`read_sum`, `read_sums`). The review queue's key pages (`review_queue.queue_keys`, which the
 worklist's decision kind also reads, and `review_queue.marked_keys`) decide before their statement.
-Every vector leg of a search, the main one of each namespace, a sub-query's, a set phrase's and the
-reads of other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
-each statement of the leg: the fact, chunk, lexical, record and recency reads and the index,
-statistics and count reads beside them. The legs that load their own scope decide where they load
-it: the anchor pool, the key match, the digest descent, the query's spelling, the session and entity
-summaries and the summaries' entity list, the current-state observation, a date difference's
-operand, the derived aggregate, the recent graph seeds, the tiers that list the namespace first, a
-search at a past time with its shared vector leg. Two reads take namespaces the legs may never reach
-and decide under their scope: the read of the spellings a search's names add, over every namespace
-of the search (`entities.held_entity_spellings`), and, under an audience, the read of whether a
-namespace of the search or one the audience cut holds a row of one user (`audience_count._reads`),
-which also decides under the scope of the label sets the audience withheld there. The entity-vector
-boost, the graph stages and the identity maps skip a namespace whose rows the scope leaves out
+`context.pack`'s sections that read beside its search decide too, each in ClickHouse under either
+memory authority: a startup pack's count of the caller's session and branch rows that ended
+(`scope_ended.own_scoped_rows`), which selects them by their writer, no part of the sort key, so it
+reads every row at the names, as `scoped_lines` does; the profile sections (`profile.render`, which
+a pack's `profile` section, `memory.stack` and the MCP primer call), whose read of the label sets of
+the shadow's profile rows (`profile._section_sets`) takes every set there before the scope loads and
+holds by the org check; and the runs manifest (`runs_manifest.fetch_manifest_rows`), which reads the
+episodic rows and the session digests by the names. `memory.stack`, and a pack's `memory_stack`
+section through it, decides for its pinned and recent sections (`stack._stack_pinned`,
+`_stack_recent`) too, whatever its profile render held. Every vector leg of a search, the main one
+of each namespace, a sub-query's, a set phrase's and the reads of other namespaces, loads its scope
+through `retrieval.label.labelled`, which decides for each statement of the leg: the fact, chunk,
+lexical, record and recency reads and the index, statistics and count reads beside them. The legs
+that load their own scope decide where they load it: the anchor pool, the key match, the digest
+descent, the query's spelling, the session and entity summaries and the summaries' entity list, the
+current-state observation, a date difference's operand, the derived aggregate, the recent graph
+seeds, the tiers that list the namespace first, a search at a past time with its shared vector leg.
+Two reads take namespaces the legs may never reach and decide under their scope: the read of the
+spellings a search's names add, over every namespace of the search
+(`entities.held_entity_spellings`), and, under an audience, the read of whether a namespace of the
+search or one the audience cut holds a row of one user (`audience_count._reads`), which also decides
+under the scope of the label sets the audience withheld there. The entity-vector boost, the graph
+stages and the identity maps skip a namespace whose rows the scope leaves out
 (`graph_support.withheld`). Two reads take every namespace they are given by its name with no label
 condition and load no scope, and a search can end after either without a leg: the overlay's gap read
 under the Postgres memory authority (`overlay.admit`) and, under `entity_type`, the read of each
 namespace's entity names of the type (`type_check.settle`, and `widen` for the namespaces read
 beside the search). Each holds the figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds them
-back there too, as a read at keys does: the granule that holds the target's last rows holds its
-shadow's first rows once their parts merge. In an org that holds no labelled row it keeps its
-figures, unless its request is narrowed to a user or a session ([the request
+back there too, as a read at keys does: once their parts merge, the granule that holds the target's
+last rows can hold its shadow's first rows. While each part holds rows of one namespace, the scan
+reads the same rows whatever the shadow holds; after the merge, a hidden row among the shadow's
+first rows can add a row, and its bytes, to what the scan reads. In an org that holds no labelled
+row it keeps its figures, unless its request is narrowed to a user or a session ([the request
 ledger](#the-request-ledger-of-labelled-rows)).
 
 The reports and passes that scan a namespace decide the same way, before their first
@@ -5271,6 +5290,37 @@ same way (`sources.document_address` with `scope`): a form the caller's scope le
 holds nothing, so a message link whose thread the caller does not read names its
 channel-day, as when no thread is stored, and the request is filed or refused as on that
 day ([removal requests](knowledge-reports.md#removal-requests)).
+
+A labelled write over a document of the namespace stores it in the derived shadow and
+leaves a tombstone under the namespace that carries no label. Judged by its removal
+entries alone, that tombstone is a deleted document in its restore window, which would
+tell a reader who does not read the shadow row's set that the address holds a document.
+The live row in the shadow outranks it, as a keyed read judges a key
+(`label_scope.judged_rows`). So the following reads, which answer from a deleted head,
+judge an address by its newest row there and by its rows under both names, and leave it
+out when either judgement hides it (`documents.label_hidden` with `deleted_heads`): a
+`document` rule's address and a removal request's link
+(`sources.document_addresses_in`), `knowledge.source.locate`'s heads, the addresses a
+report's targets and a worklist know (`documents.known_uris`), the facts a decision's
+other documents are counted by (`document_state.admitted_head_facts`), a held item's
+release or purge, a links read's replacers and the email thread parts an exclusion
+retires. For such a reader a form whose document was moved holds nothing, as a form that
+never held one, and a link moves on to its next form. A reader of the set still finds
+the tombstone. A person's kept version the reader does not read decides nothing, as a
+restore judges it: a shared document deleted beside another person's kept version is
+still a deleted document to that reader, as when no one kept a version. Each of those
+reads sends the label read under the namespace and under its shadow whatever the
+addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
+row no shadow row can outrank a tombstone: such a read sends neither while the scope
+leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
+A read of live heads alone needs none of this: the tombstone serves it nothing. Other
+reads that answer from a deleted head still answer the tombstone as a deleted document
+to a reader who does not read the set: `knowledge.get` and `knowledge.list` with
+`include_superseded` (`source_claims.served_document`,
+`documents.list_with_chunk_counts`), `knowledge.inspect`'s document
+(`inspect.one_document`), a write's judgement of the head it lands over
+(`writes._seen`), a legal hold's document target, and a decision sample's item check
+(`documents.admitted_at`).
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled

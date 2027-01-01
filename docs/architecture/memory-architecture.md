@@ -1053,12 +1053,11 @@ as missing: the write neither retires it nor flags it beside its own row, owes n
 against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` record names
 it. So the write's status, a batch's `conflicted` keys and the request's store figures are
 those of a key that never held it, and the row stays live for the readers who hold its
-removal ([labels](labels.md#reading-labelled-rows)). A write such as the extraction queue's
-replay of a deferred `memory.set_from_messages` or the observe worker's extraction runs
-with no caller bound, so it judges same-key supersession over every row of the key, as its
-conflict check does. A deferred extraction can therefore still retire or flag a row its
-enqueuer's labels hide, and the enqueuer then reads its own row as `conflicted`: the replay
-does not carry the enqueuer's label holdings.
+removal ([labels](labels.md#reading-labelled-rows)). The extraction queue's replay of a
+deferred `memory.set_from_messages` and the observe worker's distillation of a session run
+in no request and read in the scope of no principal ([deferred and ambient
+extraction](#deferred-and-ambient-extraction)): their same-key supersession leaves out
+every row whose removal lapsed, whoever asked for the write, a holder of the entry too.
 
 ### Standing of a retiring row
 
@@ -1893,6 +1892,27 @@ attribute its facts by, so it is extracted in the request and answers `deferred:
 Sent to the queue while an earlier window its caller queued for the session still waits
 there, it answers 503 `OVERLOADED` (`windows_queued`) before anything is stored, so its
 facts land after that window's ([drawn from restricted items](../features/memory/extraction.md#drawn-from-restricted-items)).
+
+The queue's replay and `observe_extract`'s distillation of a session, its facts and the
+transition events, hint and procedure it writes after them, run in no request and are
+judged in the [label scope](labels.md#reading-labelled-rows) of no principal, whoever
+asked for the write (`label_scope.judged_as`, `namespace_labels.unattended_loader`), also
+in the workers process, which installs no label loader. Every read of theirs that takes
+the request's label scope, the conflict check's, the existing memories the extractor is
+shown, the batch's read of its keys' versions (`labels.key_pairs`), same-key
+supersession's and the read of the session's earlier procedures among them, reads only the
+rows every reader of the namespace reads, and while the removals are unread no row that
+carries one. So neither write is merged into, stored as a duplicate of, refused by or
+flagged beside a peer whose removal lapsed, nor under `newest_wins` retires or names
+another such row of its key, and the distillation retires no such earlier procedure. A
+fact at a key whose own live version carries a lapsed entry is written alone under its
+label scope: like a request's write at the key, it replaces that version, or is refused by
+its pin. An enqueuer that holds such an entry gets no more from its queued write: the
+write is judged beside, and supersedes, only the peers and other rows of its key that
+every reader reads, and its fact at such a key goes alone, where the holder's own request
+could send it with the batch. The queue stores no identity for the replay to read by: none
+can widen it, and a token expired, revoked or signed by a key the operator has since
+removed cannot matter. With auth off every caller reads every row, and so does the replay.
 
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after
