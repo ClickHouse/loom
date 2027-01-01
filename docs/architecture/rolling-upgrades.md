@@ -36900,6 +36900,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1388. **The limit on open change requests counts the changes its caller is shown** (no
+      migration, no setting, no wire field). N refuses `memory.suggest_change` with 429
+      `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
+      shows the caller: of a memory it reads, with every ask's label admitting it. N-1
+      counts every open change of the namespace, whoever may read it. So while both builds
+      serve, N-1 can refuse a request that N files, and N files past 200 open changes in a
+      namespace whose readers are shown different changes, each reader filling the queue
+      to 200 of what it is shown; N-1 then refuses every new request there until a person
+      decides enough of them, as it does after a rollback. Each build keeps its count of a full queue in its own process, N by
+      namespace and what the caller reads, N-1 by namespace, so neither answers from the
+      other's count. No stored row differs and no step is needed.
+      `tests/unit/test_change_requests.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

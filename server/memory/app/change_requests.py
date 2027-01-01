@@ -12,17 +12,17 @@ writes with the person's (`_accept`), and a reader is shown a change, its counts
 history only when it is served every ask's label (`_served`); a decision on any other
 answers as one on a change nobody asked for.
 
-The list and the count read the open changes and the memories' current heads. A change the
-memory itself settled (`is_settled`) is left out and closed after the response, so the
-read that found it pays for it once; a memory the caller may not read is left out and
-never counted."""
+The list, its count and the limit a request meets read the open changes and the memories'
+current heads. A change the memory itself settled (`is_settled`) is left out and closed
+after the response, so the read that found it pays for it once; a memory the caller may not
+read, and a change it is not served, are left out and never counted."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import replace
 from datetime import date
@@ -113,9 +113,10 @@ from server.operations.base import Role
 log = logging.getLogger(__name__)
 
 # not a setting: a full queue empties at a person's pace, so a count of one this old still
-# holds. A count below the limit is never kept: the next change filed makes it wrong.
+# holds. A count below the limit is never kept: the next change filed makes it wrong. Kept
+# by namespace and what the caller reads (`_view`): each caller counts what it is shown.
 _TOTAL_TTL_S: Final = 10.0
-_TOTALS: TtlCache[tuple[str, str], int] = TtlCache(
+_TOTALS: TtlCache[tuple[str, str, Hashable], int] = TtlCache(
     _TOTAL_TTL_S, name="memory.change_request_totals"
 )
 
@@ -432,14 +433,27 @@ async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
         log.warning("settled change requests were not closed: %s", type(e).__name__)
 
 
-async def open_total(org: str, namespace: str) -> int:
-    """How many changes of the namespace wait, whoever may read their memories."""
-    if (held := _TOTALS.get((org, namespace))) is not None:
+async def _shown_total(org: str, namespace: str) -> int:
+    """How many changes of the namespace wait of those the caller is shown: of the memories
+    it may read, with every ask served to it (`_cards`), so a refusal at the limit tells it
+    nothing of a change it cannot list. It serves none of their memories, so it notes none
+    for the request's audit rows (`audit_label.unnoted`)."""
+    key = (org, namespace, await _view(org, namespace))
+    if (held := _TOTALS.get(key)) is not None:
         return held
-    waiting, _ = await _open_changes(org, namespace)
-    if len(waiting) >= MAX_OPEN:
-        _TOTALS.put((org, namespace), len(waiting))
-    return len(waiting)
+    with audit_label.unnoted():
+        total = sum(len(c.groups) for c in await _cards(org, namespace))
+    if total >= MAX_OPEN:
+        _TOTALS.put(key, total)
+    return total
+
+
+async def _view(org: str, namespace: str) -> Hashable:
+    """What decides the changes the caller is shown: its label scope over the namespace
+    (`LabelScope.cache_key`) and its token's read scope, as `_readable` and `_served` read
+    them."""
+    label = await label_scope.scope(org, [target_of(namespace)])
+    return label.cache_key, request_scope()
 
 
 async def _cards(org: str, namespace: str) -> list[Card]:
@@ -465,7 +479,7 @@ async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -
 
 async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     """File an agent's request for a person. The memory is not changed. Its statements
-    read asks the caller may not be served (`_history`, `open_total`), so the answer
+    read asks the caller may not be served (`_history`, `_shown_total`), so the answer
     leaves out what they cost (`request_work.withhold_store_parts`)."""
     request_work.withhold_store_parts()
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
@@ -489,7 +503,7 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
         if past.rejected_on is not None:
             return SuggestChangeOutput(recorded=False, rejected_on=past.rejected_on)
         # Requests under way at once do not count each other and may pass the limit together.
-        if not past.open and await open_total(input.org, input.namespace) >= MAX_OPEN:
+        if not past.open and await _shown_total(input.org, input.namespace) >= MAX_OPEN:
             raise ChangeRequestLimitError(f"{MAX_OPEN} changes wait for a person already.")
     actor, agent = writer_actor(), named(input.agent) or ""
     label = await _asker_label(input.org, head, actor)
@@ -749,7 +763,7 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
             await _record(input, group, "accepted")
         except Exception as e:  # noqa: BLE001 — the text is written, which settles the change
             log.warning("an accepted change request was not recorded: %s", type(e).__name__)
-    _TOTALS.pop((org, namespace))
+    _TOTALS.pop_where(lambda key, _: key[:2] == (org, namespace))
     _note(org, namespace, group.memory_id, [a.columns for a in group.labels])
     await audit.emit(
         "memory.change_request",

@@ -1441,8 +1441,9 @@ class NotProtectedError(LoomServerError):
 
 
 class ChangeRequestLimitError(LoomServerError):
-    """429 — the namespace holds 200 changes that agents asked for and no person decided
-    yet. Nothing was filed: tell the user what you would change."""
+    """429 — 200 changes that agents asked for wait for a person, of those the caller is
+    shown (`memory.change_requests`). Nothing was filed: tell the user what you would
+    change."""
 
     code = "CHANGE_REQUEST_LIMIT"
     status_code = 429

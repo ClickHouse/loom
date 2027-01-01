@@ -618,9 +618,12 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
   refuses is refused here too. So is one that was deleted or erased for the memory's user
   (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
-  text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
-  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
-  same moment can pass the limit together.
+  text of a `high` memory (422, `reason: "high_sensitivity"`). A new change answers 429
+  `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
+  shows the caller: a change it is not shown is not counted, so the refusal says nothing
+  of it, and in a namespace whose readers are shown different changes each of them can
+  fill the queue to 200 of what it is shown. Requests sent at the same moment can pass the
+  limit together.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422

@@ -130,7 +130,6 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -
     monkeypatch.setattr(memory_reads, "heads_by_ids", heads_from(mr.get_by_id))
     monkeypatch.setattr(memory_reads, "heads_by_ids_for_write", heads_from(mr.get_by_id))
     monkeypatch.setattr(memory_reads, "settling_heads_by_ids", settling_heads)
-    app._TOTALS.pop((ORG, NS))
     return ch
 
 

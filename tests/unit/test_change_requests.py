@@ -17,7 +17,7 @@ import pytest
 
 from server.auth import reach
 from server.auth.context import set_current_auth
-from server.core import label_scope, leases
+from server.core import label_scope, leases, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     ChangeRequestLimitError,
@@ -551,7 +551,7 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
 
     async def open_changes(*_: Any) -> Any:
         counts.append(sequential_reads_active())
-        return list(waiting), {}
+        return list(waiting), {_MID: [_head()]}
 
     async def keep(rows: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
@@ -574,6 +574,57 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
             await ask(value)
     assert len(waiting) == domain.MAX_OPEN
     assert counts == [True, True]  # the second refusal is answered from memory
+
+
+@pytest.mark.usefixtures("asked")
+@pytest.mark.parametrize("hidden_by", ["memory", "ask"])
+async def test_the_limit_counts_only_the_changes_its_caller_is_shown(
+    monkeypatch: pytest.MonkeyPatch, hidden_by: str
+) -> None:
+    """Fails when the limit counts a change the caller is not shown: one of a memory it may
+    not read, or one asked by a reader of what it may not read (`_served`). Whether its
+    request is refused would then tell it that changes it cannot list wait. A caller shown
+    them is refused, and its refusal, answered from memory for a while, refuses no caller
+    of another label scope."""
+    theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a13"
+    if hidden_by == "memory":  # a pin a labelled write stored in the derived shadow
+        heads = {theirs: [_head(memory_id=theirs, namespace=shadow_of("n"), label_set_id=7)]}
+        waiting = [_group(theirs, f"f{n}", _AT) for n in range(domain.MAX_OPEN)]
+    else:  # a change of the caller's own memory, asked by a reader of set 7
+        read = domain.AskLabel(("s",), 7)
+        heads = {_MID: [_head()]}
+        waiting = [_group(_MID, f"f{n}", _AT, labels=(read,)) for n in range(domain.MAX_OPEN)]
+    put: list[dict[str, Any]] = []
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def head(*_: Any) -> MemoryRow:
+        return _head()
+
+    async def open_changes(*_: Any, **__: Any) -> Any:
+        return list(waiting), heads
+
+    async def keep(rows: Any) -> None:
+        put.extend(rows)
+
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
+    monkeypatch.setattr(app, "_head", head)
+    monkeypatch.setattr(app, "_open_changes", open_changes)
+    monkeypatch.setattr(store, "put", keep)
+    asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value=_NEW)
+    _reads_set(monkeypatch, 7)
+    assert sum(len(c.groups) for c in await app._cards("o", "n")) == domain.MAX_OPEN
+    with request_work.bind(request_work.RequestWork()):
+        with pytest.raises(ChangeRequestLimitError):
+            await app.suggest(asks)
+        # The count serves no memory of the queue, so it notes none for the audit rows.
+        assert (request_work.row_labels(), request_work.touched_labelled()) == ({}, False)
+    _reads_set(monkeypatch, 8)
+    assert await app._cards("o", "n") == []
+    assert (await app.suggest(asks)).recorded
+    assert [r["fingerprint"] for r in put] == [domain.fingerprint("text", _NEW)]
 
 
 @pytest.mark.parametrize(
