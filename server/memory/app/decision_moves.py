@@ -183,6 +183,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import (
     RecordStamp,
     Version,
+    _run_start,
     records_of_versions,
     same_text,
 )
@@ -1305,19 +1306,25 @@ def _upto(held: Sequence[Version], source: Collection[int]) -> int | None:
 def _records_gone(
     held: Sequence[Version], stamps: Sequence[RecordStamp], source: Collection[int]
 ) -> dict[str, bool]:
-    """The source's records of `stamps` an earlier copy could have written to the target,
-    each with whether a redaction of the copy there deleted it with the versions it
-    scrubbed of the versions `held` there, paired with them as that redaction paired the
+    """The source's records of `stamps` an earlier copy could have written to the target
+    and the versions `held` there pair with, each with whether a redaction of the copy
+    there deleted it with the versions it scrubbed, paired as that redaction paired the
     copy's records (`redaction_lineage.records_of_versions`, the target's live head's run
-    of copies keeping its own). A record is stamped after the version it was written with
+    of copies keeping its own). A record written with a memory version is stamped after it
     (`records.write_record` draws its own), so one stamped below the first version the
     source holds above the newest the target holds of its versions (`_upto`), or at any
     stamp where it holds none above, was there for that copy; one stamped at or above that
-    version was not, and is not named. A copy writes every record at one version drawn
-    after the versions it copies (`records.copy_records`), so each is paired at that newest
-    version, not at the source's own stamp: a later version repeating the record's text,
-    such as a pin, pairs it at the target and not at the source. Not counted: a version
-    written in the target while a copy ran, between its versions and its records, and a
+    version was not, and is not named. A record with no version of its own, a history
+    record (`records.write_closed_record`), may have been written at any time: one the
+    target's versions pair with none, as for another text than theirs, no redaction there
+    takes, and it is not named. A copy writes every record at one version drawn after the
+    versions it copies (`records.copy_records`), so each is paired at that newest version,
+    not at the source's own stamp: a later version repeating the record's text, such as a
+    pin, pairs it at the target and not at the source. A record an erasure scrubbed,
+    paired by its stamp alone, goes with a scrubbed version too. Not counted: a version
+    written in the target while a copy ran, between its versions and its records; a
+    version written there after its redaction ran, which repeating a taken record's text
+    after another text pairs that record with a version no redaction scrubbed; and a
     record's own copy stamp once a later repeat copied versions the source wrote since
     that copy, where the record is paired at the newest of those. Empty where the target
     holds no version of the source's."""
@@ -1328,9 +1335,14 @@ def _records_gone(
     earlier = [
         s._replace(first_version=upto) for s in stamps if after is None or s.first_version < after
     ]
+    # A redaction of every version takes each record the versions pair with at all.
+    paired = set(records_of_versions(held, [v.version for v in held], earlier, live=None))
+    scrubbed = [v.version for v in held if v.redacted]
     live = _live(held)
-    gone = set(records_of_versions(held, (), earlier, live=None if live is None else live.version))
-    return {s.record_id: s.record_id in gone for s in earlier}
+    gone = set(
+        records_of_versions(held, scrubbed, earlier, live=None if live is None else live.version)
+    )
+    return {s.record_id: s.record_id in gone for s in earlier if s.record_id in paired}
 
 
 def _texts_taken(held: Sequence[Version], source: Collection[int]) -> bool:
@@ -1339,7 +1351,8 @@ def _texts_taken(held: Sequence[Version], source: Collection[int]) -> bool:
     record states a text of a version it copied, at or below the newest the target holds
     of the source's versions (`_upto`; every version with none of them left), and pairs
     with the newest version there holding that text, so for each such text that version
-    is scrubbed and the target's live head holds another text."""
+    is scrubbed and comes before the target's live head's run of copies, whose record a
+    redaction keeps (`redaction_lineage.records_of_versions`)."""
     upto = _upto(held, source)
     newest: dict[str, int] = {}
     for v in held:
@@ -1347,9 +1360,12 @@ def _texts_taken(held: Sequence[Version], source: Collection[int]) -> bool:
             newest[v.content_sha256] = max(v.version, newest.get(v.content_sha256, v.version))
     scrubbed = {v.version for v in held if v.redacted}
     live = _live(held)
+    run = None
+    if live is not None:
+        texts = {v.version: v.content_sha256 for v in held}
+        run = _run_start(sorted(texts), texts, live.version)
     return bool(newest) and all(
-        at in scrubbed and (live is None or text != live.content_sha256)
-        for text, at in newest.items()
+        at in scrubbed and (run is None or at < run) for at in newest.values()
     )
 
 
@@ -2509,9 +2525,9 @@ async def _landing(org: str, at: Mapping[str, str], *, from_store: str, to_store
     while the source's key holds records or one of the copy's edges names one are what a
     move stopped before its records left, or a removal of a copy whose deletes ran; but a
     redaction of the copy there deletes the records of the versions it scrubs, so one whose
-    every record the earlier copy could have written went with a version the target holds
-    scrubbed, or whose source holds none while each version a copy's record could pair
-    with is scrubbed, landed (`_records_redacted`)."""
+    every record the earlier copy could have written and the target's versions pair with
+    went with a version the target holds scrubbed, or whose source holds none while each
+    version a copy's record could pair with is scrubbed, landed (`_records_redacted`)."""
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
     heads = await extractor_heads(org, to_store, [at[k] for k in edged])
@@ -2567,12 +2583,14 @@ async def _records_redacted(
 ) -> set[str]:
     """The keys of `at` (the source's key -> the key its copy is at in the target) whose
     copy, holding no record, a redaction there took the records of, one that had landed
-    whole, told by the target's versions read under the memory ids `ids` names for the key:
-    for a key of `sourced`, whose source holds records, it holds one the earlier copy
-    could have written and each of those belongs to a version the target holds scrubbed
-    (`_records_gone`); for one whose source holds none, as a purge of the source that
-    deleted its records but was not confirmed leaves it, each version a copy's record
-    could pair with is scrubbed (`_texts_taken`)."""
+    whole, told by the target's versions read under the memory ids `ids` names for the key
+    and the source's, with the journal's under the Postgres authority, so a version not in
+    ClickHouse yet still bounds the records the earlier copy could have written: for a key
+    of `sourced`, whose source holds records, it holds one the earlier copy could have
+    written that the target's versions pair with, and each of those belongs to a version
+    the target holds scrubbed (`_records_gone`); for one whose source holds none, as a
+    purge of the source that deleted its records but was not confirmed leaves it, each
+    version a copy's record could pair with is scrubbed (`_texts_taken`)."""
 
     async def took(memory_key: str) -> bool:
         with decision_reads(), own_write_reads():
@@ -2582,6 +2600,12 @@ async def _records_redacted(
             if not any(v.redacted for v in held):
                 return False
             source = set(await store.memory_versions(org, from_store, memory_key))
+            if pg.enabled():
+                # A version the journal holds that ClickHouse does not yet is the source's too.
+                journal = await pg_memory.key_versions(
+                    (org, *extractor_key(from_store, memory_key)), sorted(ids[memory_key])
+                )
+                source |= {v.version for v in journal}
             if memory_key not in sourced:
                 return _texts_taken(held, source)
             stamps = await kind_records(
@@ -2622,17 +2646,16 @@ async def _finish_gone(
     head's version where it has one, and the key is `purging` until the removal is
     confirmed. A key `gone` after either ends there, and its move's stamp is deleted with
     it. An edge names records only once a placement pins it, so a decision no other document
-    was placed onto, such as one only the
-    document it was mined from states, has edges that name none: its copy stopped before its
-    records, whose source's records a purge took with its rows, reads as one of a decision
-    with none and is kept, its move finished, by choice, since a copy is deleted only where
-    the stores show what it lacks. The finished purge takes the rows under the source's
-    derived shadow too, judged again (`_apart`) with no review lease held: every reason to
-    keep a row there writes a version, so the version check inside the fence there
-    (`decision_purge.purge_keys`' `held_there`) is what guards the read. The texts a row it
-    keeps there loses from its history are read from the landed copy (`_purge`'s `copies`),
-    since the source's records and versions are gone: a row a person pinned, edited or
-    restored after the first call judged it one to take."""
+    was placed onto, such as one only the document it was mined from states, has edges that
+    name none: its copy stopped before its records, whose source's records a purge took with
+    its rows, reads as one of a decision with none and is kept, its move finished, by
+    choice, since a copy is deleted only where the stores show what it lacks. The finished
+    purge takes the rows under the source's derived shadow too, judged again (`_apart`) with
+    no review lease held: every reason to keep a row there writes a version, so the version
+    check inside the fence there (`decision_purge.purge_keys`' `held_there`) is what guards
+    the read. The texts a row it keeps there loses from its history are read from the landed
+    copy (`_purge`'s `copies`), since the source's records and versions are gone: a row a
+    person pinned, edited or restored after the first call judged it one to take."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
