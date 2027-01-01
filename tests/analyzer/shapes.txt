@@ -545,7 +545,6 @@
 0d77c229d370	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 0d83e8fce801	SELECT min(version) AS oldest FROM loom.memory_record_versions FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND record_id IN
 0d85dae7c583	DELETE FROM loom.context_blobs WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
-0d9184d5deb3	SELECT k, max(version) AS at FROM (SELECT arrayJoin(arrayIntersect(decision_keys, {keys:Array(String)})) AS k, version FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND scope_type = ? AN
 0d9f2946e837	SELECT ? AS labelled FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND tombstoned_at IS NULL AND (namespace,
 0da5f274b841	SELECT count() AS n FROM loom.shared WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
 0db104036c11	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
@@ -3478,6 +3477,7 @@
 58e57352b774	WITH ( SELECT groupUniqArray((link_name, memory_key, mid)) FROM ( SELECT link_name, memory_key, mid FROM ( SELECT memory_key, argMax(memory_id, version) AS mid, [namespace, user_id, session_id, memory
 58e5820a1def	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 58ea69ca8dec	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
+58eb0776ace7	SELECT k, max(version) AS at FROM (SELECT arrayJoin(decision_keys) AS k, version FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND scope_type = ?) WHERE k IN {keys:Array(String)} GROUP B
 58ebc616398c	SELECT minIf(v, v > ?) AS v FROM ( SELECT min(version) AS v FROM loom.memory_versions WHERE org = {org:String} AND (namespace = {ls_t0:String}) UNION ALL SELECT min(version) AS v FROM loom.memory_vers
 58f27948fdfc	SELECT DISTINCT namespace, agent, user_id, session_id, memory_key FROM loom.memory WHERE memory_id IN {ids:Array(UUID)} AND org = {org:String} AND namespace IN {lk_n:Array(String)} AND (((namespace =
 58f360ce1e34	SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND agent = {

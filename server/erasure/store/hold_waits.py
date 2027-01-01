@@ -84,17 +84,16 @@ async def speaker_decision_keys(
     does: the decisions a release or a mining of a held document purged for a speaker
     erasure, each written on the row before its purge, and purged again after every write
     that adds a key. A row stays 90 days after its release. Read a form field's worth of
-    keys a statement, as a decision read: what it answers decides what the lineage worker
-    purges."""
+    keys a statement, each row's keys matched against a set of them, as a decision read:
+    what it answers decides what the lineage worker purges."""
     if not keys:
         return {}
     with decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
-            "SELECT k, max(version) AS at FROM (SELECT arrayJoin(arrayIntersect("
-            "decision_keys, {keys:Array(String)})) AS k, version "
-            f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND scope_type = 'speaker' "
-            "AND hasAny(decision_keys, {keys:Array(String)})) GROUP BY k",
+            "SELECT k, max(version) AS at FROM (SELECT arrayJoin(decision_keys) AS k, version "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND scope_type = 'speaker') "
+            "WHERE k IN {keys:Array(String)} GROUP BY k",
             {"org": org, "keys": sorted(set(keys))},
             "keys",
         )
