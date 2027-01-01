@@ -1613,12 +1613,13 @@ async def test_a_hidden_documents_removal_records_what_a_write_at_an_empty_addre
     document in its derived shadow leaves on the run's record of the reply's reads
     (`request_work.collect_served`) differs from a write at an empty address: the
     document's removal runs apart from the request, its effects' wave over the shadow
-    included (`writes._remove_landed_over`, `document_effects._wave`), and the open marks
-    that wave judges take the target's label scope, whose shadows it lets in are noted as
-    a read under it notes them; the write's own read of the address takes the same scope.
-    The writer reads another set of each target's shadow, so the record names the shadow
-    of each namespace a scope was taken over, and a scope of another namespace taken only
-    beside the hidden document would be noted."""
+    included under the ClickHouse authority (`writes._remove_landed_over`,
+    `document_effects._wave`; under Postgres its effects are its publication's), and the
+    open marks that wave judges take the target's label scope, whose shadows it lets in
+    are noted as a read under it notes them; the write's own read of the address takes
+    the same scope. The writer reads another set of each target's shadow, so the record
+    names the shadow of each namespace a scope was taken over, and a scope of another
+    namespace taken only beside the hidden document would be noted."""
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:

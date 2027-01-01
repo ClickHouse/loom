@@ -1347,8 +1347,9 @@ async def _current_answer(
     back by the target's scope and the org before any of them starts
     (`documents.judged_scope`). Until the row at the address is the one served, the marks
     read keeps its unverified checks, its `degraded` entries, its platform grants'
-    admissions, its audience cuts and its mark of a read of a mirror off the request, and
-    asks no source live (`_marks_apart`)."""
+    admissions, its audience cuts, its mark of a read of a mirror and what it notes for
+    the run's record of the reply's reads off the request, and asks no source live
+    (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -2081,10 +2082,8 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`), the
     mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`), and
     what it notes for the run's record of the reply's reads (`request_work.rows_apart`):
-    the shadows its label scopes let in (`request_work.note_admitted`), those of the
-    namespaces the record's decisions and edges name and of those its hints for a bare
-    decision key read, which a reply that noted no row records every readable set of and
-    whose names the reply rewrites, and the rows it serves beside the reply's. It
+    the shadows its label scopes let in (`request_work.note_admitted`) and the rows it
+    serves beside the reply's. It
     builds its label scopes, gate checks and item loads in memos of its own
     (`context.request_memos_apart`): a build notes an unverified check only when it runs,
     and one inside the read keeps its audience cuts off the scope, so a later read of the

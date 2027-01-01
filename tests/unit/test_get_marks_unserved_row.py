@@ -3,7 +3,8 @@ knows that the row there is the one it serves: the marks read takes the parse re
 open marks at the address whatever label columns the document carries. What that read
 notes on the request reaches it only once the row at the address is served: a check that
 could not verify, its `degraded` entries, the namespaces a platform grant admitted the
-caller on, the namespaces the request's audience cut and the mark of a read of a mirror.
+caller on, the namespaces the request's audience cut, the mark of a read of a mirror,
+and what it notes for the run's record of the reply's reads.
 So a document there that the caller is not served, whose record names a decision in a
 namespace whose grant cannot be read, a platform grant admits, the audience cuts or whose
 check reads a mirror, or whose decision read fails, leaves the ledger status, the audit
@@ -254,6 +255,42 @@ def _install(
         )
 
 
+# Two live documents in the shadow that replace the address, each by a replaces edge naming
+# it, with the label set the caller reads each in and the edge's version: the newer edge's
+# document is the replacer a get of the address names.
+REPLACERS = {(SHADOW, "runbooks/deploy-2.md"): (9, 2), (SHADOW, "runbooks/deploy-3.md"): (11, 1)}
+
+
+def _replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The address's links as `REPLACERS` has them: the marks read's links read and a get's
+    reverse read find both edges, and the label check of the replacers keeps both with
+    their label sets, which the links are served under (`links_read.serve`)."""
+    links = marks_read.links_read
+    edges = [
+        {
+            "edge_id": f"edge-{version}",
+            "kind": "replaces",
+            "namespace": ns,
+            "source_uri": uri,
+            "target_namespace": NS,
+            "target_uri": URI,
+            "target_key": "",
+            "version": version,
+            "tombstoned_at": None,
+        }
+        for (ns, uri), (_, version) in REPLACERS.items()
+    ]
+    judged = links._Replacers(
+        hidden=frozenset(),
+        readable=frozenset(REPLACERS),
+        live={at: "Deploy" for at in REPLACERS},
+        labels={at: {"label_set_id": s, "reach_removed": None} for at, (s, _) in REPLACERS.items()},
+    )
+    monkeypatch.setattr(links, "page_links", AsyncMock(return_value=PageLinks({}, edges)))
+    monkeypatch.setattr(links, "_naming", AsyncMock(return_value=edges))
+    monkeypatch.setattr(links, "_replacers", AsyncMock(return_value=judged))
+
+
 async def _get(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -262,12 +299,14 @@ async def _get(
     failing: Failing = "grant",
     shadow_recorded: bool = False,
     shadows: bool = False,
+    replaced: bool = False,
 ) -> _Seen:
     """What a get of the address left: `recorded`, a live parse record is at the address;
     `served`, the row the read serves; `failing`, what goes wrong or is noted in the marks
     read of the address (`_install`); `shadow_recorded`, the shadow's document at the
     same address has a live parse record that names `DECISION` too; `shadows`, each label
-    scope reads a set of each target's shadow (`_install`). The row's read waits
+    scope reads a set of each target's shadow (`_install`); `replaced`, documents in the
+    shadow replace the address (`_replaced`), else the address has no links. The row's read waits
     for the marks read of the address to end, so the reads it starts have run whatever the
     answer serves, and the directory answers once it ended. A caller is bound for `scope`
     and with `shadows`, so the request's memos are live and its label scopes are noted."""
@@ -298,8 +337,13 @@ async def _get(
     monkeypatch.setattr(marks_read, "marks_for", marks_for)
     monkeypatch.setattr(document_reads, "_ordinary_get_row", own_row)
     monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
-    monkeypatch.setattr(marks_read.links_read, "page_links", AsyncMock(return_value=PageLinks({})))
-    monkeypatch.setattr(marks_read.links_read, "serve", AsyncMock(return_value=NO_LINKS))
+    if replaced:
+        _replaced(monkeypatch)
+    else:
+        monkeypatch.setattr(
+            marks_read.links_read, "page_links", AsyncMock(return_value=PageLinks({}))
+        )
+        monkeypatch.setattr(marks_read.links_read, "serve", AsyncMock(return_value=NO_LINKS))
     monkeypatch.setattr(
         source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
     )
@@ -381,6 +425,29 @@ async def test_a_record_at_an_address_whose_row_is_not_served_records_none_of_it
     assert naming.shadow_of(VAULT) not in hidden.served.admitted
     shown = [label_scope.present_answer(s.out, s.served.admitted) for s in (hidden, empty)]
     assert shown[0] == shown[1]
+
+
+@pytest.mark.document_anchors  # a get of a deleted address reads its replacer
+async def test_a_get_that_serves_no_row_records_the_replacer_it_names_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails while the marks read started beside the row's read notes on the run's record
+    of the reply's reads every replacer of every edge naming the address that the caller
+    reads (`links_read.serve`, `_Replacers.note_served`), though the answer serves no row
+    and names one replacer alone (`links_read.replacers`): the record would take the other
+    replacer's label set, which also decides whether the ledger row keeps its arguments
+    (`request_work.touched_labelled`). With or without a hidden document at the address,
+    the record takes the named replacer's set."""
+    seen = [
+        await _get(monkeypatch, recorded=r, served=None, failing="platform", replaced=True)
+        for r in (True, False)
+    ]
+    named = (SHADOW, REPLACERS[(SHADOW, "runbooks/deploy-2.md")][0])
+    for s in seen:
+        assert s.out.replaced_by is not None
+        assert s.out.replaced_by.source_uri == "runbooks/deploy-2.md"
+        assert (s.served.aside, s.served.label_sets) == ({NS}, {named})
+    assert seen[0].served == seen[1].served
 
 
 async def test_the_served_row_s_marks_read_records_the_shadows_its_scopes_let_in(
