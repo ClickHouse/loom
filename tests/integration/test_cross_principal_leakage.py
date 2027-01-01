@@ -30068,15 +30068,16 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     for org in (a, b):
         read = await shard_segments.text_at(org, "team", now, columns=("content",))
         assert read == {_TEXT_URI: {"content": text}}, org
-    assert await shard_segments.text_at(b, "team", later) == {}
+    shown = ("content", "content_preview")
+    assert await shard_segments.text_at(b, "team", later, columns=shown) == {}
     # Org A's segments of that version, as stored, in org B's namespace under B's own head.
     eb = entries[b]
     await _content_head(client, eb, _SEAL_VERSION + 1, keys[b])
     moved = {"org_id": eb.org_id, "ns_id": eb.ns_id, "org": eb.org, "namespace": eb.namespace}
     await client.insert("segments", [{**r, **moved} for r in only_a])
     with pytest.raises(cs.SealBroken):
-        await shard_segments.text_at(b, "team", later)
-    assert await shard_segments.text_at(a, "team", later) == {
+        await shard_segments.text_at(b, "team", later, columns=shown)
+    assert await shard_segments.text_at(a, "team", later, columns=shown) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
 
