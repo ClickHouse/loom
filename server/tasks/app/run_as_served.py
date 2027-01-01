@@ -688,14 +688,23 @@ def reliance_coverage(
     )
 
 
-def served_runs_coverage(namespace: str, *, cut: bool) -> Coverage:
-    """The block of a `run.list` by served item: receipts at `identified`, and `cut`
-    when the item's receipts name more runs than the list keeps."""
+def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool) -> Coverage:
+    """The block of a `run.list` by served item: receipts at `identified`, `cut` when the
+    item's receipts name more runs than the list keeps, and `access_unchecked` when
+    whether the caller is served the item was not judged, so no receipt was read and no
+    run is listed."""
+    gaps = [Gap(kind="receipts", reason="cut")] if cut else []
+    if unchecked:
+        gaps.append(Gap(kind="receipts", reason="access_unchecked"))
     return build_coverage(
         _now_instants(),
         namespace=namespace,
         kinds=[_RECEIPTS],
-        gaps=[Gap(kind="receipts", reason="cut")] if cut else [],
+        gaps=gaps,
         todays=["access"],
         retention_days=None,
+        gap_phrases={
+            "access_unchecked": "the runs that read the item are left out, as it could not "
+            "be checked against access"
+        },
     )

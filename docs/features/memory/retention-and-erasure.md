@@ -1616,7 +1616,9 @@ count:
 - each step's `rows_affected` 0, each owner notice's `documents` null, and on
   `erasure.list` `reversals_count` 0;
 - `held_skipped` null, and each `waiting_on_holds` entry with its hold and namespace and
-  its `documents` 0: a hold keeps the derived shadow's documents too;
+  its `documents` 0: a hold keeps the derived shadow's documents too (in an organization
+  that may hold a labelled document neither field is answered, with
+  `hold_counts_withheld: true`, [legal holds](#legal-holds));
 - a residue failure as `verify.residue: ErasureResidueError`, without its counts.
 
 The state, steps, times, reason codes and `verified_at` stay: a completed erasure's census
@@ -2925,11 +2927,19 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A namespace erasure counts there too a
-document of another namespace, labelled with an erased name or carrying a removal of one,
-that a hold of that namespace covers, and takes it once the hold is released: the versions
-it would have taken, never a version written during the hold. A labelled document is kept
-by every hold of the namespace it is stored under a label for, and counts under that
+read, and that both count only the others. A caller with a token reads a namespace,
+namespace-list or user erasure's holds named without a count, unless the receipt tells an
+org admin the erased namespaces' counts ([counts withheld](#counts-withheld)). In an
+organization that may hold a labelled document, a caller with a token is answered neither
+field, with `hold_counts_withheld: true`: the documents an erasure skipped can sit in a
+namespace its scope does not name, under labels the caller does not hold
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard
+and `loom erasure status` then say any held documents are not counted. A namespace
+erasure also keeps a document of another namespace, labelled with an erased name or
+carrying a removal of one, that a hold of that namespace covers, counted there only for a
+request with no caller, and takes it once the hold is released: the versions it would
+have taken, never a version written during the hold. A labelled document is kept by every
+hold of the namespace it is stored under a label for, and counts under that
 namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
 names the erasures waiting on it, each by its id and the reference its waiting rows carry,
 and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when

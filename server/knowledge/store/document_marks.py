@@ -30,7 +30,12 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, Part
-from server.knowledge.store.documents import excluded_sql, prefixes_sql
+from server.knowledge.store.documents import (
+    excluded_sql,
+    judged_and,
+    outranked_and,
+    prefixes_sql,
+)
 
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
@@ -1029,7 +1034,20 @@ async def stale_page(
     past `after`, whose addresses bound its read of `loom.documents`. Those reads take
     every open row and document of the names in their granules, a hidden one's too, so
     the request's store figures are decided by the scope and the org before the statement
-    (`request_work.decided_scope`), whatever it finds."""
+    (`request_work.decided_scope`), whatever it finds.
+
+    A labelled write that moved a document into the derived shadow left a tombstone under
+    the namespace, whose open marks stay open until the delete's effects close them. Where
+    such a tombstone may be (`documents.judges_deleted_heads`), the page keeps a deleted
+    document only where its address is judged by it across the namespace and the shadow,
+    whatever the scope reads, so the tombstone takes no place on the page for any caller.
+    The judgement reads the rows of both names at the shadow's addresses that hold a mark
+    the page keeps. With no `documents_term`, a scope that leaves rows out judges in its
+    read of the documents (`documents.judged_and`); the plain filter, which admits marks
+    without reading their documents, leaves out the namespace's marked addresses whose
+    deleted row the judgement would not keep (`documents.outranked_and`), so a marked
+    address with no document row keeps its place. A `documents_term` judges with
+    `include_superseded`, and keeps no deleted document without."""
     scope = await request_work.decided_scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -1039,21 +1057,30 @@ async def stale_page(
         "c_uri": after[3],
         "lim": int(limit),
     }
-    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
-    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
-    if not scope.plain and documents_term is None:
-        admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-        where += (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+    if documents_term is None:
+        kept = (
+            f"SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
             f" AND {names} AND tombstoned_at IS NULL{marked}"
-            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}"
         )
+        # The judgement reads the shadow's rows only at the addresses of kept marks.
+        at_marks = f"{prefixes} AND source_uri IN (SELECT source_uri FROM ({kept}))"
+        if scope.plain:
+            where += await outranked_and(params, org, namespaces, scope, prefixes=at_marks)
+        else:
+            judged = await judged_and(params, org, namespaces, scope, prefixes=at_marks)
+            admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+            where += (
+                " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM"
+                f" loom.documents FINAL WHERE org = {{org:String}} AND {admitted}"
+                f" AND (namespace, source_uri) IN ({kept}){judged})"
+            )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,

@@ -697,6 +697,51 @@ def test_a_computed_hit_is_served_while_every_row_at_its_key_is_read(
     assert asyncio.run(key_holders.trace_hits_read(ORG, NS, {hit})) == ({hit} if served else set())
 
 
+@pytest.mark.parametrize(
+    ("whole", "copy", "narrowed", "served"),
+    [
+        ({}, True, False, True),
+        ({(NS, "k"): True}, True, False, True),
+        ({(NS, "k"): True, (_SH, "k"): False}, True, False, False),
+        ({}, False, False, False),
+        ({}, True, True, False),
+    ],
+    ids=["copy-alone", "copy-and-rows-read", "copy-and-a-row-hidden", "nothing", "own-rows"],
+)
+def test_a_hit_that_names_no_row_is_served_at_a_shared_copy_only_while_every_row_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+    whole: dict[tuple[str, str], bool],
+    copy: bool,
+    narrowed: bool,
+    served: bool,
+) -> None:
+    """Fails when a hit that names no row, at a key where the namespace holds a live shared
+    copy (one promoted under another key), is left out though the request reads the copy
+    and every memory row stored there, or is served while a memory row there is hidden
+    from it, or to a read scope narrowed to the caller's own rows, which reads no shared
+    copy. With no copy and no row, it is not served."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import shared
+
+    asked: list[list[str]] = []
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=(NS,))
+
+    async def live_keys(org: str, namespace: str, keys: list[str]) -> set[str]:
+        asked.append(keys)
+        return {"k"} if copy and namespace == NS else set()
+
+    _judged_by_name(monkeypatch, whole)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(shared, "live_keys", live_keys)
+    scope = ReadFilters("own_user", "u1", None) if narrowed else WHOLE_NAMESPACE
+    monkeypatch.setattr(key_holders, "request_scope", lambda: scope)
+    hit = TraceHit("k")
+    assert asyncio.run(key_holders.trace_hits_read(ORG, NS, {hit})) == ({hit} if served else set())
+    assert asked == ([] if narrowed else [["k"]])
+
+
 def test_a_hit_whose_trace_names_its_namespace_is_judged_under_that_name_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -983,10 +1028,12 @@ def test_a_runs_pages_wait_for_postgres_once(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.fixture(autouse=True)
 def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
-    name (`namespace_labels.live_set_ids`), and its rows of any other set
-    (`shadow_holds_other_sets`): none, as no test here stores a set."""
+    name (`namespace_labels.live_set_ids`), its rows of any other set
+    (`shadow_holds_other_sets`), and the namespace's live shared copies at the keys judged
+    (`shared.live_keys`): none, as no test here stores a set or a copy."""
     from server.auth import namespace_labels
     from server.memory import store
+    from server.memory.store import shared
 
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset()
@@ -994,5 +1041,9 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_other_sets(*_a: object, **_kw: object) -> bool:
         return False
 
+    async def no_copies(*_a: object, **_kw: object) -> set[str]:
+        return set()
+
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)
+    monkeypatch.setattr(shared, "live_keys", no_copies)
