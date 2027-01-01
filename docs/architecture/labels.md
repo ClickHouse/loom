@@ -1484,21 +1484,24 @@ shared version beside a person's kept one), and the target's `code_change_policy
 whether code that is gone leaves it out, since a shadow has none of its own. It finds them
 by the ids of the memories served at those identities, read from `loom.memory` by its sort
 key under the request's scope of the hits' targets, and then reads their links through the
-`memory_id` index. The link table carries no label column, and the read takes the link of
-another namespace's memory stored under a hit's key only when that memory shares the id or
-links code beside a hit's link: a derived shadow's kept version and a copy restored into
-another namespace keep the memory id, so the index finds their links before the hits'
-identities narrow them, and the table sorts by repository and path before the memory's
-namespace, so a granule the read takes for a hit's link holds the links of every namespace
-to the code beside it. The links it keeps that the answer leaves out, a hit memory's links
-into repositories the caller may not read, decide whether `served_heads`,
-`readable_namespaces` and `code_change_policies` run after it. Reading links only into
-repositories the caller may read would leave the kept version's links in the read, so the
-read keeps every repository and holds instead. In an org that holds no labelled row the
-request holds nothing back: there the rows and bytes the read takes still grow with a
-restored copy's links and with the links beside a hit's, and whether those reads run still
-tells a served memory's link into a repository the caller may not read from none.
-The change read of `memory.changes`, and of the counts of a period that
+`memory_id` index. Under the Postgres memory authority the ids are those of the authority's
+heads at those identities under the same scope (`pg_memory.served_ids_at`), the heads of the
+hits that hold a link are the authority's too, inside the read scope
+(`pg_memory.served_heads_at`), and ClickHouse is read for the links alone. The link table
+carries no label column, and the read takes the link of another namespace's memory stored
+under a hit's key only when that memory shares the id or links code beside a hit's link: a
+derived shadow's kept version and a copy restored into another namespace keep the memory id,
+so the index finds their links before the hits' identities narrow them, and the table sorts
+by repository and path before the memory's namespace, so a granule the read takes for a
+hit's link holds the links of every namespace to the code beside it. The links it keeps that
+the answer leaves out, a hit memory's links into repositories the caller may not read,
+decide whether `served_heads`, `readable_namespaces` and `code_change_policies` run after
+it. Reading links only into repositories the caller may read would leave the kept version's
+links in the read, so the read keeps every repository and holds instead. In an org that
+holds no labelled row the request holds nothing back: there the rows and bytes the read
+takes still grow with a restored copy's links and with the links beside a hit's, and whether
+those reads run still tells a served memory's link into a repository the caller may not read
+from none. The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
 and bytes it reads grow with another person's kept versions, the rows of a shadow's set its

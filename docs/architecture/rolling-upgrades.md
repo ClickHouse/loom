@@ -35520,6 +35520,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_auth_aliases.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1344. **Under the Postgres memory authority the code state of the hits a search annotates,
+      a session start lists and `memory.ask` grounds reads the memories served at the
+      hits' identities from the authority's heads** (no migration, no setting, no stored
+      form, no wire field; `code_links.live_links` takes their ids with
+      `pg_memory.served_ids_at` under the request's label scope, and
+      `code_links.served_heads` the heads of those that hold a link with
+      `pg_memory.served_heads_at` under that scope and the read scope, each in place of a
+      FINAL read of `loom.memory` in ClickHouse; the links are read through the
+      `memory_id` index as before). Both builds read N's schema and write the same rows.
+      N-1 reads the ids and the heads from ClickHouse's copy, which follows the
+      authority's, so the two builds can answer the link state of a memory differently
+      until ClickHouse has applied the memory's last write. The statements and bytes N
+      reports for ClickHouse in `Server-Timing`, and the ledger row's ClickHouse figures
+      (`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`), no longer hold those
+      two reads, nor a link statement for a slice of identities the authority serves no
+      head at; its Postgres figures (`out_pg_statements`) hold one statement for each
+      slice of the identities and, when a hit holds a link, one for the heads. Under
+      ClickHouse alone both builds send the same statements. A rollback needs no step.
+      `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_pg_memory_reads.py`
+      and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
+      mixed-version gate does not check this rule.
+
 1344. **`knowledge.source.list` and `knowledge.source.inspect` name the holds a revocation
       purge defers to a verified namespace admin alone** (no migration, no setting, no
       stored form, no wire field; `sources._revocation_shown`). Both builds answer a
