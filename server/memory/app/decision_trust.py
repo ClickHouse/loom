@@ -1627,17 +1627,16 @@ async def _records_round(
     `served_addresses`): one record read per namespace, side by side, then the address
     lookup, all within `timeout_s`. Each is read under the key it is stored under
     (`_stored_key`): a record is stored in its namespace, and the read runs under that
-    namespace's label scope, as `label_scope.where_stored` scopes a read at stored names. A
-    scope built for a derived shadow's own name holds none of its label sets and admits
-    every row of it. The record found at a key and writer is that writer's live row's at the
-    key, whatever its id, so a row takes it only when the record is its own: a row that
-    waits for its shared row (`_waits_for_shared`) takes it only where the head read
-    `served` awaits, beside the record reads, finds it may (`_shared_served`), and a record
-    no row takes serves no address lookup or owner check. A decision whose record was not
-    found or not taken is absent. A record read that fails, or runs past its bound, finds
-    none and names `decision_trust: people_unread` in `degraded`; an address lookup that
-    does serves no address (`decision_people: person_unread`). A per-item decision, read in
-    a mirror, serves as a name alone an owner the list of its item no longer admits
+    namespace's label scope, as `label_scope.where_stored` scopes a read at stored names.
+    The record found at a key and writer is that writer's live row's at the key, whatever
+    its id, so a row takes it only when the record is its own: a row that waits for its
+    shared row (`_waits_for_shared`) takes it only where the head read `served` awaits,
+    beside the record reads, finds it may (`_shared_served`), and a record no row takes
+    serves no address lookup or owner check. A decision whose record was not found or not
+    taken is absent. A record read that fails, or runs past its bound, finds none and names
+    `decision_trust: people_unread` in `degraded`; an address lookup that does serves no
+    address (`decision_people: person_unread`). A per-item decision, read in a mirror,
+    serves as a name alone an owner the list of its item no longer admits
     (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], list[str]]] = {}

@@ -35,6 +35,11 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`: Server code
+    class AnonymizeExpiryPromotionRefused < Error
+      CODE = "ANONYMIZE_EXPIRY_PROMOTION_REFUSED"
+    end
+
     # `ANSWER_ALREADY_STARTED`: HTTP 409. An answer with this request's turn key is running (`detail.reason` `running`) or completed within the turn-key window (`completed`), on any replica; `detail.run_id` names that answer ('' when the…
     class AnswerAlreadyStarted < Error
       CODE = "ANSWER_ALREADY_STARTED"
@@ -1738,6 +1743,7 @@ module ClickHouse
       "ALREADY_REDIRECTED" => AlreadyRedirected,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ANONYMIZE_EXPIRY_PROMOTION_REFUSED" => AnonymizeExpiryPromotionRefused,
       "ANSWER_ALREADY_STARTED" => AnswerAlreadyStarted,
       "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
       "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,

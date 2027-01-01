@@ -187,6 +187,7 @@ async def versions(
     with_proposals: bool = False,
     with_edges: bool = True,
     writer: tuple[str, str, str] | None = None,
+    every_name: bool = False,
 ) -> dict[MemoryKey, list[VersionRead]]:
     """Every stored version of the decisions of `keys` (memory keys), by decision key
     (namespace, agent, user_id, session_id, memory key): one per writer holding an active
@@ -196,13 +197,14 @@ async def versions(
     record of the key is absent, and with `writer` (agent, user_id, session_id) every
     other writer is too, its versions not read. Without `with_edges` the edges are not
     read and no version names a source, for a caller that reads the versions' texts
-    alone."""
+    alone. `every_name`: a person erasure's read, whose versions name the memory versions
+    under both names of `namespace` whatever its caller reads (`records.writer_versions`)."""
     out: dict[MemoryKey, list[VersionRead]] = {}
     wanted = sorted(set(keys))
     with decision_reads():
         for start in range(0, len(wanted), KEYS_PAGE):
             page = wanted[start : start + KEYS_PAGE]
-            out |= await _page(org, namespace, page, with_proposals, with_edges, writer)
+            out |= await _page(org, namespace, page, with_proposals, with_edges, writer, every_name)
     return out
 
 
@@ -225,6 +227,7 @@ async def _page(
     with_proposals: bool,
     with_edges: bool,
     writer: tuple[str, str, str] | None,
+    every_name: bool,
 ) -> dict[MemoryKey, list[VersionRead]]:
     active = [
         r
@@ -239,7 +242,9 @@ async def _page(
     held, edges, histories, first, proposals = await asyncio.gather(
         records.kind_record_history(org, namespace, SCHEMA_NAME, [(k[4], *k[1:4]) for k in named]),
         _edges(org, named, with_edges),
-        records.writer_versions(org, namespace, [(*k[1:4], k[4]) for k in named]),
+        records.writer_versions(
+            org, namespace, [(*k[1:4], k[4]) for k in named], every_name=every_name
+        ),
         records.first_versions(org, namespace, SCHEMA_NAME, held_keys),
         _proposals(org, namespace, held_keys, with_proposals),
     )

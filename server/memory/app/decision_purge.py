@@ -26,14 +26,17 @@ keys go with their rows and mark the org owed a retirement: they are unreadable 
 one, which no edge waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
-a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
-records of any schema and the tables only a derived row fills (`DERIVED_PURGE_TABLES`),
-after one statement per table that names no writer for the keys it takes whole; a row its
-caller keeps at one of the keys keeps what serves it there. The mutations of every group's
-rows go once, after the groups, so one writer's never keeps the next waiting. Its residue
-check alone confirms a row, and it writes no lineage edge: a derived extractor decision's
-are its own cascade's. A group that fails is the next pass's, and a stopped pass starts no
-further group.
+a provider's terms purge (`removals.TERMS_CAUSES`), one call for the rows under each name,
+each group one identity's keys, with records of any schema and the tables only a derived
+row fills (`DERIVED_PURGE_TABLES`); a row its caller keeps at one of the keys keeps what
+serves it there. `purge_key_derived` runs once per derived purge
+(`decision_cascade_acts.purge_derived_of`), before its per-name calls, for the rows of both
+names: what a write or an ask records under the namespace's name, the cached answers citing
+the keys and, for the keys it takes whole, the statements that name no writer. The
+mutations of every group's rows go once, after the groups, so one writer's never keeps the
+next waiting. Its residue check alone confirms a row, and no lineage edge is written: a
+derived extractor decision's are its own cascade's. A group that fails is the next pass's,
+and a stopped pass starts no further group.
 
 `purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
 lineage and under the namespace's name alone: the shared proven-query records a user erasure
@@ -49,7 +52,8 @@ some of its versions (`decision_removal.decide_versions`): the first settles the
 that stay, without what the removed sources gave them, and moves the row off those that
 go, and the second purges those, which waits while the mutation tables are behind.
 `clear_tags` takes the people tags such a plan leaves stale off the decision's row, and
-`clear_people` a person's people tags off every row of a decision a speaker erasure keeps.
+`clear_people` a person's people tags off every row of a decision a speaker erasure keeps,
+under the namespace's name and its derived shadow's.
 """
 
 from __future__ import annotations
@@ -74,6 +78,7 @@ from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.core.naming import key_names, target_of
 from server.erasure.app import entity_names
 from server.memory.app import (
     curation,
@@ -708,8 +713,9 @@ async def _redact_versions(
 
 
 async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:
-    """The person's people tags out of every live row of the decision's key (`_untag`).
-    Answers the rows written."""
+    """The person's people tags out of every live row of the decision's key (`_untag`),
+    under either name of its namespace: a labelled write stores a row, a person's kept
+    version among them, in the derived shadow with its tags. Answers the rows written."""
     # A decision statement: a row it misses keeps the person's tags.
     with decision_reads():
         idents = await store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
@@ -753,6 +759,39 @@ async def _untag(idents: Sequence[IdentityKey], tags: Collection[str]) -> int:
     raise AdmissionContendedError("a kept decision's heads kept changing")
 
 
+async def purge_key_derived(
+    org: str,
+    namespace: str,
+    identities: Sequence[IdentityKey],
+    *,
+    kept: Collection[IdentityKey],
+) -> None:
+    """Once per derived purge (`decision_cascade_acts.purge_derived_of`), before its
+    per-name calls (`purge_derived`): what a write or an ask records beside these rows, of
+    either name of `namespace` (`naming.key_names`), under the namespace's name whichever
+    name holds the row, and names no writer or only its identity. `kept`: the other rows at
+    their keys under either name, which stay. The cached answers and precedents citing a key
+    of these rows, the learning candidates and procedure runs at the keys no row of `kept`
+    holds, which are taken whole, and the suggestions of the rows at the other keys whose
+    identity no row of `kept` has (`store.delete_key_derived`). Nothing starts once the pass
+    is asked to stop."""
+    if not identities or pass_context.stop_requested():
+        return
+    cited = {store.key_of(i) for i in identities}
+    whole = cited - {store.key_of(i) for i in kept}
+    side = {store.writer_key_of(i) for i in kept}
+    # A suggestion names its row's identity and key, not the name that holds the row.
+    partial = {
+        row
+        for i in identities
+        if store.key_of(i) not in whole and (row := store.writer_key_of(i)) not in side
+    }
+    with governance_journal.not_journalled("decision.purge"):
+        await store.delete_key_derived(
+            org, target_of(namespace), sorted(whole), sorted(partial), cited=sorted(cited)
+        )
+
+
 async def purge_derived(
     org: str,
     namespace: str,
@@ -764,27 +803,28 @@ async def purge_derived(
     due_by: datetime,
 ) -> DerivedPurge:
     """Remove these rows of `namespace`, any writer's, with every version, under every
-    `memory_id` each ever held, and every copy. `kept`: the other rows at their keys,
-    which stay. First, once, the tables that name no writer at the keys no row of `kept`
-    holds, which are taken whole, and the suggestions of the rows
-    (`store.delete_key_derived`). Then by the steps of `purge_decisions`' groups, one
-    identity's keys a group: the ids and records read first; inside the forget fence, the
-    Postgres authority's rows, the wait for the namespace's content sends, then every
-    lightweight delete of `DERIVED_PURGE_TABLES`, a statement that binds part of a
-    writer's identity leaving a key where a kept row shares it; then the residue check.
-    Then, once for every group's rows left, the mutations (`_send_mutations`). Vectors
-    join the memory index's purge window, closed no later than `due_by`. A group that
-    fails is logged and noted and left for the next pass; once the pass is asked to stop,
-    neither the first statements nor a further group start. Answers the rows whose deletes
-    ran and those with nothing left (`DerivedPurge`). No content refusal is recorded, and
-    no edge is written."""
+    `memory_id` each ever held, and every copy. `kept`: the other rows at their keys under
+    either name of `namespace` (`naming.key_names`), which stay. The key tables and
+    suggestions go before, once for both names (`purge_key_derived`). Then by the steps of
+    `purge_decisions`' groups, one identity's keys a group: the ids and records read first;
+    inside the forget fence, the Postgres authority's rows, the wait for the namespace's
+    content sends, then every lightweight delete of `DERIVED_PURGE_TABLES`, a statement
+    that binds part of a writer's identity leaving a key where a kept row shares it: a row
+    of `kept` under `namespace` for the row's copies, the transcript chunk links included
+    (a labelled capture stores them in the derived shadow), and one under either name for
+    the procedure runs and corrections, which a write records under the namespace's name
+    whichever name holds the row; then the residue check. Then, once for every group's
+    rows left, the mutations (`_send_mutations`). Vectors join the memory index's purge
+    window, closed no later than `due_by`. The cached answers and precedents citing the
+    rows' keys went in the key step, under the namespace's name, where an ask stores them.
+    A group that fails is logged and noted and left for the next pass; once the pass is
+    asked to stop, no further group starts. Answers the rows whose deletes ran and those
+    with nothing left (`DerivedPurge`). No content refusal is recorded, and no edge is
+    written."""
     if not identities or pass_context.stop_requested():
         return DerivedPurge(set(), set())
-    whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
-    others = [store.writer_key_of(i) for i in kept]
-    partial = [store.writer_key_of(i) for i in identities if store.key_of(i) not in whole]
-    with governance_journal.not_journalled("decision.purge"):
-        await store.delete_key_derived(org, namespace, sorted(whole), partial)
+    others = [store.writer_key_of(i) for i in kept if i[1] == namespace]
+    side = sorted({store.writer_key_of(i) for i in kept})
     confirmed: set[IdentityKey] = set()
     mutations: dict[KeyInNamespace, set[str]] = {}
     for identity, group in groups_of(identities):
@@ -799,6 +839,7 @@ async def purge_derived(
                     group,
                     derived=True,
                     kept=others,
+                    side_kept=side,
                     vectors="window",
                     due_by=due_by,
                     mutations=mutations,
@@ -827,15 +868,22 @@ async def derived_identities(
     (`store.identities_at`, the history and the promoted rows included), and under
     Postgres the authority's memory and shared heads, which a send may not have landed
     yet: the later write and a memory head's id count. A promoted row names no id: its
-    own is no memory row's."""
+    own is no memory row's. The memory rows and heads are read under both names of
+    `namespace` (`naming.key_names`): a labelled write stores its row in the derived
+    shadow, and the edge that names its key under the namespace's name. A promoted row
+    is the namespace's alone, since no labelled row is promoted. Each identity under each
+    name says whether its head there is a move's tombstone (`Held.moved`), the
+    authority's head deciding under Postgres."""
     found = await store.identities_at(org, namespace, keys)
     if pg.enabled():
-        heads = await pg_memory.identities_at_keys(org, namespace, keys)
-        for agent, user_id, session_id, key, written_at, memory_id in heads:
-            _hold(found, (org, namespace, agent, user_id, session_id, key), written_at, memory_id)
+        for name in key_names(namespace):
+            heads = await pg_memory.identities_at_keys(org, name, keys)
+            for agent, user_id, session_id, key, written_at, memory_id, moved in heads:
+                ident = (org, name, agent, user_id, session_id, key)
+                _hold(found, ident, written_at, memory_id, moved=moved)
         promoted = await pg_shared.promoted_heads(org, namespace, keys)
         for key, head in promoted.items():
-            _hold(found, (org, namespace, *store.SHARED, key), head.promoted_at, "")
+            _hold(found, (org, namespace, *store.SHARED, key), head.promoted_at, "", moved=False)
     return found
 
 
@@ -844,14 +892,17 @@ def _hold(
     ident: IdentityKey,
     written_at: datetime | None,
     memory_id: str,
+    *,
+    moved: bool,
 ) -> None:
-    """Fold an authority head into `found`: the later write time, and the head's id."""
+    """Fold an authority head into `found`: the later write time, the head's id, and
+    whether the head is a move's tombstone."""
     held = found.get(ident)
     times = [as_aware_utc(written_at)] if written_at is not None else []
     if held is not None:
         times.append(held.written_at)
     found[ident] = store.Held(
-        max(times, default=UNIX_EPOCH), memory_id or (held.memory_id if held else "")
+        max(times, default=UNIX_EPOCH), memory_id or (held.memory_id if held else ""), moved
     )
 
 
@@ -864,6 +915,7 @@ async def _purge_group(
     labels: bool = False,
     derived: bool = False,
     kept: Collection[KeyInNamespace] = (),
+    side_kept: Collection[KeyInNamespace] | None = None,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
@@ -877,7 +929,9 @@ async def _purge_group(
     extractor's decision records, or with `derived` the identity's records of any schema and
     the tables only a derived row fills. `labels`: the label of each head read inside the
     fence is recorded on its key's edges (`_record_labels`). `kept`: the rows at the keys that
-    stay. `mutations`: the call's rows, each with every id it held, which the group's join
+    stay. `side_kept`: with `derived`, those under either name, which keep what they share
+    of the procedure runs and corrections, taken under the namespace's name (`kept` when
+    None). `mutations`: the call's rows, each with every id it held, which the group's join
     once its deletes ran, for the call to send their mutations once (`_send_mutations`);
     without it the group sends its own inside its fence, each carrying `tag`. `saga`: the
     erasure whose receipt counts the content keys the deletes take ('' for none).
@@ -946,6 +1000,7 @@ async def _purge_group(
             due_by=due_by,
             derived=derived,
             kept=kept,
+            side_kept=kept if side_kept is None else side_kept,
         )
         await _group_mutations(org, namespace, identity, group, ids, mutations=mutations, tag=tag)
         uncertain(False)
@@ -1328,9 +1383,12 @@ async def _delete(
     due_by: datetime | None,
     derived: bool,
     kept: Collection[KeyInNamespace],
+    side_kept: Collection[KeyInNamespace],
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every copy a lightweight
-    delete takes, the heads last. The mutations follow (`store.send_mutations`)."""
+    delete takes, the heads last, with `derived` the tables only a derived row fills
+    (`store.delete_derived`: the procedure runs and corrections leave a key a row of
+    `side_kept` shares). The mutations follow (`store.send_mutations`)."""
     for part in parts:
         part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
@@ -1356,9 +1414,14 @@ async def _delete(
             owned = await store.graph_owned_only(pair, org, namespace, unshared)
             await store.delete_graph(pair, org, namespace, owned)
         await store.delete_links(org, namespace, unshared)
-        await store.delete_after_graph(org, namespace, part, part_ids, identity=identity, kept=kept)
+        # A derived row's cached answers go in the key step, under the namespace's name.
+        await store.delete_after_graph(
+            org, namespace, part, part_ids, identity=identity, kept=kept, caches=not derived
+        )
         if derived:
-            await store.delete_derived(org, namespace, part, identity=identity, kept=kept)
+            await store.delete_derived(
+                org, namespace, part, identity=identity, kept=kept, side_kept=side_kept
+            )
         # A purged decision's review records go with it (they hold who confirmed it and
         # their reason and note), under every id the key ever held.
         await decision_reviews.delete_by_memory_ids(
