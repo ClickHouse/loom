@@ -68043,6 +68043,8 @@ pub struct KnowledgeDeleteOutput {
     pub marks_open: Vec<MarkRef>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
+    #[serde(default = "default_knowledge_delete_output_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

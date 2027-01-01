@@ -11634,6 +11634,7 @@ export interface KnowledgeDeleteOutput {
   marks_open?: MarkRef[];
   deleted: boolean;
   chunks_tombstoned: number;
+  note?: string;
 }
 
 export interface KnowledgeDraftDecideInput {

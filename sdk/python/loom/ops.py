@@ -26401,6 +26401,7 @@ class KnowledgeDeleteOutput(TypedDict, total=False):
     marks_open: NotRequired[list["MarkRef"]]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
+    note: NotRequired[str]
 
 
 class KnowledgeDraftDecideInput(TypedDict, total=False):
