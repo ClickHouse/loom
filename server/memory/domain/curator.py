@@ -254,9 +254,8 @@ PASS_ABANDONED_SECONDS = 2 * PASS_SECONDS
 # more to end the step it is in and close its row.
 # not a setting: derived from the supervisor's deadline and PASS_SECONDS
 TICK_START_SECONDS = 900 - PASS_SECONDS - 60
-# A pass's start is its tick's, which reads no clock after the work of the tick before
-# it, so a live pass can open its row up to TICK_START_SECONDS after its start: an
-# `active` pass row older than this is dead.
+# A pass's start is its tick's, so a live pass opens its row up to TICK_START_SECONDS
+# after it: an `active` row older than this is dead.
 # not a setting: derived from TICK_START_SECONDS and PASS_ABANDONED_SECONDS
 PASS_DEAD_SECONDS = TICK_START_SECONDS + PASS_ABANDONED_SECONDS
 # not a setting: `curator.status` lists this many findings a section by default

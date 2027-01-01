@@ -675,7 +675,9 @@ class CuratorLastPass(BaseModel):
     # `abandoned`; '' while it runs, and for a row whose metadata cannot be read.
     outcome: str
     # Milliseconds from the write that opened the pass's row to the write that closed
-    # it; 0 while it runs. The start can be up to `TICK_START_SECONDS` before the open.
+    # it, 0 while it runs; for a row a later tick closed as `abandoned`, from its start to
+    # the start of the pass that followed it. The start can be up to `TICK_START_SECONDS`
+    # before the open.
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str

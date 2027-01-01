@@ -30,9 +30,10 @@ newest pass started
 more than the cadence ago, and those set to `assist` whose newest pass ran in another
 mode, the longest without one first, and runs one pass after another, each under its
 namespace's lease. Every pass of a tick starts at the tick's start, read before any of
-its work, so no time a pass row holds counts the requests and passes of other orgs and
-namespaces before it. What is due is read from the ledger and the registry, so a
-restarted worker keeps no state of its own (docs/architecture/curator.md)."""
+its work, so no time a pass row holds counts the requests and passes the tick ran before
+the pass; which tick a pass runs in still follows that work. What is due is read from
+the ledger and the registry, so a restarted worker keeps no state of its own
+(docs/architecture/curator.md)."""
 
 from __future__ import annotations
 

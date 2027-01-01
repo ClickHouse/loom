@@ -235,6 +235,8 @@ class _World:
         # The rows of `loom.namespace_finding_counts`, as inserted.
         self.stored: list[dict[str, Any]] = []
         self.insert_fails = False
+        # In order: (namespace, the second it reads erasures from) of each erasure check.
+        self.erasure_reads: list[tuple[str, int]] = []
 
     def started(self) -> list[str]:
         """The namespaces whose pass took the lease, in order."""
@@ -370,6 +372,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def erasure_since(org: str, namespace: str, since_s: int, askers: Any) -> bool:
         assert askers == set()
+        w.erasure_reads.append((namespace, since_s))
         return namespace in w.erasing
 
     async def count_sections(
@@ -715,6 +718,8 @@ async def test_a_pass_reads_the_same_whatever_another_orgs_work_in_its_tick_took
     assert closed["duration_ms"] == (codes.PASS_DEAD_SECONDS + 1) * 1000
     # The reports start once the 5 s of sections are counted.
     assert [r["computed_at"] for r in world.stored] == [start + timedelta(seconds=5)] * 2
+    # Each pass reads erasures from the tick's start, whenever in the tick it ran.
+    assert world.erasure_reads == [("first", NOW), ("second", NOW)]
     assert _stored(world) == [_row("first"), _row("second")]
 
 
