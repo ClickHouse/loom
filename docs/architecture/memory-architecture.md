@@ -1045,6 +1045,21 @@ judges a definition: its key is its identity
 ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
+The `newest_wins` read (`key_supersession.live_rows`) and `keys_held_elsewhere` take the
+request's label scope over the namespace's own rows (`key_supersession.same_key_scope`). For
+a write made in a request, an older row of the key that carries a label removal the caller
+does not hold, or any entry it does not hold while the removals could not be read, answers
+as missing: the write neither retires it nor flags it beside its own row, owes no judgement
+against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` record names
+it. So the write's status, a batch's `conflicted` keys and the request's store figures are
+those of a key that never held it, and the row stays live for the readers who hold its
+removal ([labels](labels.md#reading-labelled-rows)). A write such as the extraction queue's
+replay of a deferred `memory.set_from_messages` or the observe worker's extraction runs
+with no caller bound, so it judges same-key supersession over every row of the key, as its
+conflict check does. A deferred extraction can therefore still retire or flag a row its
+enqueuer's labels hide, and the enqueuer then reads its own row as `conflicted`: the replay
+does not carry the enqueuer's label holdings.
+
 ### Standing of a retiring row
 
 Every automatic retirement asks one more question before it writes: does the row that
@@ -1363,7 +1378,7 @@ link's value. The rows read are the rows the links name: they do not grow with t
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
 key. A link with no key names no row and supports nothing. The first relink sweep a
-build begins writes each link stored without a key again with its row's key
+release begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which
@@ -4810,15 +4825,20 @@ its write, once per new decision, with the new decision's writer as the caller a
 as the successor; the edge is written only for the decisions it retired. A call retires
 behind at most two new decisions (`SUPERSEDE_CALLS`, which the op's latency budget prices),
 and the links of any other answer `write_failed`. Only the older decisions the accepted
-suggestions show retire (`chosen`): a key that holds any other live decision retires
-nothing. Their standing is not read: the new decision is most often a capture's
+suggestions show retire (`chosen`): a key that holds any other live decision the acceptor
+reads retires nothing, while a decision the acceptor's labels hide stays live and does not
+hold the key back, since `supersede_keys` reads the key under the request's label scope
+(`key_supersession.live_rows`). Their standing is not read: the new decision is most often a capture's
 `extracted` row, which stands below the `asserted` row `decision.record` wrote, and the
 retirement is the acceptor's choice after reading both, as a keep in review retires the
 rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision
 of another person or session still stay live, and the suggestion stays pending; the pass
 suggests no older decision the new decision's writer may not retire, nor one whose key
 holds another live decision inside the writer's read scope
-(`decision_supersede.shared_keys`, the same read as the accept's). Nor does it suggest an
+(`decision_supersede.shared_keys`). The pass runs with no caller bound, so that read takes
+every row of the key, a decision some reader's labels hide included: an accept meets a
+hidden decision at a suggested key only when that decision was written after the
+suggestion. Nor does it suggest an
 older decision under any key but a decision key (`link_suggestions.validate` drops it as
 `not_decision_key`), since `supersede_keys` never reads such a key
 (`decision_supersede.named_keys`). A decision a capture wrote, or a memory adopted as a

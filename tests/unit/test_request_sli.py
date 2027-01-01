@@ -1424,7 +1424,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
     `CachedGate.verdict` or `verdict_without_reach` call in a module that names
     `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
-    some path. The label step inside the check still marks a label it could not verify at
+    some path. A read held apart (`fail_closed.noting_unverified` with `apart`) keeps every
+    check inside it from marking the request, so its function is pinned too. The label step inside the check still marks a label it could not verify at
     each of them, and a check keeps that mark through the private work a mirrored request
     runs its page reads in when its namespace is one the caller is served or names, or
     when the answer already notes the same unverified check
@@ -1451,6 +1452,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
+                if name == "noting_unverified":
+                    if any(
+                        kw.arg == "apart"
+                        and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+                        for kw in call.keywords
+                    ):
+                        unmarked.add((rel, fn.name, "apart"))
+                    continue
                 if name in three_way:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
@@ -1482,8 +1491,33 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "conditional"))
                     elif kw.value.value is not (True if kw.arg == "hides_answer" else None):
                         unmarked.add((rel, fn.name, "never"))  # True and None mark
-    never, cond = "never", "conditional"
+    never, cond, apart = "never", "conditional", "apart"
     assert unmarked == {
+        # Held apart: a check inside marks nothing of the request.
+        # The wrapper for a check whose mark private work drops by design; outside private
+        # work it marks the request as any check does.
+        ("server/auth/fail_closed.py", "unkept_in_private_work", apart),
+        # A citation's label scope: a check it could not verify refuses the citation itself
+        # (`LabelStateUnavailable`).
+        ("server/auth/namespace_labels.py", "_cited_scope", apart),
+        # A count that serves no row, whose caller refuses its answer for itself.
+        ("server/auth/namespace_labels.py", "scope_apart", apart),
+        # A count of the answer's cut: one a check it could not verify may have shortened
+        # counts nothing.
+        ("server/knowledge/app/coverage_tally.py", "apart", apart),
+        ("server/knowledge/app/coverage_tally.py", "isolated", apart),
+        # A document's marks read beside its row: the answer that serves them notes the
+        # check they could not verify (`_MarksApart.note`).
+        ("server/knowledge/app/document_reads.py", "_marks_apart", apart),
+        # The heads of holders the caller may not reach: a mark would follow them, and the
+        # scope the request reads the heads under was read before, counted.
+        ("server/memory/app/id_namespace.py", "_apart_read", apart),
+        # A member's unlink naming a reader whose verified spellings, which may include
+        # another account tied by the same email, hold their own sign-in subject: refused
+        # by the administrator check, it ends that subject's link alone and answers `ok`.
+        # When the handler's two caller checks disagree and either could not verify, it
+        # marks the request (`handle_worker_unlink`).
+        ("server/knowledge/app/mcp_worker_setup_link.py", "_unlinker", apart),
         # The observed sources the caller may present to, listed over the org's: a
         # collection whose grant cannot be read is left out, and `degraded` notes
         # `identity: presentable sources`, naming no collection.
@@ -1813,6 +1847,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
         # not read marks nothing of the request.
         ("server/knowledge/app/link_targets.py", "_held_check", never),
+        # A connected source's checkout for a live read (a live search leg, a fresh read)
+        # answers the read unavailable, as the reach check ahead of it (`reach._read`) does,
+        # and the other legs answer. An act on the account (a check, an update, a probe)
+        # marks.
+        ("server/knowledge/app/connected_accounts.py", "_grant_in_scope", cond),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the

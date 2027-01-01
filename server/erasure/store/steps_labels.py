@@ -294,6 +294,29 @@ async def erase_reached(
     return n + await _untitle_threads(client, org, where, params)
 
 
+async def count_reached(
+    org: str,
+    namespace: str,
+    sets: Sequence[int],
+    entries: Sequence[str],
+    admitted: Sequence[int] | None,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The namespace's reached rows the plan admits (`reached_where`) stored in each table
+    of `REACH_TABLES`, every row counted as `erase_reached` deletes it, a tombstone too:
+    none once the step ran, but a row stored after its read. One statement, read
+    sequentially consistent; a table that holds none is left out."""
+    where, params = reached_where(namespace, sets, entries, admitted)
+    counts = " UNION ALL ".join(
+        f"SELECT '{table}' AS t, count() AS n FROM {table} WHERE org = {{org:String}} AND {where}"
+        for table in REACH_TABLES
+    )
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(counts, {"org": org, **params})
+    return {str(r["t"]): int(r["n"]) for r in rows if int(r["n"])}
+
+
 # The columns of a thread's newest version its blank version keeps: all but the title
 # and the label columns, which it empties.
 _KEPT_THREAD_COLUMNS: Final = (

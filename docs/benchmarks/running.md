@@ -2345,10 +2345,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the vector-growth section that `judge` reads at rung `L`.
 - `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
   passed, failed or never ran: the generator is load, not evidence. It refuses a file that
-  names no generator spec. The results' `generator` section holds the spec, the rig's check
-  and filtered check, and `load: true`. It loads the corpus through the content writers onto
-  the ClickHouse and Postgres in its environment, which must be the ladder's own and
-  migrated: it refuses a content directory that holds another org.
+  names no generator spec. The results' `load_generator` section holds the spec, the rig's
+  check and filtered check, and `load: true`; the `generator` section is the growth file's
+  ([below](#rung-h1)). It loads the corpus through the content writers onto the ClickHouse
+  and Postgres in its environment, which must be the ladder's own and migrated: it refuses a
+  content directory that holds another org.
 - The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
   storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
   store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
@@ -2405,21 +2406,28 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
-  gate whose section no file holds fails as not measured. `--section NAME=FILE` reads a
-  section whole from a report another harness wrote, such as rung `H1`'s embedder section
-  from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
-  results it reads, is recorded beside its line.
+  gate whose section no file holds fails as not measured. A list section's rows are joined
+  across the files. Two files that hold another section with different values are refused,
+  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
+  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
+  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
+  from a report another harness wrote, such as rung `H1`'s embedder section from
+  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
+  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
+  line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
   `load: the generator is not evidence`, so they never fail the rung, and `plan` names the
   gates. Their checks that read no neighbourhood are judged as written: the writer ingesting
   throughout at the reference rate, the one-namespace class probing its lists, and no
-  whole-org cold answer short with no coverage note. A figure their sections do not hold
-  still fails as not measured. The other gates judge as written. `transitions` judges a
-  recall against the target, so its section comes from real vectors, not from rung `L`'s
-  corpus. `vector_growth` judges the fit, which pools the generator's points only if its
-  check passed. The latency gates are judged at rungs `H1` and `H2`, on real vectors.
+  whole-org cold answer short with no coverage note. A figure their sections do not hold is
+  recorded as not measured, but a missing figure still fails a check they judge. The hosted
+  rungs judge those figures, and there a missing section fails: `exhaustive` and `latency`
+  at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
+  as written. `transitions` judges a recall against the target, so its section comes from
+  real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
+  generator's points only if its check passed.
 
 #### Rung L's answers
 
@@ -2478,13 +2486,20 @@ search path (`bench/content_scale_hosted.py`). It spends: it refuses to start un
 names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
 `--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
 `LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
-and, for the filtered leg, the model file (`--model`).
+and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
+passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
+each section read whole, which are judged with `--model` as `judge --rung L` judges its
+`--results` and `--section`. It refuses without `--model`, and names each gate that fails
+with its failing checks and their details. A fault rung `L` can find costs nothing there
+and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
     --texts corpus.jsonl --model model.json --keep-services \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1.json
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2495,7 +2510,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus g
     --rig bench/out/content_scale/rig.json --leg growth \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
-    --service <generator-search-id> --hourly-usd <usd> \
+    --service <generator-search-id> --hourly-usd <usd> --model model.json \
+    --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
+    --rung-l bench/out/content_scale/answers.json \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \
@@ -2509,16 +2526,28 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     --section embedder=embedder-cost.json --model model.json
 ```
 
-- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked as
-  a write chunks it and embedded by the content embedder the settings name, or the generator
-  the rig calibrated (`--corpus generator --rig rig.json --leg growth`, for the slope and
-  bytes checks), as load whether its check passed or not. The generator runs the growth leg
-  alone: no gate reads which corpus a section came from, so a generator's filtered or
-  latency cells would be merged with the real corpus's. The first `--queries` documents of
-  distinct first words are held out as the queries. Documents are dealt over the namespaces
-  as at rung `L`. The load writes `--in-flight` batches at once, each batch's namespaces at
-  once, and embeds the next batches while those write, in `--embed-concurrency` calls a
-  batch.
+- The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
+  documents), chunked as a write chunks it and embedded by the content embedder the settings
+  name. For the slope and bytes checks it is the generator the rig calibrated instead, as
+  load whether its check passed or not: `--corpus generator --rig rig.json --leg growth`.
+  The generator runs the growth leg alone: no gate reads which corpus a section came from,
+  so a generator's filtered or latency cells would be merged with the real corpus's. The
+  first `--queries` documents of distinct first words are held out as the queries. Documents
+  are dealt over the namespaces as at rung `L`, one in 2,000 of them namespace-wide. The
+  last namespace deals the others into one group a 10 documents by each document's index,
+  and the one before it into as many groups by its directory, so a directory's documents
+  share a group, as a team's private files do. The other namespaces deal them into 4,096
+  groups by index. A real document's directory is its path's parent and a generated one's is
+  its topic. How far a group follows topic rests on the corpus: the namespace holds one
+  document in ten of each directory, so where most directories hold a few files, as in code,
+  a group gathers several directories and the deal comes near the index deal. The filtered
+  leg records how far it went. The load deals the directory namespace for every leg, so
+  `run` reads every line of `--texts` and refuses a file at a line that is not UTF-8 or not
+  a JSON object, or a document that names no path, rather than stopping the load partway.
+  Blank lines are skipped. The read is a pass of one core over the file, an hour or more at
+  rung `H2`'s 10^9 documents, so it comes after every other refusal. The load writes
+  `--in-flight` batches at once, each batch's namespaces at once, and embeds the next
+  batches while those write, in `--embed-concurrency` calls a batch.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -2541,11 +2570,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   source, size and table in its `generator` section, which rung `H3`'s gate reads
   ([below](#rung-h3)). Each generator point records the generator's spec, and `growth`
   refuses a generator point of another spec than `--rig`'s.
-- `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
-  10 documents), each trained on its rows once the load is in, readers granted groups at
-  each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
-  0.001 from the model file; each draw's readable share as the server counts it, and the
-  rows its records scan for recall 0.95.
+- `filtered`: on the first namespace (groups at a fixed count), the last (one group a 10
+  documents) and the one before it (as many groups, by directory), each trained on its rows
+  once the load is in, readers granted groups at each share from 0.3 to 0.001, as many draws
+  as the share needs, rung `L`'s count at 0.001 from the model file; each draw's readable
+  share as the server counts it, and the rows its records scan for recall 0.95. A share that
+  no grant of whole groups reaches is recorded as such and the leg goes on; each share's
+  draws are saved as they are measured. Beside them it records how far the directory deal
+  follows topic, over the 4,096 lowest-numbered groups to take a document, a uniform sample
+  of them in any file order: documents a directory, directories a group, and the share of a
+  group's documents its largest directory holds, which the judge shows beside the cells. The
+  judge holds every cell of each deal to the same lines: a grant that reaches f, enough
+  draws, each draw's share within 5% of f, and the mean rows at most 25% over the model's.
+  The rows feed upper limits, the price, latency and the narrow reader's budget, so a mean
+  more than 25% under the model's passes and says the model is pessimistic there. A miss of
+  the directory deal amends the design before the next hosted run; no probe count is chosen
+  from its result.
 - `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
   times with the shards' caches dropped and warm, read from every replica's query log by
   the tables each statement reads; a replica's GET rate over rounds of cold searches as
@@ -2602,10 +2642,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
 
 - `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
   vectors are the content embedder's alone, so the growth line checks no generator slope.
-- The latency and org legs' reader reads every group of the fixed layout, so all of each
-  namespace dealt that way, and as many of the last namespace's groups as hold 0.001 of
-  it, the narrowest share the design serves: all of its groups would be a principal a
-  group, ten million at this rung.
+- The latency and org legs' reader is granted groups 0 to N - 1, N the fixed layout's
+  4,096 groups or 0.001 of a granted namespace's groups, whichever is larger: every group
+  of a namespace dealt at the fixed count and a narrow slice of the last two. In the last
+  namespace that slice holds about 0.001 of the rows, the narrowest share the design
+  serves; the directory deal's groups differ in size, so in the one before it the slice
+  holds what their directories do. All of their groups would be a principal a group, ten
+  million in each at this rung.
 - `org`: at each checkpoint, each class searched one search at a time after a pass that
   warms it, then warm and fully cold: each search's time, whether it came back complete,
   the shards in its scope, and its candidate statements' CPU, hedges and refills included,

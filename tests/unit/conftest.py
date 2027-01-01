@@ -3781,8 +3781,9 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
-    # A forget's ordered take refuses a zero wait; uncontended it never waits.
-    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
+    # A forget's ordered take refuses a zero wait. Uncontended it never waits, but the
+    # bound runs on the real clock, so it leaves room for a stall of a busy machine.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 10.0)
     return keeper
 
 

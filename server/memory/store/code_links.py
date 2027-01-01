@@ -14,10 +14,11 @@ from typing import Any, TypedDict, cast, get_origin, get_type_hints
 from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
 from server.core.ch import decision_reads
-from server.core.ch_params import chunks, fitting
+from server.core.ch_params import chunks, chunks_multi, fitting, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index, keys_holding
 from server.core.key_range import after_key_params, after_key_sql
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
@@ -405,20 +406,28 @@ async def path_hint_links(
     )
 
 
-async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterable[str]) -> str:
-    """The request's label condition of a read of memory heads at identities stored under
-    the names `stored`, its values bound in `params`: the scope of those names' targets
-    with no requested version, as `label_scope.where_stored` renders it with `requested`
-    False. The read prunes by the names, and the condition drops a row it does not admit
-    after the merge, so a version of another label set at an identity of the shadow is read
-    with any granule the read takes for a row it may admit, and a granule at the edge of a
-    target's rows can hold rows of a shadow sorted beside it: the rows and bytes it reads
-    grow with them. The request holds its store figures back by that scope and the org
-    first (`request_work.withhold_store_parts_under`), whatever the read finds."""
+async def _held_heads_scope(org: str, stored: Iterable[str]) -> LabelScope:
+    """The request's label scope of a read of memory heads at identities stored under the
+    names `stored`: that of those names' targets with no requested version. The request
+    holds its store figures back by that scope and the org first
+    (`request_work.withhold_store_parts_under`), whatever the read finds."""
     label = label_scope.without_requested(
         await label_scope.scope(org, {naming.target_of(n) for n in stored})
     )
     await request_work.withhold_store_parts_under(org, label)
+    return label
+
+
+async def _held_heads_condition(params: dict[str, Any], org: str, stored: Iterable[str]) -> str:
+    """The request's label condition of a read of memory heads at identities stored under
+    the names `stored`, its values bound in `params`: the scope of those names' targets
+    with no requested version (`_held_heads_scope`), as `label_scope.where_stored` renders
+    it with `requested` False. The read prunes by the names, and the condition drops a row
+    it does not admit after the merge, so a version of another label set at an identity of
+    the shadow is read with any granule the read takes for a row it may admit, and a
+    granule at the edge of a target's rows can hold rows of a shadow sorted beside it: the
+    rows and bytes it reads grow with them, which is why the scope is held first."""
+    label = await _held_heads_scope(org, stored)
     return label_scope.namespaces_sql(label, params, table="loom.memory")
 
 
@@ -732,6 +741,12 @@ SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at, confirmed_at
 FROM loom.memory FINAL
 """
+# The `_SERVED_HEADS` columns, as a Postgres head holds them (`_pg_head`).
+_SERVED_FIELDS = (
+    "namespace", "agent", "user_id", "session_id", "memory_key", "mid", "tags", "files", "sha",
+    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256", "verified_at",
+    "confirmed_at",
+)  # fmt: skip
 
 
 async def served_heads(
@@ -747,11 +762,18 @@ async def served_heads(
     label scope of the targets of the names they are stored under, the caller's own rows
     of a set it reads on its own rows alone included and no version an open publication
     request lets in, holding the request's store figures back by that scope first
-    (`_held_heads_condition`)."""
+    (`_held_heads_condition`). Under Postgres they are the authority's heads under the same
+    two scopes (`pg_memory.served_heads_at`, which opens no sealed content), held back the
+    same way."""
     if not idents:
         return []
-    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
-    names = await _held_heads_condition(params, org, [i[0] for i in idents])
+    wanted = sorted(set(idents))
+    if pg.enabled():
+        label = await _held_heads_scope(org, [i[0] for i in wanted])
+        heads = await pg_memory.served_heads_at(org, wanted, label=label, scope=scope)
+        return [{c: h[c] for c in _SERVED_FIELDS} for h in map(_pg_head, heads)]
+    params: dict[str, Any] = {"org": org, "idents": wanted}
+    names = await _held_heads_condition(params, org, [i[0] for i in wanted])
     return await query_all_sliced(
         ch or _default_client(),
         _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -951,6 +973,13 @@ async def queue_view_listed(*, ch: _CHClient | None = None) -> bool:
 
 
 _IDENTS = "Array(Tuple(String, String, String, String, String, String))"
+# The bytes one memory id adds to a bound list of them (`rendered_width`).
+_ID_WIDTH = rendered_width("00000000-0000-0000-0000-000000000000")
+# A link at one of the bound (namespace, agent, user_id, session_id, memory_key).
+_AT_IDENTITIES = (
+    "(namespace, agent, user_id, session_id, memory_key) "
+    "IN {ids:Array(Tuple(String, String, String, String, String))}"
+)
 
 
 async def for_identities(
@@ -1271,22 +1300,45 @@ async def live_links(
     take a neighbouring namespace's or a derived shadow's memory rows in a granule at the
     edge of a target's rows. So the request holds its store figures back by that scope
     and the org first (`_held_heads_condition`), whatever the read finds; in an org that
-    holds no labelled row that keeps nothing back."""
+    holds no labelled row that keeps nothing back. Under Postgres the ids are the
+    authority's (`_live_links_pg`)."""
     if not idents:
         return []
-    params: dict[str, Any] = {"org": org, "ids": sorted(set(idents))}
-    names = await _held_heads_condition(params, org, [i[0] for i in idents])
-    ident = (
-        "(namespace, agent, user_id, session_id, memory_key) "
-        "IN {ids:Array(Tuple(String, String, String, String, String))}"
-    )
+    client = ch or _default_client()
+    wanted = sorted(set(idents))
+    if pg.enabled():
+        return _links(await _live_links_pg(client, org, wanted))
+    params: dict[str, Any] = {"org": org, "ids": wanted}
+    names = await _held_heads_condition(params, org, [i[0] for i in wanted])
     served = (
         f"SELECT memory_id FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
-        f"AND {ident} AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
+        f"AND {_AT_IDENTITIES} AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
     )
     # memory_id is in the sort key, so every version of a key the index finds holds it
     held = keys_holding(TABLE, _KEY, f"org = {{org:String}} AND memory_id IN ({served})")
     rows = await query_all_sliced(
-        ch or _default_client(), f"SELECT * {_LIVE} AND {ident} AND {held}", params, "ids"
+        client, f"SELECT * {_LIVE} AND {_AT_IDENTITIES} AND {held}", params, "ids"
     )
     return _links(rows)
+
+
+async def _live_links_pg(
+    ch: _CHClient, org: str, idents: list[tuple[str, str, str, str, str]]
+) -> list[dict[str, Any]]:
+    """`live_links` under Postgres: the ids of the memories served at `idents` are those of
+    the authority's heads under the same scope, held first as the ClickHouse read holds
+    it (`_held_heads_scope`, `pg_memory.served_ids_at`), and ClickHouse is asked for the
+    links of those ids at the identities, a slice of the identities at a time. A slice
+    holds at most one served memory for each identity, so it is cut where either list
+    fills its parameter."""
+    label = await _held_heads_scope(org, [i[0] for i in idents])
+    held = keys_holding(TABLE, _KEY, "org = {org:String} AND memory_id IN {mids:Array(UUID)}")
+    rows: list[dict[str, Any]] = []
+    for part in chunks_multi(idents, widths=lambda i: (rendered_width(i), _ID_WIDTH)):
+        mids = await pg_memory.served_ids_at(org, part, label)
+        if mids:
+            rows += await ch.query_all(
+                f"SELECT * {_LIVE} AND {_AT_IDENTITIES} AND {held}",
+                {"org": org, "ids": part, "mids": mids},
+            )
+    return rows

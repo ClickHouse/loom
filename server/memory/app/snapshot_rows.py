@@ -771,12 +771,14 @@ async def record_labels(
 ) -> None:
     """Store, before a restore's rows, each label set they carry (`stored`, a row's each)
     under the target's shadow and each removal entry in the target's summary
-    (`labels.record_write`), and before those the item set of a label whose `item_set_id`
-    is in `new_items`, the sets a seal brought: a row whose entry the summary lacks would
-    be served to the readers its removal leaves out. A labelled row waits for every live
-    build to store labelled rows, a removal for every build to apply removals, and a row
-    carrying items or a kept entry for every build to read them (`labels.per_item_ready`):
-    503 `rollout_incomplete` until then, with nothing written."""
+    (`labels.record_write`, as stored rows carry them: an entry of an earlier incarnation
+    is stored as it is, and its row is read by no one), and before those the item set of
+    a label whose `item_set_id` is in `new_items`, the sets a seal brought: a row whose
+    entry the summary lacks would be served to the readers its removal leaves out. A
+    labelled row waits for every live build to store labelled rows, a removal for every
+    build to apply removals, and a row carrying items or a kept entry for every build to
+    read them (`labels.per_item_ready`): 503 `rollout_incomplete` until then, with nothing
+    written."""
     found: dict[tuple[Any, ...], LabelSet] = {}
     for label in stored:
         found.setdefault((label.entries, label.reach_removed, label.item_set_id), label)
@@ -793,22 +795,27 @@ async def record_labels(
     for label in carried:
         if label.item_set_id in new_items:
             await labels.record_item_set(org, label.items)
-        await labels.record_write(org, target, label, actor=actor)
+        await labels.record_write(org, target, label, actor=actor, as_stored=True)
 
 
 def _kept_label(label: LabelSet) -> bool:
     return any(label_scope.is_kept_entry(e) for e in label.entries)
 
 
-async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> int:
+async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> None:
     """After a restore's `rows` are in: the live head of each restored key under the other
     name than its newest restored row's (the target's derived shadow for a row stored in
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
-    current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. A kept version, restored or
-    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
-    how many were tombstoned."""
+    current version across both names, the restored one. The heads are read whatever the
+    caller may read and split by the request's label scope of their target, which is read
+    whatever they hold: those the caller is served are tombstoned on the request, and the
+    rest the same way as private work (`labels.supersede_unserved`), so the request sends
+    and counts what the same restore of keys with none of them does. A head only a person
+    may change stays, as the restore leaves such a head's own name. A kept version,
+    restored or live, is neither: it sits beside the shared one (`label_rules.holds_kept`).
+    A failure to tombstone a served head fails the restore; one of a head the caller is
+    not served is logged from no request and leaves that head for the key's next write."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.domain.labels import SUPERSEDED_TRACE
 
@@ -819,19 +826,157 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
+    if not newest:
+        return
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [
-        h
-        for h in heads.values()
-        if not protection.is_protected(h) and not label_rules.holds_kept(h)
-    ]
-    if not left:
-        return 0
-    done = await tombstone_unannounced(
-        left, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
-    )
-    return len(done)
+    scopes = {
+        (org, target): await label_scope.scope(org, [target])
+        for org, target in sorted({key[:2] for key in newest})
+    }
+    served: list[store.MemoryRow] = []
+    hidden: list[store.MemoryRow] = []
+    for (org, namespace, *_), h in heads.items():
+        if protection.is_protected(h) or label_rules.holds_kept(h):
+            continue
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        current = scopes[(org, naming.target_of(namespace))]
+        (served if label_scope.admits(h, current, table="loom.memory") else hidden).append(h)
+    if served:
+        await tombstone_unannounced(
+            served, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
+        )
+    await labels.supersede_unserved(hidden, "namespace.restore")
+
+
+# The columns of a head a restore judges a row's links by (`ShadowHeads`).
+_HEAD_COLUMNS = (
+    "org",
+    "namespace",
+    "memory_key",
+    "memory_id",
+    "version",
+    "input_namespaces",
+    "reach_removed",
+    "label_set_id",
+    "tombstoned_at",
+)
+
+
+@dataclass
+class ShadowHeads:
+    """The heads of the ids a restore writes in derived shadows, at every identity and key,
+    deleted ones too, by (org, namespace, id) and identity key: read once, before its
+    first batch (`read`), read again for a batch's rows a judgement on them keeps that
+    hold no head at their own identity, and kept as each batch lands (`landed`), so a
+    batch is judged by what the batches before it wrote. Only the columns a judgement
+    reads are kept. The reads and judgements depend on versions the request may not be
+    served, so they run as private work (`labels.privately`)."""
+
+    held: dict[tuple[str, str, str], dict[IdentityKey, dict[str, Any]]]
+    # The id each identity key's head holds, so a row that gives a key another id takes
+    # that head from the id it held.
+    owner: dict[IdentityKey, tuple[str, str, str]]
+    # Whether the heads were read since the last batch was judged: `read` reads every id
+    # of the restore, so the batch right after it reads none again.
+    fresh: bool = False
+
+    @classmethod
+    async def read(cls, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> ShadowHeads:
+        """The heads of the ids of `rows` stored in derived shadows, in one read per
+        shadow (`labels.heads_of_ids`), from the authority, on ClickHouse with sequential
+        consistency and the decision settings; none for a restore that stores no row in
+        a shadow."""
+        heads = cls({}, {})
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        await heads._read(shadowed, ch=ch)
+        heads.fresh = True
+        return heads
+
+    async def widened(
+        self, rows: Sequence[Mapping[str, Any]], *, ch: Any = None
+    ) -> list[Mapping[str, Any]]:
+        """Of a restore batch's `rows`, those stored in a derived shadow whose links to
+        turns stored there may reach readers the turns were not read for
+        (`labels.links_wider_than_heads`, where only a live head keeps them). A row over a
+        head of its id held at its own identity, a deleted one too, is judged by that head
+        alone: a version another writer stores at that identity after the heads were read is
+        drawn above the restore's, drawn before its first read (`namespace_snapshot`), and
+        outranks it. A row with none there is judged by every head of its id under its key
+        there, at the other identities: links name a key and an id, not an identity, so
+        every such head reads them. Where `labels.landings_wider` takes a head of another id
+        at a row's identity as reading them wider, this judges the row by its own id's
+        heads, since a restore holds every head of its ids. The rows are judged on the heads
+        held first; a row with no head at its identity that this keeps is judged again on
+        its id's heads read now, since a capture may have linked one of them since they were
+        read, before the row was there for its recheck to judge. One that this retires, on
+        heads however stale, needs no read: retiring takes evidence, not readers. A batch
+        judged right after `read` reads nothing again. Nothing else is read but the items of
+        label sets the entries and removals leave open."""
+        shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+        wider = await self._judged(shadowed)
+        kept = [
+            i
+            for i, (r, w) in enumerate(zip(shadowed, wider, strict=True))
+            if not (w or self.fresh) and self._own(r) is None
+        ]
+        self.fresh = False
+        if kept:
+            again = [shadowed[i] for i in kept]
+            await self._read(again, ch=ch)
+            for i, w in zip(kept, await self._judged(again), strict=True):
+                wider[i] = w
+        return [row for row, w in zip(shadowed, wider, strict=True) if w]
+
+    async def _judged(self, rows: Sequence[Mapping[str, Any]]) -> list[bool]:
+        with labels.privately(True):
+            return await labels.links_wider_than_heads([(r, self._judging(r)) for r in rows])
+
+    def landed(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Hold `rows`, a batch the restore wrote, as the heads of their keys."""
+        self._hold(
+            sorted(
+                (r for r in rows if naming.is_shadow(str(r["namespace"]))),
+                key=lambda r: int(r["version"]),
+            )
+        )
+
+    async def _read(self, rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+        """Read the heads of the ids of `rows` again, in place of those held."""
+        if not rows:
+            return
+        with labels.privately(True):
+            found = await labels.heads_of_ids(rows, ch=ch)
+        for held in {_id_of(r) for r in rows}:
+            for at in self.held.pop(held, {}):
+                if self.owner.get(at) == held:
+                    del self.owner[at]
+        for heads in found.values():
+            self._hold(heads)
+
+    def _own(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        return self.held.get(_id_of(row), {}).get(identity_key(row))
+
+    def _judging(self, row: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if (own := self._own(row)) is not None:
+            return [own]
+        key = str(row["memory_key"])
+        return [h for h in self.held.get(_id_of(row), {}).values() if h["memory_key"] == key]
+
+    def _hold(self, heads: Iterable[Any]) -> None:
+        for head in heads:
+            kept = {c: label_rules.column(head, c) for c in _HEAD_COLUMNS}
+            kept |= {c: str(kept[c]) for c in ("org", "namespace", "memory_key", "memory_id")}
+            at, held = identity_key(head), _id_of(kept)
+            if (was := self.owner.get(at)) is not None and was != held:
+                self.held[was].pop(at, None)
+            self.owner[at] = held
+            self.held.setdefault(held, {})[at] = kept
+
+
+def _id_of(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    return (str(row["org"]), str(row["namespace"]), str(row["memory_id"]))
 
 
 async def without_erased(
@@ -917,7 +1062,16 @@ async def insert_version_rows(
     writes no vector: each batch that reached ClickHouse is queued for the embedding
     worker, and the delivery worker queues a batch it publishes
     (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
-    set the status of the hypotheses they change (`hear_new_rows`)."""
+    set the status of the hypotheses they change (`hear_new_rows`). A batch's rows that
+    put an id back in a derived shadow over a deleted head at their identity there, or
+    wider than the live one, or, with none there, wider than every live head of the id
+    under their key, or where it has none (`ShadowHeads.widened`: the heads read once
+    before the first batch, kept as each lands, and read again for rows with no head at
+    their identity that the heads held keep), have their links to turns stored there
+    retired around the batch's insert or commit (`labels.links_retired`), each pass of
+    it: a retirement that fails before it refuses the restore with the batches before it
+    in, and one after it runs once the batch was sent, whatever a later batch does,
+    recording a failure for repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -925,20 +1079,31 @@ async def insert_version_rows(
     step = _batch_rows()
     publish_now = True
     left: list[Mapping[str, Any]] = []
+    heads = await ShadowHeads.read(rows, ch=ch)
 
     async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """One pass over a batch: the rows of it that went in."""
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
-        try:
-            await store.insert_memory_versions(kept, ch=ch, publish_now=publish_now, policy=policy)
-        except pg_lease.PublicationPending:
-            publish_now = False
-        except pg_memory.MemoryErased:
-            raise PreconditionFailedError(
-                "an erasure that removed some of the snapshot's memories from this namespace "
-                "landed while it was restored; restore it again to leave them out"
-            ) from None
+        wider = await heads.widened(kept, ch=ch)
+        async with labels.links_retired(wider, op="namespace.restore", ch=ch) as landing:
+            try:
+                await store.insert_memory_versions(
+                    kept,
+                    ch=ch,
+                    publish_now=publish_now,
+                    policy=policy,
+                    on_send=landing.send,
+                    on_inserted=landing.confirm,
+                )
+            except pg_lease.PublicationPending:
+                publish_now = False
+            except pg_memory.MemoryErased:
+                raise PreconditionFailedError(
+                    "an erasure that removed some of the snapshot's memories from this "
+                    "namespace landed while it was restored; restore it again to leave them out"
+                ) from None
+        heads.landed(kept)
         return kept
 
     for start in range(0, len(rows), step):

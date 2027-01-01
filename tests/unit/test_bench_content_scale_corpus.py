@@ -2,12 +2,17 @@
 across sizes, its queries with and without anchors, its vectors of record as the server
 makes them, its calibration on real sizes below the held-out one and the specs it drops,
 the layout's namespace-wide documents and access groups, the proportional layout's group
-count, and the share draws. Pure: no server."""
+count, the directory layout's groups by directory, alike in every process, and the share
+draws. Pure: no server."""
 
 from __future__ import annotations
 
 import hashlib
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -256,6 +261,60 @@ def test_the_proportional_layout_holds_one_group_a_per_group_documents() -> None
 
     assert [layout.groups for layout in found] == [1, 1, 2, 800 // corpus.PER_GROUP]
     assert {layout.wide_every for layout in found} == {corpus.WIDE_EVERY}
+
+
+DIRECTORIES = [f"repo/area-{i}/src" for i in range(500)]
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_the_directory_layout_deals_a_directorys_documents_into_one_group() -> None:
+    layout = corpus.directory_layout(20_000)
+    groups: dict[str, set[int | None]] = {}
+
+    for d in range(20_000):
+        directory = DIRECTORIES[d % len(DIRECTORIES)]
+        groups.setdefault(directory, set()).add(layout.group_of(d, directory))
+
+    assert layout.groups == corpus.proportional_layout(20_000).groups == 2000
+    # Each directory's documents share one group, beside the namespace-wide ones.
+    assert all(len(found - {None}) == 1 for found in groups.values())
+    dealt = {g for found in groups.values() for g in found} - {None}
+    assert dealt <= set(range(layout.groups))
+    # The directories spread over the groups as at random: 500 fill about 440 of 2000.
+    assert len(dealt) >= 400
+    assert corpus.directory_layout(3).group_of(1, "") in range(3)  # a path at the root
+    with pytest.raises(ValueError, match="names no directory"):
+        layout.group_of(1)
+
+
+def test_both_deals_hold_the_same_namespace_wide_documents() -> None:
+    by_index, by_directory = corpus.proportional_layout(400_000), corpus.directory_layout(400_000)
+
+    wide = [d for d in range(400_000) if by_index.group_of(d) is None]
+
+    assert wide == [d for d in range(400_000) if by_directory.group_of(d, f"dir-{d}") is None]
+    assert len(wide) == pytest.approx(400_000 / corpus.WIDE_EVERY, rel=0.15)
+
+
+def test_two_processes_deal_a_directory_alike() -> None:
+    probe = (
+        "from bench import content_scale_corpus as corpus\n"
+        "layout = corpus.directory_layout(20_000)\n"
+        f"print([layout.group_of(1, d) for d in {DIRECTORIES[:50]!r}])"
+    )
+    here = [corpus.directory_layout(20_000).group_of(1, d) for d in DIRECTORIES[:50]]
+
+    for seed in ("1", "2"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        out = subprocess.run(
+            [sys.executable, "-c", probe],
+            env=env,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert out.stdout.strip() == str(here)
 
 
 def test_group_rows_count_the_namespace_wide_rows_apart() -> None:

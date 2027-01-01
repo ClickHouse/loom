@@ -688,8 +688,8 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
         calls.append(("forget_done_waits", before))
         return 1
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        calls.append(("hand_back", bucket))
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        calls.extend(("hand_back", b) for b in buckets)
 
     monkeypatch.setattr(store, "stage_erased_heads", recorder("stage_erased_heads", lambda: k.left))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: k.staged))

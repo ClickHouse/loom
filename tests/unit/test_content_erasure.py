@@ -100,8 +100,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
             raise ErasureRunningError("an erasure of this namespace is running")
         f.calls.append(f"take:{bucket}")
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        f.calls.append(f"hand_back:{bucket}")
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        f.calls.extend(f"hand_back:{b}" for b in buckets)
 
     @contextlib.asynccontextmanager
     async def claim(_org: str, ns: str) -> AsyncIterator[None]:
@@ -562,15 +562,15 @@ async def test_a_move_abort_waits_out_each_take_or_leaves_the_move_to_a_later_ca
     """Fails when a move's abort takes the leases with no take wait: a move run that stopped
     unheard may still have its flip's `placement` row on the way to the target, which can
     land after the drop's mark, at the same generation, and keep the copy for good. Fails
-    too when an org deletion whose time left is shorter than the takes may run takes the
-    leases at all, or aborts the move: its next pass does it. That is a take's wait and,
-    before it, a lease TTL for the rows of a run that stopped to go stale."""
+    too when an org deletion whose time left is shorter than the takes may run
+    (`content_writer.operation_wait_bound_s`) takes the leases at all, or aborts the move:
+    its next pass does it."""
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
     fakes.entries = [moving]
     fakes.aborted = _aborted()
     take_s = content_writer.take_wait_s(None)
-    wait_s = content_writer.operation_take_bound_s()
-    for short in (take_s, wait_s - 1):
+    wait_s = content_writer.operation_wait_bound_s()
+    for short in (take_s, content_writer.operation_take_bound_s(), wait_s - 1):
         with pytest.raises(content_move_abort.StillSending):
             await ce.stop_move(moving, left_s=lambda short=short: short)
     assert fakes.calls == [] and fakes.waited == []

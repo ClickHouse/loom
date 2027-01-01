@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.domain import document_review as dr
 from server.knowledge.domain import drafts
 from server.knowledge.domain.drafts import DraftRow, Live
@@ -22,6 +23,8 @@ AGENT, PERSON = "process:ci-bot", "human:dana"
 STAMP = {"actor": AGENT, "session_id": "s1"}
 AT = datetime(2026, 3, 4, 5, 6, 7)
 DRAFTS_ON = dr.ReviewRules(document_review="agent_drafts")
+# The request's label scope of the namespace a get of its drafts reads under: the plain filter.
+PLAIN = LabelScope(targets=("ns",))
 
 
 def _row(**over: Any) -> DraftRow:
@@ -909,14 +912,14 @@ async def test_the_authors_own_draft_text_is_read_with_its_drafts_sequentially(
     monkeypatch.setattr(store, "full_rows", full)
     monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=False))
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
-    reads = await app.get_reads("o", "ns", "a.md", mine=True, draft_id=None)
+    reads = await app.get_reads("o", "ns", "a.md", mine=True, draft_id=None, scope=PLAIN)
     head = _head("a.md").model_copy(update={"revision": 3})
     served = await reads.served("o", head)
     full.assert_awaited_once_with("o", [("ns", "a.md", own)])
     assert served.draft is not None and served.draft.content == "# A\n\nNewest.\n"
     assert served.your_draft is not None and served.your_draft.draft_id == own
     assert served.drafts is None
-    unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None)
+    unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None, scope=PLAIN)
     assert (await unasked.served("o", head)).draft is None
 
 
@@ -955,7 +958,7 @@ async def test_a_get_is_the_servers_when_an_unread_writer_check_alone_withholds_
     monkeypatch.setattr(app.document_parses, "sections_of_many", AsyncMock(return_value={}))
     monkeypatch.setattr(app.links_read.document_links, "of_documents", AsyncMock(return_value=[]))
     request_work.begin()
-    reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id)
+    reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id, scope=PLAIN)
     served = await reads.served("o", _head("a.md").model_copy(update={"revision": 3}))
     assert (served.draft is not None) is (bool(verdict) or author == AGENT)
     assert fail_closed.answered_unverified() is marked
@@ -984,7 +987,7 @@ async def test_a_get_that_names_no_draft_is_not_the_servers_on_an_unread_writer_
     unknown = "00000000-0000-4000-8000-000000000009"
     head = _head("a.md").model_copy(update={"revision": 3})
     for draft_id in (None, unknown):
-        reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id)
+        reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id, scope=PLAIN)
         served = await reads.served("o", head)
         assert (served.draft, served.drafts) == (None, None)
     assert fail_closed.answered_unverified() is False
@@ -1320,7 +1323,9 @@ async def _served(
     monkeypatch.setattr(app.repo_scope, "trunk_namespace_of", trunk_of)
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
     request_work.begin()
-    reads = await app.get_reads("o", "ns", named.source_uri, mine=False, draft_id=named.draft_id)
+    reads = await app.get_reads(
+        "o", "ns", named.source_uri, mine=False, draft_id=named.draft_id, scope=PLAIN
+    )
     return await reads.served("o", None)
 
 

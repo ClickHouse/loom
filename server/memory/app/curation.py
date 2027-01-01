@@ -31,7 +31,7 @@ from server.core import (
     pg,
     request_work,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -386,20 +386,25 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     the sessions they name). The key is checked first: one the label scope leaves out is
     answered, before any other read, as one nothing names, `found` false and nothing listed
     or counted. Each list of links then reads on past the links it leaves out, the two side
-    by side (`filled_pages.filled`). The evidence count counts the links of the live
-    memories at the key the request is served, and none of another row of the key
-    (`evidence_support.key_support_count`). A decision key adds the resting documents'
-    reads (the reverse link table's prefix, a readability read per namespace, the readable
-    ones' heads, the listed ones' titles and, where a field class is hidden from the
-    request, the item values of the titled ones). Like memory.export_evidence it reads the
-    whole namespace: a request bound below it is refused, by the transports first
-    (`read_scope.honours_read_scope`)."""
+    by side (`filled_pages.filled`). The evidence count counts the distinct turns named by
+    the live links of the live memories at the key the request is served, and none of
+    another row of the key (`evidence_support.key_support_count`). A decision key adds the resting
+    documents' reads (the reverse link table's prefix, a readability read per namespace,
+    the readable ones' heads, the listed ones' titles and, where a field class is hidden
+    from the request, the item values of the titled ones). Like memory.export_evidence it
+    reads the whole namespace: a request bound below it is refused, by the transports
+    first (`read_scope.honours_read_scope`). With `dependents_only` it reads the key check
+    and `dependents_total` alone (`_dependents_alone`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
     if request_narrowed():
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
+        )
+    if input.dependents_only:
+        return MemoryBacklinksOutput(
+            memory_key=input.memory_key, dependents_total=await _dependents_alone(input)
         )
     # A key the caller is not served is answered as one nothing names, whatever links it
     # has: its lists and counts would tell of it.
@@ -520,6 +525,18 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+async def _dependents_alone(input: MemoryBacklinksInput) -> int:
+    """`dependents_total` of `memory.backlinks` with nothing else read: the key check and
+    the count side by side, and 0 for a key the caller is not served, as the whole answer
+    counts it. The count is read whether or not the key is served, so the statements sent
+    are those of a key nothing holds when only rows the caller does not read hold it."""
+    unserved, total = await gather_pair_or_cancel(
+        unserved_ends(input.org, input.namespace, [input.memory_key]),
+        dependents_total(input.org, input.namespace, input.memory_key, scope=request_scope()),
+    )
+    return 0 if input.memory_key in unserved else total
 
 
 def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:

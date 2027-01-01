@@ -12,7 +12,7 @@ import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
-import { canChangeOrgAdmins, holdsOrgAdmin } from "../../lib/namespaceUpdate";
+import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
 import { EmptyState } from "../../components/EmptyState";
@@ -380,7 +380,7 @@ export function Users() {
               <UserListTable
                 rows={pageRows}
                 filter={filter}
-                adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+                adminsOf={holdsOrgAdmin(whoami, identity.org) ? identity.org : null}
                 orgAdminCount={data?.org_admin_count ?? null}
                 onUsersChanged={() => setReads((n) => n + 1)}
                 aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
@@ -415,8 +415,8 @@ export function Users() {
               <div className="text-xs text-text-muted">
                 An org admin administers every standard namespace of this org, its accounts and its settings. Restricted
                 namespaces and repositories stay out of their reach unless they hold a grant there.
-                {orgAdminsKept && " A platform admin or an org admin of this org makes one here."} Members of the admin
-                group of the org's own single sign-on sign in as org admins too, and carry no badge.
+                {orgAdminsKept && " An org admin of this org makes one here."} Members of the admin group of the org's
+                own single sign-on sign in as org admins too, and carry no badge.
               </div>
             </div>
           )}

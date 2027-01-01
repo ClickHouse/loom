@@ -19,6 +19,7 @@ import httpx
 import pydantic
 import pytest
 
+from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import audit_label, idempotency, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
@@ -1601,6 +1602,51 @@ def test_each_entrys_own_label_reaches_its_row(
     ]
     rows = [lane.docs[assigned_uri(src.source_id, f"page-{n}")] for n in (1, 2)]
     assert [row["derived_from_run"] for row in rows] == ["run-7", ""]
+
+
+@pytest.mark.parametrize("past_refusals", [False, True])
+def test_an_entry_whose_label_an_erasure_moved_during_the_batch_stores_nothing(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch, past_refusals: bool
+) -> None:
+    """Fails when a batch stores an entry, or its label state, whose label carries a removal
+    entry of a namespace an erasure gave a new incarnation while the batch embedded its
+    entries: the label was computed before the embedding call, the erasure's step may have
+    read what the name reaches by the time the rows land, and no reader holds the entry.
+    The label state is stored right before the rows, so the write refuses there with
+    nothing stored, and an entry whose label is current is stored with its label state.
+    In a turn whose claim listed `batch_past_refusals` too, the refusal, a retryable 503,
+    ends the batch rather than being answered as the entry's own."""
+    src = world.assign()
+    claim = ops._claim(features=[turns.PAST_REFUSALS_FEATURE] if past_refusals else []).claim
+    assert _past_refusals(claim) is past_refusals
+    incarnations = {"r1": 0}
+    recorded: list[tuple[str, tuple[str, ...]]] = []
+
+    async def label_for_write(ctx: Any, d: write_labels.Declared, **_: Any) -> LabelSet:
+        return LabelSet((), ("r1#0:default_label",), "bot", "service_account")
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts(incarnation=incarnations.get(n, 0)) for n in names}
+
+    async def entries(org: str, target: str, label: LabelSet, *_: Any, **__: Any) -> None:
+        recorded.append((target, label.reach_removed))
+
+    def erased() -> None:
+        incarnations["r1"] = 5_000_000_000
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", label_for_write)
+    monkeypatch.setattr(write_labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(write_labels, "_record_entries", entries)
+    answer = _batch(claim, _entry("page-1"))
+    assert _statuses(answer) == ["stored"]
+    assert recorded == [(ops.HOME, ("r1#0:default_label",))]
+    recorded.clear()
+    lane.embedder.during = erased
+    answer = _batch(claim, _entry("page-2"), _entry("page-3"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert answer.results[0].error_code == "BACKEND_UNAVAILABLE"
+    assert recorded == []
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
 
 
 def test_the_audit_row_of_a_batch_holds_the_label_of_each_copy_it_counts(

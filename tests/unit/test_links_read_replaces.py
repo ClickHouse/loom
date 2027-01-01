@@ -21,8 +21,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import fail_closed
-from server.core import ch_params, request_work
+from server.core import ch_params, label_scope, naming, request_work
 from server.core.diagnostics import private_work
+from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
@@ -253,6 +254,47 @@ async def test_a_failed_label_check_of_the_replacers_hides_them_and_marks_the_an
     assert served.by_edge["src"].readable
     assert degradations.current() == []
     assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
+async def test_a_replacer_a_labelled_write_moved_out_of_reach_is_served_as_no_edge(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replacer whose document a labelled write moved into the derived shadow,
+    under a set the reader does not read, is judged by the tombstone the move left under
+    the namespace, which carries no label and which the reader's reach admits: its edge's
+    close then names its address, as a deleted replacer's does, where a page that never
+    declared the edge serves nothing. The live row in the shadow outranks the tombstone
+    (`documents.label_judged` with `deleted_heads`), over the real label check and a faked
+    keyed read of both names."""
+    shadow = naming.shadow_of(NS)
+    moved = (NS, "kb/moved.md")
+    rows = {
+        moved: {"version": 1, "label_set_id": 0, "superseded_at": ENDED},
+        (shadow, moved[1]): {"version": 2, "label_set_id": 7, "superseded_at": None},
+    }
+
+    async def newest(org: str, namespace: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
+        return {
+            u: {"source_uri": u, "reach_removed": [], "input_namespaces": [], **r}
+            for u in uris
+            if (r := rows.get((namespace, u)))
+        }
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (3,)})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(label_scope, "_loader", scope_of)
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    world["readable"] = {moved}  # the tombstone is a row the reader's reach admits
+    never = await links_read.serve(ORG, PageLinks({}, []))
+    served = await links_read.serve(ORG, PageLinks({}, [_link(moved, OLD, version=1)]))
+    assert (served.replaced_by, served.replacer_of_edge) == ({}, {})
+    assert (never.replaced_by, never.replacer_of_edge) == ({}, {})
 
 
 @pytest.mark.asyncio
