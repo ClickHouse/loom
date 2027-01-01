@@ -4,7 +4,9 @@ ones the caller cannot read dropped before the cap of 200, a cut list noted unde
 reading it, one whose check could not be verified left out and noted, and the gate's own
 rules when auth is off. A `repo` list also drops, before the cap, a candidate holding no
 mark its label scope serves, judged in slices of the cap plus one, until past the cap;
-inspect does not. No statement runs."""
+inspect does not. For a `repo` list a derived shadow's name stands for its target, gated
+by the target's name, and a namespace takes its place at the first of its names that
+holds a served mark. No statement runs."""
 
 from __future__ import annotations
 
@@ -239,6 +241,83 @@ async def test_a_repo_list_near_the_cap_judges_hidden_candidates_a_slice_at_a_ti
         assert degradations.current() == []
     assert [len(call) for call in served.calls] == [CAP + 1, CAP + 1, 98]
     assert pages.afters == [""]
+
+
+async def test_a_repo_list_judges_a_shadows_name_for_its_target(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled document's marks are stored under its target's derived shadow, whose
+    name the gate refuses: fails when a namespace the caller reads whose only marks in
+    the repository sit in its shadow is dropped by that refusal, or when the shadow of a
+    namespace the caller does not read is judged."""
+    pages.namespaces = ["a-open", "secret~derived", "team~derived"]
+    monkeypatch.setattr(_Gate, "readable", frozenset({"a-open", "team"}))
+    with degradations.scoped():
+        assert await _listed() == ["a-open", "team"]
+        assert degradations.current() == []
+    assert served.calls == [["a-open", "team~derived"]]
+
+
+async def test_a_namespace_listed_by_its_own_name_is_not_judged_again_for_its_shadow(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace kept for a mark under its own name is listed twice, or its
+    shadow's name on a later page is judged again."""
+    pages.namespaces = [*_names(99), "team", "team~derived"]
+    monkeypatch.setattr(_Gate, "readable", frozenset({*_names(99), "team"}))
+    assert await _listed() == [*_names(99), "team"]
+    assert served.calls == [[*_names(99), "team"]]
+    assert pages.afters == ["", "team"]
+
+
+async def test_a_namespace_hidden_at_a_pages_end_is_listed_for_its_shadow_on_the_next(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`team`'s own name ends the first page and holds no mark the caller is served, and
+    its shadow's name starts the next with one it is: fails when the judgement of its own
+    name on one page keeps its shadow's name on the next from listing it."""
+    pages.namespaces = [*_names(99), "team", "team~derived"]
+    served.hidden = frozenset({"team"})
+    monkeypatch.setattr(_Gate, "readable", frozenset({*_names(99), "team"}))
+    assert await _listed() == [*_names(99), "team"]
+    assert served.calls == [[*_names(99), "team"], ["team~derived"]]
+    assert pages.afters == ["", "team"]
+
+
+async def test_a_namespace_listed_in_one_slice_is_not_judged_again_in_the_next(
+    pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shadow's name, in the slice after the one that listed its target by
+    its own name, is judged again."""
+    monkeypatch.setattr(document_marks, "NAMESPACES_PAGE", 1_000)
+    names = _names(CAP)
+    pages.namespaces = [*names, "team", "team~derived"]
+    served.hidden = frozenset(names[:100])
+    monkeypatch.setattr(_Gate, "readable", frozenset({*names, "team"}))
+    assert await _listed() == [*names[100:], "team"]
+    assert served.calls == [[*names, "team"]]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["team", "team-a", "team~derived"], ["team-a", "team~derived"]],
+    ids=["a hidden mark under its own name", "no mark under its own name"],
+)
+async def test_a_namespace_served_only_in_its_shadow_takes_the_shadows_place(
+    names: list[str], pages: _Pages, served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace counts toward the cap at the first of its names that holds a mark the
+    caller is served, so a mark under its own name that the caller is not served moves it
+    nowhere: with a cap of one, `team` is cut after `team-a` whether or not its own name
+    holds a hidden mark. Fails when a hidden mark places it first, so the cut tells the
+    two worlds apart."""
+    monkeypatch.setattr(marks_read, "REPO_NAMESPACES_MAX", 1)
+    pages.namespaces = names
+    served.hidden = frozenset({"team"})
+    monkeypatch.setattr(_Gate, "readable", frozenset({"team", "team-a"}))
+    with degradations.scoped():
+        assert await _listed() == ["team-a"]
+        assert degradations.current() == ["knowledge.list: repo_namespaces_capped (r1)"]
 
 
 async def test_inspects_namespaces_are_not_judged_by_their_served_marks(

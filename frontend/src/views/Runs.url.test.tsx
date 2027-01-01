@@ -831,4 +831,30 @@ describe("Runs starts from the memory its address names", () => {
     expect(screen.getByText(summary)).toBeInTheDocument();
     expect(screen.getByText("incomplete")).toBeInTheDocument();
   });
+
+  // Fails when a key whose access the server did not check reads as one no run was served:
+  // its empty list is partial, and the row says nothing is shown, not that nothing matches.
+  it("an unchecked key's empty answer says nothing is shown, and why", async () => {
+    const summary =
+      "Receipts as recorded now in namespace ns: incomplete: the runs that read the item are left out, as it could not be checked against access.";
+    vi.mocked(listRunsPage).mockImplementation(async () => ({
+      runs: [],
+      total: 0,
+      paged: true,
+      coverage: { ...COVERAGE, complete: false, gaps: [{ kind: "receipts", reason: "access_unchecked" }], summary },
+    }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    expect(await screen.findByText(summary)).toBeInTheDocument();
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Nothing shown for the filters in force"));
+    expect(screen.queryByText(/No runs match/)).toBeNull();
+  });
+
+  // Fails when a key no run was served, with nothing left unchecked, reads as a partial list.
+  it("a complete empty answer says no run matches", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [], total: 0, paged: true, coverage: COVERAGE }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No runs match the filters in force"));
+    expect(screen.queryByText("incomplete")).toBeNull();
+  });
 });

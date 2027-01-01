@@ -1055,7 +1055,8 @@ async def repo_namespaces(
     `served_only`, as a `repo` list reads them, a candidate is kept only where the
     caller's label scope serves it such a mark (`_served_marks`), so a namespace whose
     marks there are all on documents hidden from the caller is neither listed, nor cut,
-    nor noted."""
+    nor noted; and a derived shadow's name stands for its target, so a namespace whose
+    only marks there sit in its shadow is listed for one the caller is served there."""
     return await _readable_namespaces(
         org,
         repo_id,
@@ -1066,7 +1067,8 @@ async def repo_namespaces(
 
 
 async def _served_marks(org: str, repo_id: str, names: list[str]) -> list[str]:
-    """Those of `names` holding a mark in `repo_id` the caller's label scope serves
+    """Those of `names`, each a namespace's own name or its derived shadow's, under which
+    `repo_id` holds a mark the caller's label scope serves
     (`document_marks.served_mark_namespaces`), judged apart from the request
     (`namespace_labels.judged_apart`): nothing of them is served but the decision, so the
     scopes built over them note nothing on the request or the run's record, and a later
@@ -1125,29 +1127,35 @@ async def _readable_namespaces(
 ) -> list[str]:
     """The namespaces the caller reads among the pages `page_after` reads (each after the
     last namespace of the one before), with `served`, those of them it keeps, at most
-    REPO_NAMESPACES_MAX; a cut list is noted under `op` with `repo_id`. `served` judges a
-    page's readable candidates in slices of REPO_NAMESPACES_MAX + 1, the cap and the one
-    that shows it is passed, and stops once past the cap, so one judgement binds at most
-    that many targets and a page sends at most one judgement per slice of them. Namespaces
-    Loom finds itself: one whose check could not be verified is left out too and noted
-    (`identity: mark_namespaces_unverified`), naming no namespace, and the answer is
-    whole without it. The pages read the org's marks of every namespace, those the caller
-    does not read and those of a document their labels hide included, so the request
-    holds its store figures back before the first page
-    (`request_work.withhold_store_parts`), whatever the pages find; `served` runs as
-    private work (`_served_marks`)."""
+    REPO_NAMESPACES_MAX; a cut list is noted under `op` with `repo_id`. With `served`, a
+    derived shadow's name on a page, which the gate refuses as a namespace, stands for
+    its target (`_readable_names`), and a namespace takes its place at the first of its
+    names that `served` keeps, so a mark under its own name that the caller is not served
+    moves it nowhere. `served` judges a page's readable names in slices of
+    REPO_NAMESPACES_MAX + 1, the cap and the one that shows it is passed, and stops once
+    past the cap, so one judgement binds at most that many names and a page sends at most
+    one judgement per slice of them. Namespaces Loom finds itself: one whose check could
+    not be verified is left out too and noted (`identity: mark_namespaces_unverified`),
+    naming no namespace, and the answer is whole without it. The pages read the org's
+    marks of every namespace, those the caller does not read and those of a document
+    their labels hide included, so the request holds its store figures back before the
+    first page (`request_work.withhold_store_parts`), whatever the pages find; `served`
+    runs as private work (`_served_marks`)."""
     request_work.withhold_store_parts()
     readable = _namespace_reader(org)
     found: list[str] = []
     after = ""
     while True:
         page = await page_after(after)
-        kept = await readable(page)
         if served is None:
-            found += kept
+            found += await readable(page)
         else:
-            for piece in itertools.batched(kept, REPO_NAMESPACES_MAX + 1):
-                found += await served(list(piece))
+            names = await _readable_names(page, readable, set(found))
+            for piece in itertools.batched(names, REPO_NAMESPACES_MAX + 1):
+                if unlisted := [name for name in piece if naming.target_of(name) not in found]:
+                    for name in await served(unlisted):
+                        if (target := naming.target_of(name)) not in found:
+                            found.append(target)
                 if len(found) > REPO_NAMESPACES_MAX:
                     break
         if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
@@ -1156,6 +1164,17 @@ async def _readable_namespaces(
     if len(found) > REPO_NAMESPACES_MAX:
         degradations.partial(op, "repo_namespaces_capped", repo_id)
     return found[:REPO_NAMESPACES_MAX]
+
+
+async def _readable_names(
+    page: list[str], readable: Callable[[list[str]], Awaitable[list[str]]], listed: set[str]
+) -> list[str]:
+    """Those of `page`'s names, in order, whose target the caller reads (`readable`, asked
+    once for each target) and `listed` does not hold: a namespace's own name, and a
+    derived shadow's, which stands for its target."""
+    names = [name for name in page if naming.target_of(name) not in listed]
+    targets = set(await readable(list(dict.fromkeys(map(naming.target_of, names)))))
+    return [name for name in names if naming.target_of(name) in targets]
 
 
 def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:

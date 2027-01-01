@@ -461,11 +461,21 @@ the same tag run publishes:
 | `pypi`         | `clickhouse-loom` and `pipecat-clickhouse-loom` to PyPI | Publishes the verified Python SDK with OIDC, then the tested Pipecat wheel and sdist at their own version. Finals wait for `pypi-lite`. Candidates publish only the SDK. Skips files already accepted. |
 | `pypi-server`  | `clickhouse-loom-server` to PyPI                        | Publishes the tested server wheel with OIDC on a final after checking that both versioned wheels are present.                                                                                          |
 | `pypi-lite`    | `clickhouse-loom-lite` to PyPI                          | Publishes the tested Lite wheel with OIDC after its pinned server wheel reaches PyPI.                                                                                                                  |
+| `homebrew`     | `Formula/clickhouse-loom-lite.rb`                       | Opens a pull request on `main` for the highest final after `pypi-lite` publishes the wheel. Older lines leave the pin alone.                                                                           |
 | `npm`          | `@clickhouse/loom` to npm                               | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                      |
 | `npm-lite`     | `@clickhouse/loom-lite` to npm                          | Publishes the tarball tested by `lite` with OIDC and provenance after `pypi-lite` publishes the matching Lite wheel. Uses `latest` for the highest final and `release-X.Y` for an older line.          |
 | `npm-n8n`      | `@clickhouse/n8n-nodes-loom` to npm                     | Calls [the nodes workflow](../../integrations/n8n/README.md#publishing) after the installer and signature checks on a final. Skips versions already accepted.                                          |
 | `crates-io`    | `clickhouse-loom` to crates.io                          | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                       |
 | `mcp-registry` | `server.json` to the MCP Registry                       | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                |
+
+The Loom repository doubles as the [Homebrew tap](../guides/local-memory-server-without-docker.md#how-clickhouse-loom-runs-locally-without-docker).
+The `homebrew` job needs permission to open pull requests. It reads the wheel URL
+and SHA-256 from PyPI after publication. Review the two changed lines. A maintainer
+with write access must [approve the workflow runs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
+on the generated pull request. Check that Homebrew installs the formula and reads back a memory on
+macOS and Linux. Merge the pull request to make the version available through
+`brew upgrade`. Rerunning the job leaves an open pull request or an existing pin
+in place.
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.

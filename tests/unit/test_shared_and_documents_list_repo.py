@@ -262,6 +262,34 @@ async def test_fetch_shared_none_when_missing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_live_shared_keys_read_binds_a_judgments_5000_keys_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of the live shared keys sends the 5,000 keys a name judgment may
+    name as one parameter, past what one bound field holds, so ClickHouse refuses it and
+    the op fails; or drops or repeats a key, or reads without the decision settings,
+    though its answer decides which keys are served."""
+    from server.core import ch, pg
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    keys = [f"decision:{i:014x}" for i in range(5_000)]
+    sent: list[list[str]] = []
+
+    class Recorded:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            assert ch.decision_reads_var.get()
+            sent.append(list(params["keys"]))
+            return [{"memory_key": k} for k in params["keys"] if k.endswith("0")]
+
+    found = await shared_repo.live_keys("o", "n", keys, ch=Recorded())  # type: ignore[arg-type]
+    assert len(sent) > 1
+    assert all(2 + sum(rendered_width(k) for k in part) <= FIELD_BYTES for part in sent)
+    assert sorted(k for part in sent for k in part) == keys
+    assert found == {k for k in keys if k.endswith("0")}
+
+
+@pytest.mark.asyncio
 async def test_tombstone_shared_embedding_deletes_older_cached_versions() -> None:
     """Shared retirement deletes older cache versions without publishing another copy."""
 

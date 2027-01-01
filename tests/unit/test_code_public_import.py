@@ -17,12 +17,18 @@ from server.code.app.search import handler
 from server.code.app.search import public_import as lookup
 from server.code.app.search.constructors import place_constructor
 from server.code.app.search.public_import import imported_function
+from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
-from server.code.domain.units import CodeUnit, estimate_json_tokens
+from server.code.domain.units import (
+    CodeUnit,
+    budget_units,
+    estimate_json_tokens,
+    estimate_unit_tokens,
+)
 from server.core import request_work
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import read_receipts
@@ -521,10 +527,42 @@ async def test_require_a_live_import_and_definition_in_scope(
         read.assert_not_awaited()
 
 
+async def _check_import_page(
+    index: Any, st: _SearchState, ranked: list[CodeUnit], query: str, *, caller: bool
+) -> None:
+    page = ranked[:3]
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = max(
+        sum(map(estimate_unit_tokens, [*cards[:i], page[i], *cards[i + 1 :]])) for i in (0, 2)
+    )
+    await _serve_page(
+        index,
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=3,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=query,
+    )
+    assert st.result.units[0].elided is not caller
+    assert st.result.units[2].elided is caller
+    assert st.result.tokens_returned <= cap
+
+
 @pytest.mark.parametrize(
     "case",
     [
         "match",
+        "wrapper",
+        "wraps",
+        "delegates",
+        "sentence",
+        "subject",
+        "test_off_page",
         "two_calls",
         "roomy",
         "spent",
@@ -540,6 +578,9 @@ async def test_require_a_live_import_and_definition_in_scope(
         "differs",
         "constrained",
         "other_owner",
+        "spaced_owner",
+        "spaced_arrow",
+        "spaced_scope",
         "named_slot",
         "constructor",
         "numbered_slot",
@@ -623,6 +664,26 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     if case == "no_room":
         slot.path = "src/widget/unused.py"
     rows = [rest[0], other, slot, *rest[1:], impl]
+    if case == "test_off_page":
+        rows[3].path = "tests/test_queue.py"
+    preserve_first = case in (
+        "wrapper",
+        "wraps",
+        "delegates",
+        "subject",
+        "spaced_owner",
+        "spaced_arrow",
+        "spaced_scope",
+    )
+    if case in ("match", "test_off_page") or preserve_first:
+        rows[0] = CodeUnit(
+            path="src/ops.py",
+            symbol="src.ops::build",
+            kind="function",
+            body="def build(data):\n    return client.message(data) if data else None\n",
+            start_line=1,
+            end_line=2,
+        )
     if case == "constructor":
         slot.kind = "class_skeleton"
         slot.symbol = "src.widget._queue::Queue"
@@ -648,6 +709,14 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         row.via = "both"
     query = {
         "other_owner": "What does self.client.message(data) return?",
+        "spaced_owner": "What does self. client.message(data) return?",
+        "spaced_arrow": "What does this-> client.message(data) return?",
+        "spaced_scope": "What does obj:: client.message(data) return?",
+        "wrapper": "Which functions wrap client.message(data)?",
+        "wraps": "What wraps client.message(data)?",
+        "delegates": "What delegates to client.message(data)?",
+        "sentence": "The send failed. client.message(data) returned None. Why?",
+        "subject": "How does build() handle an exception from client.message(data)?",
         "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
         "named_slot": "What does client.message(data) return when flush() fails?",
         "numbered_slot": "What does client.message(data) return when flush() fails?",
@@ -666,7 +735,7 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
             st,
             rows,
             query=query,
-            top_k=5,
+            top_k=3 if case == "test_off_page" else 5,
             path_prefix="",
             sort_by="score",
             min_fan_in=0,
@@ -684,9 +753,11 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     expected = [str(i) for i in range(len(rows))]
     if case == "constructor":
         expected[2], expected[6] = expected[6], expected[2]
-    if case in ("match", "two_calls", "roomy"):
+    if case in ("match", "two_calls", "roomy", "test_off_page", "sentence") or preserve_first:
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
+        if case in ("match", "test_off_page") or preserve_first:
+            await _check_import_page(index, st, ranked, query, caller=preserve_first)
         assert st.result.score_explanation_extra == "public_import"
     elif case not in (
         "bad_hash",
