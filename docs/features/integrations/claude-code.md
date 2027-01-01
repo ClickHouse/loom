@@ -815,15 +815,24 @@ option. Off by default.
 
 With `quiet_notices` on, the notices that report no problem stay unsaid, both the line the
 person reads and the `Tell the user once:` line: the tip about the `loom:` switches, the
-conflict, vocabulary and capture review reminders, waiting agent questions, the workstream
-lines, the offers (user corrections, `working_tree`, the instruction block), the native
-memory and documents-off notes, the holdout line, the count of memories kept in your own
-scope and why the code hook answers nothing in a checkout.
+conflict and vocabulary reminders, capture review's session-start reminder and, at the end
+of a reply, its offers of suggestions, of the switch and of stop-holding, waiting agent
+questions, the workstream lines, the offers (user corrections, `working_tree`, the
+instruction block), the native memory and documents-off notes and the holdout line.
 
 Still said: sign-in and connection failures, a refused or failed save, a native memory
-written although its settings say off, the state of `loom: off-record`, the session rule's
-lines, and every notice of what Loom records or who can see it. An unsaid notice is not marked as shown, so turning the switch off brings it
-back.
+written although its settings say off, why the code hook answers nothing in a checkout,
+the state of `loom: off-record`, the session rule's lines, the count of memories kept in
+your own scope and every other notice of what Loom records or who can see it. While
+memories waiting for review are about to be dropped, the notice at session start still
+says so. The offer of held memories that ends a reply is made as with the switch off,
+since a memory does not start to expire until it was offered. An unsaid notice is not
+marked as shown, so turning the switch off brings it back.
+
+With `quiet_notices` on, that offer is the only reminder of memories that are not yet about
+to be dropped. It needs 3 or more waiting and a break after 10 turns or a commit, so
+sessions that never reach it hear nothing, and past the ceiling (90 waiting by default) the
+oldest are dropped. Say "review Loom memories" to see what waits.
 
 `LOOM_QUIET_NOTICES=on|off` outranks `"quiet_notices"` in `~/.loom/config.json`, which
 outranks the option. Off by default.

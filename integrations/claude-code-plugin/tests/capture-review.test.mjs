@@ -551,6 +551,8 @@ function stopSession(state, entry = ownEntry) {
       healthLine: opts.healthLine || "",
       questionFree: () => claimed === 0,
       claimQuestion: () => claimed++,
+      suggestions: opts.suggestions,
+      suggestReadAt: opts.suggestReadAt,
       env: opts.env || ON,
     });
   return { sid, sp, stop, claimed: () => claimed };
@@ -934,5 +936,119 @@ test("stopReviewLine: no git for a session with neither", () => {
   });
   assert.equal(line, suggestionsLine(3));
   fs.rmSync(team.sp, { force: true });
+  reset();
+});
+
+test("quiet_notices: the person is told at session start only while some are dropped in 3 days", () => {
+  for (const [expiring_3d, said] of [
+    [0, false],
+    [2, true],
+  ]) {
+    const dir = fs.mkdtempSync(`${process.env.HOME}/quiet-`);
+    const item = attentionItem({
+      state: { own: true, supported: true, waiting: 5, expiring_3d },
+      entry: {},
+      on: true,
+      namespace: "ns",
+      tokenId: digest,
+    });
+    const out = compose({ items: [item], systemMessage: true, quiet: true, now: NOW, tmp: dir, durable: dir });
+    assert.equal(out.notice, said ? item.person : "", `expiring ${expiring_3d}`);
+    assert.match(out.section, /waiting for review/, "the agent's line stays");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const QUIET = { ...ON, LOOM_QUIET_NOTICES: "on" };
+
+test("quiet_notices: suggestions, stop-holding and the switch stay unsaid, and none is recorded", () => {
+  const cases = [
+    ["too few to offer", { waiting: 2 }, {}],
+    ["suggestions", { waiting: 0 }, { suggestions: 3, suggestReadAt: NOW }],
+    ["stop holding", { question: "stop", waiting: 0 }, {}],
+    ["the switch", { question: "x2", corrected_7d: 3, waiting: 0 }, { env: { LOOM_QUIET_NOTICES: "on" } }],
+  ];
+  for (const [name, state, opts] of cases) {
+    const s = stopSession(state);
+    const before = readEntry(KEY);
+    assert.equal(s.stop({ env: QUIET, ...opts }), "", name);
+    assert.equal(s.claimed(), 0, name);
+    assert.deepEqual(readEntry(KEY), before, name);
+    fs.rmSync(s.sp, { force: true });
+  }
+  reset();
+});
+
+test("quiet_notices: held memories are still offered, so that they can expire", () => {
+  const cases = [
+    ["the offer", {}, {}],
+    ["with suggestions waiting", {}, { suggestions: 3, suggestReadAt: NOW }],
+    ["with stop-holding due", { question: "stop" }, {}],
+  ];
+  for (const [name, state, opts] of cases) {
+    const s = stopSession(state);
+    assert.equal(s.stop({ env: QUIET, ...opts }), offerLine(4, 0), name);
+    assert.equal(readEntry(KEY).offer_at, NOW, name);
+    assert.equal(readEntry(KEY).stop_holding_at, undefined, name);
+    fs.rmSync(s.sp, { force: true });
+  }
+  reset();
+});
+
+test("quiet_notices: the offer of one session lets a later one count and tell what is dropped soon", async () => {
+  reset();
+  updateEntry(KEY, ownEntry);
+  const dir = fs.mkdtempSync(`${process.env.HOME}/quiet-chain-`);
+  // The server's rule in short: nothing is expiring without `offered_before`.
+  const { calls, post } = fakePost({
+    "namespace.get": { found: true, own: true },
+    "memory.proposals": (body) => counts(5, { expiring_3d: body.offered_before ? 5 : 0 }),
+  });
+  const start = async (sid, now) => {
+    const payload = { session_id: sid };
+    const items = await captureReviewItems({
+      scope,
+      token: TOK,
+      serverUrl,
+      payload,
+      post,
+      env: QUIET,
+      config: {},
+      now,
+    });
+    return compose({ items, systemMessage: true, quiet: true, now, tmp: dir, durable: dir }).notice;
+  };
+  const first = sessionId();
+  assert.equal(await start(first, NOW), "", "nothing is dropped soon: the session start is quiet");
+  const sp = sessionStatePath("capreview", first);
+  writeJsonFile(sp, { ...readJsonFile(sp), turns: 9 });
+  const line = stopReviewLine({
+    payload: { session_id: first, cwd: fs.realpathSync(process.env.HOME), last_assistant_message: "Done." },
+    keyOf: () => KEY,
+    healthLine: "",
+    questionFree: () => true,
+    claimQuestion: () => {},
+    env: QUIET,
+  });
+  assert.equal(line, offerLine(5, 0));
+  const later = await start(sessionId(), NOW + 12 * DAY);
+  assert.equal(calls.at(-1).body.offered_before, new Date(NOW).toISOString());
+  assert.match(later, /5 memories from your sessions are waiting for review \(5 are dropped in 3 days\)/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  reset();
+});
+
+test("quiet_notices: the Stop line still says that memories are dropped in 3 days", () => {
+  const cases = [
+    ["the offer", { waiting: 1, expiring_3d: 1 }, {}],
+    ["with suggestions waiting", { expiring_3d: 2 }, { suggestions: 3, suggestReadAt: NOW }],
+    ["with stop-holding due", { expiring_3d: 2, question: "stop" }, {}],
+  ];
+  for (const [name, state, opts] of cases) {
+    const s = stopSession(state);
+    assert.equal(s.stop({ env: QUIET, ...opts }), offerLine(state.waiting ?? 4, state.expiring_3d), name);
+    assert.equal(s.claimed(), 1, name);
+    fs.rmSync(s.sp, { force: true });
+  }
   reset();
 });

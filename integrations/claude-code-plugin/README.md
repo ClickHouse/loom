@@ -656,9 +656,11 @@ applies, but a save or a workstream action does not run, and the prompt is answe
 line saying so. Off by default.
 
 Optional: `--config quiet_notices=true` (or `LOOM_QUIET_NOTICES=on`) leaves unsaid the
-notices that report no problem: tips, review and question reminders, offers and counts.
-Sign-in and connection failures, failed saves and notices of what is recorded or who can
-see it are still said. Off by default.
+notices that report no problem: tips, review and question reminders and offers. Sign-in
+and connection failures, failed saves, a code hook that answers nothing, memories about to
+be dropped, the end-of-reply offer of memories held for review (none expires until it was
+offered) and notices of what is recorded or who can see it are still said. Off by
+default.
 
 Optional: `--config record_sessions=true` keeps full session transcripts in a namespace
 that is yours alone: the first session there turns its **Record conversations** switch on,

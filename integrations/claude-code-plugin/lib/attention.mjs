@@ -57,6 +57,7 @@ export const durableStateDir = (env = process.env) => path.join(env.HOME || os.h
  *  rise: the number a weekly or onRise item compares with the one last
  *    printed, where it is not the count (default count).
  *  person: the same item worded for the person, a notice of priority 3.
+ *  urgent: the person's words say something is about to be lost, so quiet_notices keeps them.
  *  trailer: the slot's instruction, printed once after the slot's last
  *    printed item; the first trailer a printed item of the slot gives wins,
  *    so an item left in "Also waiting" brings no trailer. */
@@ -422,7 +423,7 @@ function markNoticeShown(notice, where) {
 /** The first item with words for the person is a notice of priority 3. */
 function personNotices(items) {
   const item = items.find((candidate) => candidate.person);
-  return item ? [{ priority: 3, key: item.key, text: item.person, routine: true }] : [];
+  return item ? [{ priority: 3, key: item.key, text: item.person, routine: !item.urgent }] : [];
 }
 
 /** A notice as the line that makes the agent say it, where no host shows it. */

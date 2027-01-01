@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { compose, onceNotice } from "../lib/attention.mjs";
 import { gitOnly, quietNotices, repoIdentity } from "../lib/loom-client.mjs";
+import { codeBaseNotice } from "../lib/session-start.mjs";
 import { GIT_ONLY_LINE } from "../lib/session-switches.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { codexManifest, runHook, settled } from "./mode-session.mjs";
@@ -294,4 +295,21 @@ test("quiet_notices: a session start keeps quiet about tips and still reports a 
   assert.doesNotMatch(quiet, /Tell the user once/);
   assert.match(quiet, /## |# Loom/);
   assert.match(await start({ LOOM_QUIET_NOTICES: "on", LOOM_API_KEY: "t\u00f6ken-not-ascii" }), /ASCII/);
+});
+
+test("quiet_notices: a code hook that answers nothing is still said, for each cause", (t) => {
+  const head = "a".repeat(40);
+  const states = [
+    { mode: "unknown", cause: "base_unknown", base: head, head, asOf: head },
+    { mode: "unknown", cause: "old_server", base: head, head, asOf: head },
+    { mode: "capped", cause: "local_diff", head, asOf: head },
+    { mode: "capped", cause: "capped", head, asOf: head },
+  ];
+  for (const state of states) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-quiet-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const where = { tmp: dir, durable: dir, scopeKey: "s", systemMessage: true, quiet: true };
+    const notice = codeBaseNotice("/w/x", state);
+    assert.equal(compose({ ...where, notices: [notice] }).notice, notice.text, state.cause);
+  }
 });

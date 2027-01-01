@@ -651,7 +651,7 @@ async function main() {
   });
   const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
   // The person's kept rows, counted by the pack: after the other notices, never in the primer.
-  const kept = quiet ? "" : keptLine(result?.kept, { serverUrl });
+  const kept = keptLine(result?.kept, { serverUrl });
   process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {

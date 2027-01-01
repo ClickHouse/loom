@@ -812,5 +812,5 @@ export function codeBaseNotice(root, state) {
   }
   if (!text) return null;
   const checkout = createHash("sha1").update(String(root)).digest("hex").slice(0, 12);
-  return { priority: 3, key: `code-base-unknown:${checkout}`, text, state: { cause: state.cause }, routine: true };
+  return { priority: 3, key: `code-base-unknown:${checkout}`, text, state: { cause: state.cause } };
 }

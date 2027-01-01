@@ -172,7 +172,7 @@
     "quiet_notices": {
       "type": "boolean",
       "title": "Leave routine notices unsaid",
-      "description": "Off by default. On: the plugin leaves unsaid the notices that report no problem: tips, review and question reminders, offers and counts. Sign-in and connection failures, failed saves and notices of what is recorded or who can see it are still said. LOOM_QUIET_NOTICES=on|off outranks `\"quiet_notices\"` in ~/.loom/config.json, which outranks this option.",
+      "description": "Off by default. On: the plugin leaves unsaid the notices that report no problem: tips, review and question reminders and offers. The end-of-reply offer of memories held for review is still made, since none expires until it was offered. Sign-in and connection failures, failed saves, a code hook that answers nothing, memories about to be dropped and notices of what is recorded or who can see it are still said. LOOM_QUIET_NOTICES=on|off outranks `\"quiet_notices\"` in ~/.loom/config.json, which outranks this option.",
       "default": false
     }
   }
