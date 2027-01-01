@@ -6415,9 +6415,10 @@ the next document's check counts it; a document started under the budget finishe
 it, so a source overshoots by at most one document. Once the budget is spent, the
 source's ripe documents are queued instead of mined (`extract_error` `budget`, counted in
 `sync.mining_queued` and, in a read's coverage, in the source's `mining_queued`, neither
-of which a mirrored or observed source answers). A pass leaves the queued documents of a
-source with nothing left unchosen, and the passes of a later UTC day mine them with the
-pending ones, newest said first: none is dropped. A
+of which a mirrored or observed source answers, nor any source to a caller whose labels
+may hide a document of its namespace). A pass leaves the queued documents of a source
+with nothing left unchosen, and the passes of a later UTC day mine them with the pending
+ones, newest said first: none is dropped. A
 budget of 0 pauses the source's mining the same way (`paused`), and the documents a pause
 queued are queued for the budget once a raised one is spent. The namespace's cap share
 and the org's holds above are checked first, and leave documents waiting with their own
