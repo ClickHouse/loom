@@ -1304,14 +1304,22 @@ async def open_summary(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """How many marks are open under the namespace's own name, and the earliest opening of
-    an open part that is not back to the text (None when no open mark alarms): the weekly
-    reminder's count (`reminders.waiting`), which serves no caller, so it counts every
-    open mark there whatever labels its document carries, as the reminder's stewardship
-    items read the plain filter, and none stored in the derived shadow."""
+    an open part that is not back to the text (None when no open mark alarms), counting
+    only the marks of the documents the request's label condition admits there
+    (`_admitted_documents`): a mark holds no label column, so its document decides. The
+    plain filter admits every document of the name, and reads none. Its one caller, the
+    weekly reminder (`reminders.waiting`), reads it in the scope of no principal, which
+    leaves out a document that carries a removal entry whose rule lapsed, and none stored
+    in the derived shadow is counted."""
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    marks = (
+        f"FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND tombstoned_at IS NULL"
+    )
+    admitted = _admitted_documents(scope, params, marks)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM {OPEN} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace},
+        f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest {marks}{admitted}", params
     )
     if not rows:
         return 0, None

@@ -50,7 +50,13 @@ _NO_HEAD_INDEX = (
 _IN_THE_PARTS_STATEMENT = (
     "the count is read in the statement that sums system.parts, which only ClickHouse holds"
 )
+_NAMESPACES_EVERY_REPLICA = (
+    "a count of loom.namespaces on every replica: its partition drop answers before the "
+    "replicas finish, so the head's count would close a deletion while a replica still "
+    "holds rows"
+)
 OWN_REASON = {
+    "server/erasure/store/org_scope.py::count_orgs": _NAMESPACES_EVERY_REPLICA,
     "server/insights/store/ops.py::capacity_class_reading": _IN_THE_PARTS_STATEMENT,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
@@ -245,6 +251,7 @@ SITES = {
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, the mirror's under Postgres, where org_delete._pg_batches deletes the head's rows",
     "server/erasure/store/org_scope.py::_one_partition_an_org": "mention: the table's name in a read of system.tables",
+    "server/erasure/store/org_scope.py::count_orgs": f"orgs: the pass runs again; {_NAMESPACES_EVERY_REPLICA}",
     "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop (its own delete takes the table as an argument)",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
