@@ -2279,15 +2279,20 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted. Its `evidence_count` reads a key's memories as the evidence
-support count of `memory.search` reads a hit's (`evidence_support.key_support_count`): of
-each identity of the key, under the namespace and each shadow set the caller reads, the
-memory of its newest version while the label condition admits that version and it is no
-tombstone, with its links under its name and, for a shadow, the target, each link judged
-by its latest row. It counts each turn once, however many of those names and memories
-link it; `memory.evidence` lists a memory's turn once across both names. A row of the key
-the caller is not served adds nothing, and neither does a deleted memory or one whose head
-a revision under a set the caller does not read moved to the shadow, which leaves a
+and nothing listed or counted. Asked for `dependents_only`, the count the dashboard
+prints before a change, it reads the key check and `dependents_total` side by side and
+nothing else, and answers 0 for a key the caller is not served. The count's reads (the
+edges into the key, then the versions at their source keys) run either way, so a key
+that only rows the caller cannot read hold sends the statements of a key no row holds.
+`memory.backlinks`' `evidence_count` reads a key's memories as the evidence support count
+of `memory.search` reads a hit's (`evidence_support.key_support_count`): of each identity
+of the key, under the namespace and each shadow set the caller reads, the memory of its
+newest version while the label condition admits that version and it is no tombstone, with
+its links under its name and, for a shadow, the target, each link judged by its latest
+row. It counts each turn once, however many of those names and memories link it;
+`memory.evidence` lists a memory's turn once across both names. A row of the key the
+caller is not served adds nothing, and neither does a deleted memory or one whose head a
+revision under a set the caller does not read moved to the shadow, which leaves a
 tombstone on the namespace's version. The read prunes by the names and judges the versions
 after, so it holds the request's store figures back by its scope.
 
@@ -3005,11 +3010,12 @@ written, a copy a caller asks for is refused where a live version of its key at 
 identity, under either name, is locked (423 `LOCKED`) or pinned (409 `PINNED_CONFLICT`),
 naming nothing of one the caller is not served, and where a pinned row of another identity
 in the destination holds the key, as the caller's `memory.set` is; a copy rule's run
-writes over no live version but its own copy. A copy whose label cannot
-be stored is refused with the label rule's reason (`label_too_wide`,
-`derived_from_mirror`), the copy rule's refused item for a run. A copy whose writer has
-no principal behind it, a caller with none bound to the request or a rule whose owner
-names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
+writes over no live version but its own copy, and the owner's run takes one its caller is
+not served for none, proposing under a new id ([copy rules](copy-rules.md#outcome)). A
+copy whose label cannot be stored is refused with the label rule's reason
+(`label_too_wide`, `derived_from_mirror`), the copy rule's refused item for a run. A copy
+whose writer has no principal behind it, a caller with none bound to the request or a rule
+whose owner names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
 (`labels.derive_label`), which names the source.
 A copy does not carry items, so a source row whose label carries them is never copied:
 422 `derived_from_mirror`, with no namespace named.
@@ -5872,7 +5878,10 @@ they reach, a copy under a removal and one in the derived shadow included, and t
 counts are the record of what goes. Each answers them only to a caller whose label scope
 keeps every row of the namespace and of its shadow (`label_scope.keeps_every_row`,
 through `served_counts.counts_whole`), decided before anything is read; a request with no
-caller counts every row.
+caller counts every row. Where the caller's label scope cannot be read,
+`knowledge.source.set_retention`, `knowledge.source.set_rules` and
+`knowledge.source.remove` answer as to such a caller and name `label_scope_unread` in
+`degraded`, rather than fail.
 
 - `knowledge.source.remove` answers `documents_pending` and `documents_on_hold` null with
   `documents_withheld: true` to any other caller, and a worker source's removal answers
@@ -5901,9 +5910,11 @@ caller counts every row.
 - Every answer to such a caller withholds the counts of the pending changes it carries
   (`documents` and `by_type` null), in the `set_retention` and `set_rules` answers and in
   the `change_pending` refusal; the tallies of each rule a `set_rules` answer lists
-  (`removed`, `excluded` and `unchecked` null); and the store check's counts in a
-  `set_retention` answer (`checked`, `total` and `missing_at_store` null), the one that
-  starts a check included. A rule removal's `returns_now` is null too, with
+  (`removed`, `excluded` and `unchecked` null); and the store check's counts, times and
+  error in a `set_retention` answer and in the `store_check_required` refusal (`checked`,
+  `total`, `missing_at_store`, `started_at`, `finished_at` and `usable_until` null,
+  `error` `''`), the answer that starts a check included, as list and inspect answer
+  them below. A rule removal's `returns_now` is null too, with
   `returns_now_exact` true: the gate keeps an item out of the store's listing even where
   Loom stores a copy of it under a label, so the count of what returns gives back the
   rule's tally.
@@ -5911,14 +5922,39 @@ caller counts every row.
   plan passes 200,000 rows answers `SCOPE_TOO_LARGE`. The withheld hash costs no read, so
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
-- Still open: `knowledge.source.inspect` and `knowledge.source.list` answer such a caller
-  the counts of `pending_changes[]`, of `rules[]` and of the store check as they answer
-  any caller. A change another admin opened is decided by what that admin reads: a
-  retention change of a caller who reads every copy opens a pending change only when its
-  plan finds a document, and its rule only when the rule matches one. Such a caller sees
-  that change in the `change_pending` refusal, in the `pending_change` of an answer that
-  changed nothing, and in `rules[].pending_change`, so where every document it reaches is
-  hidden from them, its presence tells them hidden documents exist.
+- `knowledge.source.list` and `knowledge.source.inspect` answer such a caller, a
+  namespace admin included, none of the counts a source's governance or its turn maps
+  make over every document, decided once from its label scope before any is read
+  (`served_counts.counts_whole`, the scope taken inside `request_work.uncollected()`), and
+  `counts_withheld: true`: `retention_pending` and `retention_unknown_time` read 0,
+  `excluded_items` and inspect's `time_precision_counts` `{}`, and each pending change's
+  `documents` and `by_type`, each rule's `removed`, `excluded` and `unchecked`, the store
+  check's `checked`, `total` and `missing_at_store` and `sync.store_deleted_held` are
+  null. A scope that cannot be read answers the same, and `degraded` names
+  `label_scope_unread`. The store check's `started_at`, `finished_at` and `usable_until`
+  are null and its `error` `''` too: a check asks the store about every transcript, so
+  how long it ran, and where it stopped, move with how many there are. The governance
+  rows are read for every caller, so the statements are the same; the turn map count is
+  not read for such a caller. The request holds its store figures back, since the rows'
+  size moves with those counts and with the address where a pass stopped. `rule_counts`
+  counts the rules, not documents, and is answered to every reader. The compliance
+  export copies `counts_withheld` with the listing's counts, so its zeros are not read as
+  counts.
+- Every reader of the namespace lists a pending change: in list and inspect, in the
+  `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
+  and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose
+  label state cannot be read, whether a change waits its hour is decided by its values
+  for every caller, a caller who reads every copy included
+  (`served_counts.plan_decides`): a retention change that may delete
+  (`source_controls.may_delete`), turning follow-the-store on and every added rule but a
+  `document` rule open a pending change whatever they find, and a change that may not
+  delete is in force at once. Otherwise a change that waited only because its plan found
+  a document would tell a reader whose labels hide that document that it exists. Such a
+  change that finds nothing waits its hour with no candidate. Only in an org that holds
+  no labelled row does what a change finds decide, as there no reader is hidden a row.
+- Still open: a store check's `state` still reaches such an admin: whether a check is
+  still running, stopped or done, and when a done one turns stale, can move with how many
+  transcripts it asks the store about, hidden ones included.
 - An audit row of these ops records its counts only in an org that may hold no labelled
   row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
   namespace's audit lists the row, and a reader's scope at read time cannot vouch for
@@ -7690,9 +7726,21 @@ tombstoned one included.
     the derived shadow, it refuses when its read of that document under the claim finds
     no live row it is served, since a head read so carries no label set
     ([storage authority](storage-authority.md#knowledge-documents)).
-  - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
-    one the caller is not served, writes over that copy and keeps its id: the copy decides
-    the outcome, and the answer and its audit row name the id.
+  - **A copy rule's key.** A person's preview and the owner's run take a copy of the
+    source that their caller is not served for none, and a proposal over it takes a new
+    id ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
+    source's copy refuses the proposal as `collision` whether or not the caller is served
+    it, and so does a lock or a pin on a hidden copy the proposal would write over or
+    supersede. A requested run judges every copy, since it writes on the owner's standing,
+    and so does a service account's preview, so an outcome a copy the service account is
+    not served decided answers as `collision`. A proposal the owner's run wrote beside an
+    accepted copy it is not served leaves two live copies of the source across the two
+    names, and a call that reads both is answered by the accepted one. The bound of 25
+    undecided proposals counts those the caller is not served, so a new match beside them
+    can answer `deferred`. Under the ClickHouse authority a run on another replica within
+    its watermark poll of a new label set (`acl_watermark_poll_seconds`) may not read the
+    proposal just written under that set, and writes the source's proposal again over it,
+    one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there

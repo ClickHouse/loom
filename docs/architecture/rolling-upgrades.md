@@ -320,7 +320,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     the replaced value's list, pairs the names it mines from the new text, and removes no
     link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
     either: N-1 answers a `high` row with its value and hash, and audits that read as a
-    sensitive one. N-1 can store a `decision.review` without checking `if_version`
+    sensitive one. `memory.backlinks`' `dependents_only` is ignored there too: N-1 reads
+    and answers the whole answer, whose `dependents_total` is the one N counts, and for
+    a key the caller is not served stops after the key check, as its whole answer does.
+    N-1 can store a `decision.review` without checking `if_version`
     or `if_record_version`. It names the skipped fields in `ignored_args`. Its text
     hash check misses a change to the owner, decision maker or due date alone.
     N-1 also writes a decision row and its record without holding the record key
@@ -36134,6 +36137,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_record_history_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
+
+1365. **A source read answers its governance counts only to a caller whose labels hide no
+      document of the namespace, and in an org that may hold a labelled row a change waits
+      its hour by its values alone** (no migration, no setting, no stored form; wire field
+      `counts_withheld` on a `knowledge.source.list` entry and on `knowledge.source.inspect`;
+      `served_counts.counts_whole`, `label_scope.may_hold_labelled_rows`). For a caller
+      whose label scope may hide a row of the namespace or of its derived shadow, or cannot
+      be read, N answers list and inspect with `retention_pending` and
+      `retention_unknown_time` 0, `excluded_items` and inspect's `time_precision_counts`
+      `{}`, each pending change's `documents` and `by_type`, each rule's `removed`,
+      `excluded` and `unchecked`, the store check's counts, `started_at`, `finished_at` and
+      `usable_until` and `sync.store_deleted_held` null, the store check's `error` `''`, and
+      `counts_withheld: true`, and holds the request's store figures back; an unread scope
+      is named in `degraded` (`label_scope_unread`). N-1 counts them. N's
+      `knowledge.source.set_retention` answers that caller the store check's times null and
+      its error `''` too. Where the caller's label scope cannot be read, N answers
+      `knowledge.source.set_retention`, `knowledge.source.set_rules` and
+      `knowledge.source.remove` as to a caller whose labels may hide a document, names
+      `label_scope_unread` in `degraded` and holds the store figures back; N-1 fails the
+      op. In an org that may hold a labelled row, or whose label state
+      cannot be read, N opens a pending change for every retention change that may delete,
+      every turn-on of follow-the-store and every added rule but a `document` rule, of
+      every caller, whatever it finds; N-1 opens one for a caller who reads every document
+      only when its plan finds a document, and puts one that finds none in force at once.
+      While both serve, the same change can wait its hour on N and apply at once on N-1,
+      and a reader of either can tell from that whether such a change found a document. No
+      field's type changes here: the store check's times and `sync.store_deleted_held` were
+      nullable already, the other nulls land in the fields the rule on source removal,
+      retention preview and rule preview counts made nullable, and the 0, `{}` and `''`
+      keep their types. A client built against those nullable fields decodes the answer,
+      renders the nulls as it renders a withheld `knowledge.source.set_retention` answer,
+      shows the 0 counts as none and ignores `counts_withheld`. A client from before them
+      reads a `knowledge.source.list` or `knowledge.source.inspect` answer to a withheld
+      caller as that rule says it reads a withheld answer, now whenever a pending change is
+      listed, since every reader lists one, and whenever a rule or a store check is shown
+      to an admin: a Rust SDK refuses the answer, since a count it reads as a number is
+      null, a Go SDK reads the counts as 0, and a Python or TypeScript client gets null
+      where its types say a number. N-1's dashboard and `loom sources` print a change N
+      opened that found nothing as "0 documents will be deleted" at its hour, where N
+      prints when it takes effect, though at that hour it deletes what is past the
+      retention or matched by the rule by then; a chat source's retention change reads
+      "older messages of chat threads past retention will be deleted" on both. To a caller
+      N withholds the store check from, N-1's dashboard prints a done check as "Zoom check
+      finished:" with nothing after it and a failed one as "Zoom check stopped: .", and
+      its `loom sources` prints them as "Turn on deletion from this check until None: …"
+      and "Zoom check stopped: no reason given." A rollback needs no step: a pending
+      change N opened applies on N-1 as on N.
+      `tests/unit/test_source_governance_counts_served.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1365. **The scans that `context.pack`, `profile.render` and `memory.stack` read beside a
       search hold the request's store figures back as rule 1169's reads do** (no

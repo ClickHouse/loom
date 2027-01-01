@@ -163,6 +163,26 @@ describe("the Exclusion rules section's words", () => {
     expect(ruleRowTail(RULE({ kind: "author", removed: null }))).not.toContain("removed");
   });
 
+  // Fails when a null tally reads as a rule that removed nothing: what it removed stays
+  // deleted whatever the count the server withheld.
+  it("says what a rule with a withheld tally removed stays deleted", () => {
+    expect(ruleRowTail(RULE({ kind: "document", removed: null }))).toBe(
+      " · added on Dec 3, 2026 by ana@acme.com · what it removed stays deleted",
+    );
+    expect(ruleRemovalLine(RULE({ removed: null }), "recording")).toBe(
+      "Removing it: new meetings with this title will be read again. What it removed stays deleted; only what it removed that Zoom still lists (last 30 days) comes back.",
+    );
+  });
+
+  // Fails when a rule that matched nothing, which waits its hour in an org with labelled
+  // documents, reads as "0 documents will be deleted".
+  it("words a rule change that matched nothing by when it takes effect", () => {
+    const change = { id: "pc_5", cause: "rule", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(ruleAddedToast("eng-chat", [change], "author")).toMatch(
+      /^Added the exclusion rule to eng-chat\. It takes effect on .+: what it matches then is deleted\. Until then, Cancel on the source's row stops it\.$/,
+    );
+  });
+
   // Fails when rules leave number order (r_9 before r_14).
   it("orders rules by number", () => {
     expect(rulesInOrder([RULE({ rule_id: "r_14" }), RULE({ rule_id: "r_9" })]).map((r) => r.rule_id)).toEqual([

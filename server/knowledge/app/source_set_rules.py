@@ -4,7 +4,9 @@ added or removed (docs/architecture/source-governance.md).
 A rule fetches nothing from the moment it is saved: its row is written under the lease,
 after the pending change that holds back its deletion and before any candidate. A rule
 that matches stored items deletes them for good an hour after the confirm (a pending
-change `cancel_pending` stops), a `document` rule at once; adding one needs a dry run's
+change `cancel_pending` stops), a `document` rule at once; in an org that may hold a
+labelled row every other rule waits the hour, whatever it matches
+(`served_counts.plan_decides`). Adding one that deletes needs a dry run's
 `preview_sha256` and the source's name in `confirm`, and removing any rule needs the
 name; sending a stored `document` rule again finishes a removal an earlier confirm left
 undone (`_unswept`). Every scan, count and hash is read outside the namespace's sources
@@ -134,7 +136,9 @@ async def handle_knowledge_source_set_rules(
     # whether they are answered is decided before the first statement, by the label
     # state alone.
     await served_counts.held_back(input.org)
-    withheld = not await served_counts.counts_whole(input.org, input.namespace)
+    withheld = not await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.set_rules"
+    )
     out = await _rules_call(input, name, withheld=withheld)
     return withheld_view(out) if withheld else out
 
@@ -143,10 +147,9 @@ def withheld_view(out: KnowledgeSourceSetRulesOutput) -> KnowledgeSourceSetRules
     """An answer to a caller whose labels may hide a document of the namespace: each
     rule's tallies, each opened change's count and types, and what a removed rule's
     exclusions give back are of every stored item, so none is answered."""
-    tally = {"removed": None, "excluded": None, "unchecked": None}
     return out.model_copy(
         update={
-            "rules": [r.model_copy(update=tally) for r in out.rules],
+            "rules": source_rules.untallied(out.rules),
             "pending_changes": [source_controls.uncounted(c) for c in out.pending_changes],
             "returns_now": None,
             "returns_now_exact": True,
@@ -728,14 +731,16 @@ async def _write_rules(
     withheld: bool,
 ) -> tuple[list[Rule], list[Change], list[str], StoredMatches]:
     """The added rules under their `r_<n>` ids and the removed ones blanked, in one
-    insert, between two change inserts: before it each added rule's pending change (one
-    with matches or partial items, other than a `document` rule; every one but a
-    `document` rule for a `withheld` caller, so whether it opens one tells nothing of what
-    it matched), after it each removed rule's pending change cancelled. A change whose
-    rule is not active deletes nothing, so a write that fails part way deletes nothing
-    early, and governance, which reads rules before changes, never sees a rule without
-    the change that holds it back. At most seven statements. Answers the written rules,
-    the opened changes, the cancelled change ids and `matches` keyed by the written ids."""
+    insert, between two change inserts: before it each added rule's pending change, after
+    it each removed rule's pending change cancelled. A change opens for every added rule
+    but a `document` rule for a `withheld` caller and in an org that may hold a labelled
+    row (`served_counts.plan_decides`), since every reader lists a pending change, so
+    whether it opens tells nothing of what the rule matched; elsewhere for one with
+    matches or partial items alone. A change whose rule is not active deletes nothing, so
+    a write that fails part way deletes nothing early, and governance, which reads rules
+    before changes, never sees a rule without the change that holds it back. At most
+    seven statements. Answers the written rules, the opened changes, the cancelled change
+    ids and `matches` keyed by the written ids."""
     actor, now = writer_actor(), utc_now()
     written: list[Rule] = []
     if added:
@@ -751,11 +756,12 @@ async def _write_rules(
             for k, r in enumerate(added)
         ]
     keyed = matches.keyed({a.rule_id: w.rule_id for a, w in zip(added, written, strict=True)})
+    every = withheld or not served_counts.plan_decides()
     opened = [
         w
         for w in written
         if w.kind != "document"
-        and (withheld or keyed.matches.get(w.rule_id) or keyed.partial.get(w.rule_id))
+        and (every or keyed.matches.get(w.rule_id) or keyed.partial.get(w.rule_id))
     ]
     gone = {r.rule_id for r in removed}
     to_cancel = [

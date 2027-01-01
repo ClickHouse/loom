@@ -7842,6 +7842,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:decisions"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:counts_withheld"
+    );
+    assert_eq!(
         encoded["card"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:card"
