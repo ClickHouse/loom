@@ -36268,7 +36268,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the two-world cases of each reader's own tests check N's side; the mixed-version
       gate does not check this rule.
 
-1368. **A queued `memory.set_from_messages` replay and the observe worker's distillation of
+1369. **A queued `memory.set_from_messages` replay and the observe worker's distillation of
       a session are judged beside only the rows every reader of the namespace reads** (no
       migration, no setting, no stored form, no wire field; `label_scope.judged_as`,
       `namespace_labels.unattended_loader`). N binds the label scope of no principal around
