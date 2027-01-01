@@ -24,7 +24,7 @@ import json
 import math
 import time
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
@@ -931,6 +931,17 @@ def vector_from_wire(value: Any) -> Embedded:
     )
 
 
+# A forwarded segment carries every field of the build that sent it, and a build that
+# predates a new field reads past it (`entry_from_wire`).
+_SEGMENT_FIELDS: Final = frozenset(f.name for f in fields(Segment))
+_SPAN_FIELDS: Final = frozenset(f.name for f in fields(HiddenSpan))
+
+
+def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
+    """The entries of `d` whose keys are in `names`."""
+    return {k: v for k, v in d.items() if k in names}
+
+
 def entry_from_wire(value: Any) -> Entry:
     """An entry `entry_to_wire` wrote; ValueError for one that is not."""
     d = _value(value)
@@ -949,11 +960,11 @@ def entry_from_wire(value: Any) -> Entry:
         segments=tuple(
             Segment(
                 **{
-                    **s,
+                    **_known(s, _SEGMENT_FIELDS),
                     "path": tuple(s["path"]),
                     "speakers": tuple(s["speakers"]),
                     "blanks": tuple((int(a), int(b)) for a, b in s["blanks"]),
-                    "spans": tuple(HiddenSpan(**h) for h in s["spans"]),
+                    "spans": tuple(HiddenSpan(**_known(h, _SPAN_FIELDS)) for h in s["spans"]),
                 }
             )
             for s in d["segments"]

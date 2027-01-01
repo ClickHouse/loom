@@ -501,6 +501,12 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
     )
     full = replace(entry, segments=(segment,))
     assert cb.entry_from_wire(cb.entry_to_wire(full)) == full
+    # A newer build's segment and span fields are read past.
+    wire = cb.entry_to_wire(full)
+    sent = wire["d"]["segments"][0]["d"]
+    sent["later"] = 1
+    sent["spans"][0]["d"]["later"] = 1
+    assert cb.entry_from_wire(wire) == full
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:
