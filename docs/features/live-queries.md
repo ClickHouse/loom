@@ -720,8 +720,8 @@ written after the answer as its asker. Its value holds:
 - `statement`, with each literal replaced by a typed parameter `{pN:Type}` (`String`,
   `Int64`, `UInt64` or `Float64`), and `params`, each parameter's name and type;
 - `example`, the value each parameter held when the statement ran;
-- `statement_digest` and `shape`, the digests of the statement and of its shape with the
-  literals left out;
+- `statement_digest`, the call's digest of the statement with its whitespace collapsed
+  and literals included, and `shape`, the digest of its shape with the literals left out;
 - `tables`, the source's tables it reads, and `columns`, the result's names and types;
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.

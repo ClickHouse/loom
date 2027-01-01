@@ -22,7 +22,7 @@ from typing import Any, Final
 
 from fastapi import HTTPException
 
-from server.core import governance_journal
+from server.core import audit_label, governance_journal
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.errors import OverloadedError, PreconditionFailedError
@@ -105,6 +105,9 @@ DERIVED_GROUPS_PER_PASS: Final = 50
 # The audit reason of R4w's retire: another hand deleted a row resting on a rolling copy,
 # and its edges are kept for the copy's window.
 WINDOW_DELETE: Final = "deleted_in_window"
+# The fields of an audit subject that name the decision's document: left out of a subject
+# about a decision whose label the batch did not read (`Batch.labelled`).
+DOCUMENT_FIELDS: Final = frozenset({"address_sha256", "doc_namespace"})
 
 
 @dataclass(slots=True)
@@ -158,19 +161,35 @@ class Batch:
     ) -> None:
         head = self.heads.get(memory_key)
         edges = self.edges[memory_key]
-        self.subjects.append(
-            {
-                "memory_id": head.memory_id if head is not None else edges[0].memory_id,
-                "action": action,
-                "reason": reason,
-                "cause": cause,
-                "address_sha256": address_sha256(ref[1]),
-                "doc_namespace": ref[0],
-                "pass_id": self.pass_id,
-                **counts,
-            }
-        )
+        subject = {
+            "memory_id": head.memory_id if head is not None else edges[0].memory_id,
+            "action": action,
+            "reason": reason,
+            "cause": cause,
+            "address_sha256": address_sha256(ref[1]),
+            "doc_namespace": ref[0],
+            "pass_id": self.pass_id,
+            **counts,
+        }
+        self.subjects.append(self.labelled(memory_key, subject))
         metrics.record_decision_cascade(action, 1)
+
+    def labelled(self, memory_key: str, subject: dict[str, Any]) -> dict[str, Any]:
+        """`subject`, an audit subject about the decision `memory_key` and one of its
+        documents, carrying the label of the decision's head as the batch read it
+        (`audit_label.with_labels`), whether or not the act wrote a row a note reaches: a
+        decision carries the removal entries of the documents it is mined from, so only a
+        reader of the decision, who reads or reached the document, is served the row. For
+        a key whose head the batch did not read (a purge that took the head and confirmed
+        on a later pass), whose label is not known, the subject leaves the document out
+        (`DOCUMENT_FIELDS`), which is what the label guards, and is stored as the request's
+        notes leave it: the record of the purge stays listed and tells no reader the
+        document."""
+        head = self.heads.get(memory_key)
+        if head is None:
+            return {k: v for k, v in subject.items() if k not in DOCUMENT_FIELDS}
+        label = audit_label.label_of(head)
+        return audit_label.with_labels(self.org, self.namespace, subject, [label])
 
     def first_gone(self, memory_key: str) -> DocRef:
         """The first gone own document, else the first document: what an audit row
@@ -764,7 +783,7 @@ async def _apply(
     key = batch.key(memory_key)
     if q is not None and plan.rederived:
         await decision_rederive.queue(batch.org, key, plan, q, plan.cause)
-    await decision_purge.settle_versions(batch.org, key, plan)
+    await decision_purge.settle_versions(batch.org, key, plan, row=batch.heads[memory_key])
     deferred = behind and bool(plan.purged or plan.scrub)
     if deferred:
         batch.purge_waits.add(memory_key)
@@ -778,7 +797,9 @@ async def _apply(
                 return False
         await decision_purge.purge_versions(batch.org, key, plan)
         if q is not None:
-            await decision_rederive.after_purge(batch.org, key, q, plan.cause, now)
+            await decision_rederive.after_purge(
+                batch.org, key, q, plan.cause, now, head=batch.heads[memory_key]
+            )
     head = await _head_now(batch, memory_key)
     if head is None:
         return False
@@ -885,7 +906,13 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
         if q is None:
             continue
         try:
-            await decision_rederive.purged_whole(batch.org, batch.key(memory_key), q, verdict.cause)
+            await decision_rederive.purged_whole(
+                batch.org,
+                batch.key(memory_key),
+                q,
+                verdict.cause,
+                head=batch.heads[memory_key],
+            )
         except Exception as e:  # noqa: BLE001 — one key's rows must not stop the batch's purge
             log.warning("decision_cascade: re-derivation rows of %s not ended: %s", memory_key, e)
             pass_context.note_failure(e, "rederive_gone")
@@ -1154,13 +1181,15 @@ def _audit_derived(
     """One audit subject per row whose head the pass's purge deleted, naming the first
     decision, in key order, it was derived from: its `memory_id`, or for a promoted row
     that of the row it was promoted from (by key in `sources`; its own id is no memory
-    row's), left out when none was read."""
+    row's), left out when none was read. Each carries that decision's label
+    (`Batch.labelled`), beside the label the pass noted of the row itself."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
     for ident in sorted(gone):
-        ref = batch.first_gone(of_key[key_of(ident)])
+        decision = of_key[key_of(ident)]
+        ref = batch.first_gone(decision)
         subject = {
             "action": "deleted",
             "reason": f"derived_from:{cause}",
@@ -1175,7 +1204,7 @@ def _audit_derived(
             memory_id = held[ident].memory_id
         if memory_id:
             subject["memory_id"] = memory_id
-        batch.subjects.append(subject)
+        batch.subjects.append(batch.labelled(decision, subject))
     batch.counts["derived_deleted"] += len(gone)
     metrics.record_decision_cascade("derived_deleted", len(gone))
 

@@ -10,6 +10,7 @@ from server.embedding import get_embedder
 from server.embedding._provider import MalformedEmbedding
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.observability.genai import staged
@@ -117,7 +118,9 @@ async def _write_session_summary(input: Any, state: Any) -> None:
         await refuse_blacklisted_summary(input.org, input.namespace, summary, facts)
         return
     try:
-        embedding = await document_vector(embedder, summary, path="memory")
+        embedding = await document_vector(
+            embedder, summary, path="memory", stored=Stored(input.org, input.namespace)
+        )
     except MalformedEmbedding:
         return
     row = memory_repo.build_session_summary_row(

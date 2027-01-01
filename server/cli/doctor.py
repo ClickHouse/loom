@@ -722,18 +722,21 @@ def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
-# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
-# the single coverage ready event, the one decision that rejects of a change request sent
-# together record, the bucket walk and user erasure of document originals, and a knowledge
-# delete's read after a restore (under the Postgres authority also the read that confirms a
-# head ClickHouse does not hold, an erasure's read of the document ids it refuses afterwards
-# and the originals sweep's ClickHouse read after its read of the unpublished commits), a
-# skill save's compare-and-set and per-namespace bounds, the archive gate of a skill fetch
-# (an archive another replica acknowledged stops the fetch serving), and the order of a
+# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres
+# row), the single coverage ready event, the one decision that rejects of a change request
+# sent together record, the bucket walk and user erasure of document originals, and a
+# knowledge delete's read after a restore (under the Postgres authority also the read that
+# confirms a head ClickHouse does not hold, an erasure's read of the document ids it
+# refuses afterwards and the originals sweep's ClickHouse read after its read of the
+# unpublished commits), a skill save's compare-and-set and per-namespace bounds, the
+# archive gate of a skill fetch (an archive another replica acknowledged stops the fetch
+# serving), the retirement of a memory's links to the turns a capture stored beside it and
+# the evidence reads of those links, which must see the memory's newest version and every
+# retirement acknowledged before it, under either authority, and the order of a
 # namespace's vector index resets and the state read of a write an erasure overtook. Under
-# the Postgres authority that state is Postgres's: the one sequential read of its ClickHouse
-# table left is the boot's copy, before any process serves, which waits for the replica it
-# reads.
+# the Postgres authority that state is Postgres's: the one sequential read of its
+# ClickHouse table left is the boot's copy, before any process serves, which waits for the
+# replica it reads.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -745,16 +748,18 @@ _SEQUENTIAL_TABLES = (
     "skills",
     "skill_reviews",
     "memory_change_requests",
+    "memory",
+    "memory_belief_sources",
     "chunk_vector_state",
     "audit_log",
 )
 _POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
-# Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
-# its first pass's read of the queue's tail, and its read of its cursors, rescan entries
-# and first-pass marker, each of which must see every row acknowledged before it; and the
-# conversation reads of a message's saved state and tombstone after a write.
+# Under the Postgres authority also the code-link worker's: its rescans of loom.memory
+# (named above), its first pass's read of the queue's tail, and its read of its cursors,
+# rescan entries and first-pass marker, each of which must see every row acknowledged
+# before it; and the conversation reads of a message's saved state and tombstone after a
+# write.
 _SEQUENTIAL_TABLES_PG = (
-    "memory",
     "memory_code_link_queue",
     "code_index_state",
     "conversation_states",
@@ -762,15 +767,15 @@ _SEQUENTIAL_TABLES_PG = (
 
 
 def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
-    """The `replica_consistency` doctor line: WARN on a self-managed
-    ReplicatedMergeTree cluster with more than one replica of those tables. A
-    sequential read there waits only for inserts written with `insert_quorum`,
-    which Loom's async inserts cannot use, so a recount, a retire, a task.create
-    retry, a ready-event check, a second reject of a change request, the document
-    bucket's walk or user erasure, a knowledge delete's read after a restore, a
-    knowledge head's check, an erasure's evidence read, the originals sweep's read, a
-    skill save's compare-and-set and per-namespace bounds, a skill fetch's archive gate,
-    a vector index reset, the state read of a write an erasure overtook or an audit
+    """The `replica_consistency` doctor line: WARN on a self-managed ReplicatedMergeTree
+    cluster with more than one replica of those tables. A sequential read there waits
+    only for inserts written with `insert_quorum`, which Loom's async inserts cannot
+    use, so a recount, a retire, a task.create retry, a ready-event check, a second
+    reject of a change request, the document bucket's walk or user erasure, a knowledge
+    delete's read after a restore, a knowledge head's check, an erasure's evidence read,
+    the originals sweep's read, a memory's link retirement or evidence read, a skill
+    save's compare-and-set and per-namespace bounds, a skill fetch's archive gate, a
+    vector index reset, the state read of a write an erasure overtook or an audit
     verifier pass on one replica can miss another's write; under the Postgres authority
     so can the code-link worker's rescans and its reads of the queue's tail and of its
     cursors, which then leave a write unlinked until it is rewritten, and a conversation
@@ -812,7 +817,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         f"{tables}: {limits}a coverage ready event, a second reject of a change request, the "
         "document bucket's walk or user erasure, a knowledge delete's read after a restore, a "
         "knowledge head's check, an erasure's evidence read, the originals sweep's read, a "
-        "skill save's compare-and-set and per-namespace bounds, a skill fetch's archive "
+        "memory's link retirement or evidence read, a skill save's compare-and-set and "
+        "per-namespace bounds, a skill fetch's archive "
         f"gate{vector} or an audit verifier pass on one replica can miss another's "
         f"write{worker}. Send every Loom process to one replica.",
     )
@@ -2165,9 +2171,12 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
-    # 4e. The content warehouses' backups and deleted orgs' warehouses (Postgres only).
+    # 4e. The content warehouses' backups, deleted orgs' warehouses and the orgs due for
+    # dedicated shards (Postgres only).
     if settings_ok:
-        checks += _content_backups_checks() + _deleted_org_warehouse_checks()
+        checks += (
+            _content_backups_checks() + _deleted_org_warehouse_checks() + _content_capacity_checks()
+        )
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2211,7 +2220,9 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
 
-_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+# Not a setting: a bound on one content shard diagnostic's reads, not on serving.
+_CONTENT_READ_S = 60.0
+_CONTENT_CLOSE_S = 5.0  # not a setting: a bound on closing the shard clients after a read
 
 
 def _content_backups_checks() -> list[tuple[str, str, str]]:
@@ -2248,25 +2259,60 @@ def _findings_line(
     line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
 ) -> list[tuple[str, str, str]]:
     """Doctor line `line` from `findings`' (grade, text) pairs, read within
-    `_CONTENT_BACKUPS_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    `_CONTENT_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
     import asyncio
 
-    from server.core import pg
+    from server.core import ch, pg
 
     async def go() -> list[tuple[str, str]]:
         try:
-            return await findings()
+            async with asyncio.timeout(_CONTENT_READ_S):
+                return await findings()
         finally:
-            # No pool keyed by this loop stays behind once it closes.
-            await pg.close_pool()
+            # No pool or shard client keyed by this loop stays behind once it closes. A
+            # failed close neither skips the other nor replaces what the read answered.
+            # Only the shard clients' close is cut off: they leave their map before they
+            # close, so none is reused. asyncpg bounds the pool's close by its command
+            # timeout, and cutting it off would leave the pool registered to this loop.
+            try:
+                async with asyncio.timeout(_CONTENT_CLOSE_S):
+                    await ch.disconnect_content_shard_clients()
+            except Exception:  # noqa: BLE001 — closing is best effort; the line is the read's
+                pass
+            try:
+                await pg.close_pool()
+            except Exception:  # noqa: BLE001 — closing is best effort; the line is the read's
+                pass
 
     try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+        found = asyncio.run(go())
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_BACKUPS_READ_S)}")]
+        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not found:
         return [(line, PASS, passed)]
     return [(line, FAIL if grade == FAIL else WARN, text) for grade, text in found]
+
+
+def _content_capacity_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_capacity` line: each org whose chunks
+    pass a tenth of a content shard's while it holds chunks on pooled shards and has no
+    dedicated shard, which takes them, each namespace that holds more chunks on one shard
+    than a shard holds, which spreads over shards, the pooled shards or an org's dedicated
+    ones when no shard of the set that placement draws from is under its target size, the
+    shards that placement leaves out for totals more than an hour behind, and the shards
+    that did not answer (`content_capacity.findings`); nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_capacity
+
+    passed = (
+        f"every org past {content_capacity.dedicated_chunks()} chunks has dedicated shards, "
+        "no namespace holds more chunks on one shard than a shard holds, and new namespaces "
+        "have a shard under its target size to start on"
+    )
+    return _findings_line("content_capacity", content_capacity.findings, passed)
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

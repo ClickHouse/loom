@@ -148,8 +148,14 @@ class RemovalEffect(BaseModel):
 class CascadeCounts(BaseModel):
     """Decisions of the namespace the cascade handled after their documents were removed."""
 
+    # Decisions retired: their memory was deleted, and a restore of the document within
+    # 14 days brings them back.
     retired: int = 0
+    # Decisions deleted for good after a privacy removal, each counted by the label its
+    # purge recorded. One purged before labels were recorded counts only when your labels
+    # leave no row of the namespace out.
     deleted: int = 0
+    # Decisions a person stood behind, kept with their source gone.
     kept: int = 0
 
 
@@ -737,7 +743,7 @@ class PrecisionBucket(BaseModel):
 
     # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
     # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
-    # agent, worker).
+    # agent, worker; a `replaced` close counts under no closer).
     dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
     value: str
     # Parts closed by a text or anchor change (or by removing the section of code that is
@@ -905,7 +911,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # With `decisions_of`: one per address, in request order; empty otherwise.
     removal_effects: list[RemovalEffect] = Field(default_factory=list)
     # The namespace report: decisions retired, deleted for good and kept after their
-    # document was removed; null with `source_uri` or `decisions_of`, or when unread.
+    # document was removed, of those whose row you can read, a purged one by the label its
+    # purge recorded; null with `source_uri` or `decisions_of`, or when unread.
     cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or

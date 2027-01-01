@@ -1211,7 +1211,8 @@ def wave_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def write_plans(plans: Any, *, links: Any = None) -> None:
         state["waves"].append(SimpleNamespace(links=links.links, parses=[p.parse for p in plans]))
 
-    async def write_effects(org: str, effects: Any, *, actor: str) -> Any:
+    async def write_effects(org: str, effects: Any, *, actor: str, judged: bool) -> Any:
+        assert not judged  # the reconcile writes for no one
         state["effects"].append((dict(effects), actor))
         return link_effects.EffectsResult(closed=3)
 

@@ -40,12 +40,12 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
 from server.auth import namespace_rows, oauth, org_host, pg_service_accounts, tenancy
-from server.auth.attempts import Attempts, client_address
+from server.auth.attempts import Attempts, client_address, known_over
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
-from server.auth.login import session_refused
+from server.auth.login import SentOrg, session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -175,7 +175,7 @@ class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
     # settings.self_signup_org, the only org a sign-up without `invite` may name; with
     # `invite`, the link's org, sent with it.
-    org: str | None = None
+    org: SentOrg | None = None
     # Needed without `invite`; with it the account takes the invitation's email, and one
     # sent must be that one.
     email: Annotated[str, Field(max_length=320)] = ""
@@ -215,8 +215,9 @@ class SelfSignupOutput(BaseModel):
     # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime | None = None
     ignored_args: list[str] = []
-    # With `invite`: whether the account took the invitation's role. False when the grant
-    # failed after the account was made: the link is open again, for the account to accept.
+    # With `invite`: whether the server saw the account hold at least the invitation's role.
+    # False: the account was made but is not known to hold it; keep the link and accept it
+    # signed in, and the server answers the role or that the link admits nobody now.
     invite_accepted: bool = False
 
 
@@ -287,6 +288,30 @@ async def _org_signup_gate(org: str) -> None:
         raise HTTPException(status_code=404, detail={"code": "SELF_SIGNUP_SSO", "message": refusal})
 
 
+async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
+    """With no router under the ClickHouse authority (`org_admins.local`), a sign-up with no
+    invitation link waits (503) while an absorb begun here brings `org` and has not landed
+    it: each of the absorb's passes deletes the org's rows here as its own copies
+    (`org_admins.absorb_brings`). Read before the per-address limit, so a resend after the
+    wait spends none of it, and skipped for an address this process saw over the limit,
+    which `limit` then refuses with no store read. Under the Postgres authority a pass
+    refuses the rows of its orgs it finds rather than deleting them, and a cell runs no
+    pass. A link reads no claim, so a made-up one learns nothing of its org: a live
+    invitation is a row of its org here, which an absorb's checks refuse."""
+    from server.core import org_admins
+
+    if known_over(limit, address):
+        return
+    if await org_admins.absorb_brings(org, get_client()):
+        raise BackendUnavailableError(
+            f"an absorb from another deployment brings org {quoted_name(org)} here and has "
+            "not landed it: sign up once it lands",
+            operation="org_directory",
+            retry_after_s=60,
+            retryable=True,  # nothing was written
+        )
+
+
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
@@ -294,7 +319,10 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     org = _link_org(input.org or "") if input.invite else signup_org(input.org)
     await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
-    if not await human_signups.allow(client_address(request)):
+    address = client_address(request)
+    if not input.invite:
+        await _wait_for_absorb(org, human_signups, address)
+    if not await human_signups.allow(address):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
     if input.invite:
         await _check_link(input, org)
@@ -793,7 +821,7 @@ def _rate_limited(message: str) -> HTTPException:
 
 class AgentSignupInput(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    org: str | None = None  # defaults to settings.self_signup_org
+    org: SentOrg | None = None  # defaults to settings.self_signup_org
     purpose: Annotated[str, Field(max_length=500)] = ""
     ttl_days: Annotated[int, Field(ge=1, le=3650)] | None = 365
 
@@ -838,8 +866,6 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
         # Creates nothing, so the per-address limit does not apply.
         return await _single_user_agent(input, request)
     _signup_gate()
-    if not await _agent_signups.allow(client_address(request)):
-        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     namespace = agent_namespace(input.name)
     if namespace is None:
         raise HTTPException(
@@ -860,6 +886,10 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
             },
         )
     org = signup_org(input.org)
+    address = client_address(request)
+    await _wait_for_absorb(org, _agent_signups, address)
+    if not await _agent_signups.allow(address):
+        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
     write_deadline.start()  # before the check that admits the org

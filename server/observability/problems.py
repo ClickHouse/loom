@@ -190,6 +190,13 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
+    # The org embedding routes that failed verification for the space they must serve,
+    # each "<org> (<role>)", and the orgs whose route a queued model change's rebuild waits
+    # on (`embedding_endpoint.health_rows`). Named only when `embedding_route_names`; None
+    # = not read here.
+    embedding_routes_failing: tuple[str, ...] | None = None
+    embedding_route_rebuild_waits_on: tuple[str, ...] | None = None
+    embedding_route_names: bool = False
     # Per tier, the known lag above 0 of each entry that runs the tier with no failing
     # record on its watermark (`tier_health.passing_lags`). None = not read here.
     code_tier_passing_lags: Mapping[str, Sequence[int]] | None = None
@@ -1431,9 +1438,9 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
-    run.compare_revisions) run as the reader user, so they all fail while ClickHouse
-    refuses it."""
+    memory.aggregate, memory.record.query, run.reliance's read of document passages,
+    run.revision_runs, run.compare_revisions) run as the reader user, so they all fail
+    while ClickHouse refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -1455,8 +1462,8 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
             "code.grep, code.search with a pattern or globs, memory.aggregate, "
-            "memory.record.query, run.reliance, run.revision_runs and run.compare_revisions "
-            "fail while it does.",
+            "memory.record.query, run.reliance's read of document passages, "
+            "run.revision_runs and run.compare_revisions fail while it does.",
             fix,
             source="runtime",
         )
@@ -2204,7 +2211,52 @@ def _outbound_screen_problems(st: HealthState) -> list[Problem]:
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
-NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
+NOT_DEPLOYMENT_FAULTS = frozenset(
+    {"code_tier_failing", "embedding_route_failing", "embedding_route_rebuild_waiting"}
+)
+
+
+def _embedding_route_problems(st: HealthState) -> list[Problem]:
+    """An org's embedding route that failed its verification, and the orgs a queued model
+    change's rebuild waits on. `/v1/health` answers anyone and an org's name is a tenant's,
+    so the orgs are named only as `embedding_route_names` allows; `org.embedding_endpoint`
+    shows each org's admins its route's state and last error."""
+    out: list[Problem] = []
+
+    def which(names: tuple[str, ...]) -> str:
+        return f": {_first_few(names)}" if st.embedding_route_names else ""
+
+    if failing := st.embedding_routes_failing:
+        out.append(
+            Problem(
+                "embedding_route_failing",
+                "warn",
+                f"{len(failing)} org embedding route(s) failed verification against the "
+                f"deployment's vectors and serve nothing{which(failing)}. Their orgs' calls "
+                "go to the deployment's embedder where the route's fallback is on, and wait "
+                "where it is off.",
+                "The org's admin fixes the endpoint, or saves the route again "
+                "(org.set_embedding_endpoint); the recheck worker verifies a failed route at "
+                "each pass, and a platform admin can clear it (/v1/admin/embedding_endpoint.set).",
+                source="runtime",
+            )
+        )
+    if waiting := st.embedding_route_rebuild_waits_on:
+        out.append(
+            Problem(
+                "embedding_route_rebuild_waiting",
+                "warn",
+                f"The queued embedding model change's rebuild waits on {len(waiting)} org(s) "
+                f"whose embedding route is not verified for the new model and whose fallback "
+                f"is off{which(waiting)}: their rows are not re-embedded until it is.",
+                "The org's endpoint serves the new model and its admin saves the route again, "
+                "or the recheck worker verifies it within "
+                "LOOM_EMBEDDING_ROUTE_RECHECK_INTERVAL_S; or a platform admin clears the "
+                "route (/v1/admin/embedding_endpoint.set).",
+                source="runtime",
+            )
+        )
+    return out
 
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
@@ -2313,6 +2365,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _auth_attempt_problems(st)
         + _participant_problems(st)
         + _code_tier_problems(st)
+        + _embedding_route_problems(st)
         + _code_tier_far_behind_problems(settings, st)
         + _memory_link_problems(st)
         + _code_audience_problems(st)

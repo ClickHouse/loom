@@ -15,7 +15,10 @@ first match:
 7. any other tombstone: `deleted`;
 8. no row: `ttl` where documents expire, else `unknown`.
 
-Rules 1 and 2 are the privacy causes that purge; a `deferred` record is never one."""
+Rules 3, 4 and 6 read only audit rows the cascade is served: it runs with no caller, so a
+delete or move row that carries a label, or a tombstone whose candidate rows carry more
+than `deletions.LABEL_LISTS_MAX` label lists, takes none of them. Rules 1 and 2 are the
+privacy causes that purge; a `deferred` record is never one."""
 
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from datetime import datetime
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
+from server.core.naming import target_of
 from server.identity.app import registration
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts, RemovalEvent
@@ -136,19 +140,17 @@ async def _events(
     org: str, gone: Sequence[LineageEdge], facts: Mapping[DocRef, HeadFacts]
 ) -> dict[DocRef, RemovalEvent]:
     """The move row, else the newest delete row, of each tombstoned address that counts
-    for its tombstone (`deletions.removal_events`), one read per document namespace."""
-    deleted_at: dict[DocRef, datetime] = {}
+    for its tombstone (`deletions.removal_events`), one read per document namespace and
+    its derived shadow, of the rows the caller is served (`document_state.removal_events`):
+    with no caller, those that carry no label."""
+    by_ns: dict[str, dict[DocRef, datetime]] = defaultdict(dict)
     for e in gone:
         head = facts.get(e.address)
         if head is not None and head.superseded_at is not None:
-            deleted_at[e.address] = as_aware_utc(head.superseded_at)
-    by_ns: dict[str, dict[str, datetime]] = defaultdict(dict)
-    for (dns, uri), at in deleted_at.items():
-        by_ns[dns][uri] = at
+            by_ns[target_of(e.doc_namespace)][e.address] = as_aware_utc(head.superseded_at)
     out: dict[DocRef, RemovalEvent] = {}
-    for dns, uris in sorted(by_ns.items()):
-        for uri, event in (await document_state.removal_events(org, dns, uris)).items():
-            out[(dns, uri)] = event
+    for ns, deleted_at in sorted(by_ns.items()):
+        out.update(await document_state.removal_events(org, ns, deleted_at))
     return out
 
 

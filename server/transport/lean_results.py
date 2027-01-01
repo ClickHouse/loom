@@ -33,6 +33,7 @@ from pydantic import BaseModel
 
 from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_search import CodeSearchOutput
+from server.code.api.models_symbol import CodeCallersOutput
 from server.core import request_work
 from server.core.fresh import FreshState
 from server.core.ifc import DEFAULT_LABEL
@@ -291,7 +292,8 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    separators = (",", ":") if output_model is CodeSearchOutput else None
+    compact = output_model is CodeSearchOutput or output_model is CodeCallersOutput
+    separators = (",", ":") if compact else None
     text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
@@ -515,8 +517,10 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
+    public_import: tuple[str, str] | None = None,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op: the lean
     shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
@@ -570,13 +574,13 @@ def mcp_op_result(
 
         followups: frozenset[str] = frozenset()
         if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
-            # Both are code tools, which the listing of code tools alone keeps:
-            # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
-            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+            followups = frozenset(
+                candidates.intersection(listed_tool_names(toolset, schema_profile))
+            )
         elif op_name == "code.search":
-            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
-        out = lean_code(op_name, out, arguments, followups=followups)
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
+        out = lean_code(op_name, out, arguments, followups=followups, public_import=public_import)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
     out = on_response(_with_ignored_args(op_name, out, arguments))

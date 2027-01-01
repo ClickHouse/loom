@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 
 from server.clients import bedrock
 from server.clients._retry import unavailable_after_retries
+from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
     EmbedderInputTooLarge,
@@ -126,6 +127,7 @@ class BedrockEmbedder:
 
     async def _fetch(self, texts: list[str], purpose: str) -> tuple[list[list[float]], int | None]:
         who = await customer.require()
+        await routed.unroutable(query=purpose == "search_query")
         for text in texts:
             check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         body = _body(texts, purpose, self.dim)

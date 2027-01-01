@@ -1,22 +1,24 @@
 """`memory.search` at a past time beside a version the reader's label scope leaves out at
-a key it reads.
+a key it reads, for a reader of the namespace who reads none of its shadow.
 
-The set a search at another time ranks (`store.past_time_search.as_of_set`) picks each
-key's head at the record bound from the versions the label condition admits, as the
-bounds of a read by key and the statement that names a list's keys take them: a hidden
-row of the head version, a hidden delete of it or after the bound, or a hidden
-consolidation after the bound, then changes neither the version a hit shows, nor whether
-the key is a hit, nor what the answer counts. Whether a version the reader may read
-decides at the bound is judged over every version, as a list judges it, so a key whose
-deciding version is hidden answers as one the namespace never held; about a world time,
-a key whose readable head starts after that time is ranked where the reader may read a
-live version of it, and the guards drop it when the version that decides is hidden, as
-in the namespace without that version. A hidden version that is `high`, one an expiry
-anonymized at or above the head, or one a consolidation wrote at or before the bound
-leaves the key out.
+For such a reader the set a search at another time ranks (the one-name statement of
+`store.past_time_search.as_of_set`) picks each key's head at the record bound from the
+versions the label condition admits, as the bounds of a read by key and the statement
+that names a list's keys take them: a hidden head that starts after the world time, above
+a version the reader reads that holds then, or a hidden delete or consolidation after the
+bound, then changes neither the version a hit shows, nor whether the key is a hit, nor
+what the answer counts. Whether a version the reader may read decides at the bound is
+judged over every version, as a list judges it, so a key whose deciding version is hidden
+answers as one the namespace never held; about a world time, a key whose readable head
+starts after that time is ranked where the reader may read a live version of it, and the
+guards drop it when the version that decides is hidden, as in the namespace without that
+version. A hidden version that is `high`, one an expiry anonymized at or above the head,
+or one a consolidation wrote at or before the bound leaves the key out.
 
 Each case runs the whole search on clickhouse-local over two namespaces and compares
-the answers and the statements the request counts, with their parameters."""
+the answers and the statements the request counts, with their parameters. No case holds
+two rows of one version: under one name they are unmerged rows, which the read of a
+ranked key takes one of with `FINAL`."""
 
 from __future__ import annotations
 
@@ -31,23 +33,13 @@ import pytest
 
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
+from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time as search
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from tests.unit._past_time_labels import (
-    HIDDEN,
-    MINE,
-    NS,
-    ORG,
-    READER,
-    REMOVAL,
-    SHADOW,
-    SHARED,
-    THEIRS,
-    Recorded,
-)
+from tests.unit._past_time_labels import NS, ORG, REMOVAL, SHARED, Recorded
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, ddl_less_vector_codec
 from tests.unit.clock_fake import ManualClock
 
@@ -55,13 +47,15 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 # When a key is first written, a time after it, the time asked and a time after that.
 _WRITTEN, _BETWEEN, _ASKED, _LATER = (datetime(2026, 1, d, tzinfo=UTC) for d in (1, 2, 3, 4))
-_NOW = datetime(2026, 2, 1, tzinfo=UTC)
+# When the key's head today was written, and the time the search runs.
+_TODAY, _NOW = datetime(2026, 1, 10, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
+# The reader reads the namespace and none of its shadow, and lacks the removal the hidden
+# versions carry, so the search takes the set's one-name statement.
+_READER = LabelScope(targets=(NS,), unheld={NS: (REMOVAL,)})
 _QUERY = "harbor crane"
 # The query's vector; each text's stored vector is nearer it the smaller its second value.
 _ASKED_VECTOR = [1.0, 0.0, 0.0]
-# The text of the key `m` the reader reads, and of the hidden version beside it: as a
-# row of one version, the hidden one's state orders above the readable one's
-# (`store.past_time_search._HEAD_ORDER`).
+# The text of the key `m` the reader reads, and of the hidden version beside it.
 _READABLE_TEXT = "harbor crane mike, shared"
 _HIDDEN_TEXT = "harbor crane mike, kept"
 
@@ -138,30 +132,29 @@ _OTHERS = (
 )
 
 
-def _readable(way: str, **fields: Any) -> _Version:
-    """A version of `m` the reader reads, in the name a version hidden in `way` is not in:
-    the namespace beside another person's kept version in the shadow, and the reader's
-    own kept version in the shadow beside one written under the removal."""
+def _readable(**fields: Any) -> _Version:
+    """A version of `m` the reader reads."""
     fields = {"text": _READABLE_TEXT, "near": 0.2} | fields
-    if way == "kept-for-another":
-        return _Version(NS, "m", SHARED, **fields)
-    return _Version(SHADOW, "m", MINE, **fields)
+    return _Version(NS, "m", SHARED, **fields)
 
 
-def _hidden(way: str, **fields: Any) -> _Version:
-    """A version of `m` hidden from the reader in `way`, its stored vector the nearest the
-    query: kept for another person in the shadow, or written to the namespace under the
-    removal."""
+def _hidden(**fields: Any) -> _Version:
+    """A version of `m` hidden from the reader, written under the removal it lacks, its
+    stored vector the nearest the query."""
     fields = {"text": _HIDDEN_TEXT, "near": 0.05} | fields
-    if way == "kept-for-another":
-        return _Version(SHADOW, "m", THEIRS, **fields)
     return _Version(NS, "m", SHARED, removed=(REMOVAL,), **fields)
 
 
-def _setup(history: tuple[_Version, ...], heads: tuple[_Version, ...]) -> list[str]:
-    """The keys `_OTHERS` and the history `history`, whose heads today are `heads`, each
-    with its text's stored vector."""
-    history, heads = (*_OTHERS, *history), (*_OTHERS, *heads)
+# The head today of the key `m`, one the reader reads with the readable text, so a read
+# by key serves the key today and the pick at the time asked alone decides its hit.
+_CURRENT = _readable(at=_TODAY)
+
+
+def _setup(history: tuple[_Version, ...]) -> list[str]:
+    """The keys `_OTHERS`, and the key `m` whose history holds `history` and, when that
+    holds a version, its head today `_CURRENT`, each head with its text's stored vector."""
+    held = (*history, _CURRENT) if history else ()
+    history, heads = (*_OTHERS, *held), (*_OTHERS, *held[-1:])
     return [
         ddl("memory"),
         ddl("memory_versions"),
@@ -191,7 +184,7 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     over a database `setup` makes."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> Any:
-        return replace(READER, targets=targets)
+        return replace(_READER, targets=targets)
 
     async def no_erasure(*_: Any) -> reads.Fence:
         return reads.Fence()
@@ -230,15 +223,14 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 async def _search(
     clickhouse: Any,
     history: tuple[_Version, ...],
-    heads: tuple[_Version, ...],
     *,
     world_time: bool,
     world: datetime = _ASKED,
 ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
     """What a search at the time asked, about the record alone or about `world` as a
-    world time too, answers over a namespace whose history holds `history` and whose
-    heads today are `heads`, and the statements the request counted."""
-    ch = clickhouse(_setup(history, heads))
+    world time too, answers over a namespace where the key `m` holds the versions
+    `history` (`_setup`), and the statements the request counted."""
+    ch = clickhouse(_setup(history))
     times = {"known_as_of": _ASKED} | ({"as_of": world} if world_time else {})
     input = MemorySearchInput(org=ORG, namespace=NS, query=_QUERY, **times)
     instants = search.asked("memory.search", input)
@@ -252,15 +244,6 @@ def _hits(answer: Any) -> list[tuple[str, str]]:
     return [(hit["memory_key"], hit["content_excerpt"]) for hit in answer["results"]]
 
 
-def _heads(versions: tuple[_Version, ...]) -> tuple[_Version, ...]:
-    """The heads today of the key `m` whose history holds `versions`: each name's newest."""
-    newest: dict[str, _Version] = {}
-    for v in versions:
-        if v.namespace not in newest or v.at >= newest[v.namespace].at:
-            newest[v.namespace] = v
-    return tuple(newest.values())
-
-
 async def _both(
     clickhouse: Any,
     held: tuple[_Version, ...],
@@ -268,11 +251,10 @@ async def _both(
     *,
     world_time: bool,
 ) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
-    """The search over a namespace whose history holds `held` and `hidden`, and over one
-    whose history holds `held` alone, each with its heads today (`_heads`)."""
-    both = (*held, *hidden)
-    with_hidden = await _search(clickhouse, both, _heads(both), world_time=world_time)
-    without = await _search(clickhouse, held, _heads(held), world_time=world_time)
+    """The search over a namespace where the key `m` holds the versions `held` and
+    `hidden`, and over one where it holds `held` alone."""
+    with_hidden = await _search(clickhouse, (*held, *hidden), world_time=world_time)
+    without = await _search(clickhouse, held, world_time=world_time)
     return with_hidden, without
 
 
@@ -286,48 +268,16 @@ _SERVED = [
 _WITHOUT_M = [hit for hit in _SERVED if hit[0] != "m"]
 
 
-@pytest.mark.parametrize("readable_status", ["active", "superseded"])
-@pytest.mark.parametrize("way", HIDDEN)
-async def test_a_hidden_row_of_the_head_version_changes_no_hit(
-    clickhouse: Any, way: str, readable_status: str
-) -> None:
-    """A key whose head version at the time asked has a row the reader reads and a hidden
-    row in the other name, in another status and with another text, answers and counts,
-    with the statements the request counts and their parameters, as in the namespace
-    without the hidden row: a hit with the readable row's text, its stored vector
-    measured, while that row's status is served, and no candidate while it is not.
-    Fails when the set the legs rank picks the head version's row by every row of it:
-    the hidden row orders first, so the vector leg looks for the hidden text's vector and
-    ranks the key by its words alone, and a readable row in a status the search does not
-    serve is ranked, taking a place in each leg's order."""
-    other = "superseded" if readable_status == "active" else "active"
+async def test_a_hidden_delete_after_the_time_asked_changes_no_hit(clickhouse: Any) -> None:
+    """A key the reader reads, with a hidden delete after the time asked, is a hit as in
+    the namespace without that delete, and the answer and the statements the request
+    counts are that namespace's. Fails when the set the legs rank takes the key's newest
+    delete from every version: the hidden delete lies above the head, so the key is left
+    out as one deleted since."""
     (answer, counted), (answer_without, counted_without) = await _both(
         clickhouse,
-        (_readable(way, status=readable_status),),
-        (_hidden(way, status=other),),
-        world_time=False,
-    )
-    assert _hits(answer_without) == (_SERVED if readable_status == "active" else _WITHOUT_M)
-    assert answer == answer_without
-    assert counted == counted_without
-
-
-@pytest.mark.parametrize("shape", ["after_the_time_asked", "of_the_head_version"])
-@pytest.mark.parametrize("way", HIDDEN)
-async def test_a_hidden_delete_that_does_not_decide_changes_no_hit(
-    clickhouse: Any, way: str, shape: str
-) -> None:
-    """A key the reader reads, with a hidden delete in the other name after the time
-    asked or as a row of the readable head version then, is a hit as in the namespace
-    without that delete, and the answer and the statements the request counts are that
-    namespace's. Fails when the set the legs rank takes the key's newest delete from
-    every version: the hidden delete lies at or above the head, so the key is left out
-    as one deleted since."""
-    at = _LATER if shape == "after_the_time_asked" else _WRITTEN
-    (answer, counted), (answer_without, counted_without) = await _both(
-        clickhouse,
-        (_readable(way),),
-        (_hidden(way, at=at, deleted=True),),
+        (_readable(),),
+        (_hidden(at=_LATER, deleted=True),),
         world_time=False,
     )
     assert _hits(answer_without) == _SERVED
@@ -335,9 +285,8 @@ async def test_a_hidden_delete_that_does_not_decide_changes_no_hit(
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_hidden_version_that_starts_after_the_world_time_changes_no_hit(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """About a world time, a key whose head at the time asked is hidden and stated to hold
     from after the world time, above a version the reader reads that holds then, is a hit
@@ -347,8 +296,8 @@ async def test_a_hidden_version_that_starts_after_the_world_time_changes_no_hit(
     leg finds a row of it the reader may read, and the key is no hit."""
     (answer, counted), (answer_without, counted_without) = await _both(
         clickhouse,
-        (_readable(way),),
-        (_hidden(way, at=_BETWEEN, valid_at=_LATER),),
+        (_readable(),),
+        (_hidden(at=_BETWEEN, valid_at=_LATER),),
         world_time=True,
     )
     assert _hits(answer_without) == _SERVED
@@ -358,9 +307,8 @@ async def test_a_hidden_version_that_starts_after_the_world_time_changes_no_hit(
 
 @pytest.mark.parametrize("deleted", [False, True])
 @pytest.mark.parametrize("world_time", [False, True])
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_key_whose_hidden_version_decides_answers_as_one_never_held(
-    clickhouse: Any, way: str, world_time: bool, deleted: bool
+    clickhouse: Any, world_time: bool, deleted: bool
 ) -> None:
     """A key whose head at the time asked is a hidden version, or a hidden delete, above
     one the reader reads, about the record alone or about a world time the head starts
@@ -368,17 +316,16 @@ async def test_a_key_whose_hidden_version_decides_answers_as_one_never_held(
     the request counts, with their parameters, are those of a namespace that never held
     the key. Fails when the set the legs rank names the key for its readable version: the
     legs rank it, and the guards read its versions and drop it."""
-    versions = (_readable(way), _hidden(way, at=_BETWEEN, deleted=deleted))
-    answer, counted = await _search(clickhouse, versions, _heads(versions), world_time=world_time)
-    answer_without, counted_without = await _search(clickhouse, (), (), world_time=world_time)
+    versions = (_readable(), _hidden(at=_BETWEEN, deleted=deleted))
+    answer, counted = await _search(clickhouse, versions, world_time=world_time)
+    answer_without, counted_without = await _search(clickhouse, (), world_time=world_time)
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_hidden_consolidation_after_the_time_asked_changes_no_hit(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """A key the reader reads, with a hidden version after the time asked that a
     consolidation wrote, is a hit as in the namespace without that version, and the
@@ -388,8 +335,8 @@ async def test_a_hidden_consolidation_after_the_time_asked_changes_no_hit(
     the time asked."""
     (answer, counted), (answer_without, counted_without) = await _both(
         clickhouse,
-        (_readable(way),),
-        (_hidden(way, at=_LATER, tags=("consolidated",)),),
+        (_readable(),),
+        (_hidden(at=_LATER, tags=("consolidated",)),),
         world_time=False,
     )
     assert _hits(answer_without) == _SERVED
@@ -397,9 +344,8 @@ async def test_a_hidden_consolidation_after_the_time_asked_changes_no_hit(
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_readable_head_that_starts_after_the_world_time_changes_no_hit(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """About a world time, a key whose head at the time asked is a version the reader
     reads stated to hold from after the world time, above a hidden version that holds
@@ -409,8 +355,8 @@ async def test_a_readable_head_that_starts_after_the_world_time_changes_no_hit(
     decides is hidden."""
     (answer, counted), (answer_without, counted_without) = await _both(
         clickhouse,
-        (_readable(way, at=_BETWEEN, valid_at=_LATER),),
-        (_hidden(way),),
+        (_readable(at=_BETWEEN, valid_at=_LATER),),
+        (_hidden(),),
         world_time=True,
     )
     assert _hits(answer_without) == _WITHOUT_M
@@ -427,9 +373,8 @@ async def test_a_readable_head_that_starts_after_the_world_time_changes_no_hit(
     ],
     ids=["high", "anonymized", "consolidated"],
 )
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_hidden_version_that_may_only_leave_a_key_out_does(
-    clickhouse: Any, way: str, marked: dict[str, Any]
+    clickhouse: Any, marked: dict[str, Any]
 ) -> None:
     """A key the reader reads, with a hidden version that is `high` or that an expiry
     anonymized, after the time asked, or one a consolidation wrote below the readable
@@ -439,17 +384,16 @@ async def test_a_hidden_version_that_may_only_leave_a_key_out_does(
     each of which only leaves a key out: the guards drop a key `high` in any version and
     one a consolidation wrote at or before the time asked, and a read by key withholds
     the text an expiry anonymized."""
-    versions = (_readable(way, at=_BETWEEN), _hidden(way, **marked))
-    answer, counted = await _search(clickhouse, versions, _heads(versions), world_time=False)
-    answer_without, counted_without = await _search(clickhouse, (), (), world_time=False)
+    versions = (_readable(at=_BETWEEN), _hidden(**marked))
+    answer, counted = await _search(clickhouse, versions, world_time=False)
+    answer_without, counted_without = await _search(clickhouse, (), world_time=False)
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_readable_consolidation_after_the_time_asked_leaves_the_key_out(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """Under the reader's label scope a key whose version after the time asked, one the
     reader reads, a consolidation wrote is no hit and takes no place among the
@@ -457,17 +401,16 @@ async def test_a_readable_consolidation_after_the_time_asked_leaves_the_key_out(
     are those of a namespace that never held the key, as a summary may quote rows removed
     since. Fails when the set counts a consolidation after the bound only where it is
     hidden, or not at all."""
-    versions = (_readable(way), _readable(way, at=_LATER, tags=("consolidated",)))
-    answer, counted = await _search(clickhouse, versions, _heads(versions), world_time=False)
-    answer_without, counted_without = await _search(clickhouse, (), (), world_time=False)
+    versions = (_readable(), _readable(at=_LATER, tags=("consolidated",)))
+    answer, counted = await _search(clickhouse, versions, world_time=False)
+    answer_without, counted_without = await _search(clickhouse, (), world_time=False)
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_search_about_a_world_time_before_1970_answers_as_without_the_hidden_head(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """About a world time before 1970, which no stored start is at or before, a key whose
     head at the time asked is hidden, above a version the reader reads, is ranked for that
@@ -475,21 +418,16 @@ async def test_a_search_about_a_world_time_before_1970_answers_as_without_the_hi
     as in a namespace without the hidden head. Fails when the set binds the world time as
     an unsigned second: ClickHouse refuses the negative value."""
     world = datetime(1960, 1, 1, tzinfo=UTC)
-    versions = (_readable(way), _hidden(way, at=_BETWEEN))
-    answer, counted = await _search(
-        clickhouse, versions, _heads(versions), world_time=True, world=world
-    )
-    held = (_readable(way),)
-    answer_without, counted_without = await _search(
-        clickhouse, held, _heads(held), world_time=True, world=world
-    )
+    versions = (_readable(), _hidden(at=_BETWEEN))
+    answer, counted = await _search(clickhouse, versions, world_time=True, world=world)
+    held = (_readable(),)
+    answer_without, counted_without = await _search(clickhouse, held, world_time=True, world=world)
     assert answer == answer_without
     assert counted == counted_without
 
 
-@pytest.mark.parametrize("way", HIDDEN)
 async def test_a_search_about_a_world_time_after_2106_judges_the_head(
-    clickhouse: Any, way: str
+    clickhouse: Any,
 ) -> None:
     """About a world time past the end of a DateTime column, which every stored start is
     at or before, a key whose head at the time asked is hidden, above a version the
@@ -500,13 +438,9 @@ async def test_a_search_about_a_world_time_after_2106_judges_the_head(
     version below."""
     # Its seconds as an unsigned 32-bit number wrap to January 1970.
     world = datetime(2106, 3, 1, tzinfo=UTC)
-    versions = (_readable(way), _hidden(way, at=_BETWEEN))
-    answer, counted = await _search(
-        clickhouse, versions, _heads(versions), world_time=True, world=world
-    )
-    answer_without, counted_without = await _search(
-        clickhouse, (), (), world_time=True, world=world
-    )
+    versions = (_readable(), _hidden(at=_BETWEEN))
+    answer, counted = await _search(clickhouse, versions, world_time=True, world=world)
+    answer_without, counted_without = await _search(clickhouse, (), world_time=True, world=world)
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without

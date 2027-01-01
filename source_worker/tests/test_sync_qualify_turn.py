@@ -247,8 +247,9 @@ async def test_no_probe_for_a_report_that_does_not_pass_the_word_or_a_namespace_
 
 
 async def test_every_claim_lists_the_turn_protocol_words_this_worker_runs() -> None:
-    """Fails when a claim leaves out `mail_members`: the server would write a mirrored mail
-    source's threads with no member check, and answer none of its statuses."""
+    """Fails when a claim leaves out `mail_members`, where the server would write a mirrored
+    mail source's threads with no member check and answer none of its statuses, or
+    `batch_past_refusals`, where a batch would end at each entry refused for itself."""
     sent: list[dict[str, Any]] = []
 
     def serve(request: httpx.Request) -> httpx.Response:
@@ -267,5 +268,10 @@ async def test_every_claim_lists_the_turn_protocol_words_this_worker_runs() -> N
     )
     await loom.claim(["pages"], ["d" * 64])
     [arguments] = sent
-    assert arguments["features"] == ["qualify_canary", "qualify_revision", "mail_members"]
+    assert arguments["features"] == [
+        "qualify_canary",
+        "qualify_revision",
+        "mail_members",
+        "batch_past_refusals",
+    ]
     _CLAIM.validate(arguments)

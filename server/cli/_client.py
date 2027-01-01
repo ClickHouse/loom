@@ -1219,12 +1219,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+class _DirectRequest(urllib.request.Request):
+    """A request that goes to its address itself, whatever proxy the environment names."""
+
+
 @functools.cache
-def _opener() -> urllib.request.OpenerDirector:
-    """The standard library's handlers, the proxy handler included, with `_NoRedirect`
-    in place of the one that follows a redirect. Built at the first request, after
-    `loom` loaded the `.env` file that can hold a proxy variable."""
-    return urllib.request.build_opener(_NoRedirect)
+def _opener(direct: bool = False) -> urllib.request.OpenerDirector:
+    """The standard library's handlers, the proxy handler included unless `direct`, with
+    `_NoRedirect` in place of the one that follows a redirect. Built at the first request,
+    after `loom` loaded the `.env` file that can hold a proxy variable."""
+    no_proxy = [urllib.request.ProxyHandler({})] if direct else []
+    return urllib.request.build_opener(_NoRedirect, *no_proxy)
 
 
 def open_request(req: urllib.request.Request, timeout: float) -> Any:
@@ -1236,7 +1241,7 @@ def open_request(req: urllib.request.Request, timeout: float) -> Any:
     `@`, or `%40` in its host part."""
     if refusal := address_refusal(req.full_url):
         raise urllib.error.URLError(refusal)
-    return _opener().open(req, timeout=timeout)
+    return _opener(isinstance(req, _DirectRequest)).open(req, timeout=timeout)
 
 
 def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, Any]]:
@@ -1262,7 +1267,11 @@ def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[s
 
 
 def _ask(
-    url: str, headers: dict[str, str], data: bytes | None, timeout: float
+    url: str,
+    headers: dict[str, str],
+    data: bytes | None,
+    timeout: float,
+    request: type[urllib.request.Request] = urllib.request.Request,
 ) -> tuple[int, dict[str, Any]]:
     """Send one request to `url`, a POST when `data` is given. For an address
     `address_refusal` refuses no request is built: status 0 with its line."""
@@ -1270,7 +1279,7 @@ def _ask(
     if refusal:
         return 0, {"detail": refusal}
     method = "GET" if data is None else "POST"
-    return _send(urllib.request.Request(url, data=data, method=method, headers=headers), timeout)
+    return _send(request(url, data=data, method=method, headers=headers), timeout)
 
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
@@ -1294,7 +1303,18 @@ def post_bytes(
 
 
 def post_op(
-    base_url: str, op: str, body: dict[str, Any], token: str, timeout: float = 90.0
+    base_url: str,
+    op: str,
+    body: dict[str, Any],
+    token: str,
+    timeout: float = 90.0,
+    *,
+    direct: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    """POST `body` to the op endpoint `<base_url>/v1/<op>`."""
-    return post_json(f"{base_url.rstrip('/')}/v1/{op}", body, token, timeout)
+    """POST `body` to the op endpoint `<base_url>/v1/<op>`. `direct` is for a server on
+    this machine: no proxy can reach it, so the environment's proxy is not used."""
+    url = f"{base_url.rstrip('/')}/v1/{op}"
+    if direct:
+        data = json.dumps(body).encode("utf-8")
+        return _ask(url, json_headers(token), data, timeout, _DirectRequest)
+    return post_json(url, body, token, timeout)

@@ -137,6 +137,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
+    CODE_GRAPH_PROFILE,
     _strip_blob_fields_from_knowledge,
     _without_unused_defs,
     apply_schema_profile,
@@ -816,6 +817,8 @@ def listed_tool_names(toolset: str | None, schema_profile: str | None = None) ->
 
     if selected := _guided_tools.get():
         return set(selected)
+    if graph_listing(toolset, schema_profile):
+        return {LOOM_OP_TOOL_NAME}
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     plugin = plugin_listing(resolved, schema_profile)
     return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
@@ -992,13 +995,14 @@ def upfront_ops(toolset: str | None, schema_profile: str | None) -> set[str]:
     )
 
 
-def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
-    """Apply one loading policy to registry and synthetic descriptors alike."""
+def _with_client_hints(descriptors: list[dict[str, Any]], requested: set[str]) -> None:
+    """Apply loading and result size hints to registry and synthetic tools alike."""
     names = {op.mcp_tool_name for op in ALL_OPERATIONS if op.name in requested}
     names.update(requested & SYNTHETIC_TOOL_NAMES)
     for descriptor in descriptors:
         if descriptor["name"] in names:
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
+    _with_result_size_hints(descriptors)
 
 
 def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
@@ -1092,10 +1096,9 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
     cache may keep either answer."""
     from server.settings import settings
 
-    return (
-        resolve_toolset(toolset, settings.mcp_toolset) == "coding"
-        and str(schema_profile or "").lower() == "compact"
-    )
+    return resolve_toolset(toolset, settings.mcp_toolset) == "coding" and str(
+        schema_profile or ""
+    ).lower() in {"compact", CODE_GRAPH_PROFILE}
 
 
 def tools_follow_loading_header(schema_profile: str | None) -> bool:
@@ -1135,7 +1138,9 @@ def listing_key(method: str, toolset: str | None, schema_profile: str | None) ->
     return (
         method,
         resolve_toolset(toolset, settings.mcp_toolset),
-        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+        CODE_GRAPH_PROFILE
+        if graph_listing(toolset, schema_profile)
+        else resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
         headers,
     )
 
@@ -1229,6 +1234,38 @@ def _identity_and_listing_fields(
     return input_schema
 
 
+def graph_listing(toolset: str | None, schema_profile: str | None) -> bool:
+    """Only the bound coding projection uses the existing operation router alone."""
+    return (
+        str(schema_profile or "").lower() == CODE_GRAPH_PROFILE
+        and lists_follow_code_scope(toolset, schema_profile)
+        and current_code_scope() is not None
+    )
+
+
+_GRAPH_DESCRIPTION = (
+    """Inspect the bound repository. Put operation inputs in arguments.
+
+For architecture, onboarding or a runtime tour, make one call.
+{"op":"code.context_pack","arguments":{}}
+Read all of result.structuredContent on the first call. Its context covers source,
+call paths, nearby code and tests. Follow next. When next.action is "answer",
+answer from this result without rechecking it. Look up only missing details.
+
+Use code.search for locations. For behavior, pass the user's full
+question verbatim as query and request source.
+"""
+    '{"op":"code.search","arguments":{"query":"What does read(0) return?",'
+    '"bodies":"auto","token_budget":2400}}'
+    """
+If a branch or return value is unclear, use code.read for just the
+missing lines (ranges of file:start-end).
+Use code.grep (pattern), code.symbol (name), code.callers, code.callees,
+code.impact or code.edit_context. Discover operations and fields with
+{"op":"help","query":"code"}"""
+)
+
+
 async def _tools_descriptor(
     *,
     schema_profile: str | None = None,
@@ -1250,7 +1287,14 @@ async def _tools_descriptor(
 
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
+    upfront = _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     descriptors: list[dict[str, Any]] = []
+    if selected is None and graph_listing(toolset, schema_profile):
+        # Only discovery changes. Keep the router's input schema, annotations,
+        # grant checks and normal per-operation dispatch.
+        descriptors.append({**LOOM_OP_DESCRIPTOR, "description": _GRAPH_DESCRIPTION})
+        _with_client_hints(descriptors, upfront)
+        return descriptors
     # The guided client already chose a fixed set. A checkout header cannot narrow it.
     plane = "" if selected is not None else listing_plane(toolset, schema_profile)
     code_only = plane == "code"
@@ -1316,10 +1360,7 @@ async def _tools_descriptor(
         )
     if context_alone(toolset):
         descriptors = in_context_order(descriptors)
-    _with_loading_hints(
-        descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
-    )
-    _with_result_size_hints(descriptors)
+    _with_client_hints(descriptors, upfront)
     _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     for d in descriptors:
         d["inputSchema"] = without_empty_values(d["inputSchema"])

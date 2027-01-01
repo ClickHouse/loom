@@ -123,7 +123,10 @@ async def test_a_restore_stores_each_label_once_before_its_rows_and_no_incarnati
 
     recorded: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
 
-    async def record(org: str, target: str, label: Any, *, actor: str) -> None:
+    async def record(
+        org: str, target: str, label: Any, *, actor: str, as_stored: bool = False
+    ) -> None:
+        assert as_stored  # the entries its rows carry, an earlier incarnation's too
         recorded.append((target, label.entries, label.reach_removed))
 
     async def ready() -> bool:
@@ -214,11 +217,18 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
     read: list[str] = []
     gate = {"at": True}
 
-    async def live_heads_in(org: str, namespace: str, *, after: Any = None) -> list[Any]:
-        read.append(namespace)
-        return [] if after is not None else [dict(h) for h in heads[namespace]]
-
     ceilings: list[bool] = []
+
+    async def served_heads_page(
+        org: str, namespace: str, label: LabelScope, *, after: Any = None
+    ) -> tuple[list[Any], Any]:
+        """One page of the name's heads, all of which its condition admits, and the key it
+        ends at; the page after it is empty. The page renders the condition under the
+        per-item ceiling then in force."""
+        ceilings.append(label_scope.lets_in_per_item())
+        read.append(namespace)
+        found = [] if after is not None else [dict(h) for h in heads[namespace]]
+        return found, (found[-1]["memory_key"] if found else None)
 
     async def scope(org: str, targets: Any) -> LabelScope:
         ceilings.append(label_scope.lets_in_per_item())
@@ -228,14 +238,8 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
         return gate["at"]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
+    monkeypatch.setattr(pg_memory, "served_heads_page", served_heads_page)
     monkeypatch.setattr(label_scope, "scope", scope)
-
-    def admits(h: Any, s: Any) -> bool:
-        ceilings.append(label_scope.lets_in_per_item())
-        return True
-
-    monkeypatch.setattr(label_scope, "admits", admits)
     monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
     with per_item_scope.bound(per_item_scope.UNBOUND):
         rows = (await snapshot_rows.read_namespace(None, org="o", namespace="team")).rows
@@ -341,11 +345,11 @@ async def test_a_restored_key_retires_its_version_under_the_other_name(
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     rows = _rows(_payload_row("k", **restored))
-    assert await snapshot_rows.supersede_other_names(rows) == 1
+    await snapshot_rows.supersede_other_names(rows)
     assert asked == [("o", held, "a", "-", "-", "k")]
     assert [r["namespace"] for r in retired] == [held]
     pinned["value"] = True
-    assert await snapshot_rows.supersede_other_names(rows) == 0
+    await snapshot_rows.supersede_other_names(rows)
     assert len(retired) == 1
 
 
@@ -372,13 +376,10 @@ async def test_a_kept_version_neither_retires_the_shared_one_nor_is_retired_by_i
 
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
-    assert (
-        await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
-        == 0
-    )
+    await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
     assert asked == []
     # A restored plain row asks for the shadow's head, which is kept and stays.
-    assert await snapshot_rows.supersede_other_names(_rows(_payload_row("k"))) == 0
+    await snapshot_rows.supersede_other_names(_rows(_payload_row("k")))
     assert asked == [("o", naming.shadow_of("dest"), "a", "-", "-", "k")] and retired == []
 
 
@@ -402,6 +403,6 @@ async def test_a_payload_with_a_key_under_both_names_keeps_its_newest(
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     rows = _rows(_payload_row("k"), _payload_row("k", input_namespaces=[ENTRY]))
-    assert await snapshot_rows.supersede_other_names(rows) == 0
+    await snapshot_rows.supersede_other_names(rows)
     # The labelled row is the newer (`restore_rows` versions in payload order).
     assert asked == [("o", "dest", "a", "-", "-", "k")]

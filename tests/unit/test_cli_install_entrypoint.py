@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._inner_run import run_inner
+
 _CLIENT_ONLY = """
 import importlib.abc
 import runpy
@@ -41,14 +43,8 @@ def _run(entrypoint: str, home: Path, *args: str) -> subprocess.CompletedProcess
         "LOOM_SETTINGS_FILE": "",
         "PYTHONPATH": os.pathsep.join([str(root), str(root / "sdk/python")]),
     }
-    return subprocess.run(
-        [sys.executable, "-P", "-c", _CLIENT_ONLY, entrypoint, "install", *args],
-        cwd=home,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
+    return run_inner(
+        [sys.executable, "-P", "-c", _CLIENT_ONLY, entrypoint, "install", *args], cwd=home, env=env
     )
 
 

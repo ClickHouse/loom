@@ -138,13 +138,21 @@ async def test_get_reads_no_evidence_unless_asked(store: Skills, asked: list[lis
     assert _evidence(with_flag) == (
         2,
         [
-            {"position": 1, "kind": "run", "namespace": NOTES, "id": RUN_ID, "available": True},
+            {
+                "position": 1,
+                "kind": "run",
+                "namespace": NOTES,
+                "id": RUN_ID,
+                "available": True,
+                "state": "available",
+            },
             {
                 "position": 2,
                 "kind": "memory",
                 "namespace": NOTES,
                 "id": MEMORY_ID,
                 "available": True,
+                "state": "available",
             },
         ],
         False,
@@ -183,7 +191,14 @@ async def test_get_withholds_entries_of_an_unreadable_namespace(store: Skills) -
     count, entries, withheld = _evidence(out)
     assert (count, withheld) == (2, True)
     assert entries == [
-        {"position": 2, "kind": "run", "namespace": NOTES, "id": RUN_ID, "available": True}
+        {
+            "position": 2,
+            "kind": "run",
+            "namespace": NOTES,
+            "id": RUN_ID,
+            "available": True,
+            "state": "available",
+        }
     ]
     answer = out.model_dump_json()
     assert VAULT not in answer and VAULT_ID not in answer
@@ -238,7 +253,16 @@ async def test_a_reader_below_writer_gets_the_evidence_of_a_published_revision_o
     assert served.revision == 1
     assert _evidence(served) == (
         1,
-        [{"position": 1, "kind": "run", "namespace": NOTES, "id": RUN_ID, "available": True}],
+        [
+            {
+                "position": 1,
+                "kind": "run",
+                "namespace": NOTES,
+                "id": RUN_ID,
+                "available": True,
+                "state": "available",
+            }
+        ],
         False,
     )
 
@@ -334,8 +358,8 @@ def test_the_cap_takes_whole_drafts_in_the_order_of_names() -> None:
     cited = {f"s{n:02d}": ["entry"] * 400 for n in range(3)}
     cited["s01b"] = ["entry"] * 10
     cited["none"] = []
-    assert usage.drafts_checked(cited) == (["s00", "s01", "s01b"], 1)
-    assert usage.drafts_checked({"a": ["entry"] * 50, "none": []}) == (["a"], 0)
+    assert usage.evidence_checked(cited, {}) == ([], 0, ["s00", "s01", "s01b"], 1)
+    assert usage.evidence_checked({"a": ["entry"] * 50, "none": []}, {}) == ([], 0, ["a"], 0)
     # One call of the memory reader takes the entries of a whole report.
     assert usage.EVIDENCE_CHECKS_MAX <= LIVE_HEADS_IDS_MAX
     said = usage.report_statement(days=30, kept_days=0, listed=0, cut=False, evidence_unchecked=1)

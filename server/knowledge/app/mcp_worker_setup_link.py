@@ -20,8 +20,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
-from server.auth import aliases
+from server.auth import aliases, fail_closed
 from server.auth.context import current_auth
+from server.core import request_work
 from server.core.ascii_case import ascii_lower
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
@@ -220,12 +221,16 @@ async def handle_worker_unlink(input: WorkerUnlinkInput) -> WorkerUnlinkOutput:
         if auth is None:
             return WorkerUnlinkOutput(status="denied")
         try:
-            spellings = await _unlinker(auth, input)
+            spellings, unverified = await _unlinker(auth, input)
             if current_routes() is None:
                 return WorkerUnlinkOutput(status="unavailable")
             src, _ = await _worker_source(input.org, input.namespace, input.name)
             # The caller check again, after the source read it may have outlasted.
-            if await _unlinker(auth, input) != spellings:
+            again, unverified_again = await _unlinker(auth, input)
+            if again != spellings:
+                if unverified or unverified_again:
+                    # A check that could not verify made the two differ: the server's.
+                    request_work.mark_answered_unverified()
                 return WorkerUnlinkOutput(status="denied")
             async with row_lock.scope_transaction(input.org, input.namespace) as conn:
                 await _unlink_on(conn, input, src, spellings, auth)
@@ -236,21 +241,29 @@ async def handle_worker_unlink(input: WorkerUnlinkInput) -> WorkerUnlinkOutput:
     return WorkerUnlinkOutput(status="ok")
 
 
-async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
+async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> tuple[list[str], bool]:
     """The spellings whose links the caller ends: for a collection administrator, every
     verified spelling of the named reader; for a member naming themselves, only their own
-    sign-in subject, since one verified email may tie two accounts."""
+    sign-in subject, since one verified email may tie two accounts. And whether an
+    administrator check that could not verify narrowed them to that subject."""
     subject = await require_worker_member(auth, input.org, input.namespace)
     if input.reader is None:
-        return [subject]
+        return [subject], False
     spellings = await aliases.verified_spellings(input.org, input.reader)
+    if ascii_lower(subject) not in {ascii_lower(s) for s in spellings}:
+        await require_worker_setup_admin(auth, input.org, input.namespace)
+        return sorted(spellings), False
+    # An answer with less: an administrator grant that could not be read marks nothing.
+    admin, unverified = await fail_closed.noting_unverified(_administers(auth, input), apart=True)
+    return (sorted(spellings), False) if admin else ([subject], unverified)
+
+
+async def _administers(auth: AuthInfo, input: WorkerUnlinkInput) -> bool:
     try:
         await require_worker_setup_admin(auth, input.org, input.namespace)
     except WorkerSetupRefused:
-        if ascii_lower(subject) in {ascii_lower(s) for s in spellings}:
-            return [subject]
-        raise
-    return sorted(spellings)
+        return False
+    return True
 
 
 async def _unlink_on(

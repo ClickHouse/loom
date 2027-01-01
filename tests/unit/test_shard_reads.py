@@ -26,7 +26,12 @@ import pytest
 from server.core import ch, content_directory, past_time
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ErasureRunningError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    ErasureRunningError,
+    NamespaceRestoring,
+)
 from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
 from server.knowledge.app import shard_reads as app
@@ -379,6 +384,42 @@ async def test_list_passes_a_window_of_heads_in_key_order_under_the_withholding_
     assert await listed(limit=1) == ([1], 6, 6)
 
 
+@needs_ch
+async def test_a_list_keeps_the_documents_a_shard_owns_of_a_spread_namespace(
+    shard: SearchShard,
+) -> None:
+    """Between a split's flip and its drop the source shard still holds the moved buckets'
+    rows: a list of it keeps the documents whose keys it owns, and its window counts no
+    other."""
+    _members(shard)
+
+    def key(n: int) -> bytes:
+        return n.to_bytes(8, "big") + bytes(8)
+
+    shard.insert("heads", [{**_head(n), "doc_key": key(n)} for n in (1, 2, 3)])
+    client: Any = shard
+
+    async def listed(owned: dict[int, tuple[int, int]] | None) -> tuple[list[int], int]:
+        sql, params = store.list_sql(
+            ORG,
+            [NS],
+            _scope(ANA),
+            HeadCheck(),
+            ListFilter(),
+            after=None,
+            limit=10,
+            window=10,
+            owned=owned,
+        )
+        rows = (await store.run(client, sql, params, store.keyed())).rows
+        found = [int(str(r["doc_key_hex"])[:16], 16) for r in rows if r["passed"]]
+        return found, int(rows[-1]["scanned"])
+
+    assert await listed(None) == ([1, 2, 3], 3)
+    assert await listed({NS: (2, 3)}) == ([2, 3], 2)
+    assert await listed({NS + 1: (2, 3)}) == ([1, 2, 3], 3)
+
+
 # -- knowledge.grep -----------------------------------------------------------------------
 
 
@@ -417,9 +458,17 @@ async def test_grep_narrows_to_readable_documents_holding_a_branchs_terms(
         start: tuple[int, int] | None = None,
         inclusive: bool = True,
         limit: int = 10,
+        owned: dict[int, tuple[int, int]] | None = None,
     ) -> list[int]:
         sql, params = store.grep_terms_sql(
-            ORG, [NS], _scope(ANA), branches, start=start, inclusive=inclusive, limit=limit
+            ORG,
+            [NS],
+            _scope(ANA),
+            branches,
+            start=start,
+            inclusive=inclusive,
+            limit=limit,
+            owned=owned,
         )
         assert sql.startswith(store.GREP_TERMS)
         answer = await store.run(client, sql, params, store.keyed(seconds=5))
@@ -435,6 +484,8 @@ async def test_grep_narrows_to_readable_documents_holding_a_branchs_terms(
     assert await found([both], start=(NS - 1, 9)) == [1, 5]
     assert await found([both], start=(NS + 1, 0)) == []
     assert await found([both, frozenset({gamma})], limit=2) == [1, 4]
+    # Of a namespace spread over shards, the documents whose keys the shard owns.
+    assert await found([both], owned={NS: (2, 9)}) == [5]
 
 
 @needs_ch
@@ -678,7 +729,7 @@ async def test_the_head_functions_answer_their_postgres_twins_shapes(
     # A restoring namespace refuses rather than answer without its heads.
     shard.insert("placement", [{**PLACED, "generation": 1, "state": "restoring"}])
     shard.run("OPTIMIZE TABLE placement FINAL")
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(NamespaceRestoring):
         await shard_heads.heads("acme", "docs", [a])
 
 
