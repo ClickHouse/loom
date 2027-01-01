@@ -213,6 +213,9 @@ async def test_only_the_configured_visitor_branch_contributes_a_writer(
     [
         (0, "if j.Sorted", "j.Sorted = true; if j.Sorted"),
         (-2, "j.pending =", "j.Sorted = true; j.pending ="),
+        (0, "if j.Sorted", "j.ready, j.Sorted = true, true; if j.Sorted"),
+        (-2, "j.pending =", "j.Sorted, j.ready = true, true; j.pending ="),
+        (-2, "j.pending =", "j.ready, j.Sorted = true, true; j.pending ="),
     ],
 )
 async def test_a_changed_option_cannot_select_the_writer(index: int, old: str, new: str) -> None:
@@ -275,6 +278,27 @@ async def test_a_fluent_writer_competes_even_if_it_cannot_join_the_group(write: 
     assert not state.body_group
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        "j.sortedentries, j.entries = nil, j.pending",
+        "j.entries, j.sortedentries = j.pending, nil",
+        "j.sortedentries, j.entries, j.ready = nil, j.pending, true",
+        "j.entries, dst[0] = j.pending, nil",
+        "j.entries, *dst = j.pending, nil",
+        "(j.entries), dst[0] = j.pending, nil",
+        "j.ready, (j.entries) = true, j.pending",
+    ],
+)
+async def test_every_destination_can_replace_the_iterated_list(write: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    rows[-2].body = rows[-2].body.replace("j.pending =", "j.publish(); j.pending =")
+    rows[3] = _unit("EventLog::publish", f"func (j *EventLog) publish() {{ {write} }}", 26)
+    assert await _order(state, rows, _VISIT) == rows
+    assert not state.body_group
+
+
 async def test_a_writer_hidden_by_deduplication_can_still_compete() -> None:
     rows = _visitors()
     candidate = _unit(
@@ -310,6 +334,30 @@ async def test_a_later_receiver_call_can_overwrite_the_update(step: str) -> None
     rows[0].body = rows[0].body.replace("return err", f"{step}; return err")
     rows[2] = _unit(
         "EventLog::Reset", "func (j *EventLog) Reset() { j.names = nil; j.count = 0 }", 11
+    )
+    assert await _order(state, rows, _LOAD) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        "err := j.finish(j.collect(items, accept))",
+        "err := checks[j.collect(items, accept)]()",
+        "finish := j.finish; err := j.collect(items, accept); err = finish(err)",
+        "finish := (j.finish); err := j.collect(items, accept); err = finish(err)",
+        "finish, _ := j.finish, true; err := j.collect(items, accept); err = finish(err)",
+    ],
+)
+async def test_a_saved_or_outer_call_can_run_after_the_delegated_update(statements: str) -> None:
+    rows, state = _load(), _state()
+    _pin(state, rows[1])
+    rows[0].body = rows[0].body.replace("err := j.collect(items, accept)", statements)
+    rows[2] = _unit(
+        "EventLog::finish",
+        "func (j *EventLog) finish(err error) error { "
+        "j.names = j.validated; j.count = len(j.names); return err }",
+        11,
     )
     assert await _order(state, rows, _LOAD) == rows
     assert not state.body_group

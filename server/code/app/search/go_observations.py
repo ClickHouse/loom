@@ -109,6 +109,23 @@ def _writes(receiver: str, body: str) -> set[str]:
     return set(re.findall(rf"(?<![\w.]){receiver}\.(\w+)\s*=(?!=)", body))
 
 
+def _direct_call(receiver: str, prefix: str) -> bool:
+    # An enclosing call, index expression or closure can run after the helper.
+    # The declaration check has already verified matching delimiters.
+    if any(prefix.count(a) != prefix.count(b) for a, b in ("()", "[]", "{}")):
+        return False
+    # A method saved from the receiver can be called later under any name.
+    # Allow preceding calls, field initializers and direct range operands.
+    for use in re.finditer(rf"(?<![\w.]){receiver}\.\w+", prefix):
+        rest = prefix[use.end() :]
+        if rest.startswith(("(", " = ")):
+            continue
+        if prefix[: use.start()].endswith("range ") and rest.startswith(" {"):
+            continue
+        return False
+    return True
+
+
 def _preserved(
     units: dict[str, CodeUnit], owner: str, receiver: str, tail: str, fields: set[str]
 ) -> bool:
@@ -153,8 +170,7 @@ def _delegate(units: dict[str, CodeUnit], action: CodeUnit, fields: set[str]) ->
     if len(calls) > 12 or re.search(r"\b(?:go|defer)\b", source):
         return None
     for call in calls:
-        prefix = source[: call.start()]
-        if prefix.count("{") != prefix.count("}"):
+        if not _direct_call(receiver, source[: call.start()]):
             continue
         helper = units.get(f"{owner}::{call[1]}")
         if not helper or not (target := _writer(helper)):
@@ -170,8 +186,22 @@ def _delegate(units: dict[str, CodeUnit], action: CodeUnit, fields: set[str]) ->
 
 
 def _possible_writes(source: str) -> list[str]:
-    # A competing write need not be a simple assignment to a known receiver.
-    return re.findall(r"\.\s*(\w+)(?:\s*,\s*[\w.]+)*\s*=(?!=)", source)
+    """Count every selector on the left, including grouped and indexed targets."""
+    writes: list[str] = []
+    targets: list[str] = []
+    previous = ""
+    for token in re.findall(r"\n|\w+|[=!:<>]=|\S", source):
+        # A newline after a comma or selector continues the same destination list.
+        if token == "\n" and previous in {",", ".", "(", "[", "*"}:
+            continue
+        if token == "=":
+            writes.extend(targets)
+        if token in {"=", ":=", ";", "{", "}", "\n"}:
+            targets.clear()
+        elif previous == "." and token.isidentifier():
+            targets.append(token)
+        previous = token
+    return writes
 
 
 def _iterated(unit: CodeUnit, options: dict[str, bool]) -> str:
@@ -242,22 +272,22 @@ def _appenders(
             return None
         # A method that returns the receiver or lost a slot during deduplication
         # can still change the list. Require a single verified append per field.
-        writes = [f for f in _possible_writes(source) if f in fields]
+        destinations = _possible_writes(source)
+        writes = [f for f in destinations if f in fields]
         if not writes:
             continue
         if (
             len(writes) != 1
             or writes[0] in writers
+            or options.keys() & set(destinations)
             or units.get(unit.symbol) is not unit
             or not (method := _writer(unit))
         ):
             return None
         obj, body = method
         field = writes[0]
-        if (
-            not re.search(rf"(?<![\w.]){obj}\.{field} = append\({obj}\.{field},", body)
-            or re.search(r"\b(?:func|go|defer)\b", body)
-            or options.keys() & _writes(obj, body)
+        if not re.search(rf"(?<![\w.]){obj}\.{field} = append\({obj}\.{field},", body) or re.search(
+            r"\b(?:func|go|defer)\b", body
         ):
             return None
         writers[field] = unit
