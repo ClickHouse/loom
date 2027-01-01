@@ -33972,7 +33972,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the counts its labels allow** (no migration, no setting, no wire field; a stored
       form: the counts of the `knowledge.legal_hold.place`, `update` and `release` audit
       subjects, and the subject key `counts_withheld` an answer adds;
-      `served_counts.audit_counts_shown`, `legal_holds.audit_subject`,
+      `legal_holds.audit_counts_shown`, `legal_holds.audit_subject`,
       `failure_reason.caller_audit_subject`, `failure_reason.CUT_EVENTS`). N writes a
       placement's `documents` and a change's `would_run.documents` and
       `would_run.erasures` over every document they cover, whoever sent the op, and counts
