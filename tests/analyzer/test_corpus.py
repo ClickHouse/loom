@@ -488,7 +488,7 @@ def test_a_label_case_puts_back_the_label_scope_it_installed(
     monkeypatch.setattr(label_scope, "_labels_possible", None)
     for form in (*labels.FORMS, "own"):
         with labels._narrowed(form):
-            assert label_scope.installed()
+            assert label_scope.scoped()
         assert (label_scope._loader, label_scope._labels_possible) == (None, None), form
 
 
