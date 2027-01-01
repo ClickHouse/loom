@@ -166,8 +166,8 @@ def test_a_private_pass_that_declares_nothing_records_only_its_interval_as_its_w
 def test_a_pass_that_did_no_private_work_keeps_its_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a count declared by a pass that touched no private source is lost, or
-    when its row records a wait other than the one its loop chose."""
+    """Fails when a count declared by a pass that touched no private source is lost, or when
+    its row records a wait other than the one its loop chose."""
     with pass_context.ensure_pass(WORKER) as ctx:
         ctx.outcome = {"items_done": 2}
         pass_context.public_counts(**COUNTS)

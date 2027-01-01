@@ -37,6 +37,7 @@ import {
   takesUnfurl,
   termsLine,
   trackerItemText,
+  turnMapped,
   turnTimesLine,
   UNFURL_APPLIES,
   UNFURL_LABEL,
@@ -116,7 +117,11 @@ export function Overview({
   const ownerLive =
     !hidden && detail.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
-  const turnTimes = turnTimesLine(detail.kind, detail.time_precision_counts);
+  const turnTimes = turnTimesLine(
+    detail.kind,
+    detail.time_precision_counts,
+    !hidden && detail.counts_withheld === true && turnMapped(detail),
+  );
   const okTurn = detail.sync.status === "ok";
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";

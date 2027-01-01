@@ -470,6 +470,12 @@ HOLLOW = (
     f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
     f" AND NOT {OFF_RECORD})"
 )
+# The same two folds for a caller served no key a run's row stores
+# (`key_holders.names_served`: labels that may hide a row of the namespace, a live label set
+# of its shadow they do not read, or a shadow row of a set no longer stored): every run's
+# lists answer it empty, so they read none.
+MEMORY_ACTIVE_UNSERVED = f"(status = 'active' OR {OFF_RECORD})"
+HOLLOW_UNSERVED = f"(status != 'active' AND NOT {OFF_RECORD})"
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -558,6 +564,13 @@ LIST_ORDERS: dict[str, str] = {
     "relied_on_desc": "length(memories_used) DESC, started_at DESC, run_id DESC",
     "relied_on_asc": "length(memories_used) ASC, started_at ASC, run_id ASC",
 }
+# The order each relied-on order takes for a caller served no key a run's row stores: it
+# reads every run's `memories_used` as empty, so the order falls to its ties.
+UNSERVED_ORDERS: dict[str, str] = {
+    "relied_on_desc": "started_desc",
+    "relied_on_asc": "started_asc",
+}
+
 # The duration a curator pass sorts by for a caller not served its figures: 0, the one its
 # row serves (`run_privacy.withhold_pass_figures`), so where a pass falls in an order by
 # duration tells nothing of how long it ran. The shape is `is_pass_run_id`'s; the prefix
@@ -1210,9 +1223,11 @@ __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
+    "HOLLOW_UNSERVED",
     "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
+    "MEMORY_ACTIVE_UNSERVED",
     "NOT_A_CURATOR_ROW",
     "NOT_A_REQUEST",
     "OFF_RECORD",
@@ -1222,6 +1237,7 @@ __all__ = [
     "RUN_COLUMNS",
     "RUN_HEAD_COLUMNS",
     "RUN_TEXT_MATCH",
+    "UNSERVED_ORDERS",
     "count_runs",
     "fetch_run",
     "idle_client_runs",

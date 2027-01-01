@@ -14,6 +14,7 @@ import {
   PRIVATE_TEAMS_WORDS,
   REMOVAL_WORDS,
   silentLine,
+  SOURCE_COUNTS_WITHHELD,
   STORE_WORDS,
   storeHeldLines,
   type KnowledgeSource,
@@ -3845,6 +3846,22 @@ describe("a source's retention", () => {
     const viewed = await row();
     expect(viewed).toHaveTextContent("214 meeting transcripts will be deleted at 14:00 UTC (in 58 min)");
     expect(within(viewed).queryByRole("button", { name: /^Cancel/ })).toBeNull();
+  });
+
+  // Fails when the zeros of a source whose counts the server withheld read as no document
+  // with no date, or a change that found nothing reads as "0 documents will be deleted".
+  it("says withheld counts were not counted, and a change that found nothing by what it reaches", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T13:02:00Z") });
+    admin();
+    const none = { ...PENDING, documents: 0, by_type: {} };
+    sources.listKnowledgeSources.mockResolvedValue(
+      listed({ pending_changes: [none], retention_unknown_time: 0, counts_withheld: true }),
+    );
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(within(r).getByText(SOURCE_COUNTS_WITHHELD)).toBeInTheDocument();
+    expect(r).toHaveTextContent("the documents past retention will be deleted at 14:00 UTC (in 58 min)");
+    expect(r).not.toHaveTextContent("0 documents");
   });
 
   // Fails when Keep it sends anything, when Stop the deletion sends more than the change's

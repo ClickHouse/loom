@@ -4194,10 +4194,10 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the
     # default is an estimate.
     content_move_range_seconds: Annotated[int, LIVE] = Field(default=86_400, ge=60)
-    # The `postings` rows of a content namespace a move copies in one statement, a range in
-    # the order of their key that ends at the key the source reads that many rows on: the
-    # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
-    # Read at each range; the default is an estimate.
+    # The `postings` or `pair_postings` rows of a content namespace a move copies in one
+    # statement, a range in the order of their key that ends at the key the source reads
+    # that many rows on: the copy holds the hash of each target row of its range in memory,
+    # about 16 bytes a row. Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
     # The `term_df` rows, one a (term, level), a split reads at once from its target at the
     # flip and inserts negated on its source, so the source's counts leave out the buckets

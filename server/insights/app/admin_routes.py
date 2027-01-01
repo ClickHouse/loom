@@ -2037,8 +2037,9 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
 
     The round runs in the background; `security_canary.results` reads it. 409
     `PRECONDITION_FAILED` with reason `canary_org_unset` while security_canary_org is
-    empty, and with reason `canary_org_elsewhere` where this server does not take the
-    org's work; nothing starts. 503 while a removal holds the round's lease: retry."""
+    empty, with reason `canary_org_elsewhere` where this server does not take the org's
+    work, and with reason `canary_org_absorbing` while an absorb begun here brings the org;
+    nothing starts. 503 while a removal holds the round's lease: retry."""
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
@@ -2050,6 +2051,12 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
         round_id, started = await security_canary.start_or_attach(org)
     except security_canary.OrgElsewhere:
         raise _canary_org_elsewhere() from None
+    except security_canary.OrgAbsorbing:
+        raise PreconditionFailedError(
+            "an absorb begun here brings security_canary_org and has not landed it: each "
+            "of its passes deletes the org's rows here, so no round runs until it lands",
+            reason="canary_org_absorbing",
+        ) from None
     if started:
         await audit.emit(
             "security_canary.run",

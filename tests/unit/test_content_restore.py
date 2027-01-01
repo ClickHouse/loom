@@ -253,21 +253,57 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert entries == ["new"]
 
 
-def test_a_splits_replay_keeps_the_postings_and_heads_of_its_buckets_documents() -> None:
+def test_a_splits_replay_keeps_the_postings_pairs_and_heads_of_its_buckets_documents() -> None:
     # A bucket's log from before a change of bucket count holds other buckets' documents.
     inside, outside = b"\x80" + bytes(15), b"\x10" + bytes(15)
+    keyed = [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)]
     batch = Batch(
         head_version=7,
         rows={
-            "postings": [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)],
+            "postings": keyed,
+            "pair_postings": keyed,
             "heads": [{"doc_key": k} for k in (inside, outside)],
             "segments": [{"doc_key": inside}],
         },
         size=3,
     )
     kept = restore._in_buckets(batch, 4, {2, 3})
-    assert kept.rows == {"postings": [{"doc_key8": 0x80 << 56}], "heads": [{"doc_key": inside}]}
+    assert kept.rows == {
+        "postings": [{"doc_key8": 0x80 << 56}],
+        "pair_postings": [{"doc_key8": 0x80 << 56}],
+        "heads": [{"doc_key": inside}],
+    }
     assert (kept.head_version, kept.size) == (7, 3)
+
+
+def _posting(term: int, doc: bytes) -> dict[str, Any]:
+    key8 = int.from_bytes(doc[:8], "big")
+    row = {"org_id": 7, "ns_id": 9, "term": term, "level": 0, "doc_key8": key8}
+    return {**row, "content_version": 5, "chunk": 0}
+
+
+async def test_a_moves_replay_inserts_the_logged_postings_and_pairs_the_target_lacks(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A move's replay of what the writers logged since its copy read carries both tables a
+    copy ranges by key, and inserts the rows whose key the target does not hold."""
+    doc = b"d" * 16
+    held, word, pair = _posting(1, doc), _posting(2, doc), _posting(3, doc)
+    logged = {"postings": [held, word], "pair_postings": [pair], "segments": [_segment(doc, 0)]}
+    replayed.logs = {0: [_log(0, 1, 1, AT, **logged)], 1: []}
+    table = restore.content_replay.TABLES["postings"]
+
+    async def present(_c: Any, found: Any, *_a: Any) -> set[tuple[str, ...]]:
+        return {restore.content_replay.present_key(found, held)} if found is table else set()
+
+    async def before_page() -> None:
+        return None
+
+    monkeypatch.setattr(store, "present", present)
+    c: Any = object()
+    out = await restore.replay_postings(c, _entry(), AT, before_page, range(2))
+    assert replayed.inserted == [("postings", [word]), ("pair_postings", [pair])]
+    assert out.postings == 2
 
 
 async def test_each_buckets_read_is_cut_by_its_share_of_the_payload_bytes(

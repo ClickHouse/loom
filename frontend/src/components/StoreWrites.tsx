@@ -41,7 +41,7 @@ export function storeWrites(run: Pick<RunRow, "metadata">): StoreWrites | null {
 
 /** The Wrote cell: the memories written under the run, then the agent's saves to native
  *  memory where it made any ("3 · auto memory 1"). */
-export function WroteCell({ run, className }: { run: RunRow; className?: string }) {
+export function WroteCell({ run, className, unreadTip = "" }: { run: RunRow; className?: string; unreadTip?: string }) {
   // run.list's list is the one the run's close stores: an active run's would read 0.
   if (run.status === "active")
     return (
@@ -52,7 +52,8 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
   const native = storeWrites(run);
   return (
     <span className={className}>
-      {(run.memories_written ?? []).length}
+      {/* A list the server answered unread (`unreadTip`) has no figure to give. */}
+      {unreadTip ? <TipTarget tip={unreadTip}>—</TipTarget> : (run.memories_written ?? []).length}
       {native?.native ? (
         <span className="text-text-muted">
           {" · "}
@@ -65,8 +66,10 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
 
 /** The run's breakdown by store, for its replay; nothing for a run with no counts.
  *  `written` is the memories written under the run as the replay lists them (run.get
- *  reads them live, so a row written after the close is among them). */
-export function StoreWritesSection({ run, written }: { run: RunRow; written: number }) {
+ *  reads them live, so a row written after the close is among them), or null while they
+ *  are unread: a row of a page that did not read its lists, before run.get answers or after
+ *  it fails. */
+export function StoreWritesSection({ run, written }: { run: RunRow; written: number | null }) {
   const counts = storeWrites(run);
   if (!counts) return null;
   const native = NATIVE[counts.client].full;
