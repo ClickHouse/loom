@@ -3498,8 +3498,8 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    as step 2 there describes, until after step 5: no 1.4 process may serve on the new
    build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
    migration 257 adds, the command migration 200's check names past a million turns
-   needs the table migration 199 creates, and the command migration 553's check names past
-   ten million document rows needs the table migration 552 creates. After step 5, clear
+   needs the table migration 199 creates, and the command migration 556's check names past
+   ten million document rows needs the table migration 555 creates. After step 5, clear
    each with step 2's `loom migrate --target` from the new build, then run the dry run
    again until it passes.
    Size the stop first: past a million turns, which the first query below counts as
@@ -4649,7 +4649,7 @@ such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 
 A namespace or user erasure the previous build completes once the label heads exist
-(migration 552), during the rollout or after a rollback, leaves the rows of its scope in
+(migration 555), during the rollout or after a rollback, leaves the rows of its scope in
 `loom.document_label_heads`: addresses, versions, label columns and writers, no text, and
 reports no residue. So does the erasure of a label namespace, at the documents of other
 namespaces it takes whole because their newest row carries the label and its plan admits
@@ -4663,13 +4663,13 @@ since that time and deletes the head rows each left at its document's address (a
 rows alone, for a user's erasure). A wait is kept 90 days after its release finished,
 whether or not its erasure's ledger row, which expires 90 days after the request, is still
 there, so a run within 90 days of the rollout's start finds every release since
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 1338). Once the label heads
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1366). Once the label heads
 exist, during the rollout and after a rollback, run `loom erasure-re-verify --resume`
 with this build's CLI alone: the previous build's run of it takes whole documents of
 other namespaces written since an erasure's census and leaves heads no later run finds
 ([erasure](maintenance.md#erasure)).
 
-Migration 553 copies every row `loom.documents` held before the label heads existed, in
+Migration 556 copies every row `loom.documents` held before the label heads existed, in
 a statement that stops after 240 seconds. Before it runs, the migration
 runner counts the rows of `loom.documents` from part metadata (every row, deleted ones
 included). Past ten million it refuses the boot with a message naming the command below,

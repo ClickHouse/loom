@@ -688,8 +688,8 @@ def test_the_journal_files() -> None:
         "552_search_trace_returned_rows.sql",
         "553_memory_evidence_id_bloom.sql",
         "554_decision_purged_label.sql",
-        "552_document_label_heads.sql",
-        "553_document_label_heads_copy.sql",
+        "555_document_label_heads.sql",
+        "556_document_label_heads_copy.sql",
     ]
 
 
