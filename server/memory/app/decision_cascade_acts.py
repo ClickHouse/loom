@@ -884,7 +884,7 @@ async def _take_beside(
             )
     if behind:
         return True
-    if beside is not None or memory_key in batch.unjudged_there:
+    if beside is not None:
         batch.acted_there.add(memory_key)  # the purge there takes that row
     due = due_by(batch, [memory_key], now)
     done = await decision_purge.purge_other_name(batch.org, [key], vectors="window", due_by=due)
