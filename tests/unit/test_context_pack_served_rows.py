@@ -625,7 +625,10 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
     from server.memory.store import code_links as store_links
     from tests.unit.ch_fake import RecordingCH
 
-    link = _link("src/a.py", "pkg.a::load", "fresh") | {"namespace": home, "memory_id": "id-fix"}
+    # made from the row below: its namespace, writer and id
+    writer = {"agent": "claude-code", "user_id": "-", "session_id": "-", "memory_key": "fix"}
+    link = _link("src/a.py", "pkg.a::load", "fresh") | writer
+    link |= {"namespace": home, "memory_id": "id-fix"}
     out = _pack_of_linked_hits(monkeypatch, {"fix": [link]}, {"fix": home})
     places = out.section_meta["memories"].get("code_places", {})
     assert (f"memory:{home}/fix" in places) is listed
@@ -649,7 +652,8 @@ def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
 
     def memory_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         # The row names no file itself: only its link reaches it, in its own namespace.
-        reached = params.get("ls_t0") == home and (home, "id-fix") in params.get("linked", [])
+        stored = (home, "claude-code", "-", "-", "fix", "id-fix")
+        reached = params.get("ls_t0") == home and stored in params.get("linked", [])
         return [row] if reached else []
 
     async def for_paths(

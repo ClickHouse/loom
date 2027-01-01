@@ -739,7 +739,7 @@ async def _handle_memory_list(
     await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(out.entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     if input.deleted_only:  # after the link read, whose shape this one's budget covers
         await mark_restore_refused(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
@@ -1579,7 +1579,7 @@ async def _score_entries(
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
-        set_states(entries, await read_states("memory.list", input.org, rows))
+        set_states(pairs, await read_states("memory.list", input.org, rows))
     return entries
 
 
@@ -2031,6 +2031,7 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
     # answers under that alias, never under its own key unless that was asked too.
     results: dict[str, MemoryGetOutput] = {}
     answered: dict[str, MemoryRow] = {}
+    row_of: dict[str, MemoryRow] = {}  # each answer's row, by the key asked
     for k in input.memory_keys:
         if k in fetched:
             row, served = fetched[k]
@@ -2048,6 +2049,7 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         else:
             continue
         answered[str(row.memory_id)] = row
+        row_of[k] = row
     high = [
         {"memory_key": r.memory_key, "memory_id": mid, **audit_label.subject_field(r)}
         for mid, r in answered.items()
@@ -2072,7 +2074,7 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         note_row(r)
     if wants_states(input.fields):
         states = await read_states("memory.bulk_get", input.org, list(answered.values()))
-        set_states(results.values(), states)
+        set_states([(out, row_of[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

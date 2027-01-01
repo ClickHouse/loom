@@ -6202,7 +6202,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_code_links
     INDEX idx_memory_code_links_anchored_path anchored_path TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
-ORDER BY (org, code_namespace, path, qualified_name, namespace, memory_id)
+ORDER BY (org, code_namespace, path, qualified_name, namespace, memory_id, agent, user_id, session_id, memory_key)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_copy_rule_runs
@@ -6380,7 +6380,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_event_refs
     `version` UInt64
 )
 ENGINE = ReplacingMergeTree(version)
-ORDER BY (org, namespace, memory_id, code_namespace, ref)
+ORDER BY (org, namespace, memory_id, code_namespace, ref, agent, user_id, session_id, memory_key)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_evidence
