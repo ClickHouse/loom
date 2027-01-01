@@ -2856,6 +2856,36 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   once its metric log no longer holds the load's start, is left out, so the judge fails it
   as not measured. The judge adds the model's other cost lines and needs the total at or
   below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
+- The restore gate needs a restored service serving within 4 hours (`serving_s`). Its
+  `pooled` figures are one pooled shard's restore, run as the [restore
+  runbook](../operations/backup-and-recovery.md#under-the-postgres-authority) says: a full
+  shard's rows in 10,000 namespaces, each loaded whole documents at a time until it holds
+  10^5 chunks, on writer replicas of 2 × 32 vCPU, with
+  `knowledge_content_recount_now_concurrency` and `knowledge_content_recount_range_postings`
+  at their defaults, 8 and 5 × 10^7. Each namespace is then one term range, so its recount
+  gains only from the restore bringing 8 namespaces back at once. The figures record how the
+  run was set up: the shard's chunks (`chunks`), its namespaces (`namespaces`), its largest
+  namespace's word postings (`largest_namespace_postings`, the namespace's `sum(postings)`
+  in `term_df` where `term` is not 0, which the recount plans its ranges from), the vCPU the
+  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
+  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 5 × 10^7 word
+  postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
+  settings fails the check that the shard was restored as the runbook says, and its remedy
+  is the run done again as the runbook says. They record how it went: the shard's seconds
+  from its restore's start to its serving again (`serving_s`), the seconds each of its
+  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  (`recount_postings`) and one range statement's postings a second over the threads it ran
+  on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
+  recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
+  so the check takes the recount's share of the time as `recount_range_s` over
+  `concurrency`, and its other steps' as `serving_s` less that share. It names the recount's
+  rate in its share beside the rate its word postings need in what the other steps leave of
+  the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
+  shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
+  it is more statements at once on the same vCPU, through a higher default
+  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
+  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
+  the shard's other steps: its copy and each namespace's own.
 
 #### Rung H3
 
@@ -2906,11 +2936,17 @@ The judge holds rung `H3` to these lines:
   corpus's at every checkpoint both of rung `H1`'s runs measured. A lighter table, or no
   checkpoint both runs measured, fails the rung. The rig's checks and the slope check are
   recorded with their verdicts.
-- `moves`: a namespace's writes wait at most 5 minutes across its move; a move, then its
-  target lost before its next backup and restored, loses no acknowledged document; an org
-  move across the authority switch, with a shard restore, a masking pass under a hold and a
-  write burst, loses no acknowledged document and keeps every held version; a per-org
-  restore asked during a move's step-9 window waits it out.
+- `moves`: a whole namespace's writes wait at most 5 minutes across its move
+  (`write_pause_s`), and a split's moved buckets' writes at most an hour (`split_pause_s`),
+  a pause that holds the split's `term_df` recount, whose rate is recorded
+  (`split_recount_postings_per_s`); every user erasure of the moved buckets' documents asked
+  during a split's pause has finished once the erasure recovery worker's stale threshold,
+  300 s, and one of its passes (`erasure_recovery_interval_seconds`) have gone by after the
+  split's flip, none abandoned or still running (`split_erasures_unfinished` counts them
+  then); a move, then its target lost before its next backup and restored, loses no
+  acknowledged document; an org move across the authority switch, with a shard restore, a
+  masking pass under a hold and a write burst, loses no acknowledged document and keeps
+  every held version; a per-org restore asked during a move's step-9 window waits it out.
 - `org_deletion`: the times from the request to the commit that deletes the org's keys, to
   the shard step's done and to the last object deleted are recorded. No search of the org
   serves a hit after the key commit, and every dedicated replica's cache is empty when the

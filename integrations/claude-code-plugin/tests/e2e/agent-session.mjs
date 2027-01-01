@@ -65,6 +65,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_PROGRESS_KEYS } from "../../lib/off-record-gate.mjs";
 import { sessionView } from "../../lib/session-lineage.mjs";
 import { tmpStatePath } from "../../lib/tmp-state.mjs";
+import { removeDir } from "../hook-sandbox.mjs";
 import { appServer, jsonLines } from "./codex-app-server.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
@@ -955,7 +956,7 @@ async function main() {
     await fake.close();
     // An agent's own background process may still be writing under the home.
     try {
-      fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      await removeDir(box.dir);
     } catch {
       /* a temp directory the OS cleans */
     }

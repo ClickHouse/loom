@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { instructionBlock, promptsGetPointers } from "../lib/agent-instructions.mjs";
 import { promptPointersSetting, repoIdentity } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
+import { removeDir } from "./hook-sandbox.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 
@@ -410,6 +411,6 @@ export async function runSession({
   } finally {
     server.close();
     unseal(box.dir);
-    fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeDir(box.dir);
   }
 }
