@@ -7,8 +7,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import label_scope, request_work
-from server.core.ch import CHClient, get_client
+from server.core.ch import get_client
 from server.core.naming import target_of, target_sql
+from server.core.repo_base import _CHClient
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_search import MemorySearchInput
@@ -175,7 +176,7 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     return int(rows[0]["n"]) if rows else 0
 
 
-async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: CHClient) -> int:
+async def key_support_count(org: str, namespace: str, memory_key: str, *, ch: _CHClient) -> int:
     """The live belief sources of the live memories at `memory_key` in `namespace` that the
     request is served (`_key_support_sql`), as memory.backlinks counts them: none of
     another row of the key the request's label scope or read scope leaves out, such as a

@@ -464,7 +464,7 @@ async def test_the_orphan_sweep_retires_the_rows_of_paths_the_index_no_longer_ho
         SimpleNamespace(repo=store, org="o", ns="n"), counters
     )
 
-    grace = 2 * int(settings.code_ingest_max_pass_seconds)
+    grace = 2 * settings.code_ingest_max_pass_seconds
     # a read that came back full is read again, until both come back short
     tables = ("code_test_facets", "code_contract_facets")
     assert store.asked == [(table, grace, 100) for _ in range(3) for table in tables]
