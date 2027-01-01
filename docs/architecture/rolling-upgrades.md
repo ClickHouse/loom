@@ -37018,6 +37018,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1392. **Under the Postgres authority a read made for a caller waits only for the revisions
+      its label scope admits** (no migration, no setting, no wire field; no stored row
+      changes shape). On N a read of ClickHouse that waits for publication for a caller
+      (`memory.list`, `memory.history`, a past-time read, `memory.search_trace`, a search
+      at a past time, `memory.definitions.disputes`, `memory.proposals`,
+      `memory.dedup.list`, the namespace reports and the other callers that pass `scope`)
+      waits at the barrier for a name its scope reads whole, and, in a name whose rows the
+      scope may leave out (the derived shadow, and the namespace where a removal entry the
+      caller does not hold lapsed), for the revisions whose journal row the scope admits
+      or is not found. A probe that stops at the first row of each name runs first, and
+      only when it finds one a statement that reads at most 1,000 owed deliveries, 1,000
+      markers and 1,000 parked deliveries of each name, both as private work. A name
+      holding more owed deliveries or markers is read again until the wait ends (503
+      `PROJECTION_BEHIND` past it); one holding more parked deliveries, those parked with
+      their payload cleared not counted, holds a parked write for the read, which names
+      `writes_parked` or refuses a review queue. Below that bound a write the caller does
+      not read holds no N read, answers no 503, names no `writes_parked`, refuses no
+      review queue, withholds no `bulk_revision` and leaves no `projection` line in a
+      report's `skipped`. N-1 waits for every revision of the names it reads, so any of
+      those can follow a write to a row the caller does not read. `namespace.rollback`
+      waits for the names its caller may not read whole as the rule on its removal totals
+      states, through this probe and statement on N: at most 1,000 owed deliveries and
+      1,000 delivery markers a name, read again while a name holds more. N-1 reads them in
+      one statement of at most 1,000 rows, owed deliveries and delivery markers together,
+      and answers 503 `PROJECTION_BEHIND` past it. Neither build counts the time of those
+      reads toward `LOOM_PG_PROJECTION_WAIT_MS`. A document read or search at a past time
+      holds the request's store figures back as the rule on that hold states, on N under
+      the scope its wait then follows (`request_work.scope_and_withhold` in
+      `past_time.get_past` and `search_past`): N waits for the revisions that scope
+      admits, N-1 for every revision of the namespace. A judgment of a search trace's hits
+      that name no row (`key_holders.trace_hits_read`) also asks Postgres on N, unless
+      those hits are all entity summaries, whether the derived shadow holds a revision of
+      a label set no longer stored, or whose journal row is not found, that ClickHouse may
+      not show yet, or, when a chunk hit is judged, an unconfirmed marker of a chunk
+      written to the shadow (`pg_memory.other_sets_unpublished`), and serves none of those
+      hits while it does. N-1 waits at the barrier for such a revision whose delivery is
+      owed, which also confirms those markers (on SharedMergeTree it reads sequentially
+      instead), then judges the hits; for one whose delivery is parked it neither waits
+      nor refuses, and judges the hits by what ClickHouse holds. So N refuses those hits
+      while such a delivery is parked, where N-1 may serve them, and on a replicated
+      ClickHouse N refuses a judgment with a chunk's hit among its hits after a chunk is
+      written to the shadow, until a confirm sees its rows, where N-1 waits for that
+      confirm and serves them. N judges the keys a run's row stores (`run.get`,
+      `run.list`, `run.reliance`) and the `run.list` fold check by the same rule: under
+      the Postgres authority each sends the Postgres statement once every live set is read
+      and serves no stored key while it finds such a row. N-1 judges those keys as it judges
+      such hits: it waits for every revision of the namespaces it reads and their shadows,
+      so its `run.list` and `run.reliance` answer `stored_keys_unread` when a revision the
+      caller does not read stays owed or unconfirmed past the wait, and it judges
+      by what ClickHouse holds while such a delivery is parked, so it may serve keys N
+      leaves out. While both builds serve, the same read can wait, answer 503 or note
+      a parked write by the replica that served it. The statements read
+      the tables N-1 reads and write nothing. No operator step is needed and a rollback
+      needs none. `tests/unit/test_reads_wait_for_readable_revisions.py` and
+      `tests/unit/test_key_holders.py` check N's side, and the `integration-postgres` job
+      runs N's statements (`tests/integration/test_pg_delivery_barrier.py`); the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

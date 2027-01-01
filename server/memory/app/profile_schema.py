@@ -177,6 +177,8 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
         # the reader's: the worker builds nothing under it either.
         return ProfileStructuredOutput(status="no_schema")
     sha = str(schema["schema_sha256"])
+    # Every revision, whatever the caller reads: the digest the status compares is taken
+    # over the user's facts as the worker builds from them, with no label condition.
     await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     with own_write_reads():
         row = await profile_sources.profile_row(

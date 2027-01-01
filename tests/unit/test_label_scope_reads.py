@@ -713,7 +713,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
-            "server.memory.store.pg_memory:_parked_exists",
+            "server.memory.store.pg_memory:_parked_kind",
             "server.memory.store.pg_memory:fold_usage",
             "server.memory.store.pg_memory:head_seqs",
             "server.memory.store.pg_memory:heads_holding_ids",

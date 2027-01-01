@@ -149,12 +149,15 @@ def sent(seeded: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return statements
 
 
-async def _read_through_the_index(conn: Any, sent: list[str]) -> None:
+async def _read_through_the_index(
+    conn: Any, sent: list[str], indexes: tuple[str, ...] = ("memory_deliveries_owed",)
+) -> None:
+    """Each statement sent reads each of `indexes` under its generic plan."""
     assert sent
     for sql in sent:
         plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
         text = "\n".join(r[0] for r in plan)
-        assert "memory_deliveries_owed" in text, text
+        assert all(index in text for index in indexes), text
 
 
 async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
@@ -318,11 +321,13 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
     revisions, the first's journal row carries a removal the caller does not hold; a third
     owed revision points at no journal row; its derived shadow owes one revision of a label
     set the caller holds and one of a set it does not; "c", no target of the caller's,
-    owes one too. Fails when Postgres refuses the read of what the wait waits for or of the
-    markers it confirms, when that read takes a revision whose row the scope leaves out, a
-    direct write's marker or another org's, leaves out one it admits or whose journal row
-    is not found, answers past its bound, or reads the owed deliveries past their index;
-    rolled back, so the other tests see the seeded rows."""
+    owes one too. Fails when Postgres refuses the probe, the read of what the wait waits
+    for or of the markers it confirms, when that read takes a revision whose row the scope
+    leaves out, a direct write's marker or another org's, leaves out one it admits or whose
+    journal row is not found, answers for a name holding more owed deliveries or markers
+    than it reads, answers no parked delivery for one holding more parked ones, or reads
+    the owed deliveries past their index; rolled back, so the other tests see the seeded
+    rows."""
     conn, _ = seeded
     settled, parked, _ = _DELIVERIES[ORG]["a"]
     hidden, read = settled + parked + 1, settled + parked + 2
@@ -386,15 +391,169 @@ async def test_a_wait_over_the_revisions_its_caller_reads_reads_and_confirms_tho
             found = await pg_memory.unpublished(
                 ORG, ["a", shadow, "c"], searched, marked=with_markers, scope=scope
             )
-            assert found is not None
-            assert sorted(found) == sorted(owed + [("a", read, marked)] * with_markers)
+            assert found is not None and not found.parked
+            assert sorted(found.revisions) == sorted(owed + [("a", read, marked)] * with_markers)
+        # "a"'s parked deliveries point at journal rows the scope admits, of no key's head.
+        for kind, held in (("history", True), ("heads", False)):
+            found = await pg_memory.unpublished(
+                ORG, ["a"], searched, marked=False, scope=scope, parked=kind
+            )
+            assert found is not None and found.parked is held, kind
+        # The probe: "a" owes no audit row, and its parked deliveries owe the other targets.
+        audit = pg_memory.AUDIT_ROW
+        assert not await pg_memory.unpublished_any(ORG, ["a"], audit, marked=False, parked=False)
+        assert await pg_memory.unpublished_any(ORG, ["a"], audit, marked=True, parked=False)
+        assert await pg_memory.unpublished_any(ORG, [shadow], searched, marked=False, parked=False)
+        row = pg_memory.MEMORY_ROW
+        assert not await pg_memory.unpublished_any(OTHER, ["b"], row, marked=True, parked=False)
+        assert await pg_memory.unpublished_any(OTHER, ["b"], row, marked=True, parked=True)
         monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
-        assert await pg_memory.unpublished(ORG, ["a"], searched, marked=True, scope=scope) is None
+        # Past the bound: three owed deliveries of "a" make the wait read again, and its
+        # forty parked ones, none of a key's head, count as one parked.
+        assert await pg_memory.unpublished(ORG, ["a"], searched, marked=False, scope=scope) is None
+        found = await pg_memory.unpublished(
+            ORG, ["a"], row, marked=False, scope=scope, parked="heads"
+        )
+        assert found == pg_memory.Pending([pg_memory.Unpublished("a", 100000, 0)], True)
+        found = await pg_memory.unpublished(ORG, ["a"], audit, marked=True, scope=scope)
+        assert found == pg_memory.Pending([pg_memory.Unpublished("a", read, marked)], False)
         await _read_through_the_index(conn, sent)
         later = await marker(ORG, "memory_embeddings", read)
+        # A third marker of "a" past the bound of two.
+        assert await pg_memory.unpublished(ORG, ["a"], audit, marked=True, scope=scope) is None
         kept = unconfirmed.Kept({"a": frozenset({marked, direct})}, {"a": frozenset({read})})
         stored = await unconfirmed.kept(ORG, kept, 10)
         assert [s.id for s in stored] == [marked, later]
+    finally:
+        await transaction.rollback()
+
+
+async def test_a_shadow_row_of_another_set_that_clickhouse_may_lack_is_found(
+    seeded: tuple[Any, dict[tuple[str, str], int]],
+    sent: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_memory.other_sets_unpublished`. Shadows owing their memory rows: "x"'s revision
+    1 of set 7 and 2 of set 9; "y"'s of set 9, parked with its payload cleared, which
+    never sends; "z"'s of set 9, parked; "w"'s of set 9 sent, its delivery marker
+    unconfirmed; "v"'s pointing at no journal row; and another org's "x" shadow owes one
+    of set 11. "t" owes only audit rows of set 9, one delivery owed and one parked. "d"
+    holds one unconfirmed marker of a direct write of a chunk, which names no revision.
+    Fails when Postgres refuses the statement, when it answers for a revision of a live
+    set, another org's, one parked with its payload cleared or one that owes no memory
+    row, misses an owed, parked or unconfirmed one of another set or one with no journal
+    row, misses the chunk's marker when a chunk hit is judged or counts it when none is,
+    or answers for it once it is confirmed and gone, sends a statement for hits judged
+    by entity summaries alone, answers a shadow past the bound as holding none, or reads
+    a kind other than through its index; rolled back, so the other tests see the seeded
+    rows."""
+    conn, _ = seeded
+    row, audit = pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
+    leased, parked, settled = "now() + interval '30 seconds'", "'infinity'", "now()"
+    shadows = {n: naming.shadow_of(n) for n in ("x", "y", "z", "w", "v", "t", "d")}
+    # (org, shadow, seq, label set, targets, lease, last error); a settled delivery owes
+    # no target, and a parked one carries the fence a wait covers.
+    revisions = [
+        (ORG, shadows["x"], 1, 7, row, leased, ""),
+        (ORG, shadows["x"], 2, 9, row, leased, ""),
+        (ORG, shadows["y"], 1, 9, row, parked, pg_memory.PAYLOAD_CLEARED),
+        (ORG, shadows["z"], 1, 9, row, parked, "boom"),
+        (ORG, shadows["w"], 1, 9, 0, settled, ""),
+        (ORG, shadows["t"], 1, 9, audit, leased, ""),
+        (ORG, shadows["t"], 2, 9, audit, parked, "boom"),
+        (OTHER, shadows["x"], 1, 11, row, leased, ""),
+    ]
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        for org, shadow, seq, label_set, targets, lease, error in revisions:
+            await _journal_rows(conn, org, shadow, "generate_series($3::bigint, $3::bigint)", seq)
+            await conn.execute(
+                "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
+                "jsonb_build_object('label_set_id', $4::bigint)) "
+                "WHERE org = $1 AND namespace = $2 AND seq = $3",
+                org,
+                shadow,
+                seq,
+                label_set,
+            )
+            fenced = "now()" if lease == parked else "NULL"
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                f"fenced_until, last_error) VALUES ($1, $2, $3, $4, {lease}, {fenced}, $5)",
+                org,
+                shadow,
+                seq,
+                targets,
+                error,
+            )
+        await _point_at_journal(conn)
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq, "
+            "committed_at) SELECT org, namespace, 'memory', '[]', 1, seq, committed_at "
+            "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
+            ORG,
+            shadows["w"],
+        )
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            f"committed_at) VALUES ($1, $2, 1, $3, {leased}, now())",
+            ORG,
+            shadows["v"],
+            row,
+        )
+        # Markers of many other namespaces and of the other org, so a read that scans the
+        # table reads thousands.
+        await conn.execute(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
+            "SELECT o, 'm' || i, 'memory_chunks', '[]'::jsonb, 1 "
+            "FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, generate_series(1, 5) s",
+            ORG,
+            OTHER,
+        )
+        await conn.execute("ANALYZE loom.memory_unconfirmed")
+        key, chunk = {"loom.memory"}, {"loom.memory", "loom.memory_chunks"}
+        entity = {"loom.entity_summaries"}
+
+        async def found(org: str, name: str, sets: set[int], tables: set[str] = key) -> bool:
+            return await pg_memory.other_sets_unpublished(org, shadows[name], sets, tables)
+
+        assert await found(ORG, "x", {7})
+        assert not await found(ORG, "x", {7, 9})
+        assert not await found(ORG, "y", {7})
+        assert await found(ORG, "z", {7})
+        assert not await found(ORG, "z", {9})
+        assert await found(ORG, "w", {7})
+        # Entity summaries leave no delivery and no marker: nothing is asked of Postgres.
+        asked = len(sent)
+        assert not await found(ORG, "w", {7}, entity) and len(sent) == asked
+        assert not await found(ORG, "w", {9})
+        assert await found(ORG, "v", {7, 9})
+        assert not await found(ORG, "t", {7}, chunk)
+        assert await found(OTHER, "x", {7})
+        # A direct write's marker names no revision: it counts until it is confirmed, when
+        # the hits are judged by the table it names.
+        assert not await found(ORG, "d", {7}, chunk)
+        direct = await conn.fetchval(
+            "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version) "
+            "VALUES ($1, $2, 'memory_chunks', '[]', 1) RETURNING id",
+            ORG,
+            shadows["d"],
+        )
+        assert await found(ORG, "d", {7}, chunk)
+        assert not await found(ORG, "d", {7}) and not await found(ORG, "d", {7}, entity)
+        await conn.execute(
+            "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = $2 AND id = $3",
+            ORG,
+            shadows["d"],
+            direct,
+        )
+        assert not await found(ORG, "d", {7}, chunk)
+        indexes = ("memory_deliveries_owed", "memory_deliveries_parked", "memory_unconfirmed_pkey")
+        await _read_through_the_index(conn, sent, indexes)
+        # Past the bound of one: "x"'s two owed revisions, both of live sets, are not judged.
+        monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 1)
+        assert await found(ORG, "x", {7, 9})
     finally:
         await transaction.rollback()
 
@@ -514,7 +673,10 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
     # cleared, or one of another namespace or org counts, when a parked write of a
     # namespace read does not, when a live search counts a parked revision that is no
     # longer its key's live head (superseded, or a delete), or when the probe reads past
-    # the parked index.
+    # the parked index. The same for a wait over the revisions its caller reads, which
+    # also fails when it counts a parked revision the caller does not read, or a name
+    # holding more parked deliveries than it reads does not count, or one holding more
+    # parked with their payload cleared does.
     import asyncpg
 
     async with own_database() as dsn:
@@ -644,6 +806,86 @@ async def test_a_search_barrier_finds_a_parked_write_through_its_index(
             # Not asked for: the statement has no parked probe.
             plain = await pg_memory.barrier(ORG, ["p"], pg_memory.SEARCHED)
             assert plain == pg_memory.Barrier({}) and "'parked'" not in sent[-1]
+
+            # A wait over the revisions its caller reads. "w" holds two parked revisions, the
+            # first its key's live head, whose rows carry a removal the caller does not
+            # hold; "r" a second delivery parked with its payload cleared.
+            entry = "src#1:everyone"
+            await owe(ORG, "w", row, parked, refused, live={})
+            await revision(ORG, "w", 2, str(uuid.uuid4()))
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                "fenced_until, last_error) VALUES ($1, 'w', 2, $2, 'infinity', now(), $3), "
+                "($1, 'r', 2, $2, 'infinity', now(), $4)",
+                ORG,
+                row,
+                refused,
+                pg_memory.PAYLOAD_CLEARED,
+            )
+            await conn.execute(
+                "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', $2::jsonb) "
+                "WHERE org = $1 AND namespace = 'w'",
+                ORG,
+                json.dumps({"reach_removed": [entry]}),
+            )
+            await _point_at_journal(conn)
+            names = ("p", "q", "r", "s", "u", "v", "w")
+            hides = label_scope.LabelScope(targets=names, unheld={"w": (entry,)})
+            holds = label_scope.LabelScope(targets=names)
+
+            async def held(
+                namespaces: Any, kind: Any, scope: label_scope.LabelScope = hides
+            ) -> bool:
+                found = await pg_memory.unpublished(
+                    ORG, namespaces, searched, marked=False, scope=scope, parked=kind
+                )
+                assert found is not None
+                owes = "s" in namespaces
+                assert found.revisions == ([pg_memory.Unpublished("s", 1, 0)] if owes else [])
+                return found.parked
+
+            sent.clear()
+            for kind in ("heads", "history"):
+                assert await held(["p"], kind), kind
+                assert await held(["w"], kind, holds), kind
+                assert not await held(["q", "r", "s", "w"], kind), kind
+            assert await held(["u", "v"], "history") and not await held(["u", "v"], "heads")
+            for sql in sent:
+                plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
+                assert "memory_deliveries_parked" in "\n".join(r[0] for r in plan), plan
+            monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 1)
+            # Past the bound: "w"'s two parked deliveries count as one the caller reads,
+            # "r"'s two with their payload cleared do not.
+            for kind in ("heads", "history"):
+                assert await held(["w"], kind), kind
+                assert not await held(["r"], kind), kind
+
+            # The probe, which stops at the first row of a name whoever reads it.
+            assert await pg_memory.unpublished_any(ORG, ["s"], searched, marked=False, parked=False)
+            assert not await pg_memory.unpublished_any(
+                ORG, ["p", "q"], searched, marked=False, parked=False
+            )
+            assert await pg_memory.unpublished_any(ORG, ["p"], searched, marked=False, parked=True)
+            assert await pg_memory.unpublished_any(ORG, ["w"], searched, marked=False, parked=True)
+            assert not await pg_memory.unpublished_any(
+                ORG, ["q"], searched, marked=False, parked=True
+            )
+            assert not await pg_memory.unpublished_any(
+                OTHER, ["p", "s"], searched, marked=False, parked=True
+            )
+
+            # The revisions a wait waited for, one of which may have parked while it ran.
+            assert await pg_memory.parked_among(ORG, "p", [1], searched, "heads")
+            assert not await pg_memory.parked_among(ORG, "p", [2], searched, "heads")
+            assert not await pg_memory.parked_among(ORG, "u", [1], searched, "heads")
+            assert await pg_memory.parked_among(ORG, "u", [1], searched, "history")
+            assert await pg_memory.parked_among(ORG, "v", [1], searched, "history")
+            for kind in ("heads", "history"):
+                assert not await pg_memory.parked_among(ORG, "r", [1, 2], searched, kind), kind
+                assert not await pg_memory.parked_among(ORG, "q", [1], searched, kind), kind
+                assert not await pg_memory.parked_among(ORG, "s", [1], searched, kind), kind
+                assert not await pg_memory.parked_among(ORG, "t", [1], searched, kind), kind
+                assert await pg_memory.parked_among(OTHER, "t", [1], searched, kind), kind
         finally:
             await conn.close()
 

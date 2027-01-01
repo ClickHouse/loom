@@ -125,7 +125,8 @@ async def _waiting(org: str, namespace: str) -> Waiting:
     requires none, every proposal, all of them the single user's to see. Its `review` kind
     derives who can act from this process's revocation list at whatever age that list has;
     the fold keeps each kind's count, for `review` the items whose review waits for a
-    person, and never a steward, a problem or the account that should act."""
+    person, and never a steward, a problem or the account that should act. With no caller,
+    the wait is for every revision of the namespace."""
     defaults = NamespaceWorklistInput.model_fields
     async with pg_validation.published_reads(org, [namespace]):
         return await worklist.waiting(
