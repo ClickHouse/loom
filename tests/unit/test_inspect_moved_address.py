@@ -1,10 +1,12 @@
 """knowledge.inspect, for a caller who does not read the set a labelled write moved a
 document into the derived shadow under, reports what it reports of a namespace whose
-address never held a document: the report of that one document lists nothing, and the
+address never held a document: the report of that one document lists nothing; the
 namespace's document counts and retired versions count neither the tombstone the write
-left under the namespace nor the chunks that tombstone retired. The reads of the document
-rows and of the retired chunks run on clickhouse-local against the real tables; every
-other read is the inspect harness's stub (`test_knowledge_inspect.Stubs`). Each report
+left under the namespace nor the chunks that tombstone retired; its live chunks leave out
+those left below the tombstone; and its ingestion figures take the address's failed job
+for one of a source with no document that no write replaced. The reads of the document
+rows, the chunks and the jobs run on clickhouse-local against the real tables; every other
+read is the inspect harness's stub (`test_knowledge_inspect.Stubs`). Each report
 runs inside an HTTP request whose statements each note a summary of every row the world
 stores, as a scan of the namespace reads the rows its condition leaves out too, so its
 `Server-Timing` would tell the two worlds apart unless the request holds its store
@@ -26,9 +28,19 @@ from tests.unit.test_knowledge_inspect_sql import _MOVED, _moved_world, _reads
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-# The reads that run on clickhouse-local, as written, before the harness stubs them.
+# The reads that run on clickhouse-local, as written, before the harness stubs them. A
+# one-document report sends only the first.
 _LOCAL = {
-    name: getattr(store, name) for name in ("one_document", "document_groups", "retired_versions")
+    name: getattr(store, name)
+    for name in (
+        "one_document",
+        "document_groups",
+        "retired_versions",
+        "chunk_models",
+        "ingestion_health",
+        "sources_without_document",
+        "source_jobs",
+    )
 }
 URI = f"docs/a.md#{_MOVED}"
 
@@ -58,7 +70,7 @@ def stubs(monkeypatch: pytest.MonkeyPatch) -> Stubs:
 
 
 def _on_local(monkeypatch: pytest.MonkeyPatch, stubs: Stubs, moved: bool) -> None:
-    """The document and retired-chunk reads on clickhouse-local over the world `moved`
+    """The `_LOCAL` reads on clickhouse-local over the world `moved`
     picks, each call recorded as the harness records its stubs'."""
     ch = _Scanned(*_moved_world(moved))
     for name, real in _LOCAL.items():
@@ -86,9 +98,11 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     labelled write moved a document into the derived shadow under, reports the tombstone
     that write left: the report of that document lists it as deleted, or the namespace's
     document counts count it deleted, its revisions as earlier ones or the chunks it
-    retired among the retired versions. Fails too when the report reads other statements,
-    or carries other `Server-Timing` figures, than the same report where the address never
-    held a document. A reader of the set is reported the moved document."""
+    retired among the retired versions, the live chunks count those left below it, or the
+    ingestion figures take it for a write that replaced the address's failed job. Fails
+    too when the report reads other statements, or carries other `Server-Timing` figures,
+    than the same report where the address never held a document. A reader of the set is
+    reported the moved document, its chunks and the write that replaced the job."""
     _reads(monkeypatch, 8)
     fields = {"source_uri": URI} if one else {}
     reports = []
@@ -102,6 +116,7 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     _, timing, calls = reports[0]
     assert timing == "app;dur=0"
     assert ("one_document" in calls) is one
+    assert one or set(_LOCAL) - {"one_document"} <= set(calls)
     _reads(monkeypatch, 7)
     stubs.calls.clear()
     _on_local(monkeypatch, stubs, True)
@@ -110,3 +125,5 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
         assert [(d["source_uri"], d["deleted_at"]) for d in seen["listed"]] == [(URI, None)]
     else:
         assert (seen["documents"]["live"], seen["documents"]["deleted"]) == (2, 1)
+        assert [(m["model"], m["live"]) for m in seen["chunks"]["by_model"]] == [("embed-a", 2)]
+        assert seen["ingestions"]["without_document"] == 0

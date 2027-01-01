@@ -5196,17 +5196,26 @@ read whatever the address holds (`documents.moved_away`), and a tombstone whose 
 the caller does not read is a head it is not served. The delete answers, counts and files
 as at an address that holds nothing: the tombstone, the chunks left below it and its
 dataset snapshots stay. The write carries none of the tombstone's state, such as its
-original or its links, and answers as over no document, its revision still numbered past
-it as past any hidden head. The legal hold check before a delete reads such a tombstone
-as none, so a hold on a source it carries refuses no delete its caller is not served. As
-at any address that holds a hidden document, the delete and a single write still remove
-the moved document as private work; a bulk write reads the namespace alone and leaves it.
-`knowledge.inspect` leaves such a tombstone out of its one-document read, its deleted
-count and earlier revisions, its retired versions and the longer addresses it names
-(`documents.moved_and`, the judged-rows rule as a term of the read), and holds the
-request's store figures back first in an org that may hold a labelled row, since the term
-reads the shadow's rows whatever label they carry. A reader of the set is answered as
-before, and an org that holds no labelled row sends none of these reads.
+original or its links, and answers as over no document, but for two rules it keeps for
+every hidden head: its revision is numbered past the tombstone, and a write that drops a
+source tag the tombstone carries which a hold of the target covers is refused 422
+`row_key_held`. So a `knowledge.bulk_add` call reads the target's holds, as a single
+write does, whenever the target may hold such a tombstone (`documents.may_hold_moved`,
+decided by the org's labels and no row), whatever its addresses hold. The legal hold
+check of a delete reads such a tombstone as none, so a hold on a source it carries
+refuses no delete its caller is not served. Whenever the target's holds name a source,
+that check sends the label read for every address the delete names, whatever each holds,
+so a delete there sends it before its claim and again under it. As at any address that
+holds a hidden document, the delete and a single write still remove the moved document as
+private work; a bulk write reads the namespace alone and leaves it. `knowledge.inspect`
+leaves such a tombstone out of its one-document read, its deleted count and earlier
+revisions, its retired versions and the longer addresses it names, leaves the chunks left
+live below it out of its chunk totals, and reads its source's jobs as those of a source
+with no document that no write replaced (`documents.moved_and`, the judged-rows rule as a
+term of the read). It holds the request's store figures back first in an org that may
+hold a labelled row, since the term reads the shadow's rows whatever label they carry. A
+reader of the set is answered as before, and an org that holds no labelled row sends none
+of these reads.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled

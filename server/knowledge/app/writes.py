@@ -1071,11 +1071,11 @@ async def _target_holds(org: str, target: str) -> HeldSet:
     (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.add reads it once its
     label scope is built, knowledge.upsert beside the documents at its address, and
     knowledge.bulk_add before its entries written alone run side by side, so the call
-    reads it once, its batch reading the same set when its scope may hide a head
-    (`_Bulk.hides_heads`). A write that reaches its commit reads the holds again under the
-    claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold
-    check, when the holds cannot be read, more active holds than this build takes
-    included: every labelled write answers it then."""
+    reads it once, its batch reading the same set when it may decide over a head it is
+    not served (`_Bulk.hides_heads`). A write that reaches its commit reads the holds
+    again under the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the
+    write's own hold check, when the holds cannot be read, more active holds than this
+    build takes included: every labelled write answers it then."""
     known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
     if (org, target) not in known:
         with _unread_holds_refuse():
@@ -5506,6 +5506,11 @@ class _Bulk:
     # The caller's label scope of the target (knowledge.bulk_add); None for a source
     # worker's batch, which decides over each row as read.
     scope: LabelScope | None = None
+    # Whether the call may decide over a document of the target it is not served, whatever
+    # its addresses hold: its scope leaves one out (`LabelScope.leaves_out`), or the target
+    # may hold a tombstone a labelled write left (`documents.may_hold_moved`). Only then
+    # does the call read the target's holds to decide over a head it is not served.
+    hides_heads: bool = False
     # When the call's entries were embedded; None before.
     embedded_at: datetime | None = None
     # The refusal of a commit not yet published (Postgres authority), which
@@ -5525,13 +5530,6 @@ class _Bulk:
     def route(self) -> str:
         """The route the review judges the entries as and their effects name."""
         return self.source.review_route if self.source is not None else "knowledge.bulk_add"
-
-    @property
-    def hides_heads(self) -> bool:
-        """Whether the caller's label scope may leave out a document of the target, where
-        the call writes (`LabelScope.leaves_out`), whatever its addresses hold: only then
-        does the call read the target's holds to decide over a head it is not served."""
-        return self.scope is not None and self.scope.leaves_out(self.input.namespace)
 
     def unserved(self, uri: str) -> bool:
         """Whether the row read at `uri` before the claims is one the call is not served
@@ -6165,10 +6163,10 @@ async def _store_bulk_under_claim(
     served is refused while an unfinished erasure holds a document write of the target back
     (`_refuse_draft_held`), as a single write's draft is. An entry over such a head that
     the target's holds keep, read again under the claims whatever the entries are over when
-    the scope may hide a head (`_Bulk.hides_heads`, `_holds_under_claim`), is refused 422
-    `row_key_held` and stores nothing (`_unserved_held`); one whose head's removal is
-    refused stores nothing and answers as a single write does (`_head_stayed`); the other
-    entries go on. No head here is a kept version: the batch reads the target alone, and a
+    the call may decide over such a head (`_Bulk.hides_heads`, `_holds_under_claim`), is
+    refused 422 `row_key_held` and stores nothing (`_unserved_held`); one whose head's
+    removal is refused stores nothing and answers as a single write does (`_head_stayed`);
+    the other entries go on. No head here is a kept version: the batch reads the target alone, and a
     kept version is stored apart. A tombstone a labelled write left when it moved the
     document into the derived shadow, which the caller does not read the moved row of, is a
     head it is not served (`_moved_under_claim`).
@@ -6191,8 +6189,9 @@ async def _store_bulk_under_claim(
     seen = await _seen_all(org, heads.rows, b.scope)
     moved = await _moved_under_claim(b, heads.rows, seen)
     seen = {uri: head for uri, head in seen.items() if uri not in moved}
-    # A hold placed since the check before the claims: a call whose scope may hide a head
-    # reads the holds again whatever its entries are over, and the removal decides from them.
+    # A hold placed since the check before the claims: a call that may decide over a head it
+    # is not served reads the holds again whatever its entries are over, and the removal
+    # decides from them.
     held_out: dict[str, _KnowledgeBulkEntryOutcome] = {}
     if b.hides_heads:
         held_out = _unserved_held(every, heads.rows, seen, await _holds_under_claim(org, ns))
@@ -6813,6 +6812,9 @@ async def _bulk_write(
     none = [u for u in uris if not _live_id(seen.get(u))]
     moved = frozenset(await documents_repo.moved_away(org, ns, none, scope))
     seen = {uri: head for uri, head in seen.items() if uri not in moved}
+    hides = scope is not None and (
+        scope.leaves_out(ns) or await documents_repo.may_hold_moved(org, ns)
+    )
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
     b = _Bulk(
@@ -6828,6 +6830,7 @@ async def _bulk_write(
         writer_kind=kind,
         source=source,
         scope=scope,
+        hides_heads=hides,
     )
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
     # The review's refusals come first, as for a single write, and refuse only their entry;
@@ -6883,8 +6886,8 @@ async def _bulk_priors(
 
 async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_KnowledgeBulkEntry]]:
     """knowledge.bulk_add's checks before any entry is embedded, setting `b.plans`,
-    `b.outcomes`, `b.admission` and `b.carried`: with a label scope that may hide a head
-    (`_Bulk.hides_heads`), the entries over a document the caller is not served that a
+    `b.outcomes`, `b.admission` and `b.carried`: when the call may decide over a head it is
+    not served (`_Bulk.hides_heads`), the entries over a document the caller is not served that a
     hold keeps (`_unserved_held`, from the target's holds, which such a call reads
     whatever its entries are over, `_target_holds`), then the review's refusals
     (`_judged`), each refusing only its entry, the plans, the held tags, the required

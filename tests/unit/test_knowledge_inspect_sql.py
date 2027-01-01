@@ -11,6 +11,7 @@ documents' sections, one through a longer URI that starts with a shorter one's.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import inspect as store
 from server.memory.store.document_decisions import decisions_by_document
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.test_knowledge_inspect_ingest_sql import _job
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -258,14 +260,21 @@ _SHADOW = "ns~derived"
 _MOVED = "docs/moved.md"
 
 
-def _reads(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+def _reads(monkeypatch: pytest.MonkeyPatch, *sets: int, kept: frozenset[int] = frozenset()) -> None:
     """The request reads the namespace and the shadow's label `sets`, in an org that may
-    hold labelled rows."""
+    hold labelled rows; the loader found the shadow's `kept` sets, other people's kept
+    versions, which it does not read."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={_SHADOW: sets})
+        found = {_SHADOW: frozenset(sets) | kept} if kept else {}
+        return LabelScope(
+            targets=targets,
+            shadows={_SHADOW: sets},
+            loaded=found,
+            kept={_SHADOW: kept} if kept else {},
+        )
 
     async def possible(org: str) -> bool:
         return True
@@ -305,24 +314,43 @@ def test_one_document_is_the_newest_live_row_the_reader_is_served(
     assert one(tombstone, deleted) == one(tombstone) == [(3, False)]
 
 
+# The moved document's last job, which failed for its format, ended before the labelled
+# write moved the document: recent, because the jobs table expires old rows.
+_JOB_AT = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+_MOVED_AT = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _moved_world(moved: bool) -> list[str]:
-    """A namespace with one live document and, when `moved`, a document a labelled write
-    moved into the derived shadow under set 7: its tombstone under the namespace at its
-    second revision, its first version's chunks retired by that tombstone, and its row
-    and chunk in the shadow."""
+    """A namespace with one live document and the moved address's last job, and, when
+    `moved`, a document a labelled write moved into the derived shadow under set 7 after
+    that job ended: its tombstone under the namespace at its second revision, its first
+    version's chunks retired by that tombstone, a chunk of another version left live
+    below it that nothing retired, and the row that write published in the shadow."""
+    at = {"created_at": _JOB_AT, "updated_at": _JOB_AT, "next_attempt_at": _JOB_AT}
     rows = [
         ddl("documents"),
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("knowledge_ingestions"),
+        ddl("knowledge_ingest_cancels"),
         _doc("docs/a.md", 1),
         _chunk("docs/a.md", 1, 0, "kept"),
+        _job(f"docs/a.md#{_MOVED}", 1, "failed", age_s=0, error_code="format_unavailable", **at),
     ]
     if moved:
         rows += [
             _doc(f"docs/a.md#{_MOVED}", 1, revision=1),
-            _doc(f"docs/a.md#{_MOVED}", 3, revision=2, superseded_at="2026-01-05 00:00:00"),
-            _doc(f"docs/a.md#{_MOVED}", 2, ns=_SHADOW, revision=3, label_set_id=7),
+            _doc(f"docs/a.md#{_MOVED}", 3, revision=2, superseded_at=_MOVED_AT),
+            _doc(
+                f"docs/a.md#{_MOVED}",
+                2,
+                ns=_SHADOW,
+                revision=3,
+                label_set_id=7,
+                ingested_at=_MOVED_AT,
+            ),
             _chunk(f"docs/a.md#{_MOVED}", 1, 0, "moved"),
+            _chunk(f"docs/a.md#{_MOVED}", 2, 0, "left below"),
             "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
             f"doc_version, superseded_at) VALUES ('o', 'ns', '{MODEL}', 'docs/a.md#{_MOVED}', "
             "1, now())",
@@ -330,33 +358,70 @@ def _moved_world(moved: bool) -> list[str]:
     return rows
 
 
-def _report(moved: bool) -> tuple[Any, ...]:
-    """What the namespace reports of its documents and their retired versions, and the
-    documents that extend docs/a.md, in the world `moved` picks."""
+def _report(moved: bool) -> dict[str, Any]:
+    """What the namespace reports of its documents, their retired versions, the documents
+    that extend docs/a.md, its live chunks and its sources' jobs, in the world `moved`
+    picks."""
     ch = LocalCH(*_moved_world(moved))
-    groups = _go(store.document_groups("o", "ns", ch=ch))
-    retired = _go(store.retired_versions("o", "ns", ch=ch))
-    longer = _go(store.longer_document_uris("o", "ns", ["docs/a.md"], ch=ch))
-    return groups, retired, longer
+    jobs = {"lease_s": 120.0, "cancels": []}
+    return {
+        "groups": _go(store.document_groups("o", "ns", ch=ch)),
+        "retired": _go(store.retired_versions("o", "ns", ch=ch)),
+        "longer": _go(store.longer_document_uris("o", "ns", ["docs/a.md"], ch=ch)),
+        "chunks": _go(store.chunk_models("o", "ns", ch=ch)),
+        "ingestion": _go(store.ingestion_health("o", "ns", ch=ch, **jobs)),
+        "without_document": _go(store.sources_without_document("o", "ns", limit=5, ch=ch, **jobs)),
+        "format_unavailable": _go(store.format_unavailable_sources("o", "ns", ch=ch, **jobs)),
+    }
 
 
 def test_a_moved_documents_tombstone_counts_nowhere_for_a_reader_of_no_label(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a namespace's document counts, its retired versions or the documents
-    that extend a listed one, read by a request that does not read the set a labelled
-    write moved a document into the derived shadow under, count the tombstone that write
-    left under the namespace, its revisions or the chunks it retired: the report differs
-    from the one of a namespace where the address never held a document. A reader of the
-    set counts the moved document live and the tombstone deleted, as before."""
+    """Fails when a namespace's report, read by a request that does not read the set a
+    labelled write moved a document into the derived shadow under, counts the tombstone
+    that write left under the namespace, its revisions, the chunks it retired or the
+    chunks left live below it, names it among the documents that extend a listed one, or
+    takes it for a write that replaced its source's failed job: the report differs from
+    the one of a namespace where the address never held a document, its job alone. A
+    reader of the set counts the moved document live, the tombstone deleted and the chunk
+    below it live, and the labelled write as one that replaced the failed job, as before."""
     _reads(monkeypatch, 8)
-    assert _report(True) == _report(False)
+    empty = _report(False)
+    assert [r["source_uri"] for r in empty["format_unavailable"]] == [f"docs/a.md#{_MOVED}"]
+    assert _report(True) == empty
     _reads(monkeypatch, 7)
-    groups, retired, longer = _report(True)
-    assert [(int(g["live"]), int(g["deleted"]), int(g["earlier_revisions"])) for g in groups] == [
-        (2, 1, 3)
+    got = _report(True)
+    assert [
+        (int(g["live"]), int(g["deleted"]), int(g["earlier_revisions"])) for g in got["groups"]
+    ] == [(2, 1, 3)]
+    assert (got["retired"], got["longer"]) == (1, [f"docs/a.md#{_MOVED}"])
+    assert [(c["model"], int(c["live"])) for c in got["chunks"]] == [(MODEL, 2)]
+    assert (got["without_document"], got["format_unavailable"]) == ([], [])
+
+
+@pytest.mark.parametrize("sets", [(), (7,)], ids=["reads no set", "reads another set"])
+def test_a_kept_version_the_reader_does_not_read_leaves_the_tombstone_to_answer(
+    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
+) -> None:
+    """The shadow's newest row at an address is another person's kept version (set 9),
+    which the request does not read, newer than the namespace's tombstone there. Fails
+    when that row outranks the tombstone for this reader: a kept version decides nothing
+    for a reader who does not read it, as a restore judges it, so the shared document's
+    tombstone still answers the one-document read and counts among the deleted
+    documents."""
+    world = [
+        ddl("documents"),
+        _doc("docs/a.md", 1),
+        _doc(_MOVED, 3, superseded_at="2026-01-05 00:00:00"),
+        _doc(_MOVED, 4, ns=_SHADOW, label_set_id=9),
     ]
-    assert (retired, longer) == (1, [f"docs/a.md#{_MOVED}"])
+    _reads(monkeypatch, *sets, kept=frozenset({9}))
+    ch = LocalCH(*world)
+    one = _go(store.one_document("o", "ns", _MOVED, ch=ch))
+    assert [(int(r["version"]), r["superseded_at"] is None) for r in one] == [(3, False)]
+    groups = _go(store.document_groups("o", "ns", ch=ch))
+    assert [(int(g["live"]), int(g["deleted"])) for g in groups] == [(1, 1)]
 
 
 def test_document_chunks_measure_the_live_chunks_of_the_listed_documents() -> None:

@@ -930,6 +930,15 @@ async def _judges_deleted_heads(org: str, namespace: str, asked: bool) -> bool:
     )
 
 
+async def may_hold_moved(org: str, namespace: str) -> bool:
+    """Whether an address of `namespace` may hold a tombstone a labelled write left when it
+    stored the document in the derived shadow (`_judges_deleted_heads`), decided by the
+    name and the org's label state, never by a row: a write or delete that decides over
+    such a tombstone as over a head it is not served reads the target's holds wherever
+    this holds, whatever its addresses hold."""
+    return await _judges_deleted_heads(org, namespace, True)
+
+
 async def moved_away(
     org: str,
     namespace: str,
@@ -938,17 +947,21 @@ async def moved_away(
     *,
     own_write: bool = False,
 ) -> set[str]:
-    """`label_hidden` with `deleted_heads` of `source_uris` under `scope`, for a write or a
-    delete that decides over the namespace's head at each address: a tombstone a labelled
-    write left there when it stored the document in the derived shadow reads as no
-    document to a request that does not read the row it moved, and the head itself is
-    judged by the write's own label checks. The caller passes every address where it is
-    served no live document, whatever it holds, so the request sends the same statements
-    over such a tombstone as over an address that never held a document. Empty, with no
-    read, without a scope and where the read judges no deleted head under both names
-    (`_judges_deleted_heads`): under a reserved name, and in an org that holds no labelled
-    row, where no shadow row can outrank a tombstone."""
-    if scope is None or not source_uris or not await _judges_deleted_heads(org, namespace, True):
+    """`label_hidden` with `deleted_heads` of `source_uris` under `scope`, for a write
+    or a delete that decides over the namespace's head at each address: a tombstone a
+    labelled write left there when it stored the document in the derived shadow reads as
+    no document to a request that does not read the row it moved, and the head itself is
+    judged by the write's own label checks. A write or a delete passes every address
+    where it is served no live document, whatever it holds; the legal hold check under a
+    request's scope (`legal_holds.assert_not_held`) passes every address it names
+    whenever the target's holds name a source (`legal_holds._stored_heads`), so a delete
+    in such a namespace sends the read before its claim and again under it. Which
+    addresses are passed depends on no row the caller is not served, so the request
+    sends the same statements over such a tombstone as over an address that never held a
+    document. Empty, with no read, without a scope and where the target may hold no such
+    tombstone (`may_hold_moved`): under a reserved name, and in an org that holds no
+    labelled row."""
+    if scope is None or not source_uris or not await may_hold_moved(org, namespace):
         return set()
     return await label_hidden(
         org, namespace, list(source_uris), own_write=own_write, scope=scope, deleted_heads=True
@@ -3069,7 +3082,7 @@ def _judged_sql(
     prefixes: str,
     label: label_scope.LabelScope,
     *,
-    deleted_heads: str = "",
+    deleted_term: str = "",
 ) -> str:
     """' AND …' keeping a row of `namespace`'s target or its derived shadow only when it is
     the deleted row its address is judged by (`label_scope.judged_rows`): of each name's
@@ -3082,7 +3095,7 @@ def _judged_sql(
     request's label condition to the judged row. `prefixes` is the read's address filter
     (`prefixes_sql`), its values already in `params`.
 
-    With `deleted_heads`, a term that holds for a row of the read that answers from the
+    With `deleted_term`, a term that holds for a row of the read that answers from the
     target's deleted document at its address (`moved_and`), it keeps every other row, and
     such a row where the address's judged rows, so chosen, hold one the condition keeps,
     as `label_judged` with `deleted_heads` judges the address: it leaves the row out where the
@@ -3109,11 +3122,11 @@ def _judged_sql(
         f"source_uri NOT IN ({in_shadow})\n               OR (source_uri, (version, namespace)) IN"
     )
     having = "countIf(superseded_at IS NULL) = 0"
-    if deleted_heads:
+    if deleted_term:
         params["jd_target"] = target
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "source_uri"
-        keep = f"namespace != {{jd_target:String}} OR NOT ({deleted_heads}) OR source_uri NOT IN"
+        keep = f"namespace != {{jd_target:String}} OR NOT ({deleted_term}) OR source_uri NOT IN"
         having = """countIf(namespace = {jd_target:String} AND superseded_at IS NOT NULL) = 1
                      AND countIf(namespace = {jd_shadow:String} AND NOT admitted) = 1
                      AND (countIf(namespace = {jd_shadow:String} AND superseded_at IS NULL) = 1
@@ -3159,11 +3172,11 @@ async def moved_and(
     (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
     names (`_judges_deleted_heads`): under a reserved name, and in an org that holds no
     labelled row, where no shadow row can outrank a tombstone and the figures are kept."""
-    if not await _judges_deleted_heads(org, namespace, True):
+    if not await may_hold_moved(org, namespace):
         return ""
     request_work.withhold_store_parts()
     label = await label_scope.scope(org, [target_of(namespace)])
-    return _judged_sql(params, namespace, where, label, deleted_heads=deleted)
+    return _judged_sql(params, namespace, where, label, deleted_term=deleted)
 
 
 class DirectoryEntry(NamedTuple):

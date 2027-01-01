@@ -256,10 +256,11 @@ def _label_rows(seam: Any, names: dict[str, dict[str, Any]]) -> None:
     seam.on(_LABEL_READ, rows)
 
 
-def _moved_rows(names: dict[str, dict[str, Any]]) -> None:
+def _moved_rows(names: dict[str, dict[str, Any]], *tags: str) -> tuple[Any, Any]:
     """A labelled write over the namespace's document at the address, which carried an
-    original anyone's write keeps: stored in the shadow under a set the writer does not
-    read, its tombstone under the namespace carrying no label."""
+    original anyone's write keeps and `tags`: stored in the shadow under a set the writer
+    does not read, its tombstone under the namespace carrying no label. Returns the
+    tombstone and the moved document."""
     from tests.unit.test_hidden_head_write_work import HIDDEN, NS, SHADOW, _doc, _theirs
     from tests.unit.test_link_effects import AT
 
@@ -269,9 +270,37 @@ def _moved_rows(names: dict[str, dict[str, Any]]) -> None:
         "blob_size": 10,
         "blob_content_type": "application/pdf",
         "original_filename": "theirs.pdf",
+        "tags": list(tags),
     }
     names[NS][HIDDEN[1]] = _doc(HIDDEN[1], revision=2, superseded_at=AT, **original)
     names[SHADOW][HIDDEN[1]] = _theirs(version=11, revision=3, **original)
+    return names[NS][HIDDEN[1]], names[SHADOW][HIDDEN[1]]
+
+
+def _holds_read(monkeypatch: pytest.MonkeyPatch, *, held: bool) -> list[str]:
+    """Each read of the target's held set, by the target read. When `held`, a hold of
+    source `wiki` covers the documents that carry its tag, as
+    `test_label_one_document._held_since` places it: the held set covers them, and the
+    check of a write over a document its caller is served refuses 423 one that drops the
+    tag (`legal_holds.assert_tags_kept`). The target's own holds otherwise."""
+    from server.knowledge.app import writes
+    from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+
+    real, reads = writes.legal_holds.held_set, []
+
+    async def held_set(org: str, target: str) -> Any:
+        reads.append(target)
+        return HeldSet({"wiki": (1,)}, {}) if held else await real(org, target)
+
+    async def assert_tags_kept(org: str, namespace: str, kept: Any, **_: Any) -> None:
+        for prior, tags in kept.values():
+            if prior is not None and "wiki" in source_names_of(prior.tags) - source_names_of(tags):
+                raise LegalHoldError("held", namespace=namespace)
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    if held:
+        monkeypatch.setattr(writes.legal_holds, "assert_tags_kept", assert_tags_kept)
+    return reads
 
 
 def _stored(row: Any) -> dict[str, Any]:
@@ -318,10 +347,10 @@ async def test_a_write_at_a_moved_address_answers_and_stores_as_at_an_empty_addr
     under a set its writer does not read, decides over the tombstone that write left there
     as over a deleted document it is served: its row carries that document's original, or
     it answers, counts or stores otherwise than the same write at an address that never
-    held a document. The revision still numbers past the tombstone, as past any hidden
-    head. The moved document goes as private work under an upsert, as a hidden document
-    under the other name does, and stays under a bulk write, which reads the namespace
-    alone."""
+    held a document, the reads of the target's holds included. The revision still numbers
+    past the tombstone, as past any hidden head. The moved document goes as private work
+    under an upsert, as a hidden document under the other name does, and stays under a
+    bulk write, which reads the namespace alone."""
     from tests.unit.test_hidden_head_write_work import (
         HIDDEN,
         NS,
@@ -338,12 +367,66 @@ async def test_a_write_at_a_moved_address_answers_and_stores_as_at_an_empty_addr
     store, seam, names = await _op_world(monkeypatch, PLAIN, op)
     _org_labelled(monkeypatch, True)
     _label_rows(seam, names)
+    reads = _holds_read(monkeypatch, held=False)
     _moved_rows(names)
     out, over_moved = await _sent(seam, op)
     mine, shadowed = names[NS][HIDDEN[1]], names[SHADOW][HIDDEN[1]]
     assert (shadowed.superseded_at is None, mine.revision) == (bulk, 3)
+    read_over_moved = list(reads)
     _emptied(store, seam, names)
+    reads.clear()
     first, at_empty = await _sent(seam, op)
     assert _counted(over_moved) == _counted(at_empty)
+    assert read_over_moved == reads != []
     assert _answered(out) == _answered(first)
     assert _stored(mine) == _stored(names[NS][HIDDEN[1]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+@pytest.mark.parametrize("bulk", [False, True], ids=["upsert", "bulk_add"])
+async def test_a_write_at_a_moved_address_whose_held_source_it_drops_is_refused_as_alone(
+    monkeypatch: pytest.MonkeyPatch, bulk: bool
+) -> None:
+    """The tombstone a labelled write left carries the tag of source `wiki`, which the moved
+    document no longer carries, and a hold of that source placed since covers it; the
+    write drops the tag. Fails when the write, or a `knowledge.bulk_add` entry there, is
+    written or refused otherwise than 422 `row_key_held`, which names no hold, as over any
+    head its writer is not served whose held source it drops; the entry answers that
+    refusal alone. Fails too when the batch reads the target's holds only where an address
+    holds a row: at an address that never held a document it reads them as a single write
+    does, so whether it reads them tells nothing of the rows. The tombstone and the moved
+    document stay."""
+    from server.core.errors import ValidationError
+    from tests.unit.test_hidden_head_write_work import (
+        HIDDEN,
+        NS,
+        PLAIN,
+        SHADOW,
+        _emptied,
+        _op_world,
+        _sent,
+        _upsert_op,
+    )
+
+    op = _bulk_add_op if bulk else _upsert_op
+    store, seam, names = await _op_world(monkeypatch, PLAIN, op)
+    _org_labelled(monkeypatch, True)
+    _label_rows(seam, names)
+    reads = _holds_read(monkeypatch, held=True)
+    tombstone, moved = _moved_rows(names, "source:wiki")
+    moved = names[SHADOW][HIDDEN[1]] = moved.model_copy(update={"tags": []})
+    if bulk:
+        out, _ = await _sent(seam, op)
+        assert [(o.outcome, o.written, o.refused and o.refused.reason) for o in out.outcomes] == [
+            ("refused", False, "row_key_held")
+        ]
+    else:
+        with pytest.raises(ValidationError) as refused:
+            await _sent(seam, op)
+        assert refused.value.extra == {"reason": "row_key_held"}
+    assert (names[NS][HIDDEN[1]], names[SHADOW][HIDDEN[1]]) == (tombstone, moved)
+    _emptied(store, seam, names)
+    reads.clear()
+    await _sent(seam, op)
+    assert reads and names[NS][HIDDEN[1]].superseded_at is None

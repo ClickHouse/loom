@@ -172,9 +172,13 @@ async def chunk_models(
 ) -> list[dict[str, Any]]:
     """(model, live, embedded, held) over the namespace's live chunks, most first: one row
     per embedding model the namespace was written under; `held` the chunks with no vector
-    on purpose (`_HELD`)."""
+    on purpose (`_HELD`). The chunks left live below a tombstone a labelled write left
+    when it moved its document into the derived shadow count nowhere for a request that
+    does not read the moved row (`documents.moved_and`), as at an address that never held
+    a document."""
     params: dict[str, Any] = {"org": org, "held": HELD_UNEMBEDDED}
     chunks = await _live_chunks(params, org, namespace)
+    chunks += await documents_store.moved_and(params, org, namespace, deleted="1")
     return await (ch or _default_client()).query_all(
         f"""
         SELECT toString(embedding_model) AS model, count() AS live,
@@ -658,15 +662,26 @@ def _jobs(where: str, cancels: Sequence[str] | None) -> str:
     """
 
 
+async def _job_docs(params: dict[str, Any], org: str, namespace: str, where: str = "") -> str:
+    """`_docs` for the job sections of the namespace's report, over the sources `where`
+    names: a tombstone a labelled write left when it moved its document into the derived
+    shadow is no document row of its source for a request that does not read the moved
+    row (`documents.moved_and`), so its jobs read as those of a source with no document
+    that no write replaced, as a hidden document's do."""
+    docs = await _docs(params, org, namespace)
+    return docs + await documents_store.moved_and(params, org, namespace, where=where)
+
+
 def _per_source(where: str, cancels: Sequence[str] | None, docs: str) -> str:
     """One row per source_uri with jobs in the namespace: its job counts, its newest job and
     its oldest open one (the one a worker runs next; empty fields when none is open);
     whether it has a live document; and whether a write replaced its jobs (`replaced`: none
     is open, and the source's document row was written or deleted after the newest ended).
     A text write and a delete write no job row, so only the document row tells a failure a
-    later write made moot. A metadata edit, with or without reindex, and a write of the
-    text the document holds with no new original keep `ingested_at` and replace nothing;
-    a draft's publish stores its own time, whatever its text.
+    later write made moot; `docs` reads those rows (`_job_docs`). A metadata edit, with or
+    without reindex, and a write of the text the document holds with no new original keep
+    `ingested_at` and replace nothing; a draft's publish stores its own time, whatever its
+    text.
     `ingested_at` and `superseded_at` count seconds: a write in the second the job ended
     does not replace it."""
     latest = ", ".join(f"argMax({e}, {_JOB_KEY}) AS latest_{n}" for n, e in _JOB_FIELDS.items())
@@ -758,7 +773,7 @@ async def ingestion_health(
     )
     states = ", ".join(f"sum(j.{s}) AS {s}" for s in (*_STATES, "stalled"))
     params = _job_params(org, namespace, lease_s, cancels)
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_one(
         f"""
         SELECT count() AS sources, countIf({no_doc} AND NOT j.replaced) AS without_document,
@@ -785,9 +800,10 @@ async def source_jobs(
     if not source_uris:
         return []
     params: dict[str, Any] = {**_job_params(org, namespace, lease_s, cancels), "uris": source_uris}
-    docs = await _docs(params, org, namespace)
+    listed = " AND source_uri IN {uris:Array(String)}"
+    docs = await _job_docs(params, org, namespace, listed)
     return await (ch or _default_client()).query_all(
-        _per_source(" AND source_uri IN {uris:Array(String)}", cancels, docs),
+        _per_source(listed, cancels, docs),
         params=params,
     )
 
@@ -805,7 +821,7 @@ async def sources_without_document(
     or one after a delete, queued, running or failed), newest job first, at most
     `limit`."""
     params: dict[str, Any] = {**_job_params(org, namespace, lease_s, cancels), "lim": limit}
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT * FROM ({_per_source("", cancels, docs)}) WHERE has_document = 0 AND NOT replaced
@@ -842,7 +858,7 @@ async def format_unavailable_sources(
         **_job_params(org, namespace, lease_s, cancels),
         "cap": MAX_FORMAT_SOURCES + 1,
     }
-    docs = await _docs(params, org, namespace)
+    docs = await _job_docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT j.source_uri AS source_uri, {current["ingestion_id"]} AS ingestion_id,

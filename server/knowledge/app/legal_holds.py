@@ -242,10 +242,11 @@ def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | N
 async def _stored_heads(
     org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
 ) -> tuple[store.Presence, set[str]]:
-    """The head names and titles of `uris` as ClickHouse stores them, a head `scope` does
-    not admit read as none, as is a tombstone it reads as none by the address's rows
-    under both names (`documents.moved_away`): those addresses come apart from them.
-    HoldsUnreadable on a failed read of either."""
+    """The head names and titles of `uris` as ClickHouse stores them, and the addresses of
+    `uris` that hold a tombstone a labelled write left whose moved row `scope` does not
+    read (`documents.moved_away`, sent for every address of `uris` whatever it holds). A
+    head `scope` does not admit, and such a tombstone, reads as none: neither has an entry
+    in the first. HoldsUnreadable on a failed read of either."""
     admits = _admits(scope)
     try:
         with sequential_reads():
