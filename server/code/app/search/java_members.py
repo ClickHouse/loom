@@ -94,13 +94,36 @@ def _request(text: str) -> str:
 
 def _unresolved_type(text: str, owners: dict[str, CodeUnit]) -> bool:
     # A missing receiver won't have a row to check. Treat capitalized
-    # words inside the sentence as possible types, even for plain names.
+    # names as possible types, including the first word in a question.
     for sentence in re.split(r"(?<=[.?!])\s+", text):
-        _, _, rest = sentence.partition(" ")
+        rest = re.sub(
+            r"^(?:What|How|Is|Are|Will|Does|Do|Can|Would|Which|If|When|On|In|Using|"
+            r"With|For|After|Before|Comparing|The|My|We)\s+",
+            "",
+            sentence,
+        )
         words = set(re.findall(r"\b[A-Z]\w*\b", rest))
         if words.difference(owners, ("I", "Java")):
             return True
     return False
+
+
+def _example(ranked: list[CodeUnit], text: str, duplicates: list[CodeUnit]) -> str:
+    # "In X, I..." can name either a library or a receiver. Omit X
+    # only for one shared call on two other types with no such hit on X.
+    from server.code.app.answer_excerpts import called_names
+
+    prefix = re.match(r"^(?:In|Using) (\w+),? (?=I |we )", text)
+    if not prefix:
+        return text
+    rest = text[prefix.end() :]
+    calls = called_names(rest)
+    if len(calls) != 1 or len(_owners(ranked, rest)) != 2:
+        return text
+    name = f"{prefix[1]}.{next(iter(calls))}"
+    if any(unnumbered(u.symbol).rpartition("::")[2] == name for u in chain(ranked, duplicates)):
+        return text
+    return rest
 
 
 def select_java_members(
@@ -111,9 +134,6 @@ def select_java_members(
     from server.code.app.search.function_question import group_subject
 
     text = _LITERAL.sub(" ", query)
-    # An introductory library name is context. Keep every type in the
-    # example itself, even if only its outline matched.
-    text = re.sub(r"^(?:In|Using) \w+,? (?=I |we )", "", text)
     # Only the outer type receives the call. Strip type parameters from
     # the inside out, without touching a second mention of the same name.
     for _ in range(3):
@@ -127,6 +147,7 @@ def select_java_members(
         or not asks_for_implementation(text)
     ):
         return ()
+    text = _example(ranked, text, duplicates)
     owners = _owners(ranked, text)
     calls = called_names(text)
     request = _request(text)
@@ -195,9 +216,7 @@ def select_java_members(
     # A weaker hit on the second receiver can leave just two strong hits
     # on the first. Unqualified calls do not settle that comparison.
     extra = set(owners).difference((left, right))
-    if extra & subjects or (
-        not qualified and (extra or competing or _unresolved_type(text, owners))
-    ):
+    if extra or competing or _unresolved_type(text, owners):
         return ()
     selected = tuple(hits.values())
     ids = tuple(ranked[i].unit_id for i in selected)

@@ -234,6 +234,31 @@ async def test_a_library_in_the_introduction_is_not_an_extra_receiver() -> None:
     assert st.body_group == ("5", "7")
 
 
+@pytest.mark.parametrize("source", ["outline", "method", "absent"])
+async def test_a_leading_type_can_receive_the_first_call(source: str) -> None:
+    rows = _rows()
+    rows[6] = _unit(7, "TreeLeaf", "measure").model_copy(update={"via": "vector"})
+    if source != "outline":
+        rows[2] = _unit(3, "Root")
+    if source == "absent":
+        rows.pop(6)
+    question = "In TreeLeaf, I call measure() and in TreeBranch I call weight(). What does the first call return?"
+    state = _state(1, 2)
+    assert await place_related(state, rows, question, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "subject", ["What does weight() on Root return?", "Root returns the same result?"]
+)
+async def test_two_qualified_calls_cannot_identify_a_missing_subject(subject: str) -> None:
+    rows = _rows()[:-1]
+    question = f"I call TreeBranch.weight() and TreeLeaf.weight(). {subject}"
+    state = _state(1, 2)
+    assert await place_related(state, rows, question, []) is rows
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("argument", ["Node", "Pair<Node, Value>", "pkg.Node"])
 async def test_a_generic_argument_is_not_another_receiver(argument: str) -> None:
     rows = _rows()
