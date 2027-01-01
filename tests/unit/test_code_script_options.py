@@ -245,12 +245,21 @@ async def test_private_calls_require_the_same_class_and_receiver(change: str) ->
 
 
 @pytest.mark.parametrize(
-    "change", ["comment", "unexported", "ambiguous", "other_directory", "shadow"]
+    "change",
+    ["comment", "unexported", "ambiguous", "other_directory", "shadow", "signature", "annotation"],
 )
 async def test_unsupported_exports_do_not_join_the_group(change: str) -> None:
     rows = _private()
     if change == "comment":
         rows[4].body = "export const readKey = x => x['X-Main']; // X-Backup"
+    elif change == "signature":
+        rows[4].body = "export const readKey = (x: Record<'X-Main' | 'X-Backup', string>) => x.alt;"
+    elif change == "annotation":
+        rows[
+            4
+        ].body = (
+            "export const readKey = x => { const y: 'X-Main' | 'X-Backup' = x.alt; return y; };"
+        )
     elif change == "unexported":
         rows[4].body = rows[4].body.removeprefix("export ")
     elif change == "ambiguous":
@@ -311,6 +320,10 @@ def test_only_a_document_heading_matching_options_in_the_lead_can_be_ignored() -
         ("DataTable::pageSize", _SETUP),
         ("extraField", _SETUP),
         ("pageSize", "constructor(pageSize, sortOrder) {}"),
+        ("pageSize", "constructor() { this.listen((pageSize, sortOrder) => pageSize * 2); }"),
+        ("pageSize", "constructor() { function f(pageSize, sortOrder) { return pageSize; } }"),
+        ("pageSize", "constructor() { const f = (pageSize, sortOrder) => pageSize; }"),
+        ("pageSize", "constructor() { const values = [item, pageSize, sortOrder, 1]; }"),
         ("pageSize", "constructor() { /* render(pageSize, sortOrder) */ }"),
         ("pageSize", "constructor() { render('pageSize', 'sortOrder'); }"),
         ("pageSize", "constructor() { return `render(pageSize, sortOrder)`; }"),

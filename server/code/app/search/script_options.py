@@ -69,8 +69,17 @@ def uses_options(root: CodeUnit, query: str, headings: set[str]) -> bool:
     # File decay must be independent of parser availability. Only simple
     # arguments in the retained source can identify an option heading.
     body = _code(root).partition("{" if root.symbol.count("::") == 2 else "=>")[2]
-    arguments = re.findall(r"[(,]\s*(?:[#\w$]+\??\.)*(\w+)\s*(?=[,)])", body)
-    passed = names.intersection(arguments)
+    # A parenthesized list in a callback or a signature declares parameters.
+    # Count only arguments of a call statement or an assigned call result.
+    calls = re.findall(
+        r"(?:^|[;{}=])\s*(?:await\s+)?[A-Za-z_$][\w$]*\s*\(([^(){};]*)\)\s*(?=[;}])", body
+    )
+    passed = {
+        match[1]
+        for arguments in calls
+        for arg in arguments.split(",")
+        if (match := re.fullmatch(r"(?:[#\w$]+\??\.)*(\w+)", arg.strip())) and match[1] in names
+    }
     return len(passed) >= 2 and headings <= passed
 
 
@@ -273,7 +282,9 @@ def _literal_source(
             and fn.exported
             and all(
                 any(
-                    node.type == "string_fragment" and node.parent.type == "string"
+                    node.type == "string_fragment"
+                    and node.parent.type == "string"
+                    and _runtime_field(node, fn.body)
                     for node in fn.calls._occurrences(k.encode()) or []
                 )
                 for k in keys
