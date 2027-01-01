@@ -22,7 +22,11 @@ from bench.content_scale_gates import Check
 from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import cases
 from scripts.gates.testsupport.fault_gate.cases import Case, CaseRefused
-from scripts.gates.testsupport.fault_gate.deployment import ContentDeployment, GateError
+from scripts.gates.testsupport.fault_gate.deployment import (
+    ContentDeployment,
+    Deployment,
+    GateError,
+)
 from scripts.gates.testsupport.fault_gate.faults import Runner
 from scripts.gates.testsupport.fault_gate.schedule import Phase
 from scripts.gates.testsupport.fault_gate.workload import Workload
@@ -155,9 +159,7 @@ async def test_a_case_the_run_did_not_judge_is_not_held(ended: str) -> None:
     assert all(others) if ended == "case not run" else not any(others)
 
 
-def test_a_content_run_whose_setup_failed_writes_every_case_not_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_content_run_whose_setup_failed_writes_every_case_not_held(tmp_path: Path) -> None:
     class Broken:
         def __init__(self, run_id: str, out: Path) -> None:
             pass
@@ -168,11 +170,11 @@ def test_a_content_run_whose_setup_failed_writes_every_case_not_held(
         def teardown(self) -> None:
             pass
 
-    monkeypatch.setitem(fault_gate.PROFILES, "content", Broken)
     out = tmp_path / "faults.json"
     args = argparse.Namespace(profile="content", self_check=False, faults_section=str(out))
 
-    assert asyncio.run(fault_gate._main(args, tmp_path, "r", 1, ())) == 2
+    d = cast(Deployment, Broken("r", tmp_path))
+    assert asyncio.run(fault_gate._main(args, tmp_path, d, 1, ())) == 2
     found = json.loads(out.read_text())
     assert found == {"cases": {n: {"held": False, "warm_s": None} for n in cases.CASES}}
 
@@ -216,7 +218,6 @@ def test_a_content_run_interrupted_after_an_oracle_writes_every_case_not_held(
         runner.report["oracles"].append({"violations": []})
         raise asyncio.CancelledError
 
-    monkeypatch.setitem(fault_gate.PROFILES, "content", Stack)
     monkeypatch.setattr(fault_gate, "Workload", Load)
     monkeypatch.setattr(fault_gate, "_run", interrupted)
     monkeypatch.setattr(fault_gate, "write_artifact", lambda path, runner: None)
@@ -224,7 +225,8 @@ def test_a_content_run_interrupted_after_an_oracle_writes_every_case_not_held(
     args = argparse.Namespace(profile="content", self_check=False, faults_section=str(out))
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(fault_gate._main(args, tmp_path, "r", 1, (Phase("setup", 10),)))
+        d = cast(Deployment, Stack("r", tmp_path))
+        asyncio.run(fault_gate._main(args, tmp_path, d, 1, (Phase("setup", 10),)))
     found = json.loads(out.read_text())
     assert found == {"cases": {n: {"held": False, "warm_s": None} for n in cases.CASES}}
 

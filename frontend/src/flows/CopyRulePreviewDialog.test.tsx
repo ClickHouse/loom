@@ -165,7 +165,7 @@ describe("CopyRulePreviewDialog", () => {
     expect(within(box).getByText("1 is already in team.")).toBeInTheDocument();
     expect(
       within(box).getByText(
-        "1 waits: a rule holds at most 25 undecided proposals, counting any that some readers do not see, and you see 24 undecided now.",
+        "1 waits: a rule holds at most 25 undecided proposals that every reader here sees, and you see 24 undecided now.",
       ),
     ).toBeInTheDocument();
     expect(within(box).getByText("5 are held back.")).toBeInTheDocument();

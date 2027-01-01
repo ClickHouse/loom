@@ -10,6 +10,7 @@ from server.code.app.search.factory_member import VerifyFactory, select_decorato
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
@@ -130,6 +131,30 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
     return select_receiver(ranked, query, duplicates)
 
 
+def _place_path(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    if (
+        not _eligible(st, ranked, query, fixed=3)
+        or not (path := select_go_path(ranked, query, duplicates))
+        or not _eligible(st, ranked, query, fixed=path.fixed)
+    ):
+        return ranked
+    direct = select_go(ranked, query, duplicates) if _eligible(st, ranked, query) else ()
+    if direct:
+        # Leave a complete path or a possible callback to the direct selector.
+        # A method in another file can follow its guards when a slot remains.
+        root, helper = path.selected
+        if direct[0] != root or helper in direct or ")(" in ranked[root].body:
+            return ranked
+        order = _place(st, ranked, query, duplicates, (*direct, helper), priority=direct)
+    else:
+        order = _place(st, ranked, path.query, duplicates, path.selected, fixed=path.fixed)
+    if order is not ranked:
+        st.group_question = path.subject
+    return order
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -142,6 +167,11 @@ async def place_related(
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
         return ranked
+    query = " ".join(query.split())
+    if ranked[0].path.endswith(".go"):
+        order = _place_path(st, ranked, query, duplicates)
+        if order is not ranked:
+            return order
     # The outline and its constructor can have separate definition hits.
     # Keep the leading slots and use at most two for the Java methods.
     java = ranked[0].path.endswith(".java")
@@ -150,7 +180,6 @@ async def place_related(
     # Resolve the shared question parser here because it imports search.
     from server.code.app.search.function_question import _OTHER_SUBJECT
 
-    query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
     if java:
