@@ -184,8 +184,12 @@ def person_grants(columns: str, condition: str = "true", spellings: str = "$2::t
 )"""
 
 
+# Every row meets the condition (the table's CHECK). It reads a column the primary key lacks:
+# the key holds every other column the read names, and a cached generic plan would answer
+# from the keys of the whole org.
 _GRANTED_NAMESPACES = (
-    f"SELECT DISTINCT namespace FROM {person_grants('namespace')} AS g ORDER BY namespace"
+    f"SELECT DISTINCT namespace FROM {person_grants('namespace', 'version >= 0')} AS g"
+    " ORDER BY namespace"
 )
 
 
