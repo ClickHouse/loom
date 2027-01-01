@@ -161,6 +161,10 @@ class WorkflowState:
 
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
+    # The `(label_set_id, reach_removed)` of each row an entry written alone stored, by its
+    # memory id (`_BulkSetResult._stored_label`, which `written` does not carry), for the
+    # links of the rows stored apart (`extract.handler._apart_links`).
+    stored_labels: dict[str, tuple[int, tuple[str, ...]]] = field(default_factory=dict)
     # The ontology notes of the facts whose rows state them, each once, in the order first
     # noted: read before the write, kept once it stored the row.
     ontology_notes: dict[Note, None] = field(default_factory=dict)

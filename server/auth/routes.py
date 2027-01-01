@@ -128,6 +128,7 @@ async def whoami(
     grants.
     `reads_org`: the gate admits that call in the token's own org past the namespaces
     its claim names and its grants.
+    `org_reach`: that call holds an org admin's own reach over its org (`authz.org_reach`).
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
@@ -248,6 +249,7 @@ async def whoami(
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
         "reads_org": reads_past_claims(acting),
+        "org_reach": authz.org_reach(acting, info.org),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),

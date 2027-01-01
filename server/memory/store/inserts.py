@@ -66,8 +66,9 @@ async def insert_memory_versions(
     `starts_over` a key a blacklist sweep deleted since raises `HeadMoved`, on which the
     caller starts over; with `copies` a live copy of a head deleted since is refused
     (`write_fence.checked_write`).
-    `on_send` marks a direct ClickHouse insert that passed admission and may land.
-    `on_inserted` marks its successful answer before holder cleanup can be cancelled.
+    `on_send` marks a direct ClickHouse insert that passed admission and may land, or a
+    Postgres commit about to be sent. `on_inserted` marks its successful answer before
+    holder cleanup can be cancelled, or the commit's, before its publication.
     `before_write`, on ClickHouse alone: awaited inside the fences once their checks
     passed, before anything is sent (`write_fence.checked_write`). `heads_first`, on
     ClickHouse alone: `expected_heads` are compared before the admission
@@ -87,17 +88,20 @@ async def insert_memory_versions(
             raise RuntimeError("guard heads require insert_versions_over_heads")
 
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
+        if on_send is not None:
+            on_send()
         try:
-            if publish_now:
-                await pg_publish.commit_and_publish(
-                    rows, admission=admission, refuse_values=refuse_values
-                )
-            else:
-                await pg_publish.commit(rows, admission=admission, refuse_values=refuse_values)
+            committed = await pg_publish.commit(
+                rows, admission=admission, refuse_values=refuse_values
+            )
         except pg_memory.AdmissionMoved:
             raise pg_memory.AdmissionContendedError(
                 "the write policy changed while it was checked"
             ) from None
+        if on_inserted is not None:
+            on_inserted()
+        if publish_now:
+            await pg_publish.publish(committed)
         return len(rows)
     ch = ch or _default_client()
     from server.memory.store import refusals

@@ -175,7 +175,14 @@ describe("MembersDialog on a repository", () => {
   // above, that the readers stay this caller's to change.
   it("lets an org admin's own token change the readers with no grant there", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      whoami: {
+        authenticated: true,
+        subject: "olga",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      },
     });
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [row("carol", "admin"), row("bob", "viewer")] } as never);
     render(dialog());
