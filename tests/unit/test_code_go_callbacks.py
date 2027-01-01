@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import threading
+from typing import Any
+
 import pytest
 
-from server.code.app.search.go_callbacks import select_callback
+from server.code.app.search.go_callbacks import extend_callback, select_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
 from server.code.domain.units import CodeUnit
 
@@ -101,6 +107,32 @@ def test_the_error_handler_and_the_function_that_can_fail_follow_the_callback() 
     assert _POOL == before
 
 
+@pytest.mark.parametrize("expired", [False, True])
+async def test_the_search_keeps_the_direct_call_when_callback_parsing_expires(expired: bool) -> None:
+    rows = [
+        u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1.0 - i / 10})
+        for i, u in enumerate(_POOL)
+    ]
+    st = _SearchState(
+        CodeSearchResult(budget=Budget(0) if expired else None),
+        {},
+        "m",
+        None,
+        False,
+        "issue",
+        "hybrid",
+        True,
+        True,
+        fusion_signals=True,
+    )
+    ordered = await place_related(st, rows, "What happens when I call v.Draw()?", [])
+    expected = ("0", "5") if expired else ("0", "5", "6", "4")
+    assert st.body_group == expected
+    assert tuple(u.unit_id for u in ordered[: len(expected)]) == expected
+    assert [u.score for u in ordered] == [u.score for u in rows]
+    assert sorted(u.unit_id for u in ordered) == [u.unit_id for u in rows]
+
+
 def test_a_missing_renderer_leaves_room_for_the_error_handlers_direct_call() -> None:
     assert select_callback([_ENTRY, _LOG, _REPORT, _FACTORY], 0, 3) == (2, 1)
 
@@ -170,7 +202,8 @@ def test_an_ambiguous_or_unreadable_handler_does_not_move_either_result() -> Non
 
 def test_the_constructor_needs_a_unique_getter_and_setter_even_below_the_page() -> None:
     other = _unit("View::Reset", 75, "func (v *View) Reset(s string) { v.format = backup(s) }")
-    for extra in (_GET, _SET, _MAKE, other):
+    new = _unit("New", 78, "func New(s string) *View { return &View{format: backup(s)} }")
+    for extra in (_GET, _SET, _MAKE, other, new):
         assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
         assert select_callback(_POOL, 0, 5, [extra]) == (6, 3)
 
@@ -193,7 +226,7 @@ def test_a_conflicting_writer_still_leaves_the_handler() -> None:
     assert select_callback(units, 0, 1, [_LOG]) == (2,)
 
 
-def test_a_captured_receiver_can_check_the_error_in_the_if_statement() -> None:
+async def test_a_captured_receiver_can_check_the_error_in_the_if_statement() -> None:
     entry = _unit("View::Draw", 2, "func (v *View) Draw() { v.Action()() }")
     factory = _unit(
         "View::Action",
@@ -206,7 +239,8 @@ def test_a_captured_receiver_can_check_the_error_in_the_if_statement() -> None:
         }""",
     )
     units = [entry, _GET, _SET, _LOG, _MAKE, factory, _REPORT]
-    assert select_go(units, "What happens when I call v.Draw()?") == (0, 5, 6, 4)
+    direct = select_go(units, "What happens when I call v.Draw()?")
+    assert await extend_callback(units, direct, [], None) == (0, 5, 6, 4)
 
 
 @pytest.mark.parametrize(
@@ -242,12 +276,36 @@ def test_the_constructor_can_initialize_more_fields_after_the_callback() -> None
     assert select_callback(units, 0, 5) == (6, 4)
 
 
-def test_an_unavailable_parser_preserves_the_direct_call(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_unavailable_parser_preserves_the_direct_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def unavailable(*args: object) -> None:
         raise ImportError
 
     monkeypatch.setattr(bounded_parse, "parse", unavailable)
-    assert select_go(_POOL, "What happens when I call v.Draw()?") == (0, 5)
+    direct = select_go(_POOL, "What happens when I call v.Draw()?")
+    assert await extend_callback(_POOL, direct, [], None) == (0, 5)
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_stopping_before_or_during_parse_keeps_the_direct_call(
+    monkeypatch: pytest.MonkeyPatch, expired: bool
+) -> None:
+    main = threading.get_ident()
+    threads = []
+    budget = Budget(0 if expired else 5000)
+    parse = bounded_parse.parse
+
+    def first(*args: Any) -> Any:
+        threads.append(threading.get_ident())
+        budget.started -= 10
+        return parse(*args)
+
+    monkeypatch.setattr(bounded_parse, "parse", first)
+    assert await extend_callback(_POOL, (0, 5), [], budget) == (0, 5)
+    assert budget.cut == ["Go callback"]
+    assert len(threads) == int(not expired)
+    assert main not in threads
 
 
 def test_the_resolver_observes_the_callers_parse_deadline() -> None:

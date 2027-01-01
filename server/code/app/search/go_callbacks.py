@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
@@ -11,6 +12,7 @@ from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, is_generated_file
 from server.code.app.search.state import _POOL
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse, lang_go
 from server.code.domain.units import CodeUnit
 
@@ -74,7 +76,9 @@ class _Function(NamedTuple):
         return name if receiver in objects else ""
 
 
-def _parse(unit: CodeUnit, index: int) -> _Function | None:
+def _parse(unit: CodeUnit, index: int, deadline: Budget | None) -> _Function | None:
+    if deadline is not None and not deadline.left_ms():
+        return None
     if unit.kind != "function" or not (lines := _lines(unit)):
         return None
     # Allow the first grammar import before limiting time waiting for a busy indexer.
@@ -83,6 +87,8 @@ def _parse(unit: CodeUnit, index: int) -> _Function | None:
         parser = lang_go._parser()
         previous = bounded_parse.LOCK_WAIT.get()
         wait = bounded_parse.LockWait(0.005)
+        if deadline:
+            wait.deadline = min(wait.deadline, deadline.until)
         token = bounded_parse.LOCK_WAIT.set(
             previous if previous and previous.deadline < wait.deadline else wait
         )
@@ -271,6 +277,9 @@ def _renderer(units: Sequence[CodeUnit], getter: str, resolve: _Resolve) -> int 
     if any(len(u.body) > MAX_BODY_CHARS for u in units):
         return None
     # Filter possible writes before parsing. Ambiguous text can only rule a setter out.
+    keyed = re.compile(rf"\b{re.escape(field)}\s*:")
+    if any(field in u.body and keyed.search(u.body) for u in units):
+        return None
     writes = re.compile(rf"\.\s*{re.escape(field)}\b(?:\s*\.\s*\w+)?\s*(?:,|=(?!=))")
     setters = [u for u in units if field in u.body and writes.search(u.body)]
     if len(setters) != 1 or not (setter := resolve(bare_name(setters[0].symbol))):
@@ -300,7 +309,11 @@ def _writer(handler: _Function) -> str:
 
 
 def select_callback(
-    ranked: list[CodeUnit], method_index: int, factory_index: int, hidden: Sequence[CodeUnit] = ()
+    ranked: list[CodeUnit],
+    method_index: int,
+    factory_index: int,
+    hidden: Sequence[CodeUnit] = (),
+    deadline: Budget | None = None,
 ) -> tuple[int, ...]:
     """Return at most two extra indices for a verified method and its direct call."""
     method, factory = ranked[method_index], ranked[factory_index]
@@ -310,8 +323,8 @@ def select_callback(
         len(ranked) + len(hidden) > 3 * _POOL
         or factory.path != method.path
         or factory.symbol != f"{owner}::{name}"
-        or not (entry := _parse(method, method_index))
-        or not (action := _parse(factory, factory_index))
+        or not (entry := _parse(method, method_index, deadline))
+        or not (action := _parse(factory, factory_index, deadline))
         or not (invocation := _invocation(entry, action, name))
         or not (failure := _failure(action, *invocation))
     ):
@@ -337,7 +350,7 @@ def select_callback(
                 and u.end_line >= unit.start_line
                 for u in used
             )
-            or not (decl := _parse(unit, i))
+            or not (decl := _parse(unit, i, deadline))
         ):
             return None
         scope = owner if decl.receiver else package
@@ -360,3 +373,30 @@ def select_callback(
     if (call := _writer(handler)) and (writer := resolve(call)) and writer.receiver:
         return handler.position, writer.position
     return (handler.position,)
+
+
+async def extend_callback(
+    ranked: list[CodeUnit],
+    direct: tuple[int, ...],
+    hidden: Sequence[CodeUnit],
+    deadline: Budget | None,
+) -> tuple[int, ...]:
+    """Keep the direct call when optional callback parsing runs out of time."""
+    if len(direct) != 2 or ")(" not in ranked[direct[0]].body:
+        return direct
+    if deadline and not deadline.left_ms():
+        deadline.drop("Go callback")
+        return direct
+    try:
+        async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
+            extra = await asyncio.to_thread(
+                select_callback, ranked, direct[0], direct[1], hidden, deadline
+            )
+    except TimeoutError:
+        if deadline:
+            deadline.drop("Go callback")
+        return direct
+    if deadline and not deadline.left_ms():
+        deadline.drop("Go callback")
+        return direct
+    return direct + extra

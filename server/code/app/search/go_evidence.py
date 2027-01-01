@@ -250,8 +250,4 @@ def select_go(
         chosen.append(j)
         if len(chosen) == 4:
             break
-    if len(chosen) == 2 and ")(" in body:
-        from server.code.app.search.go_callbacks import select_callback
-
-        chosen.extend(select_callback(ranked, index, chosen[1], hidden))
     return tuple(chosen) if index or len(chosen) > 1 else ()
