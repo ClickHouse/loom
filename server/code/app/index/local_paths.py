@@ -247,7 +247,15 @@ def path_entry_skip(cfg: Any) -> str:
     `loom code` process answers as the server does."""
     if not is_path_entry(cfg):
         return ""
-    if not sandbox.sandbox_available():
+    return path_entry_reason(cfg, sandboxed=sandbox.sandbox_available())
+
+
+def path_entry_reason(cfg: Any, *, sandboxed: bool) -> str:
+    """`path_entry_skip`'s rule for a host where the sandbox does (`sandboxed`) or does not
+    run, without a probe. It looks at the disk (`gitrepo.mounted_root`)."""
+    if not is_path_entry(cfg):
+        return ""
+    if not sandboxed:
         return SANDBOX_SKIP
     if not single_user_only():
         return SINGLE_USER_SKIP
@@ -269,6 +277,7 @@ __all__ = [
     "SINGLE_USER_SKIP",
     "admit",
     "not_listed",
+    "path_entry_reason",
     "path_entry_skip",
     "single_user_only",
 ]

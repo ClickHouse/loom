@@ -96,6 +96,7 @@ export function repoSettings(row: { repo: string; branch: string }) {
     trunk: false,
     scip_producer: "clang",
     scip_extra_producers: ["python"],
+    scip_excluded_producers: [],
     scip_ts_projects: [],
     path_prefixes: [""],
     exclude: ["contrib/**", "*.generated.cpp"],

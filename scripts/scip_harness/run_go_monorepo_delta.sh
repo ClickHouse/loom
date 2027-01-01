@@ -27,7 +27,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 SCIP_GO=${SCIP_GO:-scip-go}
 JOBS=${JOBS:-2}
 MIN_GO_FILES=${MIN_GO_FILES:-1}

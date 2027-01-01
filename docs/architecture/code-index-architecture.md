@@ -1587,8 +1587,9 @@ uploads nothing. A pass of the worker is one repository job: the whole harness, 
 Gradle and sbt build in it, runs in the tier's checkout, which the worker first moves to the target with a
 forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
 everything git does not track, the worker takes only a checkout it created, one its
-marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
-tree before touching it. What a pass writes outside the checkout lives in the entry's
+marker in `.git` names, or, for an entry that names the tier, one at a path Loom derives for
+it, and refuses any other tree before touching it. What a pass writes outside the checkout
+lives in the entry's
 directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
 `HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
 the Maven repository, `m2-user/`, the Maven wrapper's distributions (`MAVEN_USER_HOME`),
@@ -1969,9 +1970,10 @@ The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
 missing and stale paths through `ingest_file`; only new content is embedded. The queued
 dependents are not its to drain: each pass's drain leg takes them before the walk. By hand,
-`loom code reconcile --heal` heals the stale paths alone and re-resolves the dependents of
-what it healed the same way. The `loom.code.entries_with_stale_files` gauge counts the
-entries whose last check left more stale paths than one check ingests.
+`loom code reconcile --heal` heals the stale paths alone, at the entry's `git_head`, and
+re-resolves the dependents of what it healed the same way. The
+`loom.code.entries_with_stale_files` gauge counts the entries whose last check left more
+stale paths than one check ingests.
 
 The missing paths are the paths at head inside the entry's scope that have no `code_files`
 row, such as a widened prefix list or a file the commit walk never reached. They take the

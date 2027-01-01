@@ -27,6 +27,7 @@ from server.cli.code_run import (
     _require_remote_read,
     _require_token,
     code_command,
+    unfinished_index,
 )
 
 if TYPE_CHECKING:
@@ -132,8 +133,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
     cfg = _local_entry(_repo_cfg(args))
     if not args.heal:
         await connect_declared(get_client(), org_free=reads("reads"))
-        await _stale_at_head(CodeRepo(), cfg, args)
-        return 0
+        return 0 if await _stale_at_head(CodeRepo(), cfg, args) else 2
     # Before the connect and the lease: a heal refused for its embedder, or for an entry
     # added by path that is not read here, records no org and waits for no refresh.
     embedder = get_embedder()
@@ -161,15 +161,38 @@ async def _reconcile(args: argparse.Namespace) -> int:
         return _refresh_lease_lost(e)
 
 
-async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple[str, list[str]]:
-    """The entry's head, fetched first unless `--no-fetch`, and its indexed paths whose
-    chunks predate their content there, printed."""
+async def _stale_at_head(
+    repo: Any, cfg: Any, args: argparse.Namespace
+) -> tuple[str, bool, list[str]] | None:
+    """The commit the entry is measured at, whether it is the branch tip (fetched first
+    unless `--no-fetch`), and the indexed paths whose chunks predate their content there,
+    printed. That commit is the index's `git_head`: a file changed after it waits for its
+    commit, and one healed past it would leave rows of two commits under one `git_head`. An
+    entry with no `git_head` is measured at the tip. None, and why on stderr, when a heal
+    must wait (`unfinished_index`) or the mirror lacks the commit."""
     from server.code.app.index import gitrepo
     from server.code.app.index.reconcile import find_stale_paths
+    from server.code.domain.index.compiler_tiers import state_value
+    from server.core.ch import sequential_reads
 
     if not args.no_fetch:
         await _fetch_entry(cfg, cfg.git_dir)
-    head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
+    tip = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
+    with sequential_reads():  # a replica behind the worker would hide the newest mark
+        state = await repo.all_state(cfg.org, cfg.namespace)
+    if args.heal and (refused := unfinished_index(state, "heal")):
+        print(refused, file=sys.stderr)
+        return None
+    head = state_value(state, "git_head") or tip
+    if head != tip and not await gitrepo.holds_commit(cfg.git_dir, head):
+        print(
+            f"the index is at {head[:12]}, a commit the clone does not hold, so no file can be "
+            "compared with it: fetch the clone, or run a full backfill",
+            file=sys.stderr,
+        )
+        return None
+    if head != tip:
+        print(f"the branch is at {tip[:12]}: a file changed after {head[:12]} waits for its commit")
     found = await find_stale_paths(
         repo,
         cfg.git_dir,
@@ -189,16 +212,19 @@ async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple
         print(f"  {path}")
     if found.stale_count > args.show:
         print(f"  … {found.stale_count - args.show} more")
-    return head, found.stale
+    return head, head == tip, found.stale
 
 
 async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: Any) -> int:
-    """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
-    the dependents an earlier heal owes."""
+    """`reconcile --heal`, under the entry's refresh lease: the stale paths at the commit the
+    index is at and the dependents an earlier heal owes."""
     from server.code.app.index.dependents import read_owed_record
     from server.core.ch import own_write_reads
 
-    head, stale = await _stale_at_head(repo, cfg, args)
+    measured = await _stale_at_head(repo, cfg, args)
+    if measured is None:
+        return 2
+    head, at_tip, stale = measured
     todo = stale[: args.limit] if args.limit else stale
     # A record a killed or failed step left is run even when nothing is stale: once
     # healed, its files no longer are.
@@ -206,7 +232,9 @@ async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: A
         owed, revision = await read_owed_record(repo, cfg.org, cfg.namespace)
     if not todo and not owed:
         return 0
-    return await _heal_owing(repo, cfg, head, todo, owed, embedder, revision=revision)
+    return await _heal_owing(
+        repo, cfg, head, todo, owed, embedder, revision=revision, at_tip=at_tip
+    )
 
 
 async def _heal_owing(
@@ -218,6 +246,7 @@ async def _heal_owing(
     embedder: Any,
     *,
     revision: str = "",
+    at_tip: bool = True,
 ) -> int:
     """Heal `todo` and re-resolve the untouched files whose names it changed, as the
     worker's reconcile does: each batch of `code_reconcile_heal_per_pass` paths is
@@ -230,7 +259,10 @@ async def _heal_owing(
     A record an earlier step left (`owed`) runs first, as a commit runs it: at the
     `revision` whose writes it holds, or the commit the index holds for a reconcile's.
     A path this heal writes again keeps the older record, so a name added and removed in
-    between would never reach the delta. Until that step has run, nothing is healed."""
+    between would never reach the delta. Until that step has run, nothing is healed.
+
+    Behind the branch tip (not `at_tip`) a worker's reconcile may have written a dependent
+    at a newer commit, so the step checks each one's row for that."""
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.code.app.index.reconcile import heal, owe_dependents, resolve_owed_dependents
     from server.core.ch import own_write_reads
@@ -265,7 +297,7 @@ async def _heal_owing(
         # only a step that failed outright stops the run.
         try:
             deps = await resolve_owed_dependents(
-                repo, cfg, head, owed, result=outcome, reraise=True, at_head=True
+                repo, cfg, head, owed, result=outcome, reraise=True, at_head=at_tip
             )
         except Exception:  # noqa: BLE001 — a failed read or clear of the record included
             stopped = True
@@ -426,10 +458,13 @@ async def _crossref(args: argparse.Namespace) -> int:
     from server.code.domain.extract.crossref import run_crossref_pass
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
 
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    res = await run_crossref_pass(CodeRepo(), org, ns)
+    model = served_model_label(settings.embedding_model)
+    res = await run_crossref_pass(CodeRepo(), org, ns, model)
     print(
         f"crossref: registrations={res.registrations} "
         f"test_files_linked={res.test_files_linked} rows={res.rows_written} "

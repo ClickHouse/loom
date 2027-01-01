@@ -24,6 +24,7 @@ const SETTINGS: CodeRepoSettings = {
   trunk: false,
   scip_producer: "",
   scip_extra_producers: [],
+  scip_excluded_producers: [],
   scip_ts_projects: [],
   path_prefixes: [""],
   exclude: ["vendor/"],
@@ -81,6 +82,41 @@ describe("a branch's settings", () => {
     expect(row("This branch settings", "Pull requests read from")).toHaveTextContent(
       /Forgejo.*At the next indexing pass/,
     );
+  });
+
+  it("names a compiler indexer the entry leaves out", async () => {
+    answer({ ...SETTINGS, scip_producer: "go", scip_excluded_producers: ["python"] });
+    show();
+    await screen.findByRole("table", { name: "This branch settings" });
+    expect(row("This branch settings", "Compiler indexers left out")).toHaveTextContent(/python/);
+    expect(row("This branch settings", "Further compiler indexers")).toHaveTextContent(/None/);
+  });
+
+  it.each([
+    [[], "Set only in an operator's entry"],
+    [["python"], "Inherited from the index it was added from"],
+  ])("never says to add the entry again for the indexers it leaves out: %j", async (excluded, said) => {
+    answer({
+      ...SETTINGS,
+      scip_excluded_producers: excluded,
+      applies: { ...SETTINGS.applies, scip_excluded_producers: "never" },
+      at_default: excluded.length ? [] : ["scip_excluded_producers"],
+    });
+    show();
+    await screen.findByRole("table", { name: "This branch settings" });
+    const left = row("This branch settings", "Compiler indexers left out");
+    expect(left).toHaveTextContent(said);
+    expect(left).not.toHaveTextContent("adding it again");
+    expect(left).not.toHaveTextContent("(default)");
+  });
+
+  it("leaves the excluded indexers out while a replica answers without them", async () => {
+    const { scip_excluded_producers: _, ...before } = SETTINGS;
+    answer(before);
+    show();
+    const branch = await screen.findByRole("table", { name: "This branch settings" });
+    expect(within(branch).queryByText("Compiler indexers left out")).toBeNull();
+    expect(row("This branch settings", "Further compiler indexers")).toHaveTextContent(/None/);
   });
 
   it("shows the entry's fetch preference without claiming a fetch took place", async () => {

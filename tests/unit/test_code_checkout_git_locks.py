@@ -100,7 +100,7 @@ def world(tmp_path: Path) -> _World:
     )
     checkout, _, missing = compiler_tier.resolve_checkout(cfg, PRODUCER)
     assert missing is None
-    git(checkout, "fetch", "-q", str(bare), first)
+    git(checkout, *compiler_tier.checkout_fetch_args(bare, first))
     git(checkout, "checkout", "-q", "--force", first)
     return _World(tmp_path, bare, cfg, checkout, first, target)
 

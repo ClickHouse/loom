@@ -2948,7 +2948,7 @@ export interface CodeIndexStatusInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Optional merge commit SHA: report whether every index tier covers it (commit_coverage.ready). */
+  /** Optional merge commit SHA: whether every index tier covers it (commit_coverage.ready); a tier before its first run counts only while this entry can get it here. */
   commit?: string;
   /** With `commit`: the PR's changed paths; the answer lists those a later merge changed. */
   paths?: string[];
@@ -3015,6 +3015,7 @@ export interface CodeRepoSettings {
   trunk?: boolean;
   scip_producer?: string;
   scip_extra_producers?: string[];
+  scip_excluded_producers?: string[];
   scip_ts_projects?: string[];
   path_prefixes?: string[];
   exclude?: string[];
@@ -3042,6 +3043,7 @@ export interface CodeIndexStatusOutput {
   profile?: string;
   indexer?: string;
   compiler_candidates?: string[];
+  compiler_tier_rules?: Record<string, string>;
   quality_warnings?: string[];
   git_head?: string;
   scip_commit?: string;

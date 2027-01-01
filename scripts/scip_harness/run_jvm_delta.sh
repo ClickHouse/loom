@@ -82,7 +82,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # the build sandbox with this script's whole environment.
 CHECKOUT_GIT=(-c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null)
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 # The DELTA_OUT modes write no indexed_at: in job mode the worker dates
 # scip_commit_jvm from when git_head was written as its pass began, and reads the
 # file at version 3; an upload without indexed_at still fails before any row.
@@ -154,6 +154,7 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.denylist import denylist_for
+    from server.code.app.index.entry_paths import physical
     from server.code.app.index.producer_inference import worker_owns
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.workers.scip_jvm_delta import runs_here
@@ -173,7 +174,7 @@ async def m():
     wm = (state.get("scip_commit_jvm") or {}).get("value")
     head = (state.get("git_head") or {}).get("value")
     indexed_at = written_at(state.get("git_head")) if head else 0
-    bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
+    bare = physical(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
     # only an explicit jvm opt-in, whatever the primary tier is: an upload never infers
@@ -433,7 +434,7 @@ else
   on_exit "git -C $(printf '%q' "$CHECKOUT") $(printf '%q ' "${CHECKOUT_GIT[@]}")worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
   # The worktree's metadata lives in the checkout's repository: a build reads it
   # (a plugin that records the commit) and never writes it.
-  GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
+  git_path GIT_COMMON "$CHECKOUT" --git-common-dir
 fi
 
 INDEX="$WORK/index.scip"

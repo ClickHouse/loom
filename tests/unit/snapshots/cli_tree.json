@@ -55220,7 +55220,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "repair mode: re-ingest ONLY these repo-relative paths (one per line) at the branch tip; leaves the git_head watermark and cursor untouched",
+           "help": "repair mode: re-ingest ONLY these repo-relative paths (one per line) at the branch tip; leaves the git_head watermark and cursor untouched. Exit 2 when the index is at another commit (pass that one as --commit), or while a full run or a commit is partly indexed",
            "metavar": null
           },
           {
@@ -55235,7 +55235,7 @@
            "nargs": null,
            "type": "server.cli.code_backfill:lane_languages",
            "required": false,
-           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift, scala): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Pass --embed: every re-read chunk is new and needs a vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any other value or a lane this build has no parser for",
+           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift, scala): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Pass --embed: every re-read chunk is new and needs a vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any other value, a lane this build has no parser for, or an index --paths-file refuses",
            "metavar": "LANG[,LANG]"
           },
           {
@@ -55250,7 +55250,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "repair mode over the files that carry contract facts (HTTP clients, IDL, package manifests and imports), then retires the test facets and contract facts of files the index no longer holds; leaves the git_head watermark and cursor untouched. Not with --paths-file, --limit or --languages",
+           "help": "repair mode over the files that carry contract facts (HTTP clients, IDL, package manifests and imports), then retires the test facets and contract facts of files the index no longer holds; leaves the git_head watermark and cursor untouched. Not with --paths-file, --limit or --languages; exit 2 for an index --paths-file refuses",
            "metavar": null
           },
           {
@@ -55516,7 +55516,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "check the clone's current tip without fetching upstream",
+           "help": "read the clone as it is, without fetching upstream",
            "metavar": null
           },
           {
@@ -58385,7 +58385,7 @@
         },
         {
          "dest": "reconcile",
-         "help": "Content-based staleness check: paths whose chunks predate their last change at the branch head; --heal re-ingests them (watermark untouched).",
+         "help": "Content-based staleness check: paths whose chunks predate their last change at the commit the index is at; --heal re-ingests them there (watermark untouched).",
          "metavar": "reconcile"
         },
         {

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
 
 from server.code.app.index import git_proxy, output_mask
+from server.code.app.index.entry_paths import physical
 from server.code.domain.index.remote import parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
@@ -495,7 +496,7 @@ def _quoted(path: str) -> str:
 def _forms(path: Path | str) -> list[str]:
     """The spellings a Seatbelt rule names for `path`: as given and resolved (the
     kernel matches the resolved one; /tmp and /var are links into /private)."""
-    given = os.path.abspath(path)
+    given = physical(path)
     return sorted({given, os.path.realpath(given)})
 
 
@@ -611,7 +612,7 @@ def _data_paths() -> list[Path]:
     from server.core.env_file import env_file_path
 
     named = [settings.code_repos_root, settings.code_scip_checkout_dir]
-    return [Path(p).absolute() for p in [*named, env_file_path() or ""] if p]
+    return [Path(physical(p)) for p in [*named, env_file_path() or ""] if p]
 
 
 def _exposes_data(path: Path) -> bool:
@@ -757,8 +758,8 @@ def _binds(writable: Sequence[Path], readonly: Sequence[Path], egress_dir: str) 
     At equal depth a read-only bind comes last and wins. Loom's data under any
     mounted directory is covered by an empty mount (`_hidden`), placed by the
     same order: after the bind that shows it, before the job's own paths inside it."""
-    sources = [(os.path.abspath(p), 1, "--bind") for p in writable]
-    sources += [(os.path.abspath(p), 2, "--ro-bind") for p in readonly]
+    sources = [(physical(p), 1, "--bind") for p in writable]
+    sources += [(physical(p), 2, "--ro-bind") for p in readonly]
     mounts = [(dest, rank, [flag, dest, dest]) for dest, rank, flag in sources]
     system = [p for p in _SYSTEM_PATHS if not os.path.islink(p) and os.path.exists(p)]
     hidden = _hidden([*system, *(dest for dest, _, _ in sources)], readonly)

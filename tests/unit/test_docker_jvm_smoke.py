@@ -20,6 +20,7 @@ import pytest
 
 from scripts.gates import docker_jvm_smoke as smoke
 from server.code.app.index.tier_health import ToolOutputError
+from server.code.domain.index import repos
 from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -125,6 +126,12 @@ def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(smoke, "_CGROUP", f.cgroup)
     monkeypatch.setattr(settings, "code_sandbox_required", True)
     monkeypatch.setattr(settings, "code_scip_jvm_cache", "")  # restored after the smoke sets it
+    # the gate runs in a process of its own, where nothing has read the registry; the
+    # snapshot it sets is restored
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces"):
+        monkeypatch.setattr(repos, name, getattr(repos, name))
+    monkeypatch.setattr(repos, "_registry_loaded", False)
     tools = w._Tools(tmp_path / "scip-java", tmp_path / "jdk", "/usr/bin:/bin", [], ("mvn",))
     monkeypatch.setattr(w, "_tools", lambda: (tools, ""))
     monkeypatch.setattr(w, "_run_harness", f.harness)

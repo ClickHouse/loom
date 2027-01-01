@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from pathlib import Path
 
+from server.code.app.index.entry_paths import physical
 from server.code.app.index.git_locks import remove_stale
 from server.code.app.index.repo_modes import lock_file_mode, open_lock_file, prepare_lock_file
 from server.core.file_lock import lock_exclusive
@@ -80,11 +81,11 @@ async def lock_file(path: str) -> int:
 
 
 def fetch_lock_path(git_dir: str) -> str:
-    return f"{git_dir}.fetch-lock"
+    return f"{physical(git_dir)}.fetch-lock"
 
 
 def gc_lock_path(git_dir: str) -> str:
-    return f"{git_dir}.gc-lock"
+    return f"{physical(git_dir)}.gc-lock"
 
 
 @contextlib.asynccontextmanager

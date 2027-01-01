@@ -651,6 +651,47 @@ def _egress_fix(text: str, at: str) -> str:
     )
 
 
+def _permission_fix(text: str) -> str:
+    """`fix_for` of kind `permission`."""
+    # A tier's own directories (tier_caches, tier_checkout), matched on each refusal's words:
+    # no group change lets the tier in, so the shared-root text below does not apply to them.
+    if "keeps its cache" in text:
+        return (
+            "Loom keeps a tier's caches only in directories it made, and writes into no "
+            "directory its tier did not create. Remove or move the directory the error "
+            "names, or point the tier's cache root elsewhere: LOOM_CODE_SCIP_JVM_CACHE for "
+            "the JVM tier, LOOM_CODE_SCIP_GO_MODCACHE for the Go tier."
+        )
+    if "the tier cannot remove it" in text:
+        return (
+            "The tier made the tree writable and still could not remove the path the error "
+            "names: another user owns it, or the host set an attribute on it (chattr +i). "
+            "Give the server's user ownership of it, or clear the attribute; the next pass "
+            "removes it."
+        )
+    if "a checkout the" in text and "move it away" in text:
+        return (
+            "Only the tree's build files call for this tier, and the directory it would "
+            "work in beside the entry's checkout holds a clone Loom did not make. The tier "
+            "force-checks-out and cleans its checkout, so it left that one as it was. Do what "
+            "the error says: the next pass then makes a checkout of its own there, or takes "
+            "the one it was given."
+        )
+    if "a checkout the" in text:
+        return (
+            "The tier force-checks-out and cleans its checkout on every pass, removing "
+            "untracked and ignored files, so it takes over no existing tree it did not "
+            "create. Point the entry's scip_checkout_dir at a missing or empty directory, "
+            "where Loom clones its own, or remove the named directory. A checkout Loom made "
+            "carries its mark and is kept."
+        )
+    return (
+        "The tier's user cannot read or write a file the error names, often one another user "
+        "created under the code repos root: share the root through "
+        "LOOM_CODE_REPOS_SHARED_GID and give the group write access to what is there."
+    )
+
+
 def _timeout_fix(text: str) -> str:
     """The fix for a failure of kind `timeout`: a ClickHouse statement's class deadline
     when the client cut one (its code is in the text), else the step's own limit."""
@@ -790,36 +831,8 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "lines above `>> cmake configure failed` say which. The tier retries the "
             "run: fix the build, or give the host what the configure needs."
         )
-    # A tier's own directories (tier_caches, tier_checkout), matched on each refusal's words:
-    # no group change lets the tier in, so the shared-root text below does not apply to them.
-    if kind == "permission" and "keeps its cache" in text:
-        return (
-            "Loom keeps a tier's caches only in directories it made, and writes into no "
-            "directory its tier did not create. Remove or move the directory the error "
-            "names, or point the tier's cache root elsewhere: LOOM_CODE_SCIP_JVM_CACHE for "
-            "the JVM tier, LOOM_CODE_SCIP_GO_MODCACHE for the Go tier."
-        )
-    if kind == "permission" and "the tier cannot remove it" in text:
-        return (
-            "The tier made the tree writable and still could not remove the path the error "
-            "names: another user owns it, or the host set an attribute on it (chattr +i). "
-            "Give the server's user ownership of it, or clear the attribute; the next pass "
-            "removes it."
-        )
-    if kind == "permission" and "a checkout the" in text:
-        return (
-            "The tier force-checks-out and cleans its checkout on every pass, removing "
-            "untracked and ignored files, so it takes over no existing tree it did not "
-            "create. Point the entry's scip_checkout_dir at a missing or empty directory, "
-            "where Loom clones its own, or remove the named directory. A checkout Loom made "
-            "carries its mark and is kept."
-        )
     if kind == "permission":
-        return (
-            "The tier's user cannot read or write a file the error names, often one another user "
-            "created under the code repos root: share the root through "
-            "LOOM_CODE_REPOS_SHARED_GID and give the group write access to what is there."
-        )
+        return _permission_fix(text)
     if kind == "git_lock":
         return (
             "Another git process holds a lock file in the checkout or mirror the error "

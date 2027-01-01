@@ -96,6 +96,7 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "forge": "github",
         "depends_on": ["acme/lib"],
         "scip_extra_producers": ["scip-go"],
+        "scip_excluded_producers": ["go"],
         "scip_ts_projects": ["web"],
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
@@ -137,6 +138,7 @@ async def test_a_write_stores_the_whole_row_and_owes_its_delivery(copied: str) -
     (listed,) = await pg_code_repos.registry_rows([org])
     assert listed["indexer"] == "external"
     assert listed["name_stem"] == "app-two"
+    assert listed["scip_excluded_producers"] == ["go"]
 
     # A newer whole row replaces it: a column it leaves out takes its default.
     await pg_code_repos.put({"org": org, "namespace": "code-app", "repo": "acme/other"})
@@ -147,6 +149,7 @@ async def test_a_write_stores_the_whole_row_and_owes_its_delivery(copied: str) -
         [],
         "",
     )
+    assert again["scip_excluded_producers"] == []
     assert await pg_code_repos.is_registered(org, "code-app")
 
 

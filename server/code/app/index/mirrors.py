@@ -50,6 +50,7 @@ from server.code.app.index.bootstrap import (
     network_refusal,
     restrict_if_restricted,
 )
+from server.code.app.index.entry_paths import Held, held, no_directory, physical, remove_dir
 from server.code.app.index.mirror_locks import (
     fetch_lock_path,
     fetching,
@@ -58,6 +59,7 @@ from server.code.app.index.mirror_locks import (
     partial_mirror,
     try_lock,
 )
+from server.code.app.index.producer_inference import runnable_producers
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import repos
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
@@ -626,7 +628,7 @@ def _pack_bytes(git_dir: str) -> int:
 def _disk_of(path: str) -> Any:
     """`shutil.disk_usage` of the disk `path` is on, or will be on once it is made: that
     of its nearest directory that exists."""
-    path = os.path.abspath(path)
+    path = physical(path or os.curdir)
     while not os.path.isdir(path):
         path = os.path.dirname(path)
     return shutil.disk_usage(path)
@@ -695,17 +697,11 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
         return None
     cfgs, rows = active
     mirrors = {c.git_dir for c in cfgs} | {mirror for _, mirror in rows}
-    # An entry naming no producer runs whichever tiers its tree calls for, so every
-    # tier's tree is named; one naming its producer runs that tier and its extras.
-    checkouts = {
-        repos.checkout_for(c, p)
-        for c in cfgs
-        for p in (
-            (c.scip_producer, *c.scip_extra_producers)
-            if c.scip_producer
-            else (*TIER_PRODUCERS, *c.scip_extra_producers)
-        )
-    }
+    # An entry runs the tiers it names and whichever others its tree calls for, so each
+    # tier's tree is named but a tier the entry excludes; the checkout the entry configures
+    # is named too, whichever tier works there
+    checkouts = {repos.entry_checkout(c) for c in cfgs}
+    checkouts |= {repos.checkout_for(c, p) for c in cfgs for p in runnable_producers(c)}
     for r, _ in rows:
         base = repo_registry.checkout_dir_for(str(r["org"]), str(r["namespace"]))
         checkouts |= {base, *(repos.sibling_checkout(base, p) for p in TIER_PRODUCERS)}
@@ -717,14 +713,18 @@ async def sweep() -> list[str]:
     files no active entry names (a removed repository, restricted ones included, on
     every host, not only the one `code.repo.remove` reached) and clones a killed
     process left half done. A mirror whose clone, fetch or gc lock another process holds
-    is left to that job; a checkout is removed under no lock. Returns what it removed.
+    is left to that job; a checkout is removed under no lock. A root `no_directory` refuses,
+    the filesystem root for one, is neither locked nor swept. Returns what it removed.
     One process per host sweeps at a time."""
     if not settings.code_self_service_enabled:
         return []
-    root = settings.code_repos_root
+    root = await asyncio.to_thread(physical, settings.code_repos_root)
+    if why := await asyncio.to_thread(no_directory, root):
+        logger.info("mirror sweep: %s (code_repos_root) not swept: %s", root, why)
+        return []
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
-    async with _host_lock(f"{root.rstrip('/')}/.sweep-lock") as fd:
+    async with _host_lock(os.path.join(root, ".sweep-lock")) as fd:
         if fd is None:
             return []
         named = await _named_paths()
@@ -733,29 +733,44 @@ async def sweep() -> list[str]:
         return await asyncio.to_thread(_sweep_root, root, *named)
 
 
+def _left_to_its_owner(path: str) -> bool:
+    """Whether `path`, a tier's directory no active entry names, holds a clone Loom did not
+    make: an entry that excludes the tier to keep it out of that clone names it no more."""
+    from server.code.app.index.tier_checkout import someones_clone
+
+    _, _, tier = path.rpartition(".")
+    git = os.path.join(path, ".git")
+    linked = os.path.isfile(git) or os.path.islink(git)  # a worktree, which no tier makes
+    if tier not in TIER_PRODUCERS or not (linked or someones_clone(Path(path), tier)):
+        return False
+    logger.warning("%s not removed: a clone Loom did not make", path)
+    return True
+
+
 def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -> list[str]:
-    root = os.path.abspath(root)
-    mirrors = {os.path.abspath(p) for p in named_mirrors if p}
-    checkouts = {os.path.abspath(p) for p in named_checkouts if p}
+    # one set: a mirror's name starts with its repository's, which can start `checkout-`
+    kept = held(named_mirrors | named_checkouts)
     removed: list[str] = []
     now = time.time()
     for path in sorted(glob.glob(os.path.join(glob.escape(root), "*"))):
         name = os.path.basename(path)
-        if now - os.path.getmtime(path) < _SWEEP_MIN_AGE_S:
-            continue
+        try:
+            if now - os.path.getmtime(path) < _SWEEP_MIN_AGE_S:
+                continue
+        except OSError:
+            continue  # a link that leads nowhere, or gone since the listing
         if not os.path.isdir(path):
             if not name.endswith(_LOCK_SUFFIXES):
                 continue
-            gone = _remove_lock(path, mirrors)
+            gone = _remove_lock(path, kept)
+        elif path in kept:  # asked before the name: an active tree can be named as anything
+            continue
         elif (mirror := partial_mirror(path)) is not None:
-            gone = _remove_under_lock(path, f"{mirror}.clone-lock")
-        elif name.endswith(".git") and path not in mirrors:
-            gone = _remove_under_lock(path, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
-        # A mirror's name starts with its repository's, which can start `checkout-`: a
-        # named mirror is no checkout.
-        elif name.startswith("checkout-") and path not in checkouts and path not in mirrors:
-            shutil.rmtree(path, ignore_errors=True)
-            gone = True
+            gone = _remove_under_lock(path, kept, f"{mirror}.clone-lock")
+        elif name.endswith(".git"):
+            gone = _remove_under_lock(path, kept, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
+        elif name.startswith("checkout-"):
+            gone = not _left_to_its_owner(path) and remove_dir(path, kept)
         else:
             continue
         if gone:
@@ -784,19 +799,22 @@ async def sweep_caches() -> list[str]:
     known for sure, nothing under a root tier_caches.unsafe_root refuses (an overlapping
     root included), and nothing that another tier or no tier marked. Returns what it
     removed. One process per host sweeps a root at a time."""
-    named = await _named_entries()
-    if named is None:
+    named, paths = await _named_entries(), await _named_paths()
+    if named is None or paths is None:
         return []
+    kept = await asyncio.to_thread(held, set.union(*paths))
     removed: list[str] = []
     for cache in tier_caches.CACHE_ROOTS:
-        removed += await asyncio.to_thread(_sweep_cache_root, cache, named)
+        removed += await asyncio.to_thread(_sweep_cache_root, cache, named, kept)
     return removed
 
 
-def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]]) -> list[str]:
+def _sweep_cache_root(
+    cache: tier_caches.CacheRoot, named: set[tuple[str, str]], kept: Held
+) -> list[str]:
     """`sweep_caches` for one root, holding its sweep lock: every entry `named` is kept
     while the root's tier is on here, none once it is off."""
-    root = os.path.abspath(str(getattr(settings, cache.setting)))
+    root = physical(str(getattr(settings, cache.setting)))
     if why := tier_caches.unsafe_root(root, cache.setting):
         logger.info("cache sweep: %s (%s) not swept: %s", root, cache.setting, why)
         return []
@@ -807,19 +825,21 @@ def _sweep_cache_root(cache: tier_caches.CacheRoot, named: set[tuple[str, str]])
         return []
     try:
         if getattr(settings, cache.switch):
-            return _remove_unnamed(root, cache.tier, named, "no active entry names it")
-        return _remove_unnamed(root, cache.tier, set(), f"{cache.switch} is off on this host")
+            return _remove_unnamed(root, cache.tier, named, kept, "no active entry names it")
+        return _remove_unnamed(root, cache.tier, set(), kept, f"{cache.switch} is off on this host")
     finally:
         os.close(fd)
 
 
-def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) -> list[str]:
-    """Remove each <org>/<namespace> directory under `root` that is not in `keep`, whose
-    marker names `tier` and that is older than _SWEEP_MIN_AGE_S, its marker last
-    (tier_caches.remove_entry), then its org directory once that is empty. Links, files
-    and directories another tier or no tier marked stay; a directory the tier cannot
-    remove keeps its marker and is logged, a later sweep tries it again, and the walk
-    goes on."""
+def _remove_unnamed(
+    root: str, tier: str, keep: set[tuple[str, str]], kept: Held, why: str
+) -> list[str]:
+    """Remove each <org>/<namespace> directory under `root` that is not in `keep`, holds no
+    entry's mirror or checkout (`kept`), whose marker names `tier` and that is older than
+    _SWEEP_MIN_AGE_S, its marker last (tier_caches.remove_entry), then its org directory once
+    that is empty. Links, files and directories another tier or no tier marked stay; a
+    directory the tier cannot remove keeps its marker and is logged, a later sweep tries it
+    again, and the walk goes on."""
     removed: list[str] = []
     now = time.time()
     for org in _real_dirs(root):
@@ -827,6 +847,8 @@ def _remove_unnamed(root: str, tier: str, keep: set[tuple[str, str]], why: str) 
         for entry in _real_dirs(org.path):
             path = Path(entry.path)
             if (org.name, entry.name) in keep or tier_caches.marker_tier(path) != tier:
+                continue
+            if path in kept:
                 continue
             try:
                 if now - entry.stat(follow_symlinks=False).st_mtime < _SWEEP_MIN_AGE_S:
@@ -856,7 +878,7 @@ def _real_dirs(path: str) -> list[os.DirEntry[str]]:
         return []
 
 
-def _remove_under_lock(path: str, *locks: str) -> bool:
+def _remove_under_lock(path: str, kept: Held, *locks: str) -> bool:
     """Remove `path` while holding every one of `locks` (a clone, a fetch and a gc each
     hold theirs while they write in a mirror), False when another process holds one."""
     fds: list[int] = []
@@ -866,17 +888,16 @@ def _remove_under_lock(path: str, *locks: str) -> bool:
             if fd is None:
                 return False
             fds.append(fd)
-        shutil.rmtree(path, ignore_errors=True)
-        return True
+        return remove_dir(path, kept)
     finally:
         for fd in fds:
             os.close(fd)
 
 
-def _remove_lock(path: str, mirrors: set[str]) -> bool:
+def _remove_lock(path: str, kept: Held) -> bool:
     """A lock file of a mirror that is gone and no entry names, while nobody holds it."""
     mirror = path[: path.rindex(".")]
-    if mirror in mirrors or os.path.isdir(mirror):
+    if mirror in kept or os.path.isdir(mirror):
         return False
     fd = try_lock(path)
     if fd is None:
@@ -914,7 +935,7 @@ def doctor_checks() -> list[tuple[str, str, str]]:
             ready += 1
             gone += len(pass_fetch.unpinned(git_dir))
         elif clones and cfgs[0].source != "registry":
-            missing.append(f"{cfgs[0].label}: {os.path.abspath(git_dir)}")
+            missing.append(f"{cfgs[0].label}: {physical(git_dir)}")
     out = [
         (
             "code_mirrors",

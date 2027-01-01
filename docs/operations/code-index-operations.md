@@ -161,8 +161,9 @@ LOOM_CODE_REPOS_JSON='[
 | `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                                                            |
 | `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                                                                |
 | `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                                                        |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree                                                                                                |
+| `scip_producer`, `scip_checkout_dir` | the primary compiler tier (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree; a tool name such as `scip-typescript` names the same tier                                     |
 | `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout                                                                                                                 |
+| `scip_excluded_producers`            | compiler-tier producers a build file does not start (a `pyproject.toml` that only serves test tooling); one the entry names still runs                                                                                                        |
 | `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                                                                 |
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
@@ -536,12 +537,19 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - `backfill` parses, chunks, and extracts symbols and edges. A full `--embed` is
   searchable when the index phase ends, and the same run then fills embeddings. A
   repair (`--paths-file`, `--languages`, `--contract-facets`) embeds each re-read file
-  as it is written. It is resumable: re-run it after an interruption.
+  as it is written. It is resumable: re-run it after an interruption. Its cursor is set
+  before the first batch and cleared when the index phase ends. Until then `code_crossref`
+  skips the entry and `code.branch.diff` answers `heads_stable: false`, so re-run one that
+  stopped.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample, which writes no first watermark and never moves a `queued` entry on.
+  indexes a sample, which moves no watermark, keeps no cursor and never moves a `queued`
+  entry on. Once the entry has a `git_head`, a sample and a repair of the live label run at
+  that commit only. At another commit, or while a commit or a full run (of their own label
+  or the live one) is partly indexed, they exit 2 and write nothing: files of two commits
+  under one `git_head` would give `code_crossref` links that hold at neither.
   A run of the whole tree moves a `queued` entry to `embedding` before it writes the first
   watermark, then to `ready` once the vectors cover the chunks, read with sequential
   consistency as the worker's pass reads them; a run that finds the entry already
@@ -895,27 +903,108 @@ index does.
 An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
-An entry that names no `scip_producer` gets every tier whose build file its tree carries:
+An entry runs the tiers it names and every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
 `requirements.txt` at the root for Python; a root `pom.xml`, `settings.gradle`,
 `settings.gradle.kts`, `build.gradle`, `build.gradle.kts` or `build.sbt` for Java, Kotlin
-and Scala.
-`code.index_status` lists them as
-`compiler_candidates`. Name the producer where a build file is incidental, such as a C++
-repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
-producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
-does not select and that has no watermark, is noted in `quality_warnings` with how to select
-it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the tiers it was added with, so its note says that selecting the tiers
-means removing the repository, which purges its index, and adding it again with no
-producer, or with the tier in `scip_extra_producers`. Each tier works in its own tree: the named producer
-(C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
-switched off is noted with the variable that turns it on, with or without a watermark. While
-`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
-switched-off tier with a watermark gets no note, and one without is noted as having no
-applied upload, with `code.scip_status` named for a batch already sent.
+and Scala. `scip_producer` names the primary tier and its checkout, and
+`scip_extra_producers` adds a tier the tree has no build file for, such as TypeScript with
+no root `package.json`. Where
+a build file is incidental, such as a C++ repository whose `pyproject.toml` only serves
+its test tooling, list that tier in `scip_excluded_producers`. A tier the entry names runs
+even when it is also excluded. A `scip_producer` that names no tier, such as `none`, runs
+no tier the tree calls for, as before: only the tiers `scip_extra_producers` names run. An
+entry added through `code.repo.add` takes no `scip_excluded_producers`, so it runs every
+tier its tree has a build file for. A branch added with `code.repo.add_branch` keeps the
+`scip_excluded_producers` of the index it is added from, and its own `scip_extra_producers`
+turns such a tier on.
+
+`code.index_status` lists the tiers the tree calls for as `compiler_candidates` and
+names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
+`scip_extra_producers`, `tree` (the build file is in the tree and the entry does not
+exclude it), `scip_excluded_producers` (the tier does not run) or `scip_producer_none`
+(the tree calls for the tier and `scip_producer` names no tier, so it does not run). An
+excluded tier with no watermark is noted in `quality_warnings` with how to select it. An
+excluded tier gets no note about its worker's switch. A tier that runs and has no watermark
+is noted there too, also one the entry names while the tree has no build file for it. A
+tier `scip_producer_none` turns off is not noted. An entry another Loom
+instance indexes runs no tier here, so it has no candidates, rules or such notes. A tier that stops
+running, because the entry excludes it or the tree loses its last build file for it,
+keeps its watermark. `compiler_tiers` shows no card for it, and neither
+`commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
+Python tier only when the entry runs it at `git_head`, the commit the script builds. A
+Python build file only the branch tip has waits until the parser lands that commit, unless
+the Python worker is on and runs it. For an entry whose `scip_producer` is `go`,
+`typescript` or `jvm`, that tier's worker moves the entry's checkout without the entry
+lock, so the script indexes Python's own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
+starts it empty, with the mode the compiler worker gives a checkout: 0700, or 2770 when its
+group is `code_repos_shared_gid`. Run the script under `loom code entry-lock`, which also
+sets the server's umask, so what git writes in a shared checkout stays writable by the
+group. It fetches the head from the mirror. When the mirror cannot be read or
+lacks the commit, it fetches from the entry's checkout if that holds the commit, then from
+an `origin`, its own or the one the entry's checkout names. A relative path the entry's
+checkout names as its origin is read from that checkout, as Git reads it. With none of them
+the script stops before it checks anything out. It records `refs/loom/scip-head` in Python's own
+checkout, as the worker's fetch does. When only the tree calls for Python and
+`<checkout>.python` is a clone without that ref, the script stops and leaves it as it was
+(see [compiler tier](#compiler-tier)). The script stops before it fetches when the folder
+it would check out is not a standalone Git checkout with a `.git` directory of its own, as
+the compiler worker requires. A folder that already holds files inside another checkout, a
+`.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
+repository into it. A `<checkout>.python` that is a link, or that the checkout's own path
+links to, stops the script too. So does one another entry names as its checkout, and one
+that holds the checkout or the mirror of any entry: give Python a directory of its own there.
+
+Every writer of `git_head` for an entry this deployment indexes (the commit walk, a
+bootstrap's last slice, a watermark reset, `loom code backfill` and `code.reindex`)
+publishes the tiers the new head's tree calls for in the `tree_producers` row of `code_index_state` before it moves the head. The row keeps
+the entry of the head it replaces, so a reader between the two writes finds the tree of
+the head it reads. The tiers come from the commit's own tree in the mirror, under the
+entry's prefixes and less what its denylist refuses, so a build file the index has not
+reached yet counts too. A failed read of the ignore file or `.gitattributes` publishes no
+row, and the next pass reads them again. So does a file the tree lists whose blob the
+mirror cannot read. A `code.reindex` served by a host that holds no mirror publishes no
+row either, and its answer lists the degradation.
+`code.index_status`, `commit_coverage`, coverage watches and the crossref pass read that
+row, never the live file rows, which the next commit's ingest may already have changed.
+A compiler tier's worker runs every tier that row calls for, so a watch never waits on a
+tier no worker runs. While the parser is behind the branch, the worker also runs a tier
+the branch tip calls for, read from that commit's own tree in the mirror, because the
+tier indexes the tip. The run judges the commit it reads to build, so a tip that dropped
+the tier's build file after the pass took the entry builds nothing and moves no
+watermark. The row also records a digest of the entry's prefixes, ignore file
+name and denylist settings (`exclude`, the contrib options, the built-in rules). While
+no entry names the head under that digest they wait on every tier the entry may run, and
+each of those tiers' workers runs the entry. That lasts until the next pass after a
+publish that failed, a head an older build moved or a change to those settings. An entry
+another Loom instance indexes has no row here, so its answers wait on the tiers its index
+carries a watermark for. When its index carries none for the tier the entry names, the
+first tier it does carry leads the status.
+
+When a tree gains a build file, the tier runs the entry when its pass next reaches it,
+within one sweep of its other entries (tier scheduling below), even while the parser is
+still behind the commit that added it. A tier that never ran indexes its modules in full,
+as a first run does. That costs build time and memory, about 4 GB for each Go
+module job (`LOOM_CODE_SCIP_GO_JOBS`). A tier that ran before resumes from its old
+watermark, or indexes in full when that commit has left the history, and a commit waits
+on it until it catches up. Each tier works in its own tree: the named producer (C/C++
+when the entry names none) in `scip_checkout_dir`, every other one in
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that
+is switched off is noted with the variable that turns it on, with or without a
+watermark. While `code_scip_apply` runs, each upload it applies moves the watermark of
+the tier it names: a switched-off tier with a watermark gets no note, and one without is
+noted as having no applied upload, with `code.scip_status` named for a batch already
+sent. `commit_coverage` and coverage watches wait on a tier before its first run only
+while `code_scip_apply` or one of its workers can run it here for that entry. On Loom
+Lite on a host that is not Linux, the JVM worker cannot: it skips every entry there. On
+Loom Lite with both off, a commit the fast tier and every tier with a watermark cover is
+ready. So is one whose remaining tiers' workers all skip the entry without the sandbox:
+an entry added through `code.repo.add` on a host where the sandbox cannot run gets no
+`code_scip_full` or JVM run, and with a network remote no compiler tier at all. An entry
+added by path gets no tier once sign-in is on or its directory is off
+`LOOM_CODE_LOCAL_ROOTS`. For C/C++ the worker that gives a first run is `code_scip_full`:
+the delta worker only moves the watermark a full run set.
 
 **Node heaps.** The Python and TypeScript tiers run their indexer under node:
 
@@ -1020,7 +1109,33 @@ An existing checkout must be the root of a standalone Git working tree, with its
 there. Linked worktrees, external Git metadata, regular files, bare repositories and
 nonempty directories without their own working tree are refused without replacing
 their contents. Use a separate empty path for the compiler checkout, or point
-`scip_checkout_dir` at an existing standalone checkout root.
+`scip_checkout_dir` at an existing standalone checkout root. A tier other than the entry's
+primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
+link, one that `scip_checkout_dir` links to even while it is missing, or one another entry
+names as its `scip_checkout_dir` is refused before any Git command. So is such a tier when
+`scip_checkout_dir` ends in `.` or `..`, which would put its directory in the checkout. When
+entries share one `scip_checkout_dir`, only the first of them that may run a tier beside it
+runs that tier, since each works under a lock of its own; give the others a checkout. Any
+tier's checkout, the entry's `scip_checkout_dir` included, is refused when it holds the
+checkout or the mirror of any entry, when it is the filesystem root and when its path, or the
+target of a link on it, goes up by `..` from something that is not a directory. An operator
+entry the server leaves out still counts: one it could not use
+(`loom.code.repos_config_errors`), with the checkout and the mirror it names or would get
+(only the ones it names when its namespace is refused), and one whose namespace was added or
+retired on the Repositories page. The mirror may be the checkout's own `.git`.
+The Loom checkout this host runs from may hold what is under its `var/`, except as a JVM
+checkout, which is cleaned.
+A tier that only the tree calls for takes over no clone at `<scip_checkout_dir>.<producer>`
+that Loom did not make there, since its forced checkout would drop the edits in it. It takes
+the directory when it is missing or empty, when its `.git/loom-tier-checkout` marker names
+the tier, or, for a tier other than `jvm`, when it holds `refs/loom/scip-head`, the ref every
+worker's fetch leaves. Otherwise the pass skips the entry, leaves the directory as it was
+and says so. Move the clone away, or in an operator entry list the tier in
+`scip_extra_producers` to hand the directory over or in `scip_excluded_producers` to leave
+the tier out. A checkout an older build made without either trace is refused the same way:
+move it away and the next pass makes a new one. An entry that names a tier gives it the
+directory, whatever is there.
+`scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its
 exit, a timeout) is served to a caller that every org admits, and with auth off
@@ -1126,7 +1241,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   the harness and six more for the checkout move, the apply and the repack.
   `loom code scip-full` runs the same index by hand (`--keep-delta` saves the delta so an
   interrupted apply can be re-run with `--apply-delta`), and `loom code scip-delta` one
-  delta pass, which prints a `RESULT:` line.
+  delta pass, which prints a `RESULT:` line. `--checkout` names another tree for that run.
+  A tree that another tier or another entry works in is refused, also through a link, and so
+  is one that holds an entry's checkout or mirror, whether git ignores it there or not: the
+  commit the tree goes to may track files at that path. The Loom checkout this host runs from
+  may hold what is under its `var/`.
+  `run_python_delta.sh` refuses the same trees.
 - **C/C++ submodules.** The tier fetches submodule pins with the entry's access
   token, so a private submodule whose `.gitmodules` URL is an absolute https URL under
   the remote's owner needs no other credential. The owner is matched as written, case
@@ -1139,7 +1259,12 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **SQL ↔ C++ crossref.** `code_crossref` rebuilds `code_test_map`'s content-reference
   rows (test queries to the files that register the functions and settings they use)
   for each C/C++ entry whose `git_head` moved since its last run. It reads the parser
-  tier's chunks only.
+  tier's chunks only, under the served embedding label. It waits while a commit, a
+  backfill or a shipment is partly written.
+  A backfill that stopped keeps it waiting until a later run ends. While the worker still
+  has commits to walk, its reconciliation and its re-chunk can write files at the branch
+  tip, so a run can link rows of two commits. The pass runs again after each of those
+  commits, but a link it wrote before stays.
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
@@ -1202,6 +1327,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   command's output, stderr included, to stdout, and holds that tier's checkout lock for
   the command's run, exiting 75 when another process holds it. The command does not
   inherit that lock, so a daemon it leaves does not keep the checkout.
+  Where the tier refuses its checkout because it holds a clone Loom did not make, such as
+  one beside the entry's checkout for a tier only the tree calls for, the wrapper takes no
+  lock and writes nothing there. The command still runs. An entry that names `jvm` gets
+  the lock in the checkout it configures.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom
   uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
@@ -1313,23 +1442,25 @@ upload harness from a release whose harness does not yield before the worker run
 entries: both move `scip_commit_jvm`. Turn the worker off with
 `LOOM_CODE_SCIP_JVM_DELTA_ENABLED=false`.
 
-The worker owns an entry whose `scip_producer` is `jvm`, that names `jvm` in
-`scip_extra_producers`, or that names no producer and has a `pom.xml`, a Gradle settings
-or build script, or a `build.sbt` at the root. When the branch head in the entry's mirror
-is past `scip_commit_jvm`, a pass runs `run_jvm_delta.sh` in job mode as one repository
-job in the tier's checkout, converts the index to a delta of the JVM files the window
-touched and applies it in process. A first run indexes the whole tree and retires the
-compiler rows of every Java, Kotlin and Scala file it no longer indexes. A pass builds
-only a root the entry keeps a source of, by the rule an upload follows (_Uploads_ below):
-the worker lists the target commit's paths that the entry's `path_prefixes`, `exclude`
-globs and denylist keep, and passes that list to the harness. The watermark is dated when
-the fast tier reached `git_head` as the pass began, so a file the fast tier rewrote while
-the build ran reads as stale against the build's rows. Each Maven, Gradle or sbt root the
-pass touches builds once, whole (_Maven builds_, _Gradle builds_ and _sbt builds_ below).
-A failed build moves no watermark and fails the entry's `jvm` record, with kind
-`jvm_build`, or `jvm_dependency` when a root could not download a dependency, unless its
-output names a cause that comes first (a full disk) or the pass ran out of time (_When a
-build fails_ below). Bazel, Mill and Ant builds are not built (_Build roots_ below).
+The worker owns an entry whose `scip_producer` is `jvm` or that names `jvm` in
+`scip_extra_producers`. It also owns one with a `pom.xml`, a Gradle settings or build
+script, or a `build.sbt` at the root, beside any other tier the entry names, unless
+`scip_excluded_producers` lists `jvm` or `scip_producer` names no tier. When the branch
+head in the entry's mirror is past `scip_commit_jvm`, a pass runs `run_jvm_delta.sh` in
+job mode as one repository job in the tier's checkout, converts the index to a delta of
+the JVM files the window touched and applies it in process. A first run indexes the
+whole tree and retires the compiler rows of every Java, Kotlin and Scala file it no
+longer indexes. A pass builds only a root the entry keeps a source of, by the rule an
+upload follows (_Uploads_ below): the worker lists the target commit's paths that the
+entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list to the
+harness. The watermark is dated when the fast tier reached `git_head` as the pass began,
+so a file the fast tier rewrote while the build ran reads as stale against the build's
+rows. Each Maven, Gradle or sbt root the pass touches builds once, whole (_Maven
+builds_, _Gradle builds_ and _sbt builds_ below). A failed build moves no watermark and
+fails the entry's `jvm` record, with kind `jvm_build`, or `jvm_dependency` when a root
+could not download a dependency, unless its output names a cause that comes first (a
+full disk) or the pass ran out of time (_When a build fails_ below). Bazel, Mill and Ant
+builds are not built (_Build roots_ below).
 
 **Build roots.** A pass builds by build root, read from the commit: each directory that
 holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
@@ -1633,11 +1764,14 @@ readable `scip_commit_jvm_note` row, _Notes_ below) empties the entry first, the
 kept, so it downloads the entry's dependencies again. The tier refuses, with kind
 `permission`, an existing entry directory that holds anything and that it did not mark,
 and leaves it as it was. The root must be a directory of its own: one that is or holds
-HOME, the Loom install or the env file, or that is, holds or sits in
-`LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
+HOME, the Loom install or the env file, whose path goes up by `..` from something that is not
+a directory, or that is, holds or sits in `LOOM_CODE_REPOS_ROOT`,
+`LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
 (`<LOOM_CODE_SCIP_CHECKOUT_DIR>.<tier>`) or `LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming
 the reason: a tier job can write its checkout, so a root inside a checkout or the
-repositories' root would let one repository's build write every other entry's cache. The
+repositories' root would let one repository's build write every other entry's cache. A pass
+fails with kind `permission` before it would remove a directory that holds an entry's
+checkout or mirror. The
 cache sweep removes an entry's directory once no active entry names it ([tier cache
 directories](#tier-cache-directories)).
 
@@ -1647,12 +1781,13 @@ worker moves it to the target with `git checkout --force` and `git clean -ffdxq`
 removes untracked and ignored files, so that checkout must hold nothing else: not a
 working clone, and not the tree an operator passes to the upload harness. The worker
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
-names as the jvm tier's, or one at a path Loom derives for the entry:
+names as the jvm tier's, or, when the entry names `jvm`, one at a path Loom derives for it:
 `LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
 `checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
 org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
-was, its `.git` and packs included; the fix names the setting to change. It marks every
+was, its `.git` and packs included; the fix names the setting to change. When only a build
+file calls for the tier, a clone at `<base checkout>.jvm` is refused too. It marks every
 checkout it takes, and repacks only those. The build's output, roughly the size of the
 repository's build tree, stays in the checkout until the next pass cleans it, so size the
 checkout volume for it per JVM entry.
@@ -1770,15 +1905,15 @@ skips.
 
 What each place shows for the tier:
 
-| State                                                                               | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                                                          | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Worker switched off                                                                 | Java, Kotlin and Scala `fast`, unless an upload applied                             | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml`, the Gradle files and `build.sbt` | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
-| On, before the first pass and during a long first pass                              | `fast`                                                                              | as above                                                                                                                                                                | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
-| After a pass that applied                                                           | Java and Kotlin `compiler`; Scala `compiler` where its SemanticDB payloads applied  | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                                                               | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
-| A failed build                                                                      | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                                                               | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
-| No build root built                                                                 | `fast`                                                                              | the watermark at the head                                                                                                                                               | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
-| Some sources left out                                                               | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                                                               | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
-| Rebuilding after a note's inputs changed, or for a watermark without a readable key | unchanged until the full pass applies                                               | as before the first pass                                                                                                                                                | the record that stood: the note, a failure since, or nothing after an ok pass                                     | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
+| State                                                                               | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                      | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Worker switched off                                                                 | Java, Kotlin and Scala `fast`, unless an upload applied                             | the jvm card, `Full index pending`, whether the entry names `jvm` or a root build file calls for it | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
+| On, before the first pass and during a long first pass                              | `fast`                                                                              | as above                                                                                            | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
+| After a pass that applied                                                           | Java and Kotlin `compiler`; Scala `compiler` where its SemanticDB payloads applied  | the jvm card, its watermark and lag                                                                 | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
+| A failed build                                                                      | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                           | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
+| No build root built                                                                 | `fast`                                                                              | the watermark at the head                                                                           | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
+| Some sources left out                                                               | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                           | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
+| Rebuilding after a note's inputs changed, or for a watermark without a readable key | unchanged until the full pass applies                                               | as before the first pass                                                                            | the record that stood: the note, a failure since, or nothing after an ok pass                                     | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is indexed under Gradle only, and Scala under Maven and sbt only; Android builds
@@ -2629,10 +2764,15 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 `LOOM_CODE_MIRROR_GC_INTERVAL_H` (low CPU and IO priority, only with room for a second
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
-`checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
+`checkout-*` trees and mirror lock files no active entry names (an active entry names its
+`scip_checkout_dir`, the checkout of each tier it may run and what a link at either leads
+to or through), so a removed repository leaves
 every host, not only the one `code.repo.remove` reached, and then the compiler tiers'
-cache roots ([tier cache directories](#tier-cache-directories)). A workers pod under the Postgres
-authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
+cache roots ([tier cache directories](#tier-cache-directories)). A `LOOM_CODE_REPOS_ROOT` that
+leads to the filesystem root is neither locked nor swept. The sweep keeps a tier's directory
+(`checkout-*.<producer>`) that holds a clone Loom did not make, and logs it.
+A workers pod under the Postgres authority also sweeps those of the entries another pod owns
+([entry shards](#entry-shards)).
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
 merges the small packs its fetches write and leaves the large one, under the same room
@@ -2764,13 +2904,23 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 
+Every repair you run on the live label reads the commit the index is at, its `git_head`.
+Files of another commit beside the index's own would answer for a commit they are not of,
+and `code_crossref` would link the two. While a full run of the live label or a commit on
+top of the `git_head` is partly indexed, a repair exits 2 and writes nothing, because the
+work that resumes would skip the files it wrote. An entry with no `git_head` yet is read at
+the branch tip.
+
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
-change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch of
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
-as a reconciliation does, so a run stopped between a heal and that step, or whose step
-fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
-nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+change at the `git_head`; `--heal` re-ingests them there without moving the watermark, then
+re-resolves the dependents of what it healed the way a commit does. A file that changed
+after the `git_head` is not stale: it waits for the worker to walk its commit. A clone that
+does not hold the `git_head` commit, such as one cloned again after the branch was
+rewritten, measures nothing and exits 2: fetch it, or run a full backfill. The heal records
+each batch of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before
+it heals them, as a reconciliation does, so a run stopped between a heal and that step, or
+whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
+even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
 `dependents_pending` for the drain of the worker's next passes, up to
 `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
@@ -2802,9 +2952,10 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 ```
 
 `--paths-file` is repair mode: it re-ingests only the listed paths and leaves the
-watermark alone. Files whose content is unchanged keep their chunks and embeddings;
-symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
-symbols at once.
+watermark alone. Without `--commit` it reads the branch tip: while the worker has not
+indexed that yet, the run exits 2 and names the `--commit` to pass. Files whose content is
+unchanged keep their chunks and embeddings; symbols, facets and edges are
+re-derived. Add `--edges-second-pass` when many files gained symbols at once.
 
 **After the doc rows (migration 234).** `code_chunks.doc_lines` is the 1-indexed rows of a
 chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
@@ -2862,13 +3013,17 @@ nor `context_text` and needs no column addition.
 **After upgrading to a build with a new language lane**, the files of that language
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
 `kotlin`, `swift`, `scala`) is repair mode over every file of those languages under the entry's
-`path_prefixes` at the tip, listed from the commit, with the edge second pass over them
-(`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass `--embed`:
-without it the chunks are stubs until `--phase embed` runs. Run it once per namespace:
+`path_prefixes` at the commit it runs at, listed from that commit, with the edge second pass
+over them (`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass
+`--embed`: without it the chunks are stubs until `--phase embed` runs. Run it once per
+namespace:
 
 ```bash
 docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp --embed
 ```
+
+It exits 2 while the branch tip is ahead of the index: pass the `--commit` it names, or
+run it once the worker has caught up.
 
 `code.coverage` lists such a language as "(not re-read yet)" in `text_languages` until
 then. A text row of a file outside the prefixes is not re-read, and it stays listed until

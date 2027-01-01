@@ -58,9 +58,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS, normalize_producer
 from server.code.domain.index.remote import (
     AmbiguousHost,
     CredentialInUrl,
@@ -77,6 +78,14 @@ from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
 logger = logging.getLogger("loom.code_index.repos")
+
+
+def tier_name(name: str) -> str:
+    """`name` as the compiler tier it names (`scip-typescript`, `TypeScript` and
+    `typescript` are one tier), or as written when it names none, such as the opt out
+    `none`."""
+    tier = normalize_producer(name)
+    return tier if tier in TIER_PRODUCERS else name
 
 
 @dataclass(frozen=True)
@@ -101,12 +110,16 @@ class RepoConfig:
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
     # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
-    # tree's build manifests (producer_inference).
+    # tree's build manifests (producer_inference). A tool name (`scip-go`) or another case
+    # is read as the tier.
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
     # a Python repository with a TypeScript frontend runs both.
     scip_extra_producers: tuple[str, ...] = ()
+    # Tiers the entry never runs although its tree calls for them (a build file that only
+    # serves tooling). Every other tier the tree calls for runs beside the named ones.
+    scip_excluded_producers: tuple[str, ...] = ()
     # The scip-typescript projects when the root is not one (no root tsconfig or
     # workspace): directories, each with its own tsconfig or indexed through one the
     # harness writes for its JavaScript. '' = the harness's own inference at the root.
@@ -198,6 +211,12 @@ class RepoConfig:
     # The audiences the entry's `audience_grants` names (server/code/domain/audience.py),
     # sorted; None when it sets no key, and the repository's maintainers own the value.
     audience_grants: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        # every source of an entry (the JSON, a registry row, a branch) names a tier one way
+        object.__setattr__(self, "scip_producer", tier_name(self.scip_producer))
+        for field in ("scip_extra_producers", "scip_excluded_producers"):
+            object.__setattr__(self, field, tuple(tier_name(p) for p in getattr(self, field)))
 
     @property
     def label(self) -> str:
@@ -306,29 +325,40 @@ def _scalar_repo(config: Settings) -> RepoConfig:
     )
 
 
+def entry_checkout(cfg: RepoConfig) -> str:
+    """The checkout the entry configures: its `scip_checkout_dir`, else the scalar one. The
+    tier it names works there (scip-clang for an entry that names none)."""
+    return cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+
+
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
     """The working tree `producer` indexes for this entry: the entry's checkout for the
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
     never move one tree. An entry that names none keeps its checkout for scip-clang,
     which needs it to be a configured build tree. The dot keeps a sibling from being
     another entry's checkout: a checkout's name is `checkout-<namespace>`, with a digest
-    after it for a registry entry, and neither holds a dot."""
-    base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
+    after it for a registry entry, and neither holds a dot. An operator can still point an
+    entry at one: `compiler_tier.shared_tree` then keeps the tier out of it."""
+    base = entry_checkout(cfg)
     if producer == (cfg.scip_producer or "clang"):
         return base
     return sibling_checkout(base, producer)
 
 
+def parent_dir(path: str) -> str:
+    """The directory `path` is in, '' for a bare name; the filesystem root is in itself."""
+    return os.path.dirname(path.rstrip("/") or path[:1])
+
+
 def sibling_checkout(base: str, producer: str) -> str:
     """The tree a tier other than the entry's primary one indexes, beside `base`."""
-    return f"{base.rstrip('/')}.{producer}"
+    return os.path.join(parent_dir(base), f"{os.path.basename(base.rstrip('/'))}.{producer}")
 
 
 def default_checkout_dir(scalar_checkout: str, namespace: str) -> str:
     """An operator entry's default checkout: `checkout-<namespace>` beside the scalar
     checkout (code_scip_checkout_dir)."""
-    parent = os.path.dirname(scalar_checkout.rstrip("/")) or "."
-    return os.path.join(parent, f"checkout-{namespace}")
+    return os.path.join(parent_dir(scalar_checkout) or ".", f"checkout-{namespace}")
 
 
 def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
@@ -939,8 +969,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             errors[f"entry:{i}"] = _unnamed_entry(i, e)
             continue
         ns = str(e["namespace"])
-        if "." in ns or "/" in ns:
-            # a tier's working tree is `<checkout>.<producer>`
+        if _refused_namespace(ns):
             errors[f"namespace:{ns}"] = (
                 f"code repo {ns} skipped: a namespace may not contain '.' or '/'"
             )
@@ -997,6 +1026,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ),
                 scip_producer=str(e.get("scip_producer") or base.scip_producer),
                 scip_extra_producers=_globs(e.get("scip_extra_producers")),
+                scip_excluded_producers=_globs(e.get("scip_excluded_producers")),
                 scip_ts_projects=_globs(e.get("scip_ts_projects")),
                 embed_reuse_from=str(e.get("embed_reuse_from") or ""),
                 git_extra_branches=(
@@ -1030,6 +1060,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     if not repos and not any(isinstance(error, _CredentialRefusal) for error in errors.values()):
         repos = _scalar_entries(config, errors)
     return repos
+
+
+def _refused_namespace(ns: str) -> bool:
+    """A `/` makes no directory's name, and a tier's working tree is `<checkout>.<producer>`."""
+    return "." in ns or "/" in ns
 
 
 # What an array entry that is no object is, as its config error names it.
@@ -1110,7 +1145,7 @@ def _entry_clone_fields(
     if not git_remote:
         git_remote = derived_git_remote(repo_name)
     if not git_dir:
-        root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
+        root = (parent_dir(base.git_dir) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
 
@@ -1334,6 +1369,49 @@ def token_refusal(cfg: Any) -> str:
     for the key manager (`RepoConfig.github_token_unopened`), and a clone or fetch without it
     would run unauthenticated."""
     return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
+
+
+class EntryDirs(NamedTuple):
+    """The bare clones and the checkouts of some entries."""
+
+    mirrors: set[str]
+    checkouts: set[str]
+
+
+def unlisted_dirs(*, displaced: bool = True) -> EntryDirs | None:
+    """The directories of the operator's entries `configured_repos` leaves out, which no job
+    may take for its own: of one the loader skipped for an error, those it names or would
+    get, and, with `displaced`, of one whose namespace a page row has. None when
+    LOOM_CODE_REPOS_JSON is no JSON array, so no entry is known."""
+    base, raw = _scalar_repo(settings), settings.code_repos_json.strip()
+    try:
+        entries = json.loads(raw or "[]")
+    except ValueError:
+        entries = None
+    if not isinstance(entries, list):
+        return None
+    operator = _operator_entries()
+    read = {(c.org, c.namespace, c.git_dir, c.scip_checkout_dir) for c in operator}
+    named = [_named_by(e, base) for e in entries if isinstance(e, dict)]
+    if not raw and base.repo:
+        named = [(base.org, base.namespace, base.git_dir, base.scip_checkout_dir)]
+    dirs = [n[2:] for n in named if n not in read]
+    if displaced:
+        listed = {(c.org, c.namespace) for c in _configured_entries() if c.source == "config"}
+        left = [c for c in operator if (c.org, c.namespace) not in listed]
+        dirs += [(c.git_dir, entry_checkout(c)) for c in left]
+    return EntryDirs({m for m, _ in dirs if m}, {c for _, c in dirs if c})
+
+
+def _named_by(e: dict[str, Any], base: RepoConfig) -> tuple[str, str, str, str]:
+    """(org, namespace, git_dir, checkout) of an entry of the array as the loader reads them.
+    A namespace it refuses names no directory: only what the entry itself gives is left."""
+    ns, repo = str(e.get("namespace") or ""), str(e.get("repo") or base.repo)
+    git_dir, checkout = str(e.get("git_dir") or ""), str(e.get("scip_checkout_dir") or "")
+    if ns and not _refused_namespace(ns):
+        git_dir = _entry_clone_fields(e, ns, repo, base)[0]
+        checkout = checkout or _default_checkout_dir(base, ns)
+    return str(e.get("org") or base.org), ns, git_dir, checkout
 
 
 def local_repos() -> list[RepoConfig]:

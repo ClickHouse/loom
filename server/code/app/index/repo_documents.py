@@ -111,7 +111,7 @@ from itertools import batched
 from typing import Any
 
 from server.code.app.index import gitrepo
-from server.code.app.index.denylist import denylist_for, load_denylist
+from server.code.app.index.denylist import denylist_for, ignore_name, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
@@ -251,7 +251,8 @@ def _trunk_of(cfg: Any) -> Any | None:
 def _entry_rules(cfg: Any) -> str:
     """The entry's own path deny rules, which the head row's digest covers beside the
     option: a change of either repeats the comparison at an unchanged commit. The ignore
-    file's lines and the `.gitattributes` patterns change only with the commit."""
+    file counts by the name it is read under (`ignore_name`); its lines and the
+    `.gitattributes` patterns change only with the commit."""
     deny = denylist_for(cfg)
     return json.dumps(
         [
@@ -259,7 +260,7 @@ def _entry_rules(cfg: Any) -> str:
             deny.builtin,
             deny.include_contrib,
             list(deny.contrib_paths),
-            cfg.ignore_file,
+            ignore_name(cfg),
         ]
     )
 

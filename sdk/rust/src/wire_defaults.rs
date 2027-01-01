@@ -5401,6 +5401,10 @@ fn default_code_index_status_output_indexer() -> String {
 fn default_code_index_status_output_compiler_candidates() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_index_status_output_compiler_tier_rules(
+) -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_code_index_status_output_quality_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -5607,6 +5611,9 @@ fn default_code_repo_settings_scip_producer() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repo_settings_scip_extra_producers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_scip_excluded_producers() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_settings_scip_ts_projects() -> Vec<String> {

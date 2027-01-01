@@ -288,7 +288,7 @@ def _heal_cfg(*_a: Any, **_k: Any) -> Any:
 
 
 def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`loom code reconcile --heal` rewrites names at the branch head and moves no
+    """`loom code reconcile --heal` rewrites names at the index's commit and moves no
     watermark; the heal's `name_table` row moves the generation a server keys its
     name answers on."""
     import argparse

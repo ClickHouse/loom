@@ -4,14 +4,15 @@ The parser tier binds a Python call through its imports, receivers, chains and h
 and still misses the calls only inference types — attributes set on a base in another
 file, unannotated parameters, metaclass-built APIs — the compiler tier's ground. Without
 this worker an operator runs `scripts/scip_harness/run_python_delta.sh` against the
-server with a writer token by hand. For a repository entry whose `scip_producer` is
-"python" (explicit, or inferred from its manifests) this worker compares `git_head` with
-`scip_commit_py` and, when the head has moved, runs scip-python over the Python files
-the window touched and the files they import, directly or through other files (a first
-run indexes the whole tree), converts the index to a delta of the touched files in
-DELTA_OUT mode, then applies it in process — the TypeScript worker's shape without an
-install step: scip-python reads the repository's own modules from the tree and
-third-party packages from an environment file the operator may leave empty.
+server with a writer token by hand. For a repository entry that runs the Python tier
+(`producer_inference.worker_owns`: it names it, or its tree has a Python build file it does
+not exclude) this worker compares `git_head` with `scip_commit_py` and, when the head has
+moved, runs scip-python over the Python files the window touched and the files they import,
+directly or through other files (a first run indexes the whole tree), converts the index to
+a delta of the touched files in DELTA_OUT mode, then applies it in process — the
+TypeScript worker's shape without an install step: scip-python reads the repository's own
+modules from the tree and third-party packages from an environment file the operator may
+leave empty.
 """
 
 from __future__ import annotations

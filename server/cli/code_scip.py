@@ -13,6 +13,7 @@ import signal
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -73,26 +74,19 @@ async def _scip_full(args: argparse.Namespace) -> int:
         EntryLockUnavailable,
         entry_lock,
     )
+    from server.code.app.index.producer_inference import may_run
     from server.core.ch import get_client
 
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    # scip-full runs scip-clang; an entry another compiler tier owns (Go,
-    # Python, TypeScript) is that worker's to re-index, and its checkout is
-    # the worker's to fetch. Same ownership test the delta pass applies.
-    from server.code.app.index.producer_inference import worker_owns
-    from server.code.store.index import CodeRepo
-
-    if not await worker_owns(CodeRepo(), cfg, "clang"):
-        producer = cfg.scip_producer or "inferred"
-        print(f"skip {ns}: its compiler tier is {producer}, not clang; that tier's worker owns it")
-        _note(skipped="not_clang", producer=producer)
-        return 0
+    if not may_run(cfg, "clang"):
+        return _skip_not_clang(ns, cfg)  # the configuration alone rules it out: no state read
     # The whole entry runs under its lock, so a delta skips this entry while
     # the checkout moves and the watermark is written; other entries' deltas
-    # run on. A delta already on the entry finishes first.
+    # run on. A delta already on the entry finishes first. Whether it runs the
+    # clang tier is read under the lock (`_clang_head`).
     try:
         async with entry_lock(org, ns, wait=False):
             return await _scip_full_locked(args, org, ns, cfg)
@@ -142,15 +136,18 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
     """The checkout, bare repository and scip-clang binary, and what is missing.
 
     Absolute, as every path the sandbox mounts must be: bwrap runs the job in
-    another directory. Without --checkout the tier's own tree, made if missing."""
+    another directory. Without --checkout the tier's own tree, made if missing. A
+    --checkout another tier works in is refused (`compiler_tier.others_tree`)."""
     from server.code.app.index import scip_full
-    from server.code.app.index.compiler_tier import resolve_binary, resolve_checkout
+    from server.code.app.index.compiler_tier import others_tree, resolve_binary, resolve_checkout
     from server.settings import settings
 
     bare, missing = Path(cfg.git_dir), []
     if args.checkout:
         checkout = Path(args.checkout)
         missing = [str(p) for p in (checkout, bare) if not p.exists()]
+        if not missing and (taken := others_tree(cfg, scip_full.PRODUCER, checkout)):
+            missing = [f"a checkout for clang other than {checkout} ({taken})"]
     else:
         checkout, bare, why = resolve_checkout(cfg, scip_full.PRODUCER)
         missing = [why] if why else []
@@ -158,6 +155,26 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
     if not scip_clang.exists():
         missing.append(str(scip_clang))
     return checkout.resolve(), bare.resolve(), scip_clang.resolve(), missing
+
+
+def _skip_not_clang(ns: str, cfg: Any) -> int:
+    """scip-full's successful skip of an entry that does not run the clang tier."""
+    print(
+        f"skip {ns}: the entry does not run the clang tier "
+        "(not named, excluded, or no root CMakeLists.txt in its tree)"
+    )
+    _note(skipped="not_clang", producer=cfg.scip_producer or "inferred")
+    return 0
+
+
+async def _clang_head(repo: Any, org: str, ns: str, cfg: Any) -> tuple[str, bool]:
+    """The `git_head` scip-full builds and whether the entry runs the clang tier there, from
+    one read of the head and the tree published with it, taken under the entry lock."""
+    from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
+
+    rows = await repo.get_states(org, ns, list(HEAD_KEYS))
+    head = rows.get("git_head", "")
+    return head, bool(head) and await worker_owns(repo, cfg, "clang", at_head=True, rows=rows)
 
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
@@ -172,10 +189,14 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     from server.settings import settings
 
     repo = CodeRepo()
-    git_head = await repo.get_state(org, ns, "git_head")
+    git_head, runs_clang = await _clang_head(repo, org, ns, cfg)
     if not git_head:
         print("git_head watermark not seeded — run backfill first", file=sys.stderr)
         return 2
+    if not runs_clang:
+        # scip-clang only for an entry that runs the clang tier at the `git_head` it
+        # builds, not the branch tip a worker indexes
+        return _skip_not_clang(ns, cfg)
 
     if getattr(args, "apply_delta", ""):
         return await _scip_apply_recorded(args, repo, org, ns, git_head)
@@ -291,17 +312,30 @@ async def _entry_locked(args: argparse.Namespace) -> int:
         return 1
 
 
-def _tier_checkout(org: str, ns: str, tier: str) -> contextlib.AbstractAsyncContextManager[None]:
+@contextlib.asynccontextmanager
+async def _tier_checkout(org: str, ns: str, tier: str) -> AsyncIterator[None]:
     """The `tier`'s checkout lock of the configured entry, held by the wrapper alone: its
     command does not inherit it, so a build daemon the command leaves behind does not
-    keep the tier's pass out. Nothing without a tier or an entry."""
+    keep the tier's pass out. Nothing without a tier or an entry, nor in someone's clone
+    the tier refuses (`_refused_clone`): the lock is a file in its `.git`."""
     from server.code.app.index import git_locks
     from server.code.domain.index.repos import checkout_for, repo_for_namespace
 
     cfg = repo_for_namespace(org, ns) if tier else None
-    if cfg is None:
-        return contextlib.nullcontext()
-    return git_locks.holding(checkout_for(cfg, tier), "entry-lock", at_once=True)
+    if cfg is None or await asyncio.to_thread(_refused_clone, cfg, tier):
+        yield
+        return
+    async with git_locks.holding(checkout_for(cfg, tier), "entry-lock", at_once=True):
+        yield
+
+
+def _refused_clone(cfg: Any, tier: str) -> bool:
+    """Whether the tier refuses its checkout and a clone Loom did not make is there. A tree
+    refused for another reason, such as one two entries share, is Loom's and is locked."""
+    from server.code.app.index.compiler_tier import refused_tree, tier_tree
+    from server.code.app.index.tier_checkout import someones_clone
+
+    return bool(refused_tree(cfg, tier)) and someones_clone(tier_tree(cfg, tier), tier)
 
 
 # How much of a command's output `entry-lock --tier` keeps for its health record.

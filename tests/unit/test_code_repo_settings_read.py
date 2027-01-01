@@ -65,16 +65,18 @@ def status(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_a_configured_entry_answers_its_settings(status: Any) -> None:
-    out = await status(_entry(exclude=("vendor/",), scip_producer="go", trunk=True))
+    left_out = {"scip_producer": "go", "scip_excluded_producers": ("python",)}
+    out = await status(_entry(exclude=("vendor/",), trunk=True, **left_out))
     got = out.settings
     assert got.source == "config"
     assert got.remote == "https://git.example/acme/app.git"
     assert got.branch == "release"
     assert got.exclude == ["vendor/"] and got.scip_producer == "go" and got.trunk
+    assert got.scip_excluded_producers == ["python"]
     assert got.access_token_stored is False
     assert set(got.applies.values()) == {"configuration"}
     assert "exclude_generated" in got.at_default and "path_prefixes" in got.at_default
-    assert "exclude" not in got.at_default and "trunk" not in got.at_default
+    assert not {"exclude", "trunk", "scip_excluded_producers"} & set(got.at_default)
 
 
 @pytest.mark.asyncio
@@ -92,6 +94,28 @@ async def test_a_registry_entry_says_when_each_change_applies(status: Any) -> No
         f.replace("access_token", "access_token_stored") for f in repo_admin._UPDATABLE
     }
     assert repo_admin._UPDATABLE is repo_settings.UPDATABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indexer", ["local", "external"])
+@pytest.mark.parametrize("excluded", [(), ("python",)], ids=["added", "a-branch-that-inherits"])
+async def test_no_registry_entry_is_told_to_be_added_again_for_its_excluded_tiers(
+    status: Any, excluded: tuple[str, ...], indexer: str
+) -> None:
+    """Neither add takes `scip_excluded_producers` and removing the entry erases its
+    namespace, so adding it again loses the memories and documents and sets nothing."""
+    cfg = _entry(source="registry", scip_excluded_producers=excluded, indexer=indexer)
+    got = (await status(cfg)).settings
+    assert got.scip_excluded_producers == list(excluded)
+    assert got.applies["scip_excluded_producers"] == "never"
+
+
+@pytest.mark.asyncio
+async def test_what_an_add_must_change_is_what_an_add_takes(plane: Any) -> None:  # noqa: F811
+    """`remove_add` for the entry `code.repo.add` stores names only fields its call has."""
+    got = await repo_settings.shown_settings(await _added(plane))
+    named = {f for f, when in got.applies.items() if when == "remove_add"}
+    assert named - {"remote"} <= set(CodeRepoAddInput.model_fields)  # `repo` gives the remote
 
 
 @pytest.mark.asyncio

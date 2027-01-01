@@ -151,6 +151,12 @@ const BRANCH: Row[] = [
     value: (s) => list(s.scip_extra_producers),
   },
   {
+    field: "scip_excluded_producers",
+    name: "Compiler indexers left out",
+    about: "A build file alone does not start these. One named above runs all the same.",
+    value: (s) => list(s.scip_excluded_producers ?? []),
+  },
+  {
     field: "scip_ts_projects",
     name: "TypeScript projects",
     about: "Folders indexed when the root is not a TypeScript project.",
@@ -168,6 +174,11 @@ const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "A change ap
 
 function timing(field: Field, s: CodeRepoSettings): string {
   if (field === "access_token_stored" && s.applies[field] === "next_pass") return "Live · At the next fetch";
+  // Only an operator's entry names these; a branch takes them with the index it is added from.
+  if (field === "scip_excluded_producers" && s.applies[field] === "never")
+    return s.scip_excluded_producers?.length
+      ? "Inherited from the index it was added from"
+      : "Set only in an operator's entry";
   return APPLIES[s.applies[field]] ?? "";
 }
 
@@ -195,7 +206,9 @@ function rows(
   refreshing: boolean,
   edit?: (row: EditableRow) => void,
 ): TableRowType[] {
-  return of.map((r) => ({
+  // During an upgrade an older replica answers without the fields it does not know.
+  const answered = of.filter((r) => s[r.field] !== undefined);
+  return answered.map((r) => ({
     id: r.field,
     items: [
       {

@@ -30,6 +30,7 @@ from server.cli.code_run import (
     _refresh_lease_lost,
     _repo_cfg,
     code_command,
+    unfinished_index,
 )
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
@@ -535,6 +536,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
+    if refused := await _chosen_files_refusal(repo, args, org, ns, head):
+        print(refused, file=sys.stderr)
+        return 2
     prefixes = cfg.path_prefixes
     repair = _is_repair(args)
     paths, tree = await _backfill_paths(cfg, args, head)
@@ -559,6 +563,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     owed_key = f"backfill_edges_owed:index{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
     done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+    if done_upto == "0":  # the mark of a run that ended in its first batch: start over
+        done_upto = ""
     recorded = "" if repair else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
@@ -592,6 +598,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     )
     if workers is None:
         _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
+    if not repair and not done_upto:
+        # In progress before its first row, as a commit's `:0` is (`CommitStream.step`)
+        await repo.set_state(org, ns, cursor_key, "0")
     held = await _index_phase(
         run, paths, batches, workers, counters=counters, cursor_key=cursor_key, started=started
     )
@@ -637,38 +646,16 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    # A `--limit` sample leaves files out, so it never writes the first watermark, which
-    # would stop the worker's first build, and never settles the stage from its coverage.
-    sample = bool(args.limit)
-    first_watermark = not await repo.get_state(org, ns, "git_head")
-    if not repair and not suffix and not (sample and first_watermark):
-        from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import (
-            enter_embedding,
-            record_backfill_stamps,
-            settle_embedding_stage,
-        )
-
-        # A full run publishes the stage before the watermark: that is the evidence a
-        # `queued` entry's watermark is not a sample's, and a run that ends in between
-        # leaves `embedding`, which the worker finishes for a registry entry and a rerun
-        # of the full backfill settles for a configured one.
-        embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
-        )
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        await record_backfill_stamps(repo, org, ns)
-        if embedding:
-            await settle_embedding_stage(repo, org, ns)
-        # Where the commit sits in the merged-PR ledger, so a backfill of an older
-        # commit is not ranked or linked by changes merged after it.
-        await history_bound.publish(cfg, repo)
+    # Nor does a `--limit` sample: its commit must not answer for the files it left out.
+    if not repair and not suffix:
+        await _publish_head(repo, cfg, org, ns, head)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not repair:
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
     if repair:
-        print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
+        what = "sample" if args.limit else "repair"
+        print(f"{what} complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
     if suffix:
         print(f"twin backfill complete at {head[:12]} (watermark untouched): {counters}")
@@ -677,6 +664,32 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # The parse pool was sized without reserving memory for the local model.
         await worker_stack.aclose()
     return await _finish_embeddings(run, head, counters, paths=len(paths), defer=defer)
+
+
+async def _publish_head(repo: Any, cfg: Any, org: str, ns: str, head: str) -> None:
+    """What a full run publishes once its rows are in: the stage, the tree, then the head."""
+    from server.code.app.index import history_bound
+    from server.code.app.index.bootstrap import (
+        enter_embedding,
+        record_backfill_stamps,
+        settle_embedding_stage,
+    )
+    from server.code.app.index.producer_inference import publish_tree
+
+    # A full run publishes the stage before the watermark: that is the evidence a
+    # `queued` entry's watermark is not a sample's, and a run that ends in between
+    # leaves `embedding`, which the worker finishes for a registry entry and a rerun
+    # of the full backfill settles for a configured one.
+    embedding = await enter_embedding(repo, org, ns, configured=cfg.source == "config")
+    # The tree before the head: no reader sees the new head without its tree
+    await publish_tree(repo, cfg, head)
+    await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    await record_backfill_stamps(repo, org, ns)
+    if embedding:
+        await settle_embedding_stage(repo, org, ns)
+    # Where the commit sits in the merged-PR ledger, so a backfill of an older
+    # commit is not ranked or linked by changes merged after it.
+    await history_bound.publish(cfg, repo)
 
 
 async def _finish_embeddings(
@@ -848,6 +861,36 @@ def _repair_refusal(args: argparse.Namespace) -> str:
     return ""
 
 
+async def _chosen_files_refusal(
+    repo: Any, args: argparse.Namespace, org: str, ns: str, head: str
+) -> str:
+    """Why a `--limit` sample or a repair of `head` is refused, or "": its files would
+    replace files the index holds at another commit, or files that work in progress counts
+    as read (`unfinished_index`), and no later pass reads them again. Crossref would link
+    rows of two commits as the head's. It reads no chunk of a twin label, so a repair under
+    one is not asked."""
+    from server.code.domain.index.compiler_tiers import state_value
+    from server.core.ch import sequential_reads
+
+    sample = bool(getattr(args, "limit", 0))
+    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    if not _is_repair(args) or (suffix and not sample):
+        return ""
+    what = "sample" if sample else "repair"
+    with sequential_reads():  # a replica behind the worker would hide the newest mark
+        state = await repo.all_state(org, ns)
+    if refused := unfinished_index(state, what, suffix):
+        return refused
+    at = state_value(state, "git_head")
+    if at and at != head:
+        return (
+            f"refusing a {what} of {head[:12]}: the index is at {at[:12]}, which would still "
+            f"read as complete over files of another commit. Pass --commit {at}, or run a "
+            "full backfill first."
+        )
+    return ""
+
+
 def _fake_embedder_refusal(
     args: argparse.Namespace, embedder: Any, *, fills_stubs: bool = False
 ) -> str:
@@ -889,11 +932,12 @@ def _defer_embeddings(args: argparse.Namespace) -> bool:
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
-    """Whether the run re-reads chosen files (`--paths-file`, `--languages`,
-    `--contract-facets`) and leaves the watermark, the cursor and the rest of the tree
-    alone."""
+    """Whether the run reads chosen files (`--paths-file`, `--languages`,
+    `--contract-facets`) or a `--limit` sample, and leaves the watermark, the cursor and
+    the rest of the tree alone."""
     return bool(
         getattr(args, "paths_file", "")
+        or getattr(args, "limit", 0)
         or getattr(args, "languages", ())
         or getattr(args, "contract_facets", False)
     )
@@ -941,11 +985,12 @@ def _edge_pass(
     args: argparse.Namespace, done_upto: str, recorded: str, *, side_by_side: bool
 ) -> str:
     """Why this run of `args` owes the edge pass (`edge_pass_owed`), given why an earlier
-    run recorded it owed; a repair reads and records nothing. A `--languages` run asks for
-    the pass unless declined: a call between two of its files binds only once the name
-    table holds both."""
+    run recorded it owed; a repair reads and records nothing. A `--languages` run and a
+    `--limit` sample ask for the pass unless declined: a call between two of their files
+    binds only once the name table holds both."""
     declined = bool(getattr(args, "no_edges_second_pass", False))
-    implied = bool(getattr(args, "languages", ())) and not declined
+    sample = getattr(args, "limit", 0) and not getattr(args, "paths_file", "")
+    implied = bool(getattr(args, "languages", ()) or sample) and not declined
     return edge_pass_owed(
         explicit=bool(getattr(args, "edges_second_pass", False) or implied),
         declined=declined,
@@ -975,7 +1020,7 @@ def edge_pass_owed(
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
     recorded, and a repair (`--paths-file`, `--languages`, `--contract-facets`), imply
-    nothing; `_edge_pass` asks for the pass on a `--languages` run.
+    nothing; `_edge_pass` asks for the pass on a `--languages` run and on a sample.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other

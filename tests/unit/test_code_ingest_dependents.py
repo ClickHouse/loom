@@ -227,6 +227,10 @@ class _Repo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
+    async def set_states(self, org, ns, values):
+        for key, value in values.items():
+            await self.set_state(org, ns, key, value)
+
     rewrite_state = set_state
 
     def rows(self, table: str) -> list[dict[str, Any]]:

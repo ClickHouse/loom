@@ -375,7 +375,7 @@ async def owe_dependents(
     """Before a writer changes `paths` (the reconcile's heal, backfill and tombstones,
     `loom code reconcile --heal`), record their symbols as they are (`symbol_keys`)
     in their own row (`dependents.OWED_KEY`) and in `owed`, with the commit `sha` the
-    writes land at ("" for the head the index holds; the CLI heals at the branch tip).
+    writes land at ("" for the head the index holds, which is where the CLI heals).
     Once the write lands a path is no longer stale, so this record is what tells the
     next run the dependents step is still owed when this one dies before it. A path
     already owed keeps its older record."""

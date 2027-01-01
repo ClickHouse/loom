@@ -842,90 +842,45 @@ async def test_an_externally_indexed_entry_asked_without_a_state_reads_its_own_i
 
 
 @pytest.mark.asyncio
-async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
-    monkeypatch, clock: ManualClock
+@pytest.mark.parametrize(
+    ("stage", "setting"),
+    [
+        ("indexing", "code_status_building_counts_ttl_s"),
+        ("", "code_status_steady_counts_ttl_s"),
+    ],
+    ids=["building", "steady"],
+)
+async def test_kept_coverage_is_read_again_at_the_ceiling_of_the_entry_s_stage(
+    monkeypatch, clock: ManualClock, stage: str, setting: str
 ) -> None:
-    """A status computed for the call that asks waits for its reads, and the producers
-    scan is two of them, one over every file row of a tree with no root `go.mod`. Its
-    answer moves when the index does: at the same head it is read once per counts
-    ceiling, which bounds a repair that leaves the head in place, at a moved head again,
-    and an index with no head yet is never remembered. The ceiling is a live setting,
-    checked at each read: an answer read under 600 s is not served at 60 s of age once
-    the setting is 30 s."""
-    from tests.unit.code_fixtures import repo_config
-
+    """While an entry's index is built its rows move under one head, so its coverage has a
+    ceiling of its own. The ceiling is a live setting, checked at each read."""
     index_status.reset_repo_status_cache()
-    scans: list[str] = []
+    reads: list[str] = []
 
-    class _Tree:
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            scans.append("manifests")
-            return {"package.json"}
+    class _Repo:
+        async def refresh_coverage(self, org: str, ns: str, *, fingerprint: str) -> Any:
+            reads.append(ns)
+            return {"code_files": len(reads)}, {"files": 0}, None
 
-        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
-            scans.append(name)
-            return []
+    monkeypatch.setattr(settings, "code_status_building_counts_ttl_s", 500.0)
+    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 500.0)
+    monkeypatch.setattr(settings, setting, 100.0)
+    state = {"git_head": {"value": "a" * 40}, "bootstrap_stage": {"value": stage}}
 
-    cfg = repo_config(org="acme", namespace="code-x", repo="acme/x")
+    async def _code_files() -> int:
+        found, _ = await index_status._coverage_cached(_Repo(), "acme", "code-x", state)
+        return found["code_files"]
 
-    async def _candidates(head: str) -> list[str]:
-        state = {"git_head": {"value": head}}
-        found, _ = await index_status._index_quality(
-            _Tree(), cfg, state, git_head=head, fetch_overdue=False
-        )
-        return found
-
-    one_scan = ["manifests", "go.mod"]
-    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan
-    clock.advance(settings.code_status_steady_counts_ttl_s - 1)
-    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan
+    assert await _code_files() == 1
+    clock.advance(99)
+    assert await _code_files() == 1
     clock.advance(1)
-    assert await _candidates("a" * 40) == ["typescript"] and scans == one_scan * 2
-    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 3
-    for _ in range(2):
-        assert await _candidates("") == ["typescript"]
-    assert scans == one_scan * 5
+    assert await _code_files() == 2
     clock.advance(60)
-    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 5
-    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 30.0)
-    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 6
-    index_status.reset_repo_status_cache()
-
-
-@pytest.mark.asyncio
-async def test_the_producers_of_an_index_being_built_are_read_again_at_the_building_ceiling(
-    monkeypatch, clock: ManualClock
-) -> None:
-    """While an entry's index is built its tree moves under one head, so the producers
-    kept for that head are read again after `code_status_building_counts_ttl_s`, as its
-    counts are, and not held for the steady ceiling."""
-    from tests.unit.code_fixtures import repo_config
-
-    index_status.reset_repo_status_cache()
-    scans: list[str] = []
-
-    class _Tree:
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            scans.append("manifests")
-            return {"package.json", "go.mod"}
-
-    cfg = repo_config(org="acme", namespace="code-x", repo="acme/x")
-    head = "a" * 40
-    state = {"git_head": {"value": head}, "bootstrap_stage": {"value": "indexing"}}
-
-    async def _candidates() -> list[str]:
-        found, _ = await index_status._index_quality(
-            _Tree(), cfg, state, git_head=head, fetch_overdue=False
-        )
-        return sorted(found)
-
-    monkeypatch.setattr(settings, "code_status_building_counts_ttl_s", 60.0)
-    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 600.0)
-    assert await _candidates() == ["go", "typescript"] and len(scans) == 1
-    clock.advance(59)
-    assert await _candidates() == ["go", "typescript"] and len(scans) == 1
-    clock.advance(1)
-    assert await _candidates() == ["go", "typescript"] and len(scans) == 2
+    assert await _code_files() == 2
+    monkeypatch.setattr(settings, setting, 60.0)
+    assert await _code_files() == 3
     index_status.reset_repo_status_cache()
 
 

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
 
 from server.code.domain.extract import crossref as x
 from server.code.store.index import CodeRepo
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 
@@ -70,11 +72,11 @@ class _FakeStore:
         self.reads: list[tuple[str, tuple]] = []
         self.written: list[x.CrossrefLink] = []
 
-    async def crossref_registrations(self, org, ns, **patterns):
+    async def crossref_registrations(self, org, ns, model, **patterns):
         self.reads.append(("registrations", (org, ns, patterns)))
         return self._reg_rows
 
-    async def crossref_test_uses(self, org, ns, names, **patterns):
+    async def crossref_test_uses(self, org, ns, model, names, **patterns):
         self.reads.append(("uses", (org, ns, names, patterns)))
         return self._use_rows
 
@@ -94,7 +96,7 @@ async def test_pass_writes_damped_rows() -> None:
         {"test_path": "tests/queries/0_stateless/b.sql", "names": ["toString", "max_threads"]},
     ]
     store = _FakeStore(reg, uses)
-    res = await x.run_crossref_pass(store, "o", "n")
+    res = await x.run_crossref_pass(store, "o", "n", "m")
     assert res.registrations == 3 and res.test_files_linked == 2
     rows = {(r.src_path, r.test_path): r for r in store.written}
     a = rows[("src/Functions/array/arrayJoin.cpp", "tests/queries/0_stateless/a.sql")]
@@ -110,36 +112,39 @@ async def test_pass_writes_damped_rows() -> None:
 @pytest.mark.asyncio
 async def test_empty_whitelist_is_a_noop() -> None:
     store = _FakeStore([], [])
-    res = await x.run_crossref_pass(store, "o", "n")
+    res = await x.run_crossref_pass(store, "o", "n", "m")
     assert res.rows_written == 0 and not store.written
     assert [kind for kind, _ in store.reads] == ["registrations"], "no whitelist, no use read"
 
 
 @pytest.mark.asyncio
-async def test_the_store_reads_live_chunks_of_the_namespace_with_the_domain_patterns() -> None:
+@pytest.mark.parametrize("table", ["loom.code_chunks", "loom.code_chunks_m"])
+async def test_the_store_reads_the_label_s_live_chunks_with_the_domain_patterns(
+    monkeypatch, table: str
+) -> None:
+    tables = {} if table == "loom.code_chunks" else {"m": {"table": table, "dim": 256}}
+    monkeypatch.setattr(settings, "code_vector_tables", json.dumps(tables))
     ch = RecordingCH().on(
-        "FROM loom.code_chunks",
+        f"FROM {table} FINAL",
         [{"name": "arrayJoin", "path": "src/Functions/array/arrayJoin.cpp"}],
         times=1,
     )
-    ch.on("FROM loom.code_chunks", [])
+    ch.on(f"FROM {table} FINAL", [])
     repo = CodeRepo(ch)
-    res = await x.run_crossref_pass(repo, "o", "n")
+    res = await x.run_crossref_pass(repo, "o", "n", "m")
     assert res.registrations == 1
-    reg, use = ch.statements("FROM loom.code_chunks")
+    reg, use = ch.statements(f"FROM {table} FINAL")
     reg_sql, reg_params = reg.sql, reg.params
     use_sql, use_params = use.sql, use.params
-    for sql in (reg_sql, use_sql):
-        assert "loom.code_chunks FINAL" in sql
-        assert sql.count("tombstoned_at IS NULL") == sql.count("loom.code_chunks FINAL")
-        assert sql.count("org = {org:String} AND namespace = {ns:String}") == sql.count(
-            "loom.code_chunks FINAL"
-        )
-    assert reg_sql.count("loom.code_chunks FINAL") == 4
-    assert use_sql.count("loom.code_chunks FINAL") == 2
+    for sql, reads in ((reg_sql, 4), (use_sql, 2)):
+        assert sql.count(" FINAL") == sql.count(f"FROM {table} FINAL") == reads
+        assert sql.count("tombstoned_at IS NULL") == reads
+        assert sql.count("org = {org:String} AND namespace = {ns:String}") == reads
+        assert sql.count("embedding_model = {model:String}") == reads
     assert reg_params == {
         "org": "o",
         "ns": "n",
+        "model": "m",
         "min_len": x._MIN_NAME_LEN,
         "reg_re": x._REGISTRATION_RE,
         "name_re": x._NAME_CONST_RE,
@@ -149,6 +154,7 @@ async def test_the_store_reads_live_chunks_of_the_namespace_with_the_domain_patt
     assert use_params == {
         "org": "o",
         "ns": "n",
+        "model": "m",
         "names": ["arrayJoin"],
         "call_re": x._SQL_CALL_RE,
         "set_re": x._SQL_SETTING_RE,

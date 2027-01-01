@@ -1731,7 +1731,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `org_readable` UInt8 DEFAULT 0,
     `git_extra_branches` String DEFAULT '',
     `git_fetch_pr_heads` UInt8 DEFAULT 1,
-    `trunk` UInt8 DEFAULT 0
+    `trunk` UInt8 DEFAULT 0,
+    `scip_excluded_producers` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

@@ -92,6 +92,20 @@ async def test_removes_a_marked_unnamed_entry(roots: SimpleNamespace) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_entry_s_checkout_inside_a_cache_directory_keeps_it(
+    roots: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held, gone = _cache(roots.jvm, "o/held"), _cache(roots.jvm, "o/gone")
+    (held / "tree").mkdir()
+    _age(held)
+    link = roots.tmp / "checkout"
+    link.symlink_to(held / "tree", target_is_directory=True)
+    _entries(monkeypatch, [_cfg("code-a", scip_checkout_dir=str(link))])
+    assert await mirrors.sweep_caches() == [str(gone)]
+    assert (held / "tree").is_dir()
+
+
+@pytest.mark.asyncio
 async def test_unmarked_sibling_survives(roots: SimpleNamespace) -> None:
     theirs = roots.jvm / "o" / "operator-data"
     theirs.mkdir(parents=True)

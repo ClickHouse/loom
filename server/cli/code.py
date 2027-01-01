@@ -240,7 +240,9 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "--paths-file",
         default="",
         help="repair mode: re-ingest ONLY these repo-relative paths (one per line) at "
-        "the branch tip; leaves the git_head watermark and cursor untouched",
+        "the branch tip; leaves the git_head watermark and cursor untouched. Exit 2 when the "
+        "index is at another commit (pass that one as --commit), or while a full run or a "
+        "commit is partly indexed",
     )
     p_bf.add_argument(
         "--languages",
@@ -252,7 +254,7 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "them, then runs the edge second pass over them; leaves the git_head watermark "
         "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
         "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
-        "other value or a lane this build has no parser for",
+        "other value, a lane this build has no parser for, or an index --paths-file refuses",
     )
     p_bf.add_argument(
         "--contract-facets",
@@ -260,7 +262,8 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
         "package manifests and imports), then retires the test facets and contract facts "
         "of files the index no longer holds; leaves the git_head watermark and cursor "
-        "untouched. Not with --paths-file, --limit or --languages",
+        "untouched. Not with --paths-file, --limit or --languages; exit 2 for an index "
+        "--paths-file refuses",
     )
     p_bf.add_argument(
         "--concurrency",
@@ -654,7 +657,8 @@ def _add_reconcile_parser(csub: Any) -> None:
     p_rec = csub.add_parser(
         "reconcile",
         help="Content-based staleness check: paths whose chunks predate their last "
-        "change at the branch head; --heal re-ingests them (watermark untouched).",
+        "change at the commit the index is at; --heal re-ingests them there (watermark "
+        "untouched).",
     )
     p_rec.add_argument("--org", default=None, help="default: LOOM_CODE_ORG")
     p_rec.add_argument("--namespace", default=None, help="default: LOOM_CODE_NAMESPACE")
@@ -670,7 +674,7 @@ def _add_reconcile_parser(csub: Any) -> None:
     p_rec.add_argument(
         "--no-fetch",
         action="store_true",
-        help="check the clone's current tip without fetching upstream",
+        help="read the clone as it is, without fetching upstream",
     )
     p_rec.add_argument("--show", type=int, default=20, help="stale paths to print")
     p_rec.set_defaults(func=_cmd_reconcile)

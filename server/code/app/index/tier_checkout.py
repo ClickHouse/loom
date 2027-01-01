@@ -2,7 +2,8 @@
 a forced checkout and `git clean -ffdxq`, each a repository job. The tier cleans only
 a tree it created or one at an exact path Loom derives for the entry, marked in the
 checkout's git directory, which git clean never touches and a sandboxed job mounts
-read-only."""
+read-only. A tier only the tree calls for takes no tree at such a path that Loom left
+no trace in (`unowned_sibling`, for every tier)."""
 
 from __future__ import annotations
 
@@ -10,13 +11,21 @@ import asyncio
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index import compiler_tier, tier_caches
+from server.code.app.index.entry_paths import HOLDS_ENTRY_PATH, holds_entry_path, no_directory
+from server.code.app.index.producer_inference import selected_by
 from server.code.app.index.repo_registry import checkout_dir_for
 from server.code.app.index.tier_health import ToolOutputError
-from server.code.domain.index.repos import default_checkout_dir, sibling_checkout
+from server.code.domain.index.repos import (
+    checkout_for,
+    default_checkout_dir,
+    entry_checkout,
+    sibling_checkout,
+)
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -92,19 +101,84 @@ def derived_checkout(cfg: RepoConfig, checkout: Path, tier: str) -> bool:
     )
     # realpath makes each absolute against the working directory, as checkout_for's
     # callers do, and folds a trailing slash, a `..` segment and a link
-    return os.path.realpath(checkout) in {os.path.realpath(p) for p in derived if p}
+    return os.path.realpath(checkout) in {
+        os.path.realpath(p) for p in derived if not no_directory(p)
+    }
+
+
+def _way_out(cfg: RepoConfig, tier: str) -> str:
+    """What to do about a tree that keeps an inferred tier out of its directory."""
+    if cfg.source == "registry":
+        return "move it away"
+    return (
+        f"move it away, or list {tier} in the entry's scip_extra_producers to hand it over "
+        "or in scip_excluded_producers to leave the tier out"
+    )
+
+
+def _fetched_by_loom(checkout: Path) -> bool:
+    """Whether `compiler_tier.SCIP_HEAD_REF` is in the checkout's own `.git`: every worker's
+    fetch leaves it there, those of builds that mark nothing included, and a clone of the
+    tree does not copy it. A git that does not answer counts as no."""
+    from server.code.app.index.gitrepo import auth_env
+
+    ref = ("rev-parse", "--quiet", "--verify", compiler_tier.SCIP_HEAD_REF)
+    try:
+        return not subprocess.run(
+            ["git", "--git-dir", str(checkout / ".git"), *ref],
+            capture_output=True,
+            env=auth_env(),
+            timeout=settings.code_git_timeout_s,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def someones_clone(checkout: Path, tier: str) -> bool:
+    """Whether `checkout` is a repository that `tier` has no claim to: it is not fresh, and
+    its marker names another tier or, with none, no Loom worker ever fetched into it. A
+    directory with no `.git` directory of its own is not one. Reads only."""
+    try:
+        if not stat.S_ISDIR(os.lstat(checkout / ".git").st_mode) or fresh_checkout(checkout):
+            return False
+    except OSError:
+        return False
+    if mark := checkout_tier(checkout):
+        return mark != tier
+    return not _fetched_by_loom(checkout)
+
+
+def unowned_sibling(cfg: RepoConfig, tier: str) -> str:
+    """Why `tier` must not move the directory it has beside the entry's checkout, '' when it
+    may. The entry that names a tier gives it that directory. For one only the tree calls
+    for the name is no evidence that Loom made what is there, and a forced checkout would
+    drop someone's edits. Run in a thread, before anything is written there."""
+    if selected_by(cfg, tier, ()) or checkout_for(cfg, tier) == entry_checkout(cfg):
+        return ""
+    if not someones_clone(compiler_tier.tier_tree(cfg, tier), tier):
+        return ""
+    return f"a checkout the {tier} tier did not create: {_way_out(cfg, tier)}"
 
 
 def own_checkout(cfg: RepoConfig, checkout: Path, tier: str, *, fresh: bool) -> None:
     """Decide, before _prepare_checkout or git touches it, whether the tier may take the
     checkout: it was fresh before this pass (`fresh`); or its marker names `tier`; or
-    derived_checkout. Writes nothing. Anything else raises ToolOutputError with kind
-    "permission", naming the checkout."""
-    if fresh or checkout_tier(checkout) == tier or derived_checkout(cfg, checkout, tier):
+    derived_checkout, for a tier the entry names. Whichever it is, no tree with an entry's
+    path inside (`holds_entry_path`), which the clean would remove. Writes nothing. Anything
+    else raises ToolOutputError with kind "permission", naming the checkout."""
+    if holds_entry_path(cfg, checkout):
+        raise ToolOutputError(
+            f"'{checkout}': permission denied (it {HOLDS_ENTRY_PATH})", kind="permission"
+        )
+    if fresh or checkout_tier(checkout) == tier:
         return
+    derived = derived_checkout(cfg, checkout, tier)
+    if derived and selected_by(cfg, tier, ()):
+        return
+    way_out = f": {_way_out(cfg, tier)}" if derived else ""
     raise ToolOutputError(
         f"'{checkout}': permission denied (a checkout the {tier} tier did not create, "
-        "which it force-checks-out and cleans)",
+        f"which it force-checks-out and cleans){way_out}",
         kind="permission",
     )
 

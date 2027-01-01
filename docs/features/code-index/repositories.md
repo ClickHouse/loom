@@ -283,8 +283,13 @@ Rules:
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
-  tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in
-  (`include_contrib`, `include_contrib_paths`, `ignore_file`), `depends_on` and `forge`.
+  tiers (`scip_producer`, `scip_extra_producers`, `scip_excluded_producers`,
+  `scip_ts_projects`), what it takes in (`include_contrib`, `include_contrib_paths`,
+  `ignore_file`), `depends_on` and `forge`.
+  The ignore file is a path from the root of the repository. `./.loomignore` and
+  `/.loomignore` both name `.loomignore`, and a path outside the repository honours none.
+  An index shipment's header holds the name as the entry spells it, so both sides spell it
+  alike.
   A tier switched off on the entry stays off on its branches; a later change to the
   entry's rules does not reach its branches. The row says all of it. Where a worker of
   an earlier build bootstraps the branch first under fewer rules, a current worker's
@@ -510,7 +515,10 @@ entry is defined (`config` or `registry`), the settings an add takes, and whethe
 access token is stored. `applies` says for each when a change takes effect: `at_once`,
 `next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for a setting
 that does not apply. An external index has no local mirror, and a public host decides
-the forge for a registry entry. A restricted entry cannot grant access to the whole org.
+the forge for a registry entry. `scip_excluded_producers` is `never` on every entry added
+here: neither `code.repo.add` nor `code.repo.add_branch` takes it, and a branch keeps the
+list of the index it was added from. Only an operator's entry sets it. A restricted entry
+cannot grant access to the whole org.
 The entry's `git_fetch_pr_heads` is a preference.
 Fetching also requires the deployment to allow it.
 
@@ -1174,9 +1182,12 @@ profile identifies the ClickHouse-only SQL registration, error-code and stateles
 conventions; those assumptions are not inferred merely because a project contains C++
 or SQL.
 
-`compiler_candidates` is inferred from build manifests. A selected candidate without a
-watermark appears in `quality_warnings` with the workers to enable; one the entry's named
-producer leaves out is noted with how to select it
+`compiler_candidates` is inferred from build manifests, and `compiler_tier_rules` names
+the rule that runs each tier: `scip_producer`, `scip_extra_producers`, `tree`, or
+`scip_excluded_producers` for a tier the entry drops or `scip_producer_none` for one a
+`scip_producer` that names no tier turns off. A candidate without a watermark
+that the entry runs appears in `quality_warnings` with the workers to enable; one the
+entry excludes is noted with how to select it
 ([compiler tier](../../operations/code-index-operations.md#compiler-tier)):
 
 | Candidate             | Preflight in the worker environment                                                                                                                                                                            | Worker                                       |
@@ -1196,7 +1207,8 @@ or newer. For an entry whose
 force-checks it out and cleans it, untracked and ignored files removed, on every pass, so
 it must hold nothing else. It refuses an existing tree there that it did not create,
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
-refused tree as it was.
+refused tree as it was. A tier only the build files call for works in
+`<scip_checkout_dir>.<producer>` and refuses a clone there that Loom did not make.
 
 A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
 The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the

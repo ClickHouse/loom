@@ -17,7 +17,6 @@ import logging
 import os
 import stat
 import subprocess
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +68,9 @@ class _Repo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state[key] for key in keys if key in self.state}
 
     async def set_state(
         self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
@@ -504,7 +506,7 @@ def toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
 @pytest.mark.asyncio
 async def test_skips_off_linux(host: _Host, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(w, "_tools", _REAL_TOOLS)
-    monkeypatch.setattr(w, "sys", SimpleNamespace(platform="darwin", executable=sys.executable))
+    monkeypatch.setattr(compiler_tier, "sys", SimpleNamespace(platform="darwin"))
     res = await _pass(_kept(git_head=HEAD, scip_commit_jvm=BASE))
     assert res.skipped == ["code-jvm: the JVM tier runs on Linux only"]
     assert host.git == [] and host.harness == []
@@ -520,7 +522,7 @@ def test_runs_here(
     """Whether the worker runs the tier on this host, which an upload yields to: switched
     on and on Linux, where it does not skip every pass."""
     monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
-    monkeypatch.setattr(w, "sys", SimpleNamespace(platform=platform, executable=sys.executable))
+    monkeypatch.setattr(compiler_tier, "sys", SimpleNamespace(platform=platform))
     assert w.runs_here() is here
 
 
@@ -693,6 +695,7 @@ async def test_checkout_moved_and_cleaned_before_the_job(
         "resolve",
         "mark",
         ("fetch", "--recurse-submodules=no"),
+        "own",  # again: the fetch can take minutes
         ("checkout", "--force"),
         ("clean", "-ffdxq"),
         "harness",
@@ -722,6 +725,52 @@ async def test_foreign_checkout_refused_before_the_fetch(
     assert (clone / "notes.txt").read_text() == "my notes\n"
     assert tier_checkout.checkout_tier(clone) is None
     assert not (clone / ".git" / CHECKOUT_MARKER).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["config", "registry"])
+async def test_an_inferred_tier_leaves_a_clone_at_its_sibling_alone(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """The entry names go and a root pom.xml calls for the JVM tier, whose directory beside
+    `work/app` already holds someone's clone. Nobody gave it to the tier."""
+
+    async def git(cwd: Path, *args: str, **_kw: Any) -> None:
+        _git(cwd, *args)
+
+    monkeypatch.setattr(compiler_tier, "git", git)
+    monkeypatch.setattr(w, "git", git)
+    monkeypatch.setattr(compiler_tier, "sandbox_available", lambda: True)
+    clone = _clone(host.root / "work" / "app.jvm")
+    head = _git(clone, "rev-parse", "HEAD")
+    _mirror(clone, host.bare)
+    monkeypatch.setattr(settings, "code_compiler_share_mirror_packs", True)
+    packs = _packs(clone)
+    (clone / "App.java").write_text("class App { int mine; }\n")
+    cfg = _cfg(
+        scip_producer="go",
+        source=source,
+        git_dir=str(host.bare),
+        scip_checkout_dir=str(host.root / "work" / "app"),
+    )
+    repo = _Repo(git_head=head)
+    res = await _pass(repo, cfg)
+    assert (clone / "notes.txt").exists() and "mine" in (clone / "App.java").read_text()
+    assert tier_checkout.checkout_tier(clone) is None and _packs(clone) == packs
+    assert host.harness == [] and len(res.errors) == 1
+    record = repo.record()
+    assert (record.state, record.kind) == ("failing", "permission")
+    assert f"'{clone}': permission denied (a checkout the jvm tier did not create" in record.error
+    assert "move it away" in record.error and "a clone Loom did not make" in record.fix
+    assert ("scip_excluded_producers" in record.error) == (source == "config")
+
+    # the way out: with the clone gone the tier makes a tree of its own there, and keeps it
+    clone.rename(host.root / "work" / "mine")
+    for _ in range(2):
+        res = await _pass(repo, cfg)
+        assert not [e for e in res.errors if "did not create" in e]
+        assert tier_checkout.checkout_tier(clone) == "jvm"
+    assert (host.root / "work" / "mine" / "notes.txt").exists()
 
 
 def _mirror(clone: Path, bare: Path) -> None:

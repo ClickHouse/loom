@@ -38,7 +38,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-CHECKOUT=$(absolute_dir "${1:?checkout path}")
+absolute_dir CHECKOUT "${1:?checkout path}"
 SCIP_TYPESCRIPT=${SCIP_TYPESCRIPT:-scip-typescript}
 NODE_HEAP_MB=${NODE_HEAP_MB:-8192}
 SCIP_TS_PATHS=${SCIP_TS_PATHS:-1}

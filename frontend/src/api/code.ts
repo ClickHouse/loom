@@ -602,6 +602,8 @@ export interface CodeRepoSettings {
   trunk: boolean;
   scip_producer: string;
   scip_extra_producers: string[];
+  /** Absent from the answer of a build that does not have it yet. */
+  scip_excluded_producers?: string[];
   scip_ts_projects: string[];
   path_prefixes: string[];
   exclude: string[];
@@ -622,7 +624,7 @@ export interface CodeRepoSettings {
 export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   scip_commit: string;
   scip_commit_py: string;
-  /** Every compiler tier, the primary first; [] renders as "not configured" on the Health tab. */
+  /** Every compiler tier the entry runs, in tier order (`primary` marks the entry's own); [] renders as "not configured" on the Health tab. */
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;

@@ -595,9 +595,10 @@ async def _repair_delta(
     repo: Any, cfg: Any, org: str, ns: str, head: str, sha: str, concurrency: int, scratch: str
 ) -> dict[str, Any]:
     """The operator's repair path between two commits: deleted paths
-    tombstoned, added and modified paths re-ingested at `sha` by
-    `loom code backfill --paths-file` (its file concurrency), then the
-    watermark moved. Dependents are not re-resolved (the commit step's job)."""
+    tombstoned, the watermark moved, then added and modified paths re-ingested at
+    `sha` by `loom code backfill --paths-file` (its file concurrency), which runs at
+    the watermark's commit only; a failed run moves it back. Dependents are not
+    re-resolved (the commit step's job)."""
     from server.cli.code_backfill import _backfill
     from server.code.app.index import gitrepo
     from server.code.app.index.ingest import tombstone_file
@@ -611,26 +612,29 @@ async def _repair_delta(
         await tombstone_file(repo, org, ns, path=path, embedding_model=model)
     listed = Path(scratch + ".delta")
     listed.write_text("\n".join(changed))
-    rc = 0
-    if changed:
-        rc = await _backfill(
-            argparse.Namespace(
-                org=org,
-                namespace=ns,
-                phase="index",
-                embed=True,
-                include_poisoned=False,
-                allow_fake_embedder=False,
-                no_fetch=True,
-                limit=0,
-                commit=sha,
-                paths_file=str(listed),
-                concurrency=concurrency,
-                workers=1,  # these are not a parsed command a worker process could run
+    await repo.set_state(org, ns, "git_head", sha, detail=f"bench repair from {head[:12]}")
+    rc = 1 if changed else 0
+    try:
+        if changed:
+            rc = await _backfill(
+                argparse.Namespace(
+                    org=org,
+                    namespace=ns,
+                    phase="index",
+                    embed=True,
+                    include_poisoned=False,
+                    allow_fake_embedder=False,
+                    no_fetch=True,
+                    limit=0,
+                    commit=sha,
+                    paths_file=str(listed),
+                    concurrency=concurrency,
+                    workers=1,  # these are not a parsed command a worker process could run
+                )
             )
-        )
-    if rc == 0:
-        await repo.set_state(org, ns, "git_head", sha, detail=f"bench repair from {head[:12]}")
+    finally:
+        if rc != 0:  # it stays 1 when the backfill raises
+            await repo.set_state(org, ns, "git_head", head, detail="bench repair failed")
     return {"mode": "repair", "rc": rc, "deleted": len(gone), "changed": len(changed)}
 
 

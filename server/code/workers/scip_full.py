@@ -57,7 +57,6 @@ async def run_pass() -> CodeScipFullResult:
         CodeScipFullResult(),
         _run_repo,
         entry_locked=True,
-        runs_repo_code=True,
         gc_checkout=True,
         health_tier="clang_full",
     )
