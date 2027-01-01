@@ -720,7 +720,8 @@ async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
     tombstone refused: HeadUnpublished when the head is at one version before and after
     a read of the document that answers a row below it or none (`_heads_left_out`), else
     HeadMoved: a write committed since the caller's read of the document, which is what
-    that text says. Read only for a refusal."""
+    that text says. Read only for a refusal, and for a guarded single delete refused so,
+    which answers the `conflict` it marks (`_head_conflict`)."""
     committed = await documents_repo.head_versions(org, namespace, [uri])
     rows = await documents_repo.head_columns(
         org, namespace, [uri], (), deleted=True, own_write=True
@@ -729,6 +730,24 @@ async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
     if await _heads_left_out(org, namespace, committed, versions):
         return HeadUnpublished(uri)
     return HeadMoved(uri)
+
+
+def _head_conflict(live: write_outcome.Live, refusal: HeadMoved) -> write_outcome.Settled:
+    """The `conflict` of a guarded delete where an unguarded one is refused with
+    `refusal` (`head_refusal`), naming `live`: marked `unpublished` for a head the read
+    of the document leaves out (`HeadUnpublished`), as a guarded text write's over one
+    (`_settle_left_out`), so its note says what ends it (`_unpublished_note`)."""
+    unpublished = isinstance(refusal, HeadUnpublished)
+    return write_outcome.Settled("conflict", live, live.current(), unpublished=unpublished)
+
+
+def _unpublished_note(settled: write_outcome.Settled, uri: str) -> str:
+    """The note of a guarded write or delete of `uri` that stored nothing over a head the
+    read of the document leaves out (`write_outcome.Settled.unpublished`): reading it
+    again answers the same row, so the note says what ends that. '' for any other."""
+    if not settled.unpublished:
+        return ""
+    return mark_notes.refusal_text("conflict_unpublished", uri=uri)
 
 
 async def _retire_leftovers(
@@ -3382,12 +3401,9 @@ async def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
             "link_warnings": document_effects.link_warnings_out(r.anchors),
         }
     current = settled.current
-    if settled.unpublished:  # reading it again answers the same row
-        note = mark_notes.refusal_text("conflict_unpublished", uri=body.source_uri)
-    elif current is not None and body.expected_revision is not None:
+    note = _unpublished_note(settled, body.source_uri)
+    if not note and current is not None and body.expected_revision is not None:
         note = mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
-    else:
-        note = ""
     return answer(
         doc_id=settled.live.doc_id,
         chunks_created=0,
@@ -4345,17 +4361,20 @@ def _delete_answer(
     )
 
 
-def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
-    named: the document is kept."""
+def _delete_conflict(settled: write_outcome.Settled, uri: str) -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer for the `conflict` `settled` of `uri`: the live
+    revision is not the one it named, or a head above the row it read refused it
+    (`_head_conflict`). The document is kept, and the note says when reading it again
+    changes nothing (`_unpublished_note`)."""
     return KnowledgeDeleteOutput(
         deleted=False,
         chunks_tombstoned=0,
         outcome="conflict",
-        revision=current.revision,
+        revision=settled.live.revision,
         written=False,
         conflict=True,
-        current=current,
+        current=settled.current,
+        note=_unpublished_note(settled, uri),
     )
 
 
@@ -4380,7 +4399,8 @@ async def _delete(
     may be that head's own at any version, as a metadata edit keeps an older version's and a
     deleted head can leave some below its tombstone, and stay for whoever is served it. Over
     a served live row the tombstone's commit refuses over any head above, one the request is
-    not served too (`head_refusal`, or a `conflict` when guarded): the address holds one
+    not served too (`head_refusal`, or a `conflict` when guarded, whose note says reading
+    again changes nothing where that refusal is HeadUnpublished): the address holds one
     head under the name, so the tombstone could land only by replacing that head, which no
     read serves, and answering `deleted` without it would leave the row served."""
     # not served: a write's prior row; the write serves no text
@@ -4397,13 +4417,14 @@ async def _delete(
         doc, active = None, 0
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
-        return _delete_conflict(current)
+        return _delete_conflict(write_outcome.Settled("conflict", live, current), uri)
     above = None if live.exists else (await _heads_above(org, namespace, read)).get(uri)
     if above is not None and _may_serve_head(above, namespace, scope):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
+        refusal = await head_refusal(org, namespace, uri)
         if input.expected_revision is None:
-            raise await head_refusal(org, namespace, uri)
-        return _delete_conflict(live.current())
+            raise refusal
+        return _delete_conflict(_head_conflict(live, refusal), uri)
     if above is not None:
         # The address's newest head is one the caller is not served: the chunks there are
         # counted as none, so none is retired.
@@ -4491,12 +4512,13 @@ async def _delete_found(
             governance_journal.removed_nothing()
             if not isinstance(refused, HeadMoved):
                 raise
+            # The commit refused over a head above the row this delete read: say which.
+            refusal = await head_refusal(org, namespace, uri)
             if input.expected_revision is None:
-                # The commit refused over a head above the row this delete read: say which.
-                raise await head_refusal(org, namespace, uri) from refused
+                raise refusal from refused
             # A head the caller's labels hide is named as none, as a deleted one is.
             moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
-            return _delete_conflict(moved.live.current())
+            return _delete_conflict(_head_conflict(moved.live, refusal), uri)
         effects = await document_effects.after_delete(
             WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
         )

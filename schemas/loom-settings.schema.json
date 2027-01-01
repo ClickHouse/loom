@@ -3571,7 +3571,7 @@
           "default": 20000000,
           "minimum": 1,
           "type": "integer",
-          "description": "The `postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
+          "description": "The `postings` or `pair_postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
         },
         "content_move_range_seconds": {
           "default": 86400,

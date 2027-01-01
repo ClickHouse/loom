@@ -86,6 +86,7 @@ import {
   pageIds,
   pageStoreDashedId,
   participantsUnavailableLine,
+  turnMapped,
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
@@ -128,6 +129,9 @@ import {
   noRetentionLabel,
   pendingChangeLine,
   pendingWhat,
+  foundNothing,
+  storeFollowToast,
+  seriesRuleToast,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -3182,7 +3186,57 @@ describe("a source's retention in words", () => {
     );
     const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
     expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
-    expect(pendingChangeLine(cut, "recording")).toMatch(/^0 documents will be deleted on /);
+    expect(pendingChangeLine(cut, "recording")).toMatch(/^The retention change takes effect on .+\.$/);
+    const rule = { ...cut, cause: "rule" };
+    expect(pendingChangeLine(rule, "slack")).toBe(pendingChangeLine(rule, "recording"));
+    expect(pendingChangeLine(rule, "slack")).toMatch(/takes effect on .+\.$/);
+  });
+
+  // Fails when a change that found nothing when it was confirmed, which waits its hour in an
+  // org with labelled documents, reads as "0 documents will be deleted" anywhere it is shown.
+  it("words a pending change that found nothing by when it takes effect", () => {
+    const none = { id: "pc_4", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(foundNothing(none)).toBe(true);
+    expect(foundNothing({ ...none, by_type: { meeting_transcript: 0 } })).toBe(true);
+    expect(foundNothing({ ...none, documents: null, by_type: null })).toBe(false);
+    expect(foundNothing({ ...none, documents: 2, by_type: { meeting_transcript: 2 } })).toBe(false);
+    expect(retentionSavedToast(30, none, "recording")).toMatch(
+      /^Retention set to 30 days\. It takes effect on .+, and deletes what is older than 30 days then\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine(none, "recording")).toMatch(
+      /^A change is pending: the retention change takes effect on .+\. Stop it, or wait until it applies\.$/,
+    );
+    expect(pendingChangeLine({ ...none, cause: "store_check" }, "recording")).toMatch(
+      /^Deleting what Zoom deleted takes effect on /,
+    );
+    expect(pendingWhat(none)).toBe("the documents past retention");
+    expect(pendingWhat({ ...none, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [none])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(storeFollowToast("board-calls", { ...none, cause: "store_check" }, true)).toMatch(
+      /^board-calls starts deleting the transcripts Zoom has deleted on .+\.$/,
+    );
+    expect(seriesRuleToast("board-calls", "8812", { ...none, cause: "rule:r_2" })).toMatch(
+      /^board-calls never reads meeting 8812 again\. The rule takes effect on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(retentionSavedToast(30, none, "slack", 0)).toMatch(
+      /^Retention set to 30 days\. Older messages of chat threads/,
+    );
+  });
+
+  // Fails when a source whose counts the server withheld shows its turn times as none, or
+  // a source whose documents get no turn map shows a line for them.
+  it("says withheld turn times were not counted", () => {
+    expect(turnTimesLine("recording", {}, true)).toBe("Not counted: your labels may hide documents of this namespace.");
+    expect(turnTimesLine("recording", {}, false)).toBe("");
+    // Only a source whose documents get turn maps, as the server decides: a recording
+    // source of a removed provider gets none, so no reader is shown a line for it.
+    expect(turnMapped({ kind: "recording", config: { provider: "zoom" } })).toBe(true);
+    expect(turnMapped({ kind: "recording", config: { provider: "meet" } })).toBe(false);
+    expect(turnMapped({ kind: "gdrive", config: {} })).toBe(true);
+    expect(turnMapped({ kind: "github", config: {} })).toBe(false);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the

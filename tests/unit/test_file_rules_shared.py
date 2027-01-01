@@ -603,7 +603,7 @@ _ME_BEFORE = "process:ci"  # another spelling of the caller's principal
 class _OwnCH(_NsCH):
     """`_NsCH`, and the one statement over the caller's other namespaces: the rows of
     `nss` that one of `actors` wrote (every row when it names none), each with its
-    namespace; with `linked`, those ids alone."""
+    namespace; with `linked`, those places alone."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         from server.core.ch import statement_timeout_var
@@ -620,7 +620,7 @@ class _OwnCH(_NsCH):
             if p["any_actor"] or r["actor"] in p["actors"]
         ]
         if "linked" in p:
-            return [r for r in rows if r["memory_id"] in p["linked"]]
+            return [r for r in rows if (r["namespace"], r["memory_id"]) in p["linked"]]
         return [r for r in rows if r["matched_files"]]
 
 
@@ -1064,6 +1064,7 @@ async def test_a_row_of_another_own_namespace_reached_only_by_its_link_is_served
             return []
         return [
             {
+                "namespace": "records",
                 "memory_id": "id-lesson",
                 "code_namespace": "code-x",
                 "state": "changed",
@@ -1747,9 +1748,8 @@ async def test_a_taken_up_rule_names_the_callers_row_that_only_a_code_link_reach
 
     async def links(org: str, trunks: list[str], paths: list[str], **kw: Any) -> list[Any]:
         link = {"memory_id": "id-rules/new", "code_namespace": "code-x", "state": "changed"}
-        return (
-            [link | {"anchored_commit": "0123456789ab"}] if "team-pay" in kw["namespaces"] else []
-        )
+        held = link | {"namespace": "team-pay", "anchored_commit": "0123456789ab"}
+        return [held] if "team-pay" in kw["namespaces"] else []
 
     async def current(org: str, held: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return held

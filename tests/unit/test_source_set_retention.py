@@ -763,7 +763,9 @@ def _views(w: World, monkeypatch: pytest.MonkeyPatch, *sources: KnowledgeSource)
     monkeypatch.setattr(gov_store, "read_states", none)
     monkeypatch.setattr(rules_store, "read_active", no_rules)
     monkeypatch.setattr(sources_store, "read_states", none)
-    return asyncio.run(source_controls.governance_views(ORG, NS, list(sources), admin=True))
+    return asyncio.run(
+        source_controls.governance_views(ORG, NS, list(sources), admin=True, counted=True)
+    )
 
 
 def test_an_assigned_sources_view_reads_back_its_window(

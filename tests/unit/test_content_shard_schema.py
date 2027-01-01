@@ -25,6 +25,7 @@ from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
+    "pair_postings",
     "access_principal_groups",
     "term_changes",
     "vector_codes_org",
@@ -32,6 +33,7 @@ DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vec
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
 PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings", "chunk_terms"} | {
+    "pair_postings",
     "access_principal_groups",
     "document_blobs",
 }
@@ -44,9 +46,9 @@ QUEUE_ORDERED = {"embed_queue"}
 # probed list is one range of each part across the org's namespaces, and partitioned by the
 # list.
 ORG_ORDERED = {"vector_codes_org"}
-# Each table's merge ceiling: heads' 8 GiB, postings' 128 GiB (16 parts a partition), and
-# 4 GiB for every other table.
-CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB}
+# Each table's merge ceiling: heads' 8 GiB, postings' and pair postings' 128 GiB (16 and 19
+# parts a partition), and 4 GiB for every other table.
+CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB, "pair_postings": 128 * GiB}
 # The cell's per-document tables whose content documents' rows live on the shards.
 MOVED = set(census.CONTENT_MOVED)
 # The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
@@ -86,6 +88,7 @@ SHARD_OWN = {
     "vector_centres",
     "access_principal_groups",
     "postings",
+    "pair_postings",
     "term_df",
     "term_changes",
     "chunk_terms",
@@ -149,7 +152,7 @@ def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
 
 def test_ins_time_is_on_every_row_but_the_term_tables() -> None:
     for name, table in TABLES.items():
-        if name in {"postings", "term_df", "term_changes"}:
+        if name in {"postings", "pair_postings", "term_df", "term_changes"}:
             assert "ins_time" not in table.columns, name
         elif name == "access_principal_groups":
             # An AggregatingMergeTree keeps a column outside its key as an aggregate.
@@ -237,7 +240,7 @@ def test_heads() -> None:
 
 
 def test_the_chunk_tables_carry_the_hidden_flags_and_codes_do_not() -> None:
-    for name in ("segments", "postings", "vectors"):
+    for name in ("segments", "postings", "pair_postings", "vectors"):
         assert TABLES[name].columns["hidden"].startswith("UInt8"), name
         assert TABLES[name].columns["hidden_passage"].startswith("UInt64"), name
     assert TABLES["segments"].columns["hidden_reason"].startswith("LowCardinality(String)")
@@ -269,6 +272,12 @@ def test_segments_postings_and_vectors() -> None:
     assert _setting("postings", "min_compress_block_size") == "4096"
     assert _setting("postings", "max_compress_block_size") == "4096"
     assert _setting("postings", "max_bytes_to_merge_at_max_space_in_pool") == str(128 * GiB)
+    # A chunk's kept-term pairs: postings in every column, key, partition and setting, at
+    # granularity 256, since a pair is read to a limit of a few thousand rows a namespace.
+    pairs = TABLES["pair_postings"]
+    assert pairs.columns == postings.columns
+    assert pairs.clauses == postings.clauses
+    assert pairs.settings == {**postings.settings, "index_granularity": "256"}
     assert _key("vectors") == ("content_version", "org_id", "ns_id", "doc_key", "chunk", "model")
     vectors = TABLES["vectors"]
     assert _setting("vectors", "index_granularity") == "8"
@@ -744,7 +753,8 @@ def test_every_table_is_in_the_erasure_census() -> None:
         assert census.PERSON_ID_TABLES[f"content.{name}"] == members
     # Derived from a document's text, with no person column: content, which no person
     # erasure step names.
-    for name in ("vectors", "vector_codes", "vector_centres", "chunk_terms", "postings"):
+    derived = ("vectors", "vector_codes", "vector_centres", "chunk_terms", "postings")
+    for name in (*derived, "pair_postings"):
         assert f"content.{name}" in census.content_tables(), name
         assert f"content.{name}" not in census.PERSON_ID_TABLES, name
     assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
@@ -752,7 +762,8 @@ def test_every_table_is_in_the_erasure_census() -> None:
     # a posting's by the first 8 bytes of their keys.
     for name in ("segments", "vectors", "vector_codes", "chunk_terms"):
         assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS, name
-    assert rows["content.postings"].user_pred == census._OF_USER_HEADS_KEY8
+    for name in ("postings", "pair_postings"):
+        assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS_KEY8, name
     assert census._OF_USER_HEADS_KEY8 == census._OF_USER_HEADS.replace(
         "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key,",
         "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, "

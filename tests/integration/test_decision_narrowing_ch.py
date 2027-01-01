@@ -7,17 +7,17 @@ copy takes in the mirror, whose list governs who reads it, and holding that docu
 edge: a person that list names reads it as a precedent of the collection, and a reader of
 the collection no list names reads none of its versions; a decision of another source
 stays. A decision that moves whole takes along every row its memory id or key names (a
-change request, a code link, event and instruction references, belief sources, its
-reinforcement) and a writer's own edit, and a link another decision holds to it names it
-in the mirror. A version another source
-supports stays in the collection's decision, and the mirror's copy of the version that
-leaves, said later, revises it; parts with no version in common each become a new
-decision and the collection's is purged, a version the extractor retired before the
-narrowing being no writer's edit to keep; a part of two versions is copied oldest first;
-a version no source can state again leaves with its item; an unreviewed decision another
-source supports retires when an item of the source wrote its words, a version the
-other source keeps live or a later one only the item supports, and the other source's
-document is asked to be mined again, which states the decision again from that
+change request, a code link, event and instruction references, belief sources, its folded
+rows) and a writer's own edit, deletes the reinforcement row an older build folds into
+without copying it, and a link another decision holds to it names it in the mirror. A
+version another source supports stays in the collection's decision, and the mirror's copy
+of the version that leaves, said later, revises it; parts with no version in common each
+become a new decision and the collection's is purged, a version the extractor retired
+before the narrowing being no writer's edit to keep; a part of two versions is copied
+oldest first; a version no source can state again leaves with its item; an unreviewed
+decision another source supports retires when an item of the source wrote its words, a
+version the other source keeps live or a later one only the item supports, and the other
+source's document is asked to be mined again, which states the decision again from that
 document's words alone. The decision that keeps its id leaves without the proposal and
 the edge another document of the source gave it; a copy cut off after its first version
 goes on from it; a version another source states again is queued under the change, and
@@ -71,6 +71,7 @@ from server.memory.app import (
     decision_moves,
     decision_narrowing,
     decision_review,
+    reinforcement,
 )
 from server.memory.app.decision import handle_decision_precedents
 from server.memory.app.provenance import acting_as
@@ -563,12 +564,16 @@ _NAMED = (
     "memory_belief_sources",
     "memory_folds",
 )
+# The table a move deletes the decision's rows from at the source and copies none of:
+# the reinforcement row an older build folds into (`decision_moves.MOVE_TABLES`).
+_DROPPED = ("memory_reinforcement",)
 
 
 async def _named_rows(org: str, key: str, memory_id: str) -> None:
     """The row `memory.suggest_change` files for a writer on the decision `key` of
-    COLLECTION, and a code link, an event and an instruction reference, a belief source
-    and the usage fold's row of the decision, each under `memory_id`."""
+    COLLECTION, and a code link, an event and an instruction reference, a belief source,
+    the folded row the usage fold writes and the reinforcement row an older build writes
+    for the decision, each under `memory_id`."""
     asked = "human:ana@example.com"
     change = RefusedChange(
         org=org,
@@ -609,14 +614,24 @@ async def _named_rows(org: str, key: str, memory_id: str) -> None:
         "loom.memory_instruction_refs", [base | own | {"repo_id": "repo-1", "version": 1}]
     )
     await ch.insert("loom.memory_belief_sources", [base | {"evidence_id": str(uuid.uuid4())}])
-    await ch.insert("loom.memory_folds", [base | {"agent": EXTRACTOR_AGENT}])
+    folded = reinforcement.build_reinforcement_row(
+        org=org,
+        namespace=dm.COLLECTION,
+        agent=EXTRACTOR_AGENT,
+        user_id="-",
+        memory_key=key,
+        memory_id=memory_id,
+        reinforcement_count=3,
+    )
+    await reinforcement.insert_reinforcement_rows([folded], ch=ch)
+    await ch.insert("loom.memory_reinforcement", [base | {"agent": EXTRACTOR_AGENT}])
 
 
 async def _named_at(org: str, namespace: str, memory_id: str) -> dict[str, list[str]]:
     """table -> the keys its rows of `memory_id` in `namespace` name, of each table of
-    `_NAMED` that holds one."""
+    `_NAMED` and `_DROPPED` that holds one."""
     out: dict[str, list[str]] = {}
-    for table in _NAMED:
+    for table in (*_NAMED, *_DROPPED):
         rows = await get_client().query_all(
             f"SELECT memory_key FROM loom.{table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND toString(memory_id) = {id:String}",
@@ -637,8 +652,9 @@ async def test_a_decision_that_moves_whole_keeps_its_rows_and_the_links_to_it(or
     await held.send(add=[ScopeLink("restates", decision_address(dm.COLLECTION, key))])
 
     # ITEM's part holds every version, so the decision moves whole, at the key under
-    # ITEM's copy: every row its id names goes with it, renamed to that key, none is left
-    # in the collection, and the holder's link names it in the mirror.
+    # ITEM's copy: every row its id names goes with it, renamed to that key, except the
+    # reinforcement row an older build writes, which the purge deletes; none is left in
+    # the collection, and the holder's link names it in the mirror.
     out = await dm.narrow(org)
     assert (out.moved, out.split, out.left) == ([key], [], {})
     at = under_origin(key, dm.copy_of(ITEM))

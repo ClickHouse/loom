@@ -15,6 +15,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -488,6 +489,108 @@ async def test_a_link_whose_thread_the_caller_s_labels_hide_answers_as_with_no_t
     rows[DAY] = []
     no_thread = await told()
     rows[HIDDEN_THREAD] = [LAPSED]
+    assert await told() == no_thread
+    (_, _, key), withheld, _ = no_thread
+    assert (key, withheld) == (DAY, True)
+
+
+# The label set a labelled write stored the thread under in the derived shadow, and one the
+# caller reads there.
+MOVED_SET, READ_SET = 7, 3
+
+
+@pytest.mark.parametrize("unheld", [(), (LAPSED,)], ids=["holds every entry", "lacks one"])
+async def test_a_link_whose_thread_a_labelled_write_moved_into_the_shadow_answers_as_with_no_thread(
+    world: _World, monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]
+) -> None:
+    """Fails when a message link whose thread a labelled write moved into the derived
+    shadow, under a label set the caller does not read, answers otherwise than the same
+    link with no thread stored. The move leaves a tombstone under the namespace that
+    carries no label, so judged alone it is a deleted document in its restore window: the
+    link resolved to the thread, whose copy the caller is not served, and answered not
+    found where the other files the request about the channel-day. The tombstone is judged
+    by the live row the move put in the shadow, which outranks it, so both worlds file the
+    same request after the same reads of the heads, the labels under both names, the
+    workspace ids and the copy, with the same store figures. The link is resolved by the
+    real `document_addresses_in` and the label read by the real `documents.label_hidden`,
+    over faked keyed reads."""
+    from server.core import label_scope, naming, request_work
+    from server.core.datetimes import naive_utc_now
+    from server.core.label_scope import LabelScope
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import documents as documents_repo
+
+    shadow = naming.shadow_of(NS)
+    monkeypatch.setattr(sources_app, "document_address", DOCUMENT_ADDRESS)
+    moved_at = naive_utc_now() - timedelta(days=1)
+    rows: dict[tuple[str, str], dict[str, Any]] = {}  # (name, address): its newest row
+    sent: list[Any] = []
+
+    async def heads(org: str, namespace: str, keys: Any) -> dict[str, Any]:
+        sent.append(("heads", namespace, sorted(keys)))
+        return {
+            k: SimpleNamespace(
+                deleted=r["superseded_at"] is not None, superseded_at=r["superseded_at"]
+            )
+            for k in keys
+            if (r := rows.get((namespace, k))) is not None
+        }
+
+    async def newest(org: str, namespace: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        sent.append(("labels", namespace, sorted(uris)))
+        return {u: {"source_uri": u, **r} for u in uris if (r := rows.get((namespace, u)))}
+
+    async def teams(org: str, namespace: str) -> tuple[str, ...]:
+        sent.append(("teams",))
+        return (TEAM,)
+
+    async def copy(org: str, namespace: str, address: str, owner: Any, **_: Any) -> Any:
+        # As `knowledge.get` reads it, under both names: the moved thread is no copy.
+        sent.append(("copy", address))
+        row = rows.get((namespace, address))
+        if row is None or row["superseded_at"] is not None:
+            return None
+        doc = SimpleNamespace(
+            metadata=json.dumps({"source_kind": "slack"}), revision=2, content_sha256="c" * 64
+        )
+        return doc, ""
+
+    async def scope_of(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={NS: unheld}, shadows={shadow: (READ_SET,)})
+
+    async def possible(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+    monkeypatch.setattr(document_state, "head_facts", heads)
+    monkeypatch.setattr(documents_repo, "_newest", newest)
+    monkeypatch.setattr(sources_app.store, "slack_team_ids", teams)
+    monkeypatch.setattr(document_reads, "document_copy", copy)
+    monkeypatch.setattr(label_scope, "_loader", scope_of)
+
+    async def told() -> tuple[Any, ...]:
+        world.rows.clear()
+        world.inserts.clear()
+        sent.clear()
+        with request_work.bind(request_work.RequestWork()):
+            try:
+                out = await _ask(target={"source_uri": PERMALINK})
+                answer: Any = (out.report_id, out.state, world.inserts[0]["target_key"])
+            except NotFoundError as e:
+                answer = (e.status_code, str(e))
+            return answer, request_work.store_parts_withheld(), list(sent)
+
+    plain = {"version": 1, "label_set_id": 0, "reach_removed": [], "input_namespaces": []}
+    rows[(NS, DAY)] = {**plain, "superseded_at": None}
+    no_thread = await told()
+    rows[(NS, HIDDEN_THREAD)] = {**plain, "superseded_at": moved_at}
+    rows[(shadow, HIDDEN_THREAD)] = {
+        **plain,
+        "version": 2,
+        "label_set_id": MOVED_SET,
+        "input_namespaces": ["elsewhere"],
+        "superseded_at": None,
+    }
     assert await told() == no_thread
     (_, _, key), withheld, _ = no_thread
     assert (key, withheld) == (DAY, True)

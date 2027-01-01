@@ -28,6 +28,7 @@ from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store.census import CONTENT_MASKS, CONTENT_MOVED, CONTENT_SHARD_SUBSTRATES
 from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
@@ -184,8 +185,8 @@ def _key(table: str) -> tuple[str, str]:
     if table in ("segments", "vectors", "chunk_terms"):
         cols = "content_version, org_id, ns_id, doc_key"
         return f"({cols})", cols
-    if table == "postings":
-        # A posting names its document by the first 8 bytes of the key, big-endian.
+    if table in POSTING_TABLES:
+        # A posting or a pair names its document by the key's first 8 bytes, big-endian.
         key8 = "reinterpretAsUInt64(reverse(substring(doc_key, 1, 8)))"
         return (
             "(org_id, ns_id, doc_key8, content_version)",

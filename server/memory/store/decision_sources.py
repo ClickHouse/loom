@@ -1443,9 +1443,13 @@ def _admitted_purges(scope: label_scope.LabelScope, params: dict[str, Any]) -> s
     of the head it reads and that name's removal entries. A label not known names no
     namespace, and one that names another (the key's other name, a move's into the shadow,
     one a move of decisions copied from another namespace, whose removals are that
-    namespace's) is admitted by none."""
+    namespace's) is admitted by none. The label is a `loom.memory` head's, so the condition
+    is rendered for that table; with no shadow read it reads no requested version and no
+    own-row term."""
     own = label_scope.without_shadows(scope)
-    return label_scope.namespaces_sql(own, params, alias="purged_label", prefix="lp")
+    return label_scope.namespaces_sql(
+        own, params, alias="purged_label", prefix="lp", table="loom.memory"
+    )
 
 
 async def _served_edges(
