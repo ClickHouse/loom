@@ -1803,7 +1803,26 @@ records: the counts and probes (`record_query.active_record_tally`, `shared_reco
 namespace tuning reads (`namespace_tune._label`, `row_identities`), `namespace.taxonomy`'s
 counts, `namespace.summary`'s type counts, which it reads before its served sum decides
 (`served.read_sum`), a run's derivations (`runs.written_keys`, `observation_count`) and the
-precedents' evidence (`ask_precedents.evidence_for`).
+keys its report names (`usage.live_memories_by_key`), the precedents' evidence
+(`ask_precedents.evidence_for`), the conflicts of `conflicts.list`
+(`conflicts.conflicted_keys`, `count_review`, `list_conflicted`, `ids_in_scope`,
+`count_conflict_backlog`), the target and peers of `conflicts.propose_revision`
+(`conflicts.lookup_target`, `revision_rows`, which holds before the Postgres heads too), the
+pending proposals of `memory.proposals` (`proposals._pending`, `count_deleted_captures`),
+the duplicates of `memory.dedup_list` and `memory.dedup_collapse`
+(`dedup.find_duplicate_clusters`, `find_duplicate_pairs`) and the pick of the served-reads
+and credit steps under the reader's label (`usage.newest_key_ids`), which run in their
+request's context and can end before its figures are reported. A status, an id, a run id
+or a key without its writer is no prefix of the sort key past the namespace, so each of
+these reads the namespace by its names. The scratchpad's block reads of
+`loom.working_memory` (`scratchpad.run_rows`, `_session_rows`, before the Postgres blocks
+too) and the key reads of `loom.memory_embeddings` (`entities.row_entities`,
+`procedure._load_key_embeddings`) decide the same way. The reads of a row's usage events by
+the name it is stored under and its id (`usage.rejection_count`, `evidence_recorded_by`,
+`session_signals`) take every event in those granules whatever their caller reads, so they
+hold by the org check. Under Postgres, `memory.proposals` (`proposals_ops._admit_proposals`)
+and `memory.dedup_list` hold before the wait for owed deliveries that precedes their scans,
+which reads every name the scope reads.
 `loom.skills`, `loom.session_briefs` with its revisions and `loom.knowledge_reports` hold
 no labelled row and no shadow's row: no write path stores one there
 (`declassify.NOT_REWRITTEN`), each row is written under the namespace its request names,
