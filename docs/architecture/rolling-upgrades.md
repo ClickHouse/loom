@@ -39162,27 +39162,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       builds. N serves a revision that N-1 answers `match: "none"` below a list that hidden
       versions filled, and lists no `cut` gap under memory for it. N matches a receipt's
       hash to a readable version where N-1 can take a newer hidden version with the same
-      hash and answer `none`. N serves the readable row of a version an identity holds
-      under both names where N-1 answers `none`. A revision a hidden version may stand for
-      answers `none` on both builds; N never reads that version and judges the item's
-      `now` under the one identity that holds a readable version, where N-1 judges it
-      under the hidden version's identity and shows no `now`. For an item no revision
-      matched, N judges `now` at that identity's newest readable version, where N-1 counts
-      hidden identities and versions too and can show no `now`. Each build reads the
-      shared copies for the revisions it answers `none` or by the nearest version, so the
+      hash and answer `none`. A revision a hidden version may stand for answers `none` on
+      both builds, and N never reads that version. N-1 shows no `now` for its item where
+      the hidden version is another identity's, which N-1 counts as a second identity that
+      holds the key, or lies under the name of the identity's readable versions, where N-1
+      judges `now` at it; where it lies under the other name both builds show the same
+      `now`. For an item no revision matched, N judges `now` at the one readable identity's
+      newest readable version, where N-1 counts hidden identities and versions too and can
+      show no `now`. Under every scope, a receipt of a version an identity holds under both
+      names answers `version` on N, with the readable row where the other is hidden and
+      either where both are readable, where N-1 answers `none`. Each build reads the shared
+      copies for the revisions it answers `none` or by the nearest version, so the
       statements differ: N-1 for a revision below a list that hidden versions filled, and
       N for one that names a hidden version exactly, which N-1 answers by `version`
-      without that read. On a read by key, `memory.list` and `memory.search` about a world
-      time, a key whose only versions counted at the record time are hidden ones the walk
-      passes over for their start answers on N as one with no version there, `pending`
-      while a write may still land at or below that time, `cut` or `not_retained`, where
-      N-1 answers `no_recorded_assertion`. N's ladder statement under such a scope counts
-      the readable versions above each version with a window function: it reads the same
-      rows and about the same bytes as N-1's, with a few percent more memory, and returns
-      up to 1,026 rows of a list where N-1 returns 513 (measured in the change). Under a
-      scope with nothing to leave out both builds send the same statement. The change stores nothing, so a
-      rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      without that read. On a read by key about a world time, a key whose only versions
+      counted at the record time are hidden ones the walk passes over for their start
+      answers on N as one with no version there, `pending` while a write may still land at
+      or below that time, `cut` or `not_retained`, where N-1 answers
+      `no_recorded_assertion`. N's ladder statement under such a scope counts the readable
+      versions above each version with a window function: it reads the same rows and
+      about the same bytes as N-1's, with a few percent more memory, and returns up to
+      1,026 rows of a list where N-1 returns 513 (measured in the change). Under a scope
+      with nothing to leave out both builds send the same statement. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py`
+      and `tests/unit/test_run_reliance.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

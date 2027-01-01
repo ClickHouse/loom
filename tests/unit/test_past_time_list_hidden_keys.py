@@ -3086,8 +3086,8 @@ async def test_a_receipt_a_hidden_version_may_stand_for_answers_none_beside_toda
     receipt of a version the history does not hold above a hidden version of another
     identity (`another_identity`) or above a hidden version of the identity of the
     readable one, between the two (`between`), and a receipt that names the hidden
-    version (`named`). Fails when the ladder's rung answers with the hidden version: its read is dropped, and with it the item's
-    `now`, judged under its identity."""
+    version (`named`). Fails when the ladder's rung answers with the hidden version: its
+    read is dropped, and with it the item's `now`, judged under its identity."""
     served = _LONG_FROM
     readable = ((_readable(way, across=True, version=served), ""),)
     if shape == "another_identity":
@@ -3128,10 +3128,9 @@ async def test_a_ladder_lists_a_name_down_to_its_last_readable_version(
     under one name and a hidden version above each of the two lowest, all of one content,
     lists the two newest readable versions with their hash and the hidden version
     between them with none, and names the second as the floor of its cut list. Fails
-    when the ladder
-    counts a hidden version toward the versions it lists, when it lists a hidden version
-    below the last readable one it lists, which the floor already says may be left out,
-    or when it gives a hidden version its hash."""
+    when the ladder counts a hidden version toward the versions it lists, when it lists a
+    hidden version below the last readable one it lists, which the floor already says may
+    be left out, or when it gives a hidden version its hash."""
     monkeypatch.setattr(past_time.store, "LADDER_VERSIONS", 2)
     r1, r2, r3 = (_LONG_FROM + i * 10 * _STEP for i in range(3))
     versions = (
@@ -3173,6 +3172,35 @@ async def test_a_ladder_list_that_reaches_its_rows_is_cut_at_its_lowest_row(
     assert floors == {}
 
 
+async def test_a_run_s_receipt_below_a_list_its_rows_cut_answers_none(
+    receipts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a ladder lists of a list and three rows a list, a run served the
+    readable version below three hidden versions and a readable head of today reads the
+    list as cut at its third row: `run.reliance` lists a `cut` gap under memory, names
+    that row as the key's floor and answers the receipt of the version below it `match:
+    "none"`, as below any cut list, with the key's head of today as its `now`. With rows
+    enough it serves the version, with no gap. Fails when a list its rows stopped reads
+    as whole, so a receipt is matched on a list that may leave versions out."""
+    monkeypatch.setattr(past_time.store, "LADDER_VERSIONS", 2)
+    low, top = _LONG_FROM, _LONG_FROM + 4 * _STEP
+    hidden = [_LONG_FROM + i * _STEP for i in (3, 2, 1)]
+    versions = (
+        (_readable("under-a-removal", version=top), ""),
+        *((_hidden("under-a-removal", version=v), "") for v in hidden),
+        (_readable("under-a-removal", version=low), ""),
+    )
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
+    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    assert floors == {"m": hidden[1]} and ("memory", "cut", None) in gaps
+    assert revision["match"] == "none" and revision["served"] is None
+    assert (now["found"], now["version"]) == (True, str(top))
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 6)
+    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    assert floors == {} and ("memory", "cut", None) not in gaps
+    assert revision["match"] == "version" and revision["served"]["version"] == str(low)
+
+
 async def test_a_ladder_with_nothing_to_leave_out_sends_the_plain_statement(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3190,4 +3218,4 @@ async def test_a_ladder_with_nothing_to_leave_out_sends_the_plain_statement(
     listed, floors, ch = await _ladder(clickhouse, versions, ["m"])
     assert listed["m"] == [(v, _SAME, True) for v in reversed(stamps)] and floors == {}
     [(sql, params, _)] = [sent for sent in ch.sent if "content_sha256" in sent[0]]
-    assert "OVER" not in sql and "ladder_rows" not in params
+    assert "OVER" not in sql and "list_rows" not in params

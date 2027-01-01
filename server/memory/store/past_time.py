@@ -794,13 +794,14 @@ async def _versions_filled(
     params: dict[str, Any],
     org: str,
     namespace: str,
+    list_rows: int | None = None,
 ) -> str:
     """`plain` under a label scope of `namespace` with nothing to leave out, else
-    `labelled` with the rows a name returns at most (`LIST_ROWS_MAX`), filled as
-    `scope_filled` fills a read of the history."""
+    `labelled` with the rows a list returns at most (`list_rows`, else `LIST_ROWS_MAX`),
+    filled as `scope_filled` fills a read of the history."""
     label = await label_scope.scope(org, [namespace])
     if label.reads_labels:
-        params["list_rows"] = LIST_ROWS_MAX
+        params["list_rows"] = LIST_ROWS_MAX if list_rows is None else list_rows
     sql = labelled if label.reads_labels else plain
     return await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
 
@@ -1021,7 +1022,7 @@ _LADDER_SQL = f"""
 
 # Under a label scope, each list's versions down to its `per`-th one the label condition
 # admits, and the hidden ones above the one before it, or every hidden one of a list with
-# fewer readable versions, up to `ladder_rows` rows: `readable_above` counts the admitted
+# fewer readable versions, up to `list_rows` rows: `readable_above` counts the admitted
 # rows of the list above each row, newest first. A hidden version thus neither takes the
 # place of a readable one nor fills a list, and the `per`-th readable one, which says the
 # list is cut, comes without the hidden ones above it. A hidden version comes with no
@@ -1041,7 +1042,7 @@ _READABLE_LADDER_SQL = f"""
         WHERE readable_above < {{per:UInt32}}
           AND (readable OR readable_above + 1 < {{per:UInt32}})
         ORDER BY memory_key, version DESC
-        LIMIT {{ladder_rows:UInt32}} BY namespace, agent, user_id, session_id, memory_key
+        LIMIT {{list_rows:UInt32}} BY namespace, agent, user_id, session_id, memory_key
         """
 
 # Today's row of each key under each name, a live one, whole: a primary-key range a key.
@@ -1089,16 +1090,8 @@ async def ladder(
         "keys": list(memory_keys),
         "per": LADDER_VERSIONS + 1,
     }
-    label = await label_scope.scope(org, [namespace])
-    if label.reads_labels:
-        params["ladder_rows"] = LADDER_ROWS_MAX
-    sql = await scope_filled(
-        _READABLE_LADDER_SQL if label.reads_labels else _LADDER_SQL,
-        scope,
-        params,
-        org=org,
-        namespace=namespace,
-        label=label,
+    sql = await _versions_filled(
+        _LADDER_SQL, _READABLE_LADDER_SQL, scope, params, org, namespace, LADDER_ROWS_MAX
     )
     out: dict[str, list[LadderVersion]] = {}
     listed: dict[tuple[str, KeyId], list[int]] = {}

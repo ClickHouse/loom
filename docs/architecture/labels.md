@@ -2994,22 +2994,24 @@ The other labelled tables follow the same placement:
   that the caller cannot read dates nothing. The ladder counts only the versions the
   caller may read toward the 512 it lists of a name's list (`LADDER_VERSIONS`), with every
   hidden version above the 512th of them, all of them for a list with fewer, and stops a
-  list at 1,026 rows (`LADDER_ROWS_MAX`), twice the rows it holds with nothing to leave
+  list at 1,026 rows (`LADDER_ROWS_MAX`), twice the rows it returns with nothing to leave
   out; a list that reaches them is cut at its lowest row. A hidden version thus neither
   takes the place of a readable one nor raises the floor below which a receipt's version
   answers `none`, unless hidden versions fill a list's rows. A hidden version comes with no
-  content hash, so a receipt's hash names a readable version alone, and a hidden row of an
-  identity at a version that identity also holds a readable row of, under the other name,
-  leaves the receipt of that version to the readable row. It counts toward neither the
-  identities that hold a key nor the newest version a key's `now` is judged at. It keeps
-  its version and its identity, since the run may have been served that version, and no
-  rung answers with it: a receipt answers `none`, where the namespace without it answers
-  with the nearest readable version, when the receipt names it exactly, when it lies at or
-  below the receipt's version under another identity, and when it is the newest version at
-  or below the receipt's of the one identity that holds the key. The item's `now` is then
-  judged under the one identity that holds a version the caller may read. Under a label
-  scope whose condition reads label columns the ladder's statement counts the readable
-  versions above each one with a window function. A version left out under a label state the
+  content hash, so a receipt's hash names a readable version alone. The rows of an
+  identity at one version, one under each name, are one version: a receipt of that
+  version answers `version`, with the readable row where the other is hidden, and with
+  either where both are readable, as a read by key at that version reads it. A hidden
+  version counts toward neither the identities that hold a key nor the newest version a
+  key's `now` is judged at. It keeps its version and its identity, since the run may have
+  been served that version, and no rung answers with it: a receipt answers `none`, where
+  the namespace without it answers with the nearest readable version, when the receipt
+  names it exactly, when it lies at or below the receipt's version under another
+  identity, and when it is the newest version at or below the receipt's of the one
+  identity that holds the key. The item's `now` is then judged under the one identity
+  that holds a version the caller may read. Under a label scope whose condition reads
+  label columns the ladder's statement counts the readable versions above each one with a
+  window function. A version left out under a label state the
   scope read short (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked` or
   `items_past_bound`) is judged as any other the condition leaves out, as every read of it
   serves fewer rows: a hidden head answers as missing whether or not it exists, and a

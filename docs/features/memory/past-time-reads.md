@@ -200,10 +200,11 @@ caller may read out of a read and changes no `cut`, though one that decides stil
 as a key that never existed. It comes without its value and the columns drawn from it. The
 512 versions hold the newest 256 under the name whatever the caller may read, so the
 version that decides among those is always read, and a key the caller may read no version
-of answers as one that never existed. A key whose only versions at the record time are
-versions the caller may not read, which a read about a world time passes over for their
-start, answers as one with no version there (`pending`, `cut` or `not_retained`), as a
-namespace without them does. Only a name with fewer than 256 versions the caller
+of answers as one that never existed. A key whose every version counted at the record
+time is one the caller may not read, and which a read about a world time passes over for
+its start, under a head the caller reads, answers as one with no version counted there
+(`pending`, a `cut` list, `not_retained` or `no_recorded_assertion`), as the namespace
+without them does. Only a name with fewer than 256 versions the caller
 may read among its newest 512 depends on the versions it may not read: it is `cut` when
 none of them decides, and a version it serves with no version the caller may read below it
 among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
