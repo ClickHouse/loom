@@ -197,6 +197,8 @@ class _SearchState:
     definition_rows: list[dict[str, Any]] = dc_field(default_factory=list)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # These hits explain the same call, but their bodies are optional.
+    supporting_ids: tuple[str, ...] = ()
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again

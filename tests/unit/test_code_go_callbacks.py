@@ -144,6 +144,7 @@ async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
     ordered = await place_related(st, rows, f"What happens when I call v.Draw(){purpose}?", [])
     expected = ("0", "5") if expired or pinned else ("0", "5", "6", "4")
     assert st.body_group == ("0", "5")
+    assert st.supporting_ids == expected[2:]
     if pinned:
         assert [u.unit_id for u in ordered] == ["0", "1", "5", "3", "2", "4", "6"]
     else:
@@ -153,8 +154,12 @@ async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
 
 
 @pytest.mark.parametrize("size", [3, 5])
+@pytest.mark.parametrize(
+    "query",
+    ["What happens when I call v.Draw()?", "How does v.Draw() report errors?"],
+)
 async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
-    monkeypatch: pytest.MonkeyPatch, size: int
+    monkeypatch: pytest.MonkeyPatch, size: int, query: str
 ) -> None:
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
     view = _unit(
@@ -170,7 +175,6 @@ async def test_the_direct_pair_keeps_its_space_on_a_short_or_tight_page(
         for i, u in enumerate([view, *_POOL])
     ]
     st = _state()
-    query = "What happens when I call v.Draw()?"
     repo = cast(Any, Mock(spec_set=[]))
     order = await _order_window(
         repo,
