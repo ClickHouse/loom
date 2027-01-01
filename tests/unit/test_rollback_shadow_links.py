@@ -136,12 +136,13 @@ def _world(path: Path, *rows: str) -> KeptCH:
     )
 
 
-# A user erasure of alice in the org, running.
-_ERASING = (
-    "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status,"
-    " version) VALUES ('00000000-0000-0000-0000-0000000000c1', 'o', 'user', 'alice',"
-    " 'human:admin@x.io', 'in_progress', 1)"
-)
+def _erasing(scope_type: str = "user_id", scope_value: str = "alice") -> str:
+    """An erasure in the org, running: by default a person erasure of alice."""
+    return (
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
+        " status, version) VALUES ('00000000-0000-0000-0000-0000000000c1', 'o',"
+        f" '{scope_type}', '{scope_value}', 'human:admin@x.io', 'in_progress', 1)"
+    )
 
 
 def _move(version_now: int, version_at: int) -> dict[str, Any]:
@@ -271,6 +272,19 @@ def _refusing(monkeypatch: pytest.MonkeyPatch, *errors: BaseException) -> list[d
 
     monkeypatch.setattr(store, "insert_versions_over_heads", commit)
     return rows
+
+
+# The fields of a recorded projection failure its stored row carries as they were passed.
+_FAILURE_FIELDS = (
+    "org",
+    "namespace",
+    "agent",
+    "projection",
+    "source_operation",
+    "source_resource_id",
+    "memory_keys",
+    "payload",
+)
 
 
 def _moved_then_refused(ch: KeptCH) -> Callable[..., Any]:
@@ -478,7 +492,7 @@ async def test_links_whose_restoration_insert_landed_and_raised_are_retired_agai
 ) -> None:
     """Another write puts a version under `hr` alone over the head while the batch is
     written, and the commit refuses the batch. The restoration's insert lands its rows and
-    then raises, as a waited insert whose answer timed out does: no recheck runs, so the
+    then raises, so they are in when the retirement after it reads: no recheck runs, the
     links to the turns it names are retired again, the failure is logged, and the write's
     own refusal reaches the caller. Fails when an insert that raised leaves the links it
     landed live beside the head written since."""
@@ -499,6 +513,62 @@ async def test_links_whose_restoration_insert_landed_and_raised_are_retired_agai
         with pytest.raises(pg_memory.AdmissionContendedError):
             await _apply(SHADOW, ch, _move(3, 1))
     assert "links failed" in caplog.text
+    _reads(monkeypatch, HR[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_links_whose_restoration_insert_lands_after_the_retirement_are_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """Another write puts a version under `hr` alone over the head while the batch is
+    written, and the commit refuses the batch. The restoration's insert raises with its
+    rows held back, as a waited async insert whose answer timed out does, and they land
+    only once the retirement after it has read the links: that retirement finds none live,
+    so the insert is recorded for the repair, which past its margin retires them. Fails
+    when an insert that raised and landed late leaves its links live with no repair."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    insert, retire = ch.insert, apart_turns.retire_links_of
+    held: list[dict[str, Any]] = []
+    recorded: list[dict[str, Any]] = []
+
+    async def held_back(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
+        if table == "loom.memory_belief_sources" and all(
+            r.get("tombstoned_at") is None for r in rows
+        ):
+            held.extend(rows)
+            raise TimeoutError("the insert's answer timed out")
+        await insert(table, rows, *a, **k)
+
+    async def retire_then_landed(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        retired = await retire(*a, **k)
+        if held:
+            await insert("loom.memory_belief_sources", held)
+            held.clear()
+        return retired
+
+    async def record(**failure: Any) -> str:
+        recorded.append(failure)
+        return "f1"
+
+    monkeypatch.setattr(ch, "insert", held_back)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire_then_landed)
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    monkeypatch.setattr(store, "insert_versions_over_heads", _moved_then_refused(ch))
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    (failure,) = [f for f in recorded if f["projection"] == pf.LINKS_RETIRE]
+    assert (failure["namespace"], failure["payload"]["memory_ids"]) == (SHADOW, [FACT])
+    repair = pf.ProjectionFailureRow(
+        failure_id="00000000-0000-0000-0000-0000000000c6",
+        error_type="",
+        error_message=str(failure["error"]),
+        **{k: failure[k] for k in _FAILURE_FIELDS},
+    )
+    through = datetime.fromisoformat(failure["payload"]["through"])
+    monkeypatch.setattr(
+        pf, "naive_utc_now", lambda: through + timedelta(seconds=pf.LINKS_RETIRE_MARGIN_S + 1)
+    )
+    assert await pf._retry_links_retire(repair, ch=ch) == ""
     _reads(monkeypatch, HR[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
@@ -589,18 +659,29 @@ async def test_a_restoration_serves_no_link_an_erasure_took_since(
     assert latest == ([] if erased == "the links" else [{"live": 0}])
 
 
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("user_id", "alice"), ("namespace", "legal")],
+    ids=["a person", "a label"],
+)
 async def test_a_restoration_during_an_erasure_of_the_org_writes_no_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    scope_type: str,
+    scope_value: str,
 ) -> None:
-    """A user erasure runs in the org while the batch's write is refused. Its delete of the
-    links does not reach a part inserted after it started, and its census counts them by
-    the user's keys, which it deletes next, so a link written live then would outlive it:
-    the restoration writes none, and the links stay retired. Fails when a restoration
-    writes links while the org is under erasure."""
+    """An erasure runs in the org while the batch's write is refused: a person's, or that
+    of the namespace `legal`, whose reach takes the rows labelled with it and the turns a
+    capture stored apart beside them. Its delete of the links or the turns does not reach a
+    part inserted after it started, and its census counts what the rows it deletes next
+    name, so a link written live then would outlive it: the restoration writes none, and
+    the links stay retired. Fails when a restoration writes links while the org is under
+    erasure."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
 
     async def erasing_then_refused(batch: Any, read: Any, **_: Any) -> int:
-        await ch.execute(_ERASING)
+        await ch.execute(_erasing(scope_type, scope_value))
         raise pg_memory.AdmissionContendedError("the memory changed while it was read")
 
     monkeypatch.setattr(store, "insert_versions_over_heads", erasing_then_refused)
@@ -630,7 +711,7 @@ async def test_the_erasure_read_follows_the_read_of_the_tombstones(
     async def read_then_erasing(client: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
         found = await sliced(client, sql, *args, **kwargs)
         if sql is apart_turns._TOMBS_LEFT:
-            await ch.execute(_ERASING)
+            await ch.execute(_erasing())
         return found
 
     monkeypatch.setattr(apart_turns, "query_all_sliced", read_then_erasing)

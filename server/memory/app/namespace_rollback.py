@@ -872,11 +872,12 @@ async def _links_kept(
     cancelled keeps its links retired: no restoration starts. A restoration started runs to
     its end (`shielded.to_its_end`), its recheck too, however often the batch is cancelled
     meanwhile, and the cancellation goes up once it is done: each link it may have written
-    is rechecked, or retired again, or recorded for the repair. A restoration that fails is
-    logged, and the write's own error goes up: the round that judges the batch again
-    (`protection_gate.rejudged`) and a refusal's held rows read it. The restoration depends
-    on the labels of versions the request may not be served, so it runs as private work
-    (`labels.privately`), which its task starts in."""
+    is rechecked, or retired again, and one its insert may still land is recorded for the
+    repair too (`_links_back`). A restoration that fails is logged, and the write's own
+    error goes up: the round that judges the batch again (`protection_gate.rejudged`) and a
+    refusal's held rows read it. The restoration depends on the labels of versions the
+    request may not be served, so it runs as private work (`labels.privately`), which its
+    task starts in."""
     landing: labels.Landing | None = None
     try:
         async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
@@ -914,11 +915,15 @@ async def _links_back(
     since that does not stand for the version read, such as a version under a label
     admitting more readers, or a memory deleted or erased since, has them retired again,
     and a writer's second retirement sees them (`labels.links_retired`). A restoration or
-    recheck that fails leaves no link known to stand, an insert that raised having possibly
-    landed, so the links to the turns it names are retired again
-    (`labels.retire_landed_rows`, `only` those turns: a capture's link to another turn, of
-    a head that stands, stays), and its error goes up. Where that retirement fails too, it
-    is recorded for the repair, which retires every link of the ids written by then."""
+    recheck that fails leaves no link known to stand, so the links to the turns it names
+    are retired again (`labels.retire_landed_rows`, `only` those turns: a capture's link to
+    another turn, of a head that stands, stays), and its error goes up. An insert sent and
+    not answered may land after that retirement reads, so it is recorded for the repair as
+    well, as a write not confirmed in is: past `LINKS_RETIRE_MARGIN_S` the repair retires
+    every link of the ids written by its bound, a capture's link to another turn within the
+    margin too. A retirement that fails is recorded the same way. A read that fails has
+    sent nothing, and a recheck that fails follows an insert that answered: both take the
+    retirement alone."""
     from server.memory.app.evidence import unlink_moved
 
     heads = {str(p.head.memory_id): p.head for p in batch if p.head.tombstoned_at is None}
@@ -930,28 +935,29 @@ async def _links_back(
     ]
     if not back:
         return
-    ids = sorted({str(r["memory_id"]) for r in back})
+    read = {mid: heads[mid] for mid in sorted({str(r["memory_id"]) for r in back})}
     turns = {str(r["evidence_id"]) for r in back}
-    linked = {
-        mid: (heads[mid].memory_key, heads[mid].version, label_ids(heads[mid])) for mid in ids
-    }
+    linked = {mid: (h.memory_key, h.version, label_ids(h)) for mid, h in read.items()}
     rows = [
         {
             "org": org,
             "namespace": shadow,
-            "memory_key": heads[mid].memory_key,
+            "memory_key": h.memory_key,
             "memory_id": mid,
-            "agent": heads[mid].agent,
-            "user_id": heads[mid].user_id,
+            "agent": h.agent,
+            "user_id": h.user_id,
         }
-        for mid in ids
+        for mid, h in read.items()
     ]
+    restored = labels.Landing()
     try:
-        if await apart_turns.restore_turn_links(org, shadow, back, ch=ch):
+        if await apart_turns.restore_turn_links(org, shadow, back, on_send=restored.send, ch=ch):
+            restored.confirm()
             await unlink_moved(org, shadow, linked, turns, ch=ch)
     except Exception:
+        answered = restored.confirmed or not restored.sent
         await labels.retire_landed_rows(
-            rows, op="namespace.rollback", confirmed=True, only=turns, ch=ch
+            rows, op="namespace.rollback", confirmed=answered, only=turns, ch=ch
         )
         raise
 

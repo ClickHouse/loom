@@ -24,7 +24,7 @@ decide what goes or whether it is gone, so each is sequential.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -314,7 +314,12 @@ async def retire_links_of(
 
 
 async def restore_turn_links(
-    org: str, shadow: str, retired: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+    org: str,
+    shadow: str,
+    retired: Sequence[Mapping[str, Any]],
+    *,
+    on_send: Callable[[], None] = lambda: None,
+    ch: _CHClient | None = None,
 ) -> bool:
     """Make live again each link `retire_links_of` retired whose tombstone is still stored,
     `retired` being the tombstones it returned: a rollback batch whose write landed nothing
@@ -326,9 +331,11 @@ async def restore_turn_links(
     user's keys, which it deletes next, so the links stay retired. Each is written live a
     second above its tombstone, the latest row the readers take
     (`named_memories.latest_links_sql`) and the one a merge keeps; a link another write
-    retired or linked again since keeps that write's later row. One read of the tombstones,
-    a slice at a time, with sequential consistency and the decision settings, the erasure
-    read, and one waited insert. Returns whether it wrote the links."""
+    retired or linked again since keeps that write's later row. `on_send` is called right
+    before the insert is sent: from then on the links may be in, even when the insert
+    raises. One read of the tombstones, a slice at a time, with sequential consistency and
+    the decision settings, the erasure read, and one waited insert. Returns whether it
+    wrote the links."""
     tombs = [
         (
             str(r["memory_key"]),
@@ -356,6 +363,7 @@ async def restore_turn_links(
     ]
     if not live or await under_erasure(org, ch=client):
         return False
+    on_send()
     await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
     return True
 
