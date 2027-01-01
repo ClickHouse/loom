@@ -5491,9 +5491,19 @@ cursor and counts under no folder prefix. The request holds its store figures ba
 scope and the org first. In an org that holds no labelled row the statement carries no
 such term. A decision sample's item check (`documents.admitted_at`) judges each address as
 `documents.known_uris` does, so an item whose document was moved out of the caller's reach
-is counted in `hidden_items`. Other reads that answer from a deleted head still answer the
-tombstone as a deleted document to a reader who does not read the set: a legal hold's
-document target, and the stale list's page, whose addresses come from open marks.
+is counted in `hidden_items`. The stale list's `stale_since` page takes its addresses from
+open marks (`document_marks.stale_page`), and the marks the moved document held under the
+namespace stay open until the delete's effects close them, which a failed wave leaves to
+the reconcile worker. In an org that may hold a labelled row the page reads the documents
+at its marked addresses with the same judgement (`documents.judged_and`), over the shadow's
+addresses that hold a mark the page keeps, whatever the scope reads, so such a tombstone
+takes no place on the page and moves no cursor for any caller. A document filter on the
+page judges the same with `include_superseded` (`documents.documents_term`) and keeps no
+deleted document without. A reader of the set is served the moved document where the
+shadow holds an open mark of it that the reader is served, as the list by time serves it.
+The request holds its store figures back by the scope and the org before the page's
+statement. Another read that answers from a deleted head still answers the tombstone as a
+deleted document to a reader who does not read the set: a legal hold's document target.
 
 The writes and deletes of an address judge such a tombstone the same way. Where the caller
 is served no live document at the address, `knowledge.delete`, `knowledge.bulk_delete`,

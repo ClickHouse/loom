@@ -37017,6 +37017,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_inspect_sql.py` and
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
+1392. **The stale list's `stale_since` page leaves out a moved document's tombstone**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `document_marks.stale_page`, `documents.documents_term`, `documents.judged_and`).
+      A labelled write that moved a document into the derived shadow left a tombstone
+      under the namespace, and the open marks the document held there stay open until the
+      delete's effects close them. In an org that may hold a labelled row, N's page keeps
+      such a tombstone out for every caller: with no document filter it judges the
+      documents at its marked addresses across the namespace and the shadow, and a
+      document filter with `include_superseded` judges them the same. N-1 lists the
+      tombstone as a deleted document with `include_superseded`, and without it, with no
+      document filter, gives the address a place on the page, so a page can end short
+      with a cursor where N serves the next document. A reader who does not read the moved
+      row's set is answered on N as at an address that never held a document; a reader of
+      the set is served the moved document where the shadow holds an open mark of it on
+      both builds, and on N-1 the tombstone beside it. In such an org N's page holds its
+      request's store figures back and reads the rows of both names at the shadow's
+      addresses that hold a mark the page keeps, in the same one statement. An org that
+      holds no labelled row, and every address no labelled write moved, are answered the
+      same on both builds. Rows N-1 wrote stay as written, so a rollback needs no step. `tests/unit/test_stale_list_moved_address.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

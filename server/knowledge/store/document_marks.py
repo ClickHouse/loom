@@ -30,7 +30,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, Part
-from server.knowledge.store.documents import excluded_sql, prefixes_sql
+from server.knowledge.store.documents import excluded_sql, judged_and, prefixes_sql
 
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
@@ -966,7 +966,16 @@ async def stale_page(
     open rows): no page, cursor, `since` or count depends on a document or mark the
     caller cannot read. `documents_term` keeps only such documents already; with none,
     the label condition is read over the documents that hold an open mark the page keeps,
-    past `after`, whose addresses bound its read of `loom.documents`."""
+    past `after`, whose addresses bound its read of `loom.documents`.
+
+    A labelled write that moved a document into the derived shadow left a tombstone under
+    the namespace, whose open marks stay open until the delete's effects close them. With
+    no `documents_term`, where such a tombstone may be (`documents.judged_and`), that read
+    keeps a deleted document only where its address is judged by it across the namespace
+    and the shadow, whatever the scope reads, so the tombstone takes no place on the page
+    for any caller; its judgement reads the rows of both names at the addresses that hold
+    a mark the page keeps. A `documents_term` judges the same with `include_superseded`,
+    and keeps no deleted document without."""
     scope = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -976,21 +985,27 @@ async def stale_page(
         "c_uri": after[3],
         "lim": int(limit),
     }
-    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
-    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    prefixes = prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause) + prefixes
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
     marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
-    if not scope.plain and documents_term is None:
-        admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
-        where += (
-            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
-            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+    if documents_term is None:
+        kept = (
+            f"SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
             f" AND {names} AND tombstoned_at IS NULL{marked}"
-            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}"
         )
+        at_marks = f"{prefixes} AND source_uri IN (SELECT source_uri FROM ({kept}))"
+        judged = await judged_and(params, org, namespaces, scope, prefixes=at_marks)
+        if judged or not scope.plain:
+            admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+            where += (
+                " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM"
+                f" loom.documents FINAL WHERE org = {{org:String}} AND {admitted}"
+                f" AND (namespace, source_uri) IN ({kept}){judged})"
+            )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,

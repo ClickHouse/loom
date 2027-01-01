@@ -1516,7 +1516,11 @@ document, grouped under `FINAL`, its oldest alarm (or opening), whether every op
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
 page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
 document with no live row is dropped, so a page can hold fewer rows than `limit` while a
-cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
+cursor follows it. In an org that may hold a labelled row the page keeps a deleted
+document only where its address is judged by it across the namespace and its derived
+shadow (`documents.judged_and`), so the tombstone a labelled write left when it moved the
+document into the shadow takes no place on the page while the marks it held are still
+open ([labels](labels.md#reading-a-shadow)). The tag, date, `property_equals`, `exclude_replaced` and withhold
 filters reach that statement as a term over the two key columns
 (`documents.documents_term`), built only when one is set, from the clauses the list by
 time uses, so each keeps the same documents in either order. A list's cursor is bound to
