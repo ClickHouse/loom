@@ -11520,6 +11520,9 @@ fn default_knowledge_delete_output_marks_cleared() -> Vec<MarkRef> {
 fn default_knowledge_delete_output_marks_open() -> Vec<MarkRef> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_delete_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_draft_decide_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -14514,6 +14517,9 @@ fn default_source_decisions_frozen() -> Integer {
 fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
     serde_json::from_str("{\"unfrozen\":0,\"frozen\":0}").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_counts_withheld() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -15209,6 +15215,9 @@ fn default_knowledge_source_entry_rules() -> Option<Vec<RuleOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_cascade() -> Option<CascadeCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_counts_withheld() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_card() -> Option<SourceCardSummary> {

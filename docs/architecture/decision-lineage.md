@@ -1420,6 +1420,23 @@ the namespace, a decision row at the key lies in its read scope, and the identit
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
 
+Each decision a caller may read goes to the run's record beside the reply's own rows
+(`request_work.note_served_aside`): the rows in its read scope that make the key readable
+and name its last writer, and the record whose text is served, each under the name it is
+stored in and with its label columns. Under the Postgres authority an active record's
+label columns are those of its writer's memory row at the key, which the head is judged by
+(`pg_records.kind_heads`). So a `knowledge.get` whose Rests on list or decision marks name
+a decision of another namespace records that namespace, and a decision stored in a derived
+shadow records its label set, whatever rows of its own the get notes. A decision the
+caller cannot read notes nothing of its own, and the successor of a get's departed Rests
+on key is read only once that key reads readable, the one case its entry serves it; a
+write's `not_live` key, which the write found a row of its writer's at, reads its
+successor whatever its view. A readable view its caller reads is noted whether or not the
+reply serves it, which over-records the run's record and never under-records it: a page
+reads a decision part's successor in the same round as the part, a get whose answer cuts
+its frontmatter reads every entry of its parse record, a write's warnings read every part
+of the open mark, and a confirm reads the views it is judged by and serves none of them.
+
 How a decision left and which decision superseded it come from the rows the caller reads.
 A document's Rests on list and a write's `decisions` warnings read them with
 `reader_states`: in a namespace where the caller holds the viewer role, the rows of its

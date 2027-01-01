@@ -815,6 +815,18 @@ async def test_a_get_reads_its_rests_on_list_in_round_one(monkeypatch: Any) -> N
     assert asked == {"extra": [kept], "departed": [kept]}
 
 
+async def test_a_kept_edge_the_list_does_not_declare_reads_no_state(monkeypatch: Any) -> None:
+    """The list serves its declared entries alone, so a kept edge whose address no entry
+    names is no departed key: its state and successor would be read for nothing served."""
+    kept = ("code-shop", "decision:" + "a" * 16)
+    edge = {"kind": "rests_on", "target_namespace": kept[0], "target_uri": kept[1]}
+    read = RestsOnRead([edge | {"state": "deleted"}], [], [])  # type: ignore[list-item]
+    asked: dict[str, Any] = {}
+    _install_reads(monkeypatch, rests=read, asked=asked)
+    await marks_read.marks_for("acme", [KEY], tracking=False, rests_on=True)
+    assert asked == {"extra": [], "departed": []}
+
+
 async def test_a_page_without_a_decision_mark_reads_no_decision(monkeypatch: Any) -> None:
     asked: list[bool] = []
 

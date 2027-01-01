@@ -364,8 +364,15 @@ class _Standing:
     """Whether each named steward of `org` can still act: its direct grant on the
     namespace, the revocation list (the org's own SCIM's too), and the org's groups that
     have a member. The list is this process's, at whatever age it has, and no age is
-    judged here: the reminder pass holds before its first read and a request with a token
-    was checked against the same list; any other caller reads it at any age."""
+    judged here: a request with a token was checked against the same list, and any other
+    caller reads it at any age. Of the work that belongs to no request, the reminder pass
+    posts who should act and holds before its first read while the list is unread or
+    older than a token check trusts (`reminders.run`); the curator's finding counts
+    (`finding_counts`) and a card's probe of a `knowledge.list` example that sets `stale`
+    or `mine` (`catalog_probe`) derive the standing too and store the number of items
+    whose review waits for a person and the example's outcome, never a steward, a problem
+    or the account that should act. Such work that stores or posts one of those tests
+    `revocation.token_state_fresh` where it starts."""
 
     org: str
     roles: dict[str, Role | None]

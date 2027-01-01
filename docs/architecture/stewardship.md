@@ -576,20 +576,24 @@ past which a token is refused: a steward whose sign-in is revoked must not read 
 to act. A process that runs the workers reads the list at its start and again every
 `jwt_revocation_cache_ttl_seconds`, whether it also serves requests or is the workers'
 own process, and logs each read that fails; a serving process with sign-in required also
-reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
-stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
-A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
-again. The list is judged once, where a pass starts; a pass that started runs to its
-end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
-seconds. A namespace is read only when the deployment's workers may read it: one whose
-classification cannot be read is skipped, and so is a restricted one while
-`LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
-after the pass has written its `namespace.restricted_access` audit row under the actor
-`worker:namespace_reminder`; a row that is not written ends the namespace's turn, and
-the counts of proposals, reports, drafts and schema checks are read after that row with
-the items. The two reads of the pass's own reminder tasks come before these gates, so a
-namespace that holds the week's task and no open one costs a handful of statements. The
-inbox is checked to be the namespace's own again at each post.
+reports its own list on [`/v1/health`](../operations/monitoring.md#v1health), as
+`revocation_not_loaded` until its first read lands and, once it stopped refreshing, as
+`revocation_stale` and past the bound as `revocation_too_stale`. The workers' own
+process (`LOOM_WORKERS_PROCESS=child`, the default) answers no `/v1/health`: with
+sign-in required and metrics exported, its list shows under the same three codes as its
+`loom.health.problems` series (1 while open). A pass the list holds posts and cancels
+nothing, and the next pass, an hour later, tries again. The list is judged once, where a
+pass starts; a pass that started runs to its end: it starts no namespace later than 600
+seconds into the pass and its deadline is 900 seconds. A namespace is read only when the
+deployment's workers may read it: one whose classification cannot be read is skipped,
+and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
+namespace that is served is read only after the pass has written its
+`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
+row that is not written ends the namespace's turn, and the counts of proposals, reports,
+drafts and schema checks are read after that row with the items. The two reads of the
+pass's own reminder tasks come before these gates, so a namespace that holds the week's
+task and no open one costs a handful of statements. The inbox is checked to be the
+namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the
