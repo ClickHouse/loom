@@ -4,7 +4,7 @@ databases registered as two pooled shards and a dedicated one in a Postgres of t
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
-from its key step; a cluster name no service knows holds the step before that drop; a cache
+from its key step; a cluster name no service knows fails the step before that drop; a cache
 drop with a replica of the cluster down fails once within the time given; a key step cut
 short goes on after the namespace its record keeps; the key step takes its leases with no
 take wait. Skips without LOOM_CH_HOST."""
@@ -22,6 +22,7 @@ import pytest
 from server.core import ch, content_directory, content_placement, pg
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.content_directory import Entry
+from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.erasure.app import content_masking, org_delete_content
 from server.erasure.store import org_content, org_deletions, org_scope
 from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS, PG_BATCHES
@@ -193,12 +194,13 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     assert not set(found) & {f"pg:{t}" for t in steps}, found
 
 
-async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_drop(
+async def test_a_cluster_the_service_does_not_know_fails_the_step_before_any_drop(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cluster name is configuration. Fails when the shard step drops the dedicated
-    database before it finds it cannot read the warehouse's caches: the org would then wait
-    with its shard registered and its database gone, failing every pass on that shard."""
+    """A cluster name is configuration, which every pass meets again: the step fails and
+    counts a round. Fails when the shard step drops the dedicated database before it finds
+    it cannot read the warehouse's caches: the org would then stay with its shard registered
+    and its database gone, failing every pass on that shard."""
     org = shards.dedicated_org
     await _place(org, "ops", shards.dedicated)
     async with pg.transaction() as conn:
@@ -212,7 +214,9 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     record.step = CONTENT_SHARDS
     known = settings.ch_cluster
     monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
-    assert await org_delete_content.shard_step(record, _ample) is False
+    with pytest.raises(Exception) as failed:
+        await org_delete_content.shard_step(record, _ample)
+    assert error_code(failed.value) == CLUSTER_DOESNT_EXIST, failed.value
     assert set(shards.databases) <= await _databases(shards)
     assert record.dropped_at is None
     assert {e.namespace for e in await content_directory.org_entries(org)} == {"ops"}
