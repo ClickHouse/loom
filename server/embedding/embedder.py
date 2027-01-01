@@ -421,7 +421,7 @@ def served_provider() -> str | None:
 CL100K_PROVIDERS = frozenset({"openai", "compatible", "gemini", "bedrock"})
 
 
-def count_refusal(provider: str | None) -> TokenEncoderUnavailable | None:
+def cl100k_refusal(provider: str | None) -> TokenEncoderUnavailable | None:
     """Why an embedder from `provider` cannot count its inputs: it counts with cl100k and
     that encoding does not load (`_provider.encoder_refusal`). None otherwise, and the
     encoding is then neither loaded nor fetched for another provider."""
@@ -431,8 +431,8 @@ def count_refusal(provider: str | None) -> TokenEncoderUnavailable | None:
 def start_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | TokenEncoderUnavailable | None:
     """What the boot (`boot.require_embedder`) and `loom knowledge sync` refuse the served
     embedder with: it cannot embed (`served_refusal`), or it counts with cl100k where that
-    encoding does not load (`count_refusal`). None where it can do both."""
-    return served_refusal() or count_refusal(served_provider())
+    encoding does not load (`cl100k_refusal`). None where it can do both."""
+    return served_refusal() or cl100k_refusal(served_provider())
 
 
 def served_space() -> str:

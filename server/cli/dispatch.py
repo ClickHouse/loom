@@ -89,19 +89,25 @@ def _dispatch(args: argparse.Namespace) -> int:
 
 def one_line_exit(error: BaseException) -> tuple[int, str] | None:
     """The code `loom` exits with and the one line it prints, in place of a traceback, for an
-    error whose message says what to do; None for any other, which re-raises. 2 for a store
-    the command cannot use yet (`AuthorityMismatch`: a shell configured for another
-    deployment; `StepOpen`: a table the upgrade's one-time step has not yet copied;
-    `SealingUnavailable`, `NoSealingRoot`: a value the command seals or opens under the
-    sealing root, the saved model configuration that every connected command opens among
-    them, where none is configured in this shell or the key manager has not unwrapped it in
-    this process, so run it again once it answers), or an embedder without its key or
-    package (`EmbedderKeyMissing`, `EmbedderExtraMissing`) or whose cl100k encoding does not
-    load (`TokenEncoderUnavailable`), each as the server refuses to start: the message names
-    the fix (for cl100k, the file in TIKTOKEN_CACHE_DIR), and the saved configuration that
-    serves where the command loaded one; 1 for a returned command's failed shutdown
-    (`unfinished_line`). A `loom code` command's runner (`code_run._run`) reads it too, to
-    log no traceback and record that code."""
+    error whose message says what to do; None for any other, which re-raises.
+
+    Exit 2 for a store the command cannot use yet. `AuthorityMismatch`: the shell is
+    configured for another deployment. `StepOpen`: the upgrade's one-time step has not yet
+    copied a table. `SealingUnavailable`, `NoSealingRoot`: the command seals or opens a
+    value under the sealing root, as every connected command opens the saved model
+    configuration, and none is configured in this shell or the key manager has not unwrapped
+    it in this process, so run it again once it answers.
+
+    Exit 2 for an embedder the server refuses to start on. `EmbedderKeyMissing`,
+    `EmbedderExtraMissing`: it lacks its key or package, and the message names the fix and
+    the saved configuration that serves where the command loaded one.
+    `TokenEncoderUnavailable`: its cl100k encoding does not load, and the message says to
+    put the file in the directory TIKTOKEN_CACHE_DIR names.
+
+    Exit 1 for a returned command's failed shutdown (`unfinished_line`).
+
+    A `loom code` command's runner (`code_run._run`) reads it too, to log no traceback and
+    record that code."""
     from server.core.mode_steps import StepOpen
     from server.core.pg import AuthorityMismatch
     from server.core.secrets_at_rest import NoSealingRoot, SealingUnavailable

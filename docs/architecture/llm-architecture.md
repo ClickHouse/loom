@@ -340,20 +340,22 @@ embedder counts with cl100k loads it as it starts and refuses to start when it c
 before it enrolls where the environment's embedder or the committed saved configuration's
 is such a one ([selection](#selection)), as `loom doctor`'s `token_encoder` line fails
 then, grading a saved configuration's embedder by that configuration's provider: no other
-count stands in for it. `loom knowledge sync` refuses before its pass with the boot's
-answer (`embedder.start_refusal`), and any other `loom` command that meets the refusal,
-such as `loom reembed`, prints its message, which names `TIKTOKEN_CACHE_DIR`, and exits
-with code 2. Where a count runs without that load, as under a configuration saved later, a
-failed load is answered from memory for a minute before the next one tries
+count stands in for it. Where a count runs without that load, as under a configuration
+saved later, a failed load is answered from memory for a minute before the next one tries
 (`_provider.RELOAD_AFTER_S`). It is answered as an embedder that does not answer
 (`TokenEncoderUnavailable` is a `ProviderUnavailableError`): an op gets
 `PROVIDER_UNAVAILABLE`, nothing is sent, and the embedding workers' probe goes unanswered,
 so a knowledge pass, an ingest job and the memory embedding drain hold their items with no
 attempt spent. A deferred `memory.set_from_messages` replay, which embeds inline, goes
-back to `pending`, also with no attempt spent. A save of such an embedder in Settings →
-Models & keys where the file does not load answers `unsupported_provider`, naming
-`TIKTOKEN_CACHE_DIR`. The fake embedder reads no file. A batch's counts are taken on a
-worker thread, and a span estimates a cache hit's tokens at four characters a token.
+back to `pending`, also with no attempt spent. `loom knowledge sync` refuses before its
+pass with the boot's answer (`embedder.start_refusal`), where the pass would hold every
+item, and `loom code backfill --embed` before it indexes, where it would store every chunk
+as a stub. They and any other `loom` command that meets the refusal, such as
+`loom reembed`, print its message, which names `TIKTOKEN_CACHE_DIR`, and exit with code 2.
+A save of such an embedder in Settings → Models & keys where the file does not load
+answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no
+file. A batch's counts are taken on a worker thread, and a span estimates a cache hit's
+tokens at four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

@@ -2477,14 +2477,14 @@ def _saved_refusal(
     whether it counts with cl100k where that encoding does not load. None where that
     embedder embeds, and where the gateway check refuses the configuration: its keys are
     not installed then, model work is held and `require_embedder` lets the process start."""
-    from server.embedding.embedder import count_refusal, embedder_refused
+    from server.embedding.embedder import cl100k_refusal, embedder_refused
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
 
     if gateway_refusal(setup):
         return None
     served = setup_embedder(setup)
     if served.reason is None:
-        return count_refusal(served.provider)
+        return cl100k_refusal(served.provider)
     return embedder_refused(served.model, served.provider, served.reason, served)
 
 
