@@ -36516,10 +36516,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1366. **The held list's pages and `held_now` judge a held document by its row in
+1377. **The held list's pages and `held_now` judge a held document by its row in
       `loom.document_label_heads`, with no rows budget** (migrations
-      `555_document_label_heads.sql`, the table and its view
-      `loom.document_label_heads_mv`, and `556_document_label_heads_copy.sql`, a copy of
+      `556_document_label_heads.sql`, the table and its view
+      `loom.document_label_heads_mv`, and `557_document_label_heads_copy.sql`, a copy of
       every row `loom.documents` holds, which the table's merges keep to the newest of
       each document; the live setting `knowledge_source_held_max_rows_to_read` is gone; no
       wire field). Once the first ran, the view writes the row of every insert into
