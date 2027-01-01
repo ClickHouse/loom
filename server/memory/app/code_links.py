@@ -208,9 +208,9 @@ class _Sorted:
 def _sort_out(
     org: str, rows: list[dict[str, Any]], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> _Sorted:
-    """Sort one org's memories (`_Sorted`), whose live links `existing` holds by name and
-    id, each name of their ids. Each memory to link or to copy for carries its inputs
-    hash."""
+    """Sort one org's memories (`_Sorted`). `existing` holds the live links of their ids
+    under both names of each namespace, by name and id. Each memory sent to link or to
+    copy carries its inputs hash."""
     out = _Sorted(org)
     for r in rows:
         links = existing.get(store.stored_at(r), [])
