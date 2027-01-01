@@ -35258,7 +35258,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_decision_review_op.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1336. **A `curator.opinions_request` passes over a proposal stored in the derived shadow,
+1337. **A `curator.opinions_request` passes over a proposal stored in the derived shadow,
       judges the row of an id its worker reads, holds its store figures back, and its
       audit row carries the removal of each proposal the plan judged** (no migration, no
       setting, no stored form, no wire field; the answer changes and takes a new
