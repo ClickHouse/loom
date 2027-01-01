@@ -189,6 +189,9 @@ def passing_results() -> dict[str, Any]:
         "erasure_passes": {
             "hours": [{"table": "vectors", "part_versions": 3}],
             "masking_cpu_s": 10.0,
+            "masking_s": 40.0,
+            "daily_mask_cpu_s": 50.0,
+            "daily_mask_s": 90.0,
             "patch_parts": {"written": True, "applied": True, "folded": True, "rewritten_parts": 0},
             "compacted_left": 0,
             "cache_drop_accepted": True,
@@ -472,6 +475,7 @@ def passing_model() -> dict[str, Any]:
         "gets_a_second": 2500.0,
         "listing_rate": 40.0,
         "masking_cpu_s": 12.0,
+        "daily_mask_cpu_s": 60.0,
         "part_versions": 4,
         "merge_rates": {"vectors": 1.1e6},
         "spend": {"H1": 10_000.0, "H2": 40_000.0},
@@ -1921,6 +1925,11 @@ def test_h1_embedder_judges_the_cost_runs_report_by_its_outcome(report, detail, 
     [
         ("hours", [{"table": "vectors", "part_versions": 5}], "part versions on vectors"),
         ("masking_cpu_s", 30.0, "masking CPU"),
+        ("masking_cpu_s", None, "masking CPU"),
+        ("daily_mask_cpu_s", 200.0, "daily posting step CPU"),
+        ("daily_mask_cpu_s", None, "daily posting step CPU"),
+        ("masking_s", None, "masking wall time"),
+        ("daily_mask_s", None, "daily posting step wall time"),
         (
             "patch_parts",
             {"written": True, "applied": True, "folded": True, "rewritten_parts": 2},
@@ -1941,6 +1950,24 @@ def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None
     assert {c.name for c in found.checks if c.verdict == "fail"} == {check}
     stale = "a cached key that outlives its part takes the support path"
     assert (stale in found.then) == (key == "stale_cache_keys")
+
+
+def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_its_line() -> None:
+    results = passing_results()
+
+    found = _line("erasure_passes", results)
+
+    by = {c.name: c for c in found.checks}
+    assert by["masking CPU"].detail == "10.0 s against 12.0 s"
+    assert by["daily posting step CPU"].detail == "50.0 s against 60.0 s"
+    assert (by["masking wall time"].verdict, by["masking wall time"].detail) == (
+        "recorded",
+        "40.0 s",
+    )
+    assert by["daily posting step wall time"].detail == "90.0 s"
+    unpriced = _line("erasure_passes", results, {**passing_model(), "daily_mask_cpu_s": None})
+    daily = {c.name: c for c in unpriced.checks}
+    assert daily["daily posting step CPU"].detail == "the model gives no line"
 
 
 @pytest.mark.parametrize(

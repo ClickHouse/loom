@@ -6295,6 +6295,7 @@ type ConflictsListInput struct {
 	Namespace       string             `json:"namespace"`
 	Limit           *int64             `json:"limit,omitempty"`
 	BeforeVersion   Optional[uint64]   `json:"before_version,omitempty"`
+	RowCursor       Optional[string]   `json:"row_cursor,omitempty"`
 	CountOnly       *bool              `json:"count_only,omitempty"`
 	Fresh           *bool              `json:"fresh,omitempty"`
 	KeysOnly        *bool              `json:"keys_only,omitempty"`
@@ -6312,6 +6313,7 @@ type ConflictsListOutput struct {
 	Rows              []ConflictRow             `json:"rows"`
 	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
 	NextVersionCursor Optional[string]          `json:"next_version_cursor,omitempty"`
+	NextRowCursor     Optional[string]          `json:"next_row_cursor,omitempty"`
 	Total             Optional[int64]           `json:"total,omitempty"`
 	OpenConflicts     Optional[int64]           `json:"open_conflicts,omitempty"`
 	Proposals         Optional[int64]           `json:"proposals,omitempty"`

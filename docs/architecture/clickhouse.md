@@ -397,11 +397,12 @@ window, or a Postgres that does not answer; [storage authority](storage-authorit
 the fetch ran on a replica that does not hold it yet
 ([read-your-writes](#read-your-writes)). The next read lists a key that is still live
 at its head. What a caller pages by comes from the located rows: `rows_read` and
-`truncated` of `memory.list` and `next_before_version` of `conflicts.list` count a row
-that was left out, so a page can hold fewer rows than its limit and the next page starts
-where the located one ended. `conflicts.list` and `memory.inspect` do not fetch a high
-row's value and list every high row they located; `memory.list` fetches a high row's
-preview with the page's and leaves the row out like any other.
+`truncated` of `memory.list` and `next_before_version` and `next_row_cursor` of
+`conflicts.list` count a row that was left out, so a page can hold fewer rows than its
+limit and the next page starts where the located one ended. `conflicts.list` and
+`memory.inspect` do not fetch a high row's value and list every high row they located;
+`memory.list` fetches a high row's preview with the page's and leaves the row out like
+any other.
 
 ## Content hashes
 
@@ -3954,9 +3955,10 @@ answers a namespace that holds no chunk. The check's time is answered only from 
 that holds the check's counts: the row of a sweep under way or of a reset keeps the
 time and not the counts, and reads as no check. It reads the key columns of the chunk
 rows and the filter columns of `chunks` with the length of each text, and no text.
-`knowledge.inspect` returns it as `postings` and reports `lexical_ranks_from_text` for
-a namespace of more than 100,000 rankable chunks that a search ranks from text: the
-rule is one function (`text_ranking_reason` in
+`knowledge.inspect` returns it as `postings`, to a caller whose labels hide no row of the
+namespace or of its derived shadow ([labels](labels.md#reading-labelled-rows)), and reports
+`lexical_ranks_from_text` for a namespace of more than 100,000 rankable chunks that a
+search ranks from text: the rule is one function (`text_ranking_reason` in
 `server/knowledge/domain/chunk_terms.py`) that the search and the report both call, and
 the finding says which of its two reasons holds. The report reads the state and the
 counts at each call and the search keeps them, the state for 30 s and the counts for
@@ -4865,7 +4867,9 @@ address, the replaces edges and their declaring namespaces read inside a request
 reads below that take in other principals' rows, and the lookup of the namespaces that hold
 an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+`past_time.namespaces_of_id` for a read at a past time, and the reads of the content
+refusals a write checks or a read of the past, a restore mark or a change request
+mirrors (`refusals`, `past_time.ledger_and_sizes`); `ch.uncounted_in_request`, and
 for a document write's effects on other documents, and its wave that holds a derived
 shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
@@ -5167,8 +5171,10 @@ adds `select_sequential_consistency = 1` where it matters:
   (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
   Postgres authority the search's gap read decides instead: the search scores the revisions
-  still owed from Postgres, and reads sequentially when an unconfirmed marker of a namespace
-  it reads stands or it waited for a namespace past the gap's cap ([storage
+  still owed from Postgres, and reads sequentially when an unconfirmed marker stands, of a
+  namespace it reads whole or of a revision the caller reads in one its label scope
+  narrows, or when it waited for a write it did not overlay: one of a namespace past the
+  gap's cap, or one the caller reads of a namespace its label scope narrows ([storage
   authority](storage-authority.md#search)); only an empty pool re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.

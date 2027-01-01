@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
+from server.code.app.search.factory_member import VerifyFactory, select_decorator
+from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
+from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -56,6 +59,9 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
 
 
 def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
+    # A cycle between a decorator and its callback cannot occupy two slots.
+    if len(set(selected)) != len(selected):
+        return []
     # A directly ranked function can have namesakes in its tests. Leave
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
@@ -101,29 +107,70 @@ def _one_definition(unit: CodeUnit, duplicates: list[CodeUnit]) -> bool:
     )
 
 
-def place_related(
-    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> tuple[int, ...]:
+    root = ranked[0]
+    if root.path.endswith(".go"):
+        return select_go(ranked, query, duplicates)
+    if root.path.endswith(_SCRIPT):
+        return select_script(ranked, query)
+    return select_receiver(ranked, query, duplicates)
+
+
+async def place_related(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    *,
+    allow_callback: bool = True,
+    verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if (
         not ranked
-        or not ranked[0].path.endswith((".go", *_SCRIPT))
+        or not ranked[0].path.endswith((".go", ".py", *_SCRIPT))
         or not _eligible(st, ranked, query)
     ):
         return ranked
     # Resolve the shared question parser here because it imports search.
-    from server.code.app.answer_excerpts import asks_for_named_callers
-    from server.code.app.search.function_question import _OTHER_SUBJECT, asks_for_wrapper
+    from server.code.app.search.function_question import _OTHER_SUBJECT
 
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
-    if ranked[0].path.endswith(".go"):
-        selected = select_go(ranked, query, duplicates)
-    else:
-        selected = select_script(ranked, query)
+    selected = _select(ranked, query, duplicates)
+    if not selected and "@" in query and ranked[0].path.endswith(".py"):
+        selected = await select_decorator(ranked, query, duplicates, verify_factory)
+        # Split helpers or pinned results can leave room for only the decorator.
+        if len(selected) > 1:
+            order = _place(st, ranked, query, duplicates, selected)
+            if order is not ranked:
+                return order
+            selected = selected[:1]
     if not selected:
         return ranked
+    if allow_callback and ranked[0].path.endswith(".go"):
+        extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
+        if extended != selected:
+            order = _place(st, ranked, query, duplicates, extended, priority=selected)
+            if order is not ranked:
+                return order
+    # Extra evidence must not displace a direct call when other names are pinned.
+    return _place(st, ranked, query, duplicates, selected)
+
+
+def _place(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    selected: tuple[int, ...],
+    *,
+    priority: tuple[int, ...] = (),
+) -> list[CodeUnit]:
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import asks_for_wrapper
+
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):
@@ -140,7 +187,10 @@ def place_related(
     order = _order(ranked, selected, query, fixed)
     if not order:
         return ranked
-    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in selected)
+    # A short page can fit the direct pair even when the supporting bodies are too large.
+    group = priority or selected
+    st.body_group = tuple(ranked[i].unit_id for i in order[:_FIRST_PAGE] if i in group)
+    st.supporting_ids = tuple(ranked[i].unit_id for i in selected if i not in group)
     st.result.score_explanation_extra = f"related_methods={len(selected)}"
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})

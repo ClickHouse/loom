@@ -310,6 +310,25 @@ def _no_client_config_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator
 
 
 @pytest.fixture(autouse=True)
+def _erasure_mutation_reads_ask_one_server() -> Iterator[None]:
+    """An erasure's read of each replica (its system.mutations, a table's partitions, the
+    org deletion's count of `loom.namespaces`) asks every server of the cluster
+    `replicas.cluster` names, which it reads from system.databases and system.clusters
+    first: each test asks the connected server alone, so a fake client answers the reads
+    themselves, and a test of a cluster sets `mutations.replica_cluster`. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.erasure.store import mutations
+
+    async def connected(_ch: Any) -> str:
+        return ""
+
+    real = mutations.replica_cluster
+    mutations.replica_cluster = connected  # type: ignore[assignment]
+    yield
+    mutations.replica_cluster = real
+
+
+@pytest.fixture(autouse=True)
 def _decision_links_closed() -> Iterator[None]:
     """The decision links gate reads closed, with no fleet read and nothing cached
     between tests; a test that links decisions opens it with
@@ -1923,8 +1942,8 @@ _KNOWN_PROCESS_STATE_LEAKS: frozenset[str] = frozenset()
 _PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST"})
 # The session loop's default executor threads and the process-wide pools (the document
 # bucket's, the blacklist matchers', the overlay's parses and bindings, the mail's sends,
-# the export reader's steps, a local embedder's loads and a budgeted or large one's
-# inferences) outlive every test by design.
+# the export reader's steps, the reply fit's measures, a local embedder's loads and a
+# budgeted or large one's inferences) outlive every test by design.
 _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
@@ -1936,6 +1955,7 @@ _SHARED_THREAD_PREFIXES = (
     "loom-rename-parse",
     "loom-rename-pass",
     "loom-mail",
+    "loom-reply-measure",
     "loom-embed-inference",
     "loom-embed-load",
 )

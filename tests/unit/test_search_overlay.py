@@ -2,20 +2,27 @@
 ClickHouse may not hold yet and, on self-managed replicas, every one whose clear left an
 unconfirmed marker, before any leg (`pg_memory.gap`), and scores the search documents the
 lanes will send or sent for them beside the fact leg instead of waiting for them
-(`server.memory.app.search.overlay`)."""
+(`server.memory.app.search.overlay`). A namespace whose rows the caller's label scope may
+leave out has no gap read: the search waits there for the revisions the caller reads."""
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 import server.embedding
-from server.core import pg, unconfirmed
+from server.auth import namespace_labels
+from server.auth.jwt import AuthInfo
+from server.core import diagnostics, label_scope, pg, request_work, unconfirmed
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -23,8 +30,11 @@ from server.memory.domain.search_types import SearchQuery
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
+from server.operations.base import Role
 from server.settings import settings
+from tests.unit._pg_selected import selected
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
+from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_gap_leg import _document, _Legs, _query, _vector
 
@@ -688,6 +698,768 @@ async def test_a_parked_head_the_overlay_cannot_serve_is_named(
     degradations.begin()
     await overlay.admit("o", ["n"], None)
     assert degradations.current() == (["memory.search: writes_parked"] if named else [])
+
+
+# A removal entry that lapsed in "n" and that the caller does not hold: a row of "n" that
+# carries it is one the caller does not read, so its scope may leave rows of "n" out
+# (`LabelScope.leaves_out`).
+_ENTRY = "src#1:everyone"
+_HIDES = label_scope.LabelScope(targets=("n",), unheld={"n": (_ENTRY,)})
+
+
+# The table whose rows the readable wait judges.
+_MEMORY = "loom.memory"
+_MEMORY_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def _hidden(key: str, version: int, **over: Any) -> dict[str, Any]:
+    """A row of "n" that carries the lapsed removal the caller does not hold."""
+    return _row(key, version, reach_removed=[_ENTRY], **over)
+
+
+def _memos() -> tuple[object, ...]:
+    """The memos a read here reads and fills: the request's (`request_work.memo`) and those
+    a principal binds for it, its label scopes, their gate checks and their item loads."""
+    return (
+        request_work._memos_apart.get(),
+        namespace_labels.scope_memo.get(),
+        namespace_labels.reach_memo.get(),
+        namespace_labels.items_memo.get(),
+    )
+
+
+# A reader of "n", bound as the op endpoint binds a caller.
+_READER = AuthInfo(
+    subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+)
+
+
+def _bind_memos() -> None:
+    """Bind the memos `set_current_auth` binds for a principal, empty."""
+    namespace_labels.scope_memo.set((object(), {}))
+    namespace_labels.reach_memo.set(namespace_labels.GateChecks())
+    namespace_labels.items_memo.set((object(), namespace_labels.ItemMemo()))
+
+
+class _Search:
+    """A search by a caller whose label scope is `scope`, over the revisions Postgres holds
+    of its namespaces: the gap statement reads them (`pg_memory.gap`, its journal statement
+    included), and the wait over the revisions a caller reads judges them by their rows
+    (`label_scope.admits`). Records what the search waits for, the markers it asks a
+    replica to show, the parked writes it names and the statements it sends outside that
+    judged wait, which runs as private work, as validation's private head reads are
+    (`private`)."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope = _HIDES
+    ) -> None:
+        self.store = _PG([])
+        # (namespace, seq, row, parked, marker): the row None when not found.
+        self.revisions: list[tuple[str, int, dict[str, Any] | None, bool, int]] = []
+        self.waited: list[tuple[str, int, list[int] | None, float | None]] = []
+        self.confirmed: list[tuple[Any, ...]] = []
+        self.noted: list[str] = []
+        # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
+        self.heads: dict[str, tuple[int, bool]] = {}
+        # For each private head read: whether it read none of the memos the last head read
+        # outside private work read, nor those an earlier private head read read (`_memos`).
+        self.private: list[bool] = []
+        self.public_memos: tuple[object, ...] = ()
+        self.private_memos: list[tuple[object, ...]] = []
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
+        monkeypatch.setattr(pg, "fetch", self._fetch)
+        monkeypatch.setattr(pg, "fetchval", self.store.fetchval)
+        monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+        monkeypatch.setattr(pg_validation, "wait_searchable", self._wait)
+        monkeypatch.setattr(pg_validation, "wait_confirmed", self._confirm)
+        monkeypatch.setattr(pg_validation, "wait_kept", self._kept)
+        monkeypatch.setattr(pg_validation, "note_parked", lambda: self.noted.append("parked"))
+        monkeypatch.setattr(pg_memory, "unpublished_any", self._any)
+        monkeypatch.setattr(pg_memory, "unpublished", self._unpublished)
+        monkeypatch.setattr(pg_memory, "parked_among", AsyncMock(return_value=False))
+
+    def owe(
+        self,
+        seq: int,
+        row: dict[str, Any] | None,
+        *,
+        namespace: str = "n",
+        parked: bool = False,
+        **over: Any,
+    ) -> None:
+        self.revisions.append((namespace, seq, row, parked, 0))
+        self.store.records.append(_record(namespace, seq, row, parked=parked, **over))
+
+    def mark(self, marker: int, seq: int, row: dict[str, Any] | None, **over: Any) -> None:
+        """A revision of "n" published, whose search document's marker a self-managed
+        replica may not show yet."""
+        self.revisions.append(("n", seq, row, False, marker))
+        self.store.records.append(_marker("n", marker, seq, pg_memory.SEARCH_DOC, row, **over))
+
+    async def outcome(
+        self, namespaces: tuple[str, ...] = ("n",), cap_s: float | None = None
+    ) -> tuple[Any, ...]:
+        for namespace in namespaces:
+            owing = any(
+                n == namespace and not parked and not marker
+                for n, _, _, parked, marker in self.revisions
+            )
+            deliveries = [
+                r
+                for r in self.store.records
+                if r["namespace"] == namespace and r["seq"] is not None and r["marker"] is None
+            ]
+            for r in deliveries:
+                r["owing"] = owing
+            if not deliveries:
+                self.store.records.insert(0, _record(namespace, None, None))
+        overlays, sequential = await overlay.admit("o", list(namespaces), cap_s)
+        documents = {ns: [d["memory_key"] for d in o.documents] for ns, o in overlays.items()}
+        statements = len(self.store.calls)
+        waited = [w[:3] for w in self.waited]
+        return documents, sequential, waited, self.confirmed, self.noted, statements
+
+    async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        """The store's answer, the gap statement's of the namespaces it names alone, and
+        validation's read of the heads (`pg_memory.live_versions`) from `heads`."""
+        if "memory_type, version, content_sha256)" in sql:
+            return self._heads(sql, args)
+        rows = await self.store.fetch(sql, *args)
+        return rows if "memory_journal" in sql else [r for r in rows if r["namespace"] in args[1]]
+
+    def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
+        """Each document's head, every one live and of the document's type: a hidden one
+        only where the statement reads whether the label scope admits it; a key with no
+        entry has no head that shows its document. A row holds only the columns the
+        statement selects (`selected`)."""
+        if diagnostics.codes_only():
+            mine = _memos()
+            read = [self.public_memos, *self.private_memos]
+            self.private.append(
+                all(
+                    own is not theirs
+                    for memos in read
+                    for own, theirs in zip(mine, memos, strict=True)
+                )
+            )
+            self.private_memos.append(mine)
+        else:
+            self.public_memos = _memos()
+            self.store.calls.append((sql, args))
+        judged = "AS admitted" in sql
+        names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
+        found = []
+        for doc in zip(*args[1:9], strict=True):
+            head = self.heads.get(doc[4])
+            if head is None or (head[1] and not judged) or not doc[6]:
+                continue
+            row = dict(zip(names.split(), doc, strict=True))
+            row |= {"memory_id": _MEMORY_ID, "head_version": head[0], "head_sha": "a" * 64}
+            found.append(row | {"admitted": not head[1]})
+        # Only the columns the statement selects, as asyncpg returns them.
+        return selected(sql, found)
+
+    async def _wait(
+        self,
+        org: str,
+        namespace: str,
+        through: int,
+        *,
+        deadline: float | None = None,
+        owed: int = pg_memory.SEARCHED,
+        seqs: Any = None,
+    ) -> None:
+        self.waited.append((namespace, through, None if seqs is None else list(seqs), deadline))
+
+    async def _confirm(self, org: str, namespaces: Any, marked: int, *_: Any, **__: Any) -> None:
+        self.confirmed.append(("confirm", list(namespaces), marked))
+
+    async def _kept(self, org: str, kept: Any, *_: Any, **__: Any) -> None:
+        self.confirmed.append(("kept", dict(kept.ids), dict(kept.seqs)))
+
+    async def _any(
+        self, org: str, namespaces: Any, owed: int, *, marked: bool, parked: bool
+    ) -> bool:
+        return any(
+            n in namespaces and ((not p and not m) or (parked and p) or (marked and bool(m)))
+            for n, _, _, p, m in self.revisions
+        )
+
+    async def _unpublished(
+        self,
+        org: str,
+        namespaces: Any,
+        owed: int,
+        *,
+        marked: bool,
+        scope: label_scope.LabelScope,
+        parked: Any = None,
+    ) -> pg_memory.Pending:
+        kept = [
+            (n, s, row, p, m)
+            for n, s, row, p, m in self.revisions
+            if n in namespaces and (row is None or label_scope.admits(row, scope, table=_MEMORY))
+        ]
+        found = [
+            pg_memory.Unpublished(n, s, m) for n, s, _, p, m in kept if not p and (marked or not m)
+        ]
+        # A live head is judged by its journal row, so one not found is not kept.
+        held = parked is not None and any(p and row is not None for _, _, row, p, _ in kept)
+        return pg_memory.Pending(found, held)
+
+
+# What a world holds: a function that adds its revisions to a search.
+Write = Callable[[_Search], None]
+
+
+def _owed_within_the_cap(search: _Search) -> None:
+    search.owe(1, _hidden("h1", 1))
+
+
+def _owed_past_the_cap(search: _Search) -> None:
+    for seq in (1, 2, 3):
+        search.owe(seq, _hidden(f"h{seq}", seq))
+
+
+def _parked_head_unserved(search: _Search) -> None:
+    """A parked live head the overlay gets no document of: its writer staged no vectors."""
+    search.owe(1, _hidden("h1", 1), parked=True, embedding=None, key_embedding=None)
+
+
+def _parked_past_the_cap(search: _Search) -> None:
+    for seq in (1, 2, 3):
+        search.owe(seq, _hidden(f"h{seq}", seq), parked=True)
+    search.store.value = True  # the probe finds a parked live head, whoever reads it
+
+
+def _marked_stage_lost(search: _Search) -> None:
+    """A published revision whose marker stands and whose staged vectors are gone, while
+    its key's head serves a live embedded row from it."""
+    search.mark(7, 1, _hidden("h1", 1), embedding=None, key_embedding=None)
+
+
+_HIDDEN_WRITES = [
+    pytest.param(_owed_within_the_cap, id="owed-within-the-cap"),
+    pytest.param(_owed_past_the_cap, id="owed-past-the-cap"),
+    pytest.param(_parked_head_unserved, id="parked-head-unserved"),
+    pytest.param(_parked_past_the_cap, id="parked-past-the-cap"),
+    pytest.param(_marked_stage_lost, id="marked-stage-lost"),
+]
+
+
+def _none(search: _Search) -> None:
+    """The caller wrote nothing that is still owed."""
+
+
+def _own_owed(search: _Search) -> None:
+    """The caller's own write, still owed, beside what it does not read: in the world with
+    those, the deliveries of "n" pass the cap of two together, and alone they do not."""
+    search.owe(9, _row("mine", 9))
+
+
+@pytest.mark.parametrize("readable", [_none, _own_owed])
+@pytest.mark.parametrize("hidden", _HIDDEN_WRITES)
+async def test_a_revision_the_caller_does_not_read_changes_neither_the_cap_nor_the_wait(
+    monkeypatch: pytest.MonkeyPatch, hidden: Write, readable: Write
+) -> None:
+    """Two worlds on self-managed replicas, one holding a revision of "n" the caller's scope
+    leaves out that ClickHouse lacks, whose delivery parked, or whose marker stands with its
+    stage gone. Fails when the search overlays, waits, reads sequentially, asks a replica
+    for a marker, names a parked write or sends a statement in one world and not the other:
+    each tells the caller that a write it may not read is in flight. With the caller's own
+    owed write beside it, the cap would be reached in one world alone."""
+    monkeypatch.setattr(unconfirmed, "_listing", _SELF_MANAGED)
+    quiet = _Search(monkeypatch)
+    readable(quiet)
+    expected = await quiet.outcome()
+    world = _Search(monkeypatch)
+    readable(world)
+    hidden(world)
+    assert await world.outcome() == expected
+
+
+async def test_a_revision_the_caller_reads_of_a_name_its_scope_narrows_holds_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which deliveries of "n" the caller reads is told by their journal rows, which the
+    gap statement does not read: the name is not overlaid, and the search waits for the
+    revisions the caller reads, then reads sequentially. Fails when the caller's own owed
+    write is not waited for, or when the gap of "n" is read."""
+    search = _Search(monkeypatch)
+    _own_owed(search)
+    assert await search.outcome() == ({}, True, [("n", 9, [9])], [], [], 0)
+
+
+async def test_a_parked_head_the_caller_reads_of_a_name_its_scope_narrows_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a parked live head the caller reads is not named, where nothing waits
+    for it and ClickHouse holds an older version of its key or none."""
+    search = _Search(monkeypatch)
+    search.owe(1, _row("mine", 1), parked=True)
+    assert await search.outcome() == ({}, False, [], [], ["parked"], 0)
+
+
+@pytest.mark.parametrize("cap_s", [None, 0.5])
+@pytest.mark.parametrize("owed", [1, 3], ids=["overlaid", "past_cap"])
+async def test_a_name_read_whole_is_overlaid_or_waited_for_beside_one_the_scope_narrows(
+    monkeypatch: pytest.MonkeyPatch, owed: int, cap_s: float | None
+) -> None:
+    """The caller reads "m" whole and "n" through a lapsed removal. "m" holds `owed` owed
+    deliveries: one is overlaid, and three, more than the cap, are waited for at its
+    barrier. The gap statement takes a second and the read of the revisions of "n" the
+    caller reads a quarter. Fails when "m" under the cap is not overlaid, when the gap
+    statement reads "n", when "n" is not waited for by the revision the caller reads, or
+    when the waits do not end at the one deadline the search set before its first read, no
+    later than `cap_s` from then, which the wait of "n" moves on by the time of its private
+    read alone (`admit_readable`)."""
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 5_000)
+    monkeypatch.setattr(pg_validation, "time", clock)
+    scope = label_scope.LabelScope(targets=("m", "n"), unheld={"n": (_ENTRY,)})
+    search = _Search(monkeypatch, scope)
+    gap, judge = pg.fetch, pg_memory.unpublished
+
+    async def slow_gap(sql: str, *args: Any) -> list[dict[str, Any]]:
+        clock.advance(1.0)
+        return await gap(sql, *args)
+
+    async def slow_judge(*args: Any, **kwargs: Any) -> pg_memory.Pending:
+        clock.advance(0.25)
+        return await judge(*args, **kwargs)
+
+    monkeypatch.setattr(pg, "fetch", slow_gap)
+    monkeypatch.setattr(pg_memory, "unpublished", slow_judge)
+    for seq in range(4, 4 + owed):
+        search.owe(seq, _row(f"theirs{seq}", seq, namespace="m"), namespace="m")
+    _own_owed(search)
+    documents, sequential, waited, *_ = await search.outcome(("m", "n"), cap_s)
+    deadline = 100.0 + (cap_s or 5.0)
+    if owed == 1:
+        assert documents == {"m": ["theirs4"]}
+        # "n" by the one revision the caller reads; the gap statement and its journal
+        # statement read "m" alone.
+        assert waited == [("n", 9, [9])]
+        ((_, read), (_, journal)) = search.store.calls
+        assert read[1] == ["m"] and journal[1] == ["m"]
+        ((*_, n_deadline),) = search.waited
+    else:
+        assert documents == {} and sequential is True
+        # "m" at its generation, "n" by the one revision the caller reads.
+        assert waited == [("m", 7, None), ("n", 9, [9])]
+        # The gap statement and the parked probe after the wait read "m" alone.
+        ((_, read), (_, probe)) = search.store.calls
+        assert read[1] == ["m"] and probe[2] == ["m"]
+        m_deadline, n_deadline = (w[3] for w in search.waited)
+        assert m_deadline == deadline
+    assert n_deadline == deadline + 0.25
+
+
+# Who said each document; only the worlds with a speaker quota read them.
+_SPEAKERS = {"k": "b", "x": "a", "y": "a", "z": "a", "w": "b", "s": "b", "v": "b"}
+
+
+def _stale(key: str) -> bool:
+    """Whether the head of `key` no longer shows its document ("s", "s1", ...)."""
+    return key.startswith("s")
+
+
+def _hit(key: str, version: int, *, named: bool = False) -> _MemorySearchHit:
+    """The search document ClickHouse holds of `key`, a row of "n" by `KEY`'s writer."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=key,
+        distance=0.1,
+        similarity=0.9,
+        source="fact",
+        version=version,
+        namespace="n",
+        session_id="-",
+        speaker=_SPEAKERS.get(key, ""),
+    )
+    hit._row_identity = KEY[:3]
+    if named:
+        hit.score_components["named_match"] = 1.0
+    return hit
+
+
+async def _validated(
+    search: _Search, page: list[str], tail: list[str], *, named: bool, **limits: Any
+) -> tuple[Any, ...]:
+    """A search of "n" with a page of two under the request's `limits`, whose ranking
+    placed `page` and left `tail`: what the wait decides, then the page validation serves
+    (`k` ranked by its name when `named`), its remainder, its counts and the statements
+    validation sends outside private work. Binds the memos of a principal where none is
+    bound."""
+    if namespace_labels.scope_memo.get() is None:
+        _bind_memos()
+    admitted = await search.outcome()
+    sent = len(search.store.calls)
+    ranked = [
+        _hit(k, 1 if k == "k" or _stale(k) else 3, named=named and k == "k") for k in page + tail
+    ]
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="q", top_k=2, **limits),
+        query_shape="default",
+        final_hits=ranked[: len(page)],
+        page_tail=ranked[len(page) :],
+        candidates_total=len(ranked),
+        candidate_notes=set(),
+        stale_dropped=0,
+        name_rejected=False,
+        named_replacements=set(),
+        actual_work={},
+    )
+    served = await pg_validation.validate(ctx)
+    replacing = [h.memory_key for h in served if id(h) in ctx.named_replacements]
+    return (
+        admitted,
+        [h.memory_key for h in served],
+        [h.memory_key for h in ctx.page_tail],
+        ctx.candidates_total,
+        ctx.name_rejected,
+        replacing,
+        ctx.stale_dropped,
+        len(search.store.calls) - sent,
+    )
+
+
+async def _three_worlds(
+    monkeypatch: pytest.MonkeyPatch, ranking: list[str], *, parked: bool, **kw: Any
+) -> tuple[tuple[Any, ...], tuple[Any, ...], _Search]:
+    """What validation answers for `ranking` (its first two on the page) in the world
+    without a newer revision of "k", and in the world where one the caller does not read
+    is owed or parked; and that second world's search."""
+    quiet = _Search(monkeypatch)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking if not _stale(key)}
+    without = await _validated(quiet, ranking[:2], ranking[2:], **kw)
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2), parked=parked)
+    hidden_world.heads = quiet.heads | {"k": (2, True)}
+    hidden = await _validated(hidden_world, ranking[:2], ranking[2:], **kw)
+    return without, hidden, hidden_world
+
+
+# Each world: the legs' ranking while ClickHouse holds the revision of "k" the caller reads,
+# its first two on the page; the page and remainder the ranking makes once the newer
+# revision is published and the legs no longer find "k"; and the request's limits. A key
+# starting with "s" is stale. Under a chunk share or a speaker quota, a page with a name
+# that drops a hit reads the rest of the remainder (`pg_validation._reads_on`).
+_WORLDS = {
+    "page": (["k", "x", "y", "z", "w"], (["x", "y"], ["z", "w"]), {"chunk_cap_share": 0.5}),
+    "tail": (["x", "y", "k", "z", "w"], (["x", "y"], ["z", "w"]), {"chunk_cap_share": 0.5}),
+    "beside_stale": (
+        ["k", "s", "x", "y", "z", "w"],
+        (["s", "x"], ["y", "z", "w"]),
+        {"chunk_cap_share": 0.5},
+    ),
+    # The quota takes "w" for the page once "k" is gone: "y" and "z" share the speaker of
+    # "x", and "w" is past the part of the remainder validation checks first.
+    "speakers": (["k", "x", "y", "z", "w"], (["x", "w"], ["y", "z"]), {"per_speaker_quota": 1}),
+    # The part checked first holds one fresh hit: "c" fills the place of "k".
+    "short": (["k", "s1", "s2", "b", "c"], (["s1", "s2"], ["b", "c"]), {}),
+    # The part checked first holds none: the page served if "k" were served holds one hit,
+    # and so does the page without it.
+    "run_out": (["k", "s1", "s2", "s3", "b", "c"], (["s1", "s2"], ["s3", "b", "c"]), {}),
+}
+
+
+@pytest.mark.parametrize(
+    ("world", "named"),
+    [
+        ("page", False),
+        ("page", True),
+        ("tail", False),
+        ("beside_stale", False),
+        ("beside_stale", True),
+        ("speakers", True),
+        ("short", False),
+        ("short", True),
+        ("run_out", False),
+    ],
+)
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_a_head_the_caller_does_not_read_answers_as_no_head_and_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch, parked: bool, world: str, named: bool
+) -> None:
+    """Key "k" of "n" holds a revision the caller reads, which ClickHouse serves. In one
+    world a newer revision of it carries the lapsed removal the caller does not hold, its
+    delivery owed or parked; in another that revision is published, so the legs no longer
+    find "k". The caller's scope leaves the key's head out, so "k" answers as a key with
+    no head, as `memory.get` answers it: never served, and never counted stale. Fails
+    when validation counts the hit, reads the rest of the remainder for its place in a
+    statement it counts, or rejects or replaces a name in one world and not the world
+    without the newer revision; or when the page it serves, its remainder or the
+    candidates differ from the world where that revision is published, in worlds where the
+    refill picks what the ranking would (a page with no name under a speaker quota does
+    not: it fills a place in rank order)."""
+    ranking, (page, tail), limits = _WORLDS[world]
+    without, hidden, hidden_world = await _three_worlds(
+        monkeypatch, ranking, parked=parked, named=named, **limits
+    )
+    published = _Search(monkeypatch)
+    published.heads = hidden_world.heads
+    after = await _validated(published, page, tail, named=named, **limits)
+    # What validation decides, counts and sends is the world's without the newer revision.
+    assert hidden[0] == without[0] and hidden[4:] == without[4:]
+    # What it serves, the page's remainder and the candidates are the published world's.
+    assert hidden[1:4] == after[1:4]
+    assert "k" not in hidden[1] + hidden[2]
+    # Where only the place of "k" sends the page on or leaves it short, the rest is read
+    # privately, apart from the request's label scopes and memos.
+    reads_apart = world in ("short", "run_out") or named and world in ("page", "speakers")
+    assert hidden_world.private == [True] * reads_apart
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_what_the_private_read_drops_is_not_served_and_stays_uncounted(
+    monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A page with a name under a speaker quota of one loses "k", and only its place sends
+    the page on: the private read finds "s" stale, which the quota would seat beside "x".
+    Fails when "s" is served, counted in `stale_dropped`, taken from the remainder or from
+    `candidates_total`, or when what validation decides and sends differs from the world
+    without the newer revision of "k"."""
+    without, hidden, hidden_world = await _three_worlds(
+        monkeypatch, ["k", "x", "y", "z", "s", "v"], parked=parked, named=True, per_speaker_quota=1
+    )
+    assert hidden[1:4] == (["x", "v"], ["y", "z", "s"], 5)
+    assert hidden[6] == 0 and hidden_world.private == [True]
+    assert hidden[0] == without[0] and hidden[4:] == without[4:]
+
+
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_each_pass_of_a_request_reads_privately_from_copies_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A request whose search runs twice, as a consistency reread or an iterative retry
+    does: in each pass a page with a name under a speaker quota of one loses "k", and only
+    its place sends the page on, so validation reads the rest privately. Fails when the
+    second pass's private read reads a memo the first one filled, or one a read outside
+    private work reads: it would take a scope or an answer that read made in place of the
+    statements it would send, and judge as that read did rather than as the request did."""
+    from server.auth import context
+
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2), parked=parked)
+    hidden_world.heads = {key: (2, True) if key == "k" else (3, False) for key in "kxyzw"}
+    with request_work.http_owner({}):
+        request_work.begin()
+        degradations.begin()
+        # Bound as the op endpoint binds a caller: with no principal, a scope built anew
+        # binds None in both passes, and the check would take two Nones for one shared memo.
+        context.set_current_auth(_READER)
+        try:
+            pages = [
+                await _validated(
+                    hidden_world, ["k", "x"], ["y", "z", "w"], named=True, per_speaker_quota=1
+                )
+                for _ in range(2)
+            ]
+        finally:
+            context.set_current_auth(None)
+    assert [page[1:4] for page in pages] == [(["x", "w"], ["y", "z"], 4)] * 2
+    assert hidden_world.private == [True, True]
+
+
+# `label_scope.scope` as the server calls it, before `_Search` stands in for it.
+_LABEL_SCOPE = label_scope.scope
+
+
+@pytest.mark.parametrize("case", ["judged", "unjudged_fails", "unjudged_admits"])
+async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A reader's request reads "n", whose shadow holds a set that carries items. A page
+    with a name under a speaker quota of one loses "k", so validation reads the rest of
+    the remainder privately and builds the label scope of "n" again. "judged": the
+    request's own scope loads and checks the set's items, and a later check fails, as a
+    plan whose read fails does: it marks the request a mirrored read, notes it degraded
+    and leaves its per-item entry with no count. "unjudged": only the private read's scope
+    reads the set, as a scope over targets no read of the request built does, and its
+    check fails, which it could not verify, or admits the reader. A check that fails
+    withholds a copy past its source's recheck age first, as a plan's confirm counts one no
+    source answers for. The request runs under a narrowed audience, with an open tally of
+    what it withheld, and a clamp, so each check reads the limits of the set's collection,
+    as the installed check does; a later read of the request reads them too. The private
+    read's build of the scope finds rows the audience withheld for their label and rows it
+    cut that no read counts, and notes a namespace the audience cut. Fails when the private
+    read loads or checks again what the request judged, or when the run's record of what
+    the scopes let in, the checks a repeat of the call must pass, the per-item entry, the
+    request's marks, its degradations, the tally, the namespaces the audience cut or the
+    limits statements the request sends differ from the world without the newer revision of
+    "k"; or when a check the private read could not verify does not mark the answer the
+    server's, there and in a check the request runs around the search, or one it verified
+    does."""
+    from server.auth import authz, context, fail_closed, reach
+    from server.core import naming, per_item_scope
+    from server.core.label_scope import ItemRef, ItemsChecked
+    from server.core.per_item_scope import RECALL_LIMIT, Items, PerItemScope, Rows
+    from server.identity.store import namespaces as namespaces_repo
+    from server.knowledge.app import coverage_tally, source_access
+
+    shadow = naming.shadow_of("n")
+    carried = namespace_labels.ShadowSet(31, ("n#0",), 131, 2)
+    items = [ItemRef("acl-" + "a" * 24, f"https://docs.example.com/{n}") for n in "ab"]
+    loads: list[list[int]] = []
+    checks: list[list[ItemRef]] = []
+    # The limits statements a world sends outside private work.
+    limits_sent: list[list[str]] = []
+    # The check from which each fails, 0 for none.
+    fails_from = {"judged": 2, "unjudged_fails": 1, "unjudged_admits": 0}[case]
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        loads.append(list(ids))
+        return [(i, item.mirror, item.source_uri) for i in ids for item in items]
+
+    async def per_item_limits(org: str, collections: Any, **_: Any) -> dict[str, Any]:
+        if not diagnostics.codes_only():
+            limits_sent.append(list(collections))
+        return {}
+
+    async def check(org: str, asked: Any) -> ItemsChecked:
+        checks.append(list(asked))
+        # The limits of the items' collection bound what the clamp lets the request serve.
+        await source_access.refused_collections(org, ["m"])
+        if fails_from and len(checks) >= fails_from:
+            coverage_tally.add_withheld(
+                "recheck_unavailable", [(asked[0].mirror, asked[0].source_uri)]
+            )
+            degradations.partial("knowledge", "mirror_unread")
+            request_work.mark_mirrored()
+            raise RuntimeError("the source's lists are unread")
+        return ItemsChecked(frozenset(asked))
+
+    async def removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def built(auth: Any, org: str, targets: Any, removals: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"n": (_ENTRY,)})
+
+    async def with_shadows(
+        org: str, scope: label_scope.LabelScope, **_: Any
+    ) -> label_scope.LabelScope:
+        if case != "judged" and not diagnostics.codes_only():
+            return scope
+        # As the gate's read of "m", a namespace the set names, notes its admission, here
+        # through a platform grant.
+        authz.note_admitted(context.current_auth(), org, "m", Role.VIEWER)
+        request_work.note_platform_access(org, "m")
+        # The set is let in where its items' check admitted the reader.
+        read = await namespace_labels._readable_item_sets(org, [carried], with_items=False)
+        admitted = (carried.label_set_id,) if carried.item_set_id in read.read else ()
+        if not diagnostics.codes_only():
+            return replace(scope, shadows={shadow: admitted})
+        # The private read's build finds rows the audience withheld for their label and rows
+        # it cut that no read counts, and cuts a namespace, as a build that reads a set the
+        # legs' build did not can.
+        reach.note_withheld("m")
+        return replace(scope, shadows={shadow: admitted}, withhold={shadow: (31,)}, uncounted=True)
+
+    ranking = ["k", "x", "y", "z", "w"]
+
+    narrowed = reach.Reach(org="o", person="ana", audience=reach.Audience("group", "eng"))
+    clamped = PerItemScope(
+        Items.ADMITTED, Rows.ADMITTED, counts=True, clamp=frozenset({RECALL_LIMIT})
+    )
+
+    async def answered(search: _Search) -> tuple[Any, ...]:
+        loads.clear()
+        checks.clear()
+        limits_sent.clear()
+        monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            degradations.begin()
+            fail_closed.reset()
+            context.set_current_auth(_READER)
+            # As the op endpoint binds a request's scope, with its own reads of the limits.
+            per_item_scope.bind(clamped)
+            try:
+                with (
+                    reach.bound(narrowed),
+                    coverage_tally.collect() as tally,
+                    per_item_scope.counting_rows(),
+                    request_work.handler_checks_noted(),
+                    request_work.collect_served() as served,
+                ):
+                    # The legs' scope of "n".
+                    await label_scope.scope("o", ["n"])
+                    page, heard = await fail_closed.noting_unverified(
+                        _validated(
+                            search, ranking[:2], ranking[2:], named=True, per_speaker_quota=1
+                        )
+                    )
+                    # A later read of the request reads the limits of the set's collection.
+                    await source_access.refused_collections("o", ["m"])
+                    entry = per_item_scope.applied_entry()
+                    uncounted = per_item_scope.uncounted()
+                    noted = (
+                        served.admitted,
+                        request_work.handler_checks(),
+                        request_work.take_platform_access(),
+                    )
+                    audience = (
+                        tally.counts(),
+                        tally.audience_uncounted,
+                        tally.labels_taken,
+                        reach.withheld_namespaces(),
+                    )
+            finally:
+                context.set_current_auth(None)
+        marks = (bag.mirror_marked, bag.answered_unverified, degradations.current())
+        return (
+            page[1:4],
+            noted,
+            entry,
+            uncounted,
+            marks,
+            (len(loads), len(checks)),
+            audience,
+            heard,
+            limits_sent[:],
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", per_item_limits)
+    quiet = _Search(monkeypatch)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking}
+    without = await answered(quiet)
+    hidden_world = _Search(monkeypatch)
+    hidden_world.owe(2, _hidden("k", 2))
+    hidden_world.heads = quiet.heads | {"k": (2, True)}
+    hidden = await answered(hidden_world)
+    assert hidden_world.private == [True]
+    assert without[0] == (["k", "x"], ["y", "z", "w"], 5)
+    assert hidden[0] == (["x", "w"], ["y", "z"], 4)
+    # The request judged the set once, and the private read judges it again only where
+    # no read of the request did.
+    assert without[5] == ((1, 1) if case == "judged" else (0, 0)) and hidden[5] == (1, 1)
+    judged = case == "judged"
+    noted = (
+        {shadow: {31}} if judged else {},
+        {("o", "m"): ("VIEWER", int(Role.VIEWER))} if judged else {},
+        [("o", "m")] if judged else [],
+    )
+    assert without[1:5] == (noted, None, False, (False, False, []))
+    # Only a check the private read could not verify marks the answer the server's.
+    unverified = case == "unjudged_fails"
+    assert hidden[1:4] == without[1:4] and hidden[4] == (False, unverified, [])
+    # The tally and the audience's cut, what a check around the search hears, and the
+    # limits statements sent: the request reads the limits once.
+    names = ("audience", "heard", "limits sent")
+    noted_apart = (({}, False, set(), frozenset()), False, [["m"]])
+    assert dict(zip(names, without[6:], strict=True)) == dict(zip(names, noted_apart, strict=True))
+    assert dict(zip(names, hidden[6:], strict=True)) == dict(
+        zip(names, (without[6], unverified, without[8]), strict=True)
+    )
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
