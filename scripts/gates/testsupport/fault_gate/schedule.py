@@ -72,8 +72,7 @@ PRELOAD_HOSTED = Preload(calls=8, entries=50)
 # An oracle of the replicated profiles, which took 11 to 19 minutes on a runner. It reads back
 # the preload's 5,000 documents, one a call.
 ORACLE_MIN = 25
-# The content profile's oracle after the leakage file, whose rows it reads too: 28 minutes on
-# a runner.
+# The content profile's oracle after the leakage file, which took 28 minutes on a runner.
 ORACLE_AFTER_LEAKAGE_MIN = 40
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0

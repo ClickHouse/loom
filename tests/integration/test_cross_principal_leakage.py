@@ -14391,7 +14391,7 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
     wait_until(found_through_the_graph, max_wait=240, interval=2.0, description="u-b's row")
     # Another web process answers u-a from the state of the org it cached before the
     # build: each answer on the way to the graph read is checked as the last one is.
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 240
     while True:
         mine = search("u-a")
         assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
@@ -14473,9 +14473,10 @@ def test_a_chunk_graph_serves_no_other_users_row(
         lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY_CHUNKS)
     )
     # The server reads the method row and the chunk build once its cached state expires.
-    wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    # As for a memory graph: each answer on the way to u-a's graph read is checked.
-    deadline = time.monotonic() + 90
+    # The waits are as long as a memory graph's, and each answer on the way to u-a's graph
+    # read is checked.
+    wait_until(lambda: theirs_found(True), max_wait=240, interval=2.0, description="u-b's chunk")
+    deadline = time.monotonic() + 240
     while True:
         mine, read = search("u-a")
         assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
@@ -30046,8 +30047,8 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     monkeypatch.setattr(search_store, "candidates", candidates)
 
     async def search(org: str, **kw: Any) -> Any:
-        """The first answer that read the shard: on a busy machine a search can run out of
-        time before its candidate statement, and answers without one."""
+        """The first answer that ran out of time in no part: on a busy machine a search
+        can send the shard no statement, or one without its lexical leg."""
         deadline = time.monotonic() + 60
         while True:
             asked.clear()
@@ -30062,7 +30063,8 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
                 glossary=True,
                 **kw,
             )
-            if sent or time.monotonic() > deadline:
+            late = not sent or any(c.reason == "deadline" for c in answer.coverage)
+            if not late or time.monotonic() > deadline:
                 return answer
             await asyncio.sleep(1)
 
@@ -30077,7 +30079,6 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     viewer = AuthInfo(
         subject="ana", org=a, namespaces=["docs"], roles=[Role.VIEWER], is_service_account=False
     )
-    asked.clear()
     held = current_auth_var.set(viewer)
     try:
         with pytest.raises(AuthInsufficientError):
