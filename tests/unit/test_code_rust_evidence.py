@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any, cast
 from unittest.mock import Mock
 
@@ -9,7 +10,9 @@ import pytest
 
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _POOL_KEEP
-from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_rust import parse_rust
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
 from tests.unit.test_code_related_methods import _order, _state
 
 
@@ -576,6 +579,23 @@ where
 _PUBLISH = "I call channel::publish with a full queue. What does it return? What does channel::pending() report?"
 
 
+@pytest.mark.parametrize("first", ["adjust(n, 2)", "trim(n)"])
+async def test_two_module_calls_share_their_delegate_once(first: str) -> None:
+    rows = [
+        _unit("pad", 1, f"pub fn pad(n: i32) -> i32 {{ {first} }}"),
+        _unit("trim", 2, "pub fn trim(n: i32) -> i32 { adjust(n, -1) }"),
+        _other(3),
+        _other(4),
+        _other(5),
+        _unit("adjust", 6, "fn adjust(n: i32, delta: i32) -> i32 { n + delta }"),
+    ]
+    st = _state()
+    order = await _order(st, rows, "What do layout::pad(2) and layout::trim(2) return?")
+    assert [u.unit_id for u in order[:3]] == ["lib.1", "lib.2", "lib.6"]
+    assert st.body_group == ("lib.1", "lib.2", "lib.6")
+    assert len({u.unit_id for u in order}) == len(rows)
+
+
 async def test_a_qualified_function_keeps_its_delegate_after_the_other_named_call() -> None:
     rows = _delegates()
     for k in (1, 2, 5, 10):
@@ -784,6 +804,49 @@ def _measures(receiver: str) -> list[CodeUnit]:
 
 
 _MEASURE = "My Measure provides samples for the points (1, 2) and (4, 5). What does Measure::size return? Does a slice give the same result?"
+
+
+async def test_multiline_trait_default_uses_the_condensed_outline() -> None:
+    source = b"""pub trait Measure {
+    fn samples(&self) -> usize;
+    fn size(&self) -> usize {
+        estimate(self)
+    }
+}
+
+fn estimate(m: &(impl Measure + ?Sized)) -> usize { m.samples() * 2 }
+
+impl<T> Measure for [T] {
+    fn samples(&self) -> usize { self.len() }
+    fn size(&self) -> usize { self.len() }
+}
+"""
+    units = {
+        chunk.scope: unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
+        for chunk in chunk_file(parse_rust("src/lib.rs", source))
+    }
+    trait = units["crate::Measure"]
+    assert len(trait.body.splitlines()) < trait.end_line - trait.start_line + 1
+    trait.via = "both"
+    rows = [
+        trait,
+        units["crate::Measure::size"],
+        _other(3),
+        _other(4),
+        _other(5),
+        units["crate::[T]::size"],
+        units["crate::[T]::impl Measure"],
+        units["crate::estimate"],
+    ]
+    st = _state()
+    order = await _order(st, rows, _MEASURE)
+    assert [u.symbol for u in order[:4]] == [
+        "crate::Measure",
+        "crate::Measure::size",
+        "crate::estimate",
+        "crate::[T]::size",
+    ]
+    assert st.body_group == tuple(u.unit_id for u in order[1:4])
 
 
 @pytest.mark.parametrize(

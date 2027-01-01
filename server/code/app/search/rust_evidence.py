@@ -118,15 +118,19 @@ def _one_block(code: str) -> bool:
     return False
 
 
-def _outline(block: CodeUnit, pattern: str) -> bool:
-    return (
-        block.kind == "class_skeleton"
-        and not block.elided
-        and block.granularity == "unit"
-        and block.start_line > 0
-        and len(block.body) <= MAX_BODY_CHARS
-        and re.match(pattern, block.body) is not None
-    )
+def _outline(block: CodeUnit, pattern: str) -> str:
+    if (
+        block.kind != "class_skeleton"
+        or block.elided
+        or block.granularity != "unit"
+        or block.start_line < 1
+        or len(block.body) > MAX_BODY_CHARS
+    ):
+        return ""
+    # An outline replaces method bodies with placeholders, so its line
+    # count need not match the span of the declaration.
+    source = _INERT.sub(" ", block.body)
+    return source if re.match(pattern, source) else ""
 
 
 class _Pool:
@@ -363,8 +367,11 @@ def _module_functions(hits: list[CodeUnit], prose: str) -> list[CodeUnit]:
             or not _unique_name(hits, entry, name)
         ):
             return []
-    helpers = [target for u in entries if (target := _delegate(pool, u))]
-    return [*entries, *helpers] if helpers else []
+    selected = {u.unit_id: u for u in entries}
+    for entry in entries:
+        if target := _delegate(pool, entry):
+            selected.setdefault(target.unit_id, target)
+    return list(selected.values()) if len(selected) > len(entries) else []
 
 
 def _fluent_methods(
@@ -395,11 +402,11 @@ def _fluent_methods(
         or not _unique_name(hits, first, owner)
         or not (block := pool.one(f"{owner}::impl"))
         or block.path != first.path
-        or not _outline(block, rf"\s*impl(?:<'\w+>)?\s+{owner}(?:<'\w+>)?\s*{{")
+        or not (outline := _outline(block, rf"\s*impl(?:<'\w+>)?\s+{owner}(?:<'\w+>)?\s*{{"))
     ):
         return None
     words = set(re.findall(r"\b\w+\b", prose))
-    names = words.intersection(re.findall(r"\bfn\s+(\w+)\b", _INERT.sub(" ", block.body)))
+    names = words.intersection(re.findall(r"\bfn\s+(\w+)\b", outline))
     if not 2 <= len(names) <= 4 or not actual.issubset(names):
         return None
     members = []
@@ -443,9 +450,8 @@ def _trait_pair(
     from server.code.app.search.function_question import asks_for_wrapper
 
     first, entry = ranked[:2]
-    source = _INERT.sub(" ", _source(first))
     if (
-        not re.match(rf"\s*(?:pub )?trait {trait}\s*{{", source)
+        not (source := _outline(first, rf"\s*(?:pub )?trait {trait}\s*{{"))
         or not re.search(rf"\bfn\s+{name}\b", source)
         or re.search(r"!\s*[({\[]|::\s*<", prose)
         or asks_for_named_callers(prose, name)
@@ -490,8 +496,8 @@ def _trait_pair(
     header = rf"\s*impl(?:<[\w :,]+>)?\s+{trait}\s+for\s+{re.escape(owner)}\s*(?:where\b|{{)"
     if (
         not (block := pool.one(f"{owner}::impl {trait}"))
-        or not _outline(block, header)
-        or not re.search(rf"\bfn\s+{name}\b", _INERT.sub(" ", block.body))
+        or not (outline := _outline(block, header))
+        or not re.search(rf"\bfn\s+{name}\b", outline)
         or block.path != first.path
         or not (method := pool.member(block, owner, name))
         or not _unique_name(hits, method, f"{owner}::{name}")
