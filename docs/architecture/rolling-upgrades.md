@@ -38738,7 +38738,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       versions and judgement of a decision stored in the shadow only to a read with
       `apart`, as the erasure reads. The mixed-version gate does not check this rule.
 
-1435. **The lists that keep deleted documents leave out a moved document's tombstone
+1441. **The lists that keep deleted documents leave out a moved document's tombstone
       while the moved row waits on its publication** (no migration, no setting, no wire
       field; no stored row changes shape; `documents._moved_in`, `documents.judged_and`,
       `documents.outranked_and`, `documents.list_deleted`,
