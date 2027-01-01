@@ -407,7 +407,11 @@ def judge(
     version below it. The fields of the answer, and the version a list judges a key the
     rule served nothing of by (`newest`), are read from the versions `label` admits
     alone."""
-    readable = [r for r in rows if label_scope.admits(r, label, table="loom.memory_versions")]
+
+    def admitted(row: MemoryRow) -> bool:
+        return label_scope.admits(row, label, table="loom.memory_versions")
+
+    readable = [r for r in rows if admitted(r)]
     newest = max(readable, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
@@ -450,12 +454,12 @@ def judge(
         settled=instants.settled,
         exact_version=instants.version,
         truncated=truncated,
-        readable=readable,
+        readable=admitted,
     )
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
     decider = row if row is not None else decision.withheld
-    if decider is not None and not label_scope.admits(decider, label, table="loom.memory_versions"):
+    if decider is not None and not admitted(decider):
         return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps), newest=newest)
@@ -629,10 +633,12 @@ def _dated(
     version of a name the check does not serve, which a read by key leaves out, nor one
     that counted by the bound, which a read at the bound has already passed over. Each
     version is placed at the time it counts from (`counts_from`), and a judged retirement
-    that a newer version of its name overtook before it counted (`overtaken`) is never its
-    name's version, so it ends nothing: the versions read hold every version of the name
-    between it and the bound, and `KeyBounds.next_above` the first place of one above the
-    bound. An answer with a version and a `since` has a head today, so `today` is set."""
+    that a newer version of its name the request may read overtook before it counted
+    (`overtaken`) is never its name's version, so it ends nothing, where one it may not
+    read overtakes nothing, as in a namespace without it: the versions read hold every
+    version of the name between it and the bound, and `KeyBounds.next_above` the first
+    place of one above the bound. An answer with a version and a `since` has a head today,
+    so `today` is set."""
     row = answer.row
     if row is None or answer.since is None:
         return answer
@@ -648,8 +654,13 @@ def _dated(
     ends = [] if answer.superseded_at is None else [answer.superseded_at]
     for name in sorted(set(serving) - {row.namespace}):
         of_name = bounds.get(name)
-        # Its versions read, and the first place of one stamped above the bound.
-        others = [(r.version, counts_from(r)) for r in rows if r.namespace == name]
+        # Its versions read that the request may read, and the first place of one stamped
+        # above the bound.
+        others = [
+            (r.version, counts_from(r))
+            for r in rows
+            if r.namespace == name and label_scope.admits(r, label, table="loom.memory_versions")
+        ]
         if of_name is not None and of_name.next_above is not None:
             others.append((record_ns + 1, of_name.next_above))
         above = [

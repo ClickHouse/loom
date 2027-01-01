@@ -1065,13 +1065,14 @@ async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_
     version toward the key's `high`: the head check drops the shadow's head past its
     expiry, and the page counts no gap."""
     monkeypatch.setattr(past_time, "utc_now", lambda: START + timedelta(days=1))
-    readable = (
+    # The shadow's versions but the kept one, one of them of a set the reader does not read.
+    history = (
         _row(SHADOW, V1, "A", label=LABELLED),
         _row(SHADOW, V3, "D", label=OTHER),
         _row(SHADOW, V4, "E", label=LABELLED, expires=V4),
     )
     kept = _row(SHADOW, V2, "B", label=KEPT, high=True)
-    heads = (readable[-1], _row(NS, V2, "C", expires=V4))
+    heads = (history[-1], _row(NS, V2, "C", expires=V4))
     query = ScopeQuery(ORG, NS, "*", "*", "*", head=HeadFilters(served=SERVED))
 
     async def page(ch: _Local) -> tuple[past_time.PastPage, list[Any]]:
@@ -1087,13 +1088,13 @@ async def test_a_list_counts_a_key_it_reads_for_a_hidden_version_as_if_the_kept_
         )
         return read, ch.sent
 
-    with_kept, sent = await page(_store((*readable, kept), heads))
-    absent, sent_absent = await page(_store(readable, heads))
+    with_kept, sent = await page(_store((*history, kept), heads))
+    absent, sent_absent = await page(_store(history, heads))
     assert absent.listed == ()
     assert [sorted(answer.gaps) for answer in absent.behind] == [["pending"]]
     assert with_kept == absent
     assert sent == sent_absent
-    served_by(_store((*readable, kept), heads), READER)
+    served_by(_store((*history, kept), heads), READER)
     answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V3))).answers[KEY]
     assert not answer.high and "pending" in answer.gaps
 

@@ -64,7 +64,8 @@ _AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
-    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags, sensitivity"
+    " valid_at, valid_to, expires_at, tombstoned_at, source_trace, status, tags, sensitivity,"
+    " invalid_at"
 )
 
 
@@ -90,12 +91,14 @@ def _values(
     tags: tuple[str, ...] = (),
     session: str = "-",
     sensitivity: str = "",
+    invalid_at: datetime | None = None,
 ) -> str:
     """A version of `key` in `namespace` recorded at `at`, stamped `version` when given,
     of a life first written at `first`, under an id of its key's own, stated to hold
     from `valid_at` until `valid_to` and to expire at `expires_at`, a delete when
     `deleted`, written from `trace`, in `status`, with `tags` in `session`, labelled
-    `sensitivity`."""
+    `sensitivity`, counting from `invalid_at` where that is later than its stamp
+    (`domain.past_time.counts_from`)."""
     set_id, entries = label
     stamp = record_bound_ns(at) if version is None else version
     return (
@@ -103,7 +106,7 @@ def _values(
         f" {stamp}, {set_id}, {list(entries)}, {list(removed)},"
         f" {_at(first)}, {_at(at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, key)}',"
         f" {_at(valid_at)}, {_at(valid_to)}, {_at(expires_at)}, {_at(at if deleted else None)},"
-        f" '{trace}', '{status}', {list(tags)}, '{sensitivity}')"
+        f" '{trace}', '{status}', {list(tags)}, '{sensitivity}', {_at(invalid_at)})"
     )
 
 
@@ -762,10 +765,15 @@ async def test_a_hidden_version_changes_no_field_of_a_served_version(
     assert with_hidden == without
 
 
-async def _changes_of(clickhouse: Any, versions: tuple[str, ...], heads: tuple[str, ...]) -> Any:
-    """The keys `memory.changes` lists between the time asked and an hour after `_LATER`,
-    with their kinds and before and after versions, and its counts, over a namespace whose
-    history holds `versions` and whose heads are `heads`."""
+async def _changes_of(
+    clickhouse: Any,
+    versions: tuple[str, ...],
+    heads: tuple[str, ...],
+    since: datetime = _ASKED,
+) -> Any:
+    """The keys `memory.changes` lists between `since` and an hour after `_LATER`, with
+    their kinds, before and after versions and when each change took effect, and its
+    counts, over a namespace whose history holds `versions` and whose heads are `heads`."""
     ch = clickhouse(_setup(*versions, heads=heads))
     query = past_time.store.ChangeQuery(
         ORG,
@@ -773,7 +781,7 @@ async def _changes_of(clickhouse: Any, versions: tuple[str, ...], heads: tuple[s
         None,
         None,
         None,
-        record_bound_ns(_ASKED),
+        record_bound_ns(since),
         record_bound_ns(_LATER + timedelta(hours=1)),
         now_s=int(_NOW.timestamp()),
     )
@@ -782,29 +790,40 @@ async def _changes_of(clickhouse: Any, versions: tuple[str, ...], heads: tuple[s
     )
     assert page is not None
     counts = await past_time.store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch)
-    return [(k.key[3], k.kind, k.version_before, k.version_after) for k in page.keys], counts
+    listed = [
+        (k.key[3], k.kind, k.version_before, k.version_after, k.took_effect) for k in page.keys
+    ]
+    return listed, counts
 
 
+@pytest.mark.parametrize("deleted", [True, False])
+@pytest.mark.parametrize("hidden_first", [False, True])
 @pytest.mark.parametrize("way", _HIDDEN)
-async def test_a_hidden_delete_under_one_name_ends_the_key_under_neither(
-    clickhouse: Any, way: str
+async def test_a_hidden_version_under_one_name_ends_the_key_under_neither(
+    clickhouse: Any, way: str, hidden_first: bool, deleted: bool
 ) -> None:
     """A key served at the time asked from a version the reader reads under one name,
     whose other name then takes a version the reader reads, after which the first name's
-    version is deleted by a delete the reader reads, and the other name's by a hidden
-    delete, below that name's head today, which the reader reads: a read by key answers
-    every field, and `memory.changes` lists the key with its kind, as in the namespace
-    without the hidden delete, where no delete ended the key (`domain.past_time.
-    key_delete`): the readable delete was stamped while the other name held a version the
-    reader reads. Fails when a name's turns count a hidden delete as a delete: it ends the
-    key, as the first name's version is a delete then, so the read by key answers `since`
-    `deleted`, and `memory.changes` counts the key `restored`."""
+    version is deleted by a delete the reader reads, and the other name takes a hidden
+    version, a delete or not, below that name's head today, which the reader reads,
+    before or after the readable delete: a read by key answers every field, and
+    `memory.changes` lists the key with its kind, as in the namespace without the hidden
+    version, where no delete ended the key (`domain.past_time.key_delete`): the readable
+    delete was stamped while the other name held a version the reader reads. A change
+    window that starts between the two counts the key as that namespace does; its before
+    version is the first name's, as the other name's version then is one the reader may
+    not read, which compares as no version. Fails when a name's turns hold a version the
+    reader may not read: a hidden delete ends the key, and a hidden version before the
+    readable delete leaves the other name with no version the reader reads, so the
+    readable delete ends it, the read by key answers `since` `deleted`, and
+    `memory.changes` counts the key `restored`."""
+    readable_at, hidden_at = (3, 2) if hidden_first else (2, 3)
     served = _readable(way, across=True)
     other = _readable(way, at=_ASKED + timedelta(hours=1))
-    deleted = _readable(way, across=True, at=_ASKED + timedelta(hours=2), deleted=True)
-    hidden = _hidden(way, at=_ASKED + timedelta(hours=3), deleted=True)
+    delete = _readable(way, across=True, at=_ASKED + timedelta(hours=readable_at), deleted=True)
+    hidden = _hidden(way, at=_ASKED + timedelta(hours=hidden_at), deleted=deleted)
     today = _readable(way, at=_LATER)
-    versions, heads = (served, other, deleted, today), (deleted, today)
+    versions, heads = (served, other, delete, today), (delete, today)
     with_hidden = await _read_key(clickhouse, (*versions, hidden), heads, _ASKED)
     without = await _read_key(clickhouse, versions, heads, _ASKED)
     assert without[0][:3] == ("value", record_bound_ns(_WRITTEN), "current")
@@ -813,6 +832,66 @@ async def test_a_hidden_delete_under_one_name_ends_the_key_under_neither(
     changed_without = await _changes_of(clickhouse, versions, heads)
     assert changed_without[1] == {"revised": 1}
     assert changed == changed_without
+    between = _ASKED + timedelta(hours=2, minutes=30)
+    counted = await _changes_of(clickhouse, (*versions, hidden), heads, between)
+    counted_without = await _changes_of(clickhouse, versions, heads, between)
+    assert counted_without[1] == {"revised": 1}
+    assert counted[1] == counted_without[1]
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_change_beside_a_hidden_version_at_the_window_end_took_effect_when_it_counts(
+    clickhouse: Any, way: str
+) -> None:
+    """A key written in the change window under one name, whose other name then takes a
+    version the reader reads, picked over it, and then a hidden version, that name's
+    version at the window's end, below its head today, written after the window:
+    `memory.changes` lists the key as added at the first name's version, as the bounds
+    take the hidden version as no version (`store.past_time._picked_rank`), and dates the
+    change no earlier than when the hidden version counts, where a read by key at a bound
+    began to serve the first name's version. Fails when the change is dated from the
+    turns alone, which hold no version the reader may not read: the other name's readable
+    version is never ended in them, and the change is dated at the first name's write."""
+    written_at, hidden_at = _ASKED + timedelta(minutes=30), _ASKED + timedelta(hours=2)
+    written = _readable(way, across=True, at=written_at)
+    picked = _readable(way, at=_ASKED + timedelta(hours=1))
+    hidden = _hidden(way, at=hidden_at)
+    today = _readable(way, at=_LATER + timedelta(hours=2))
+    listed, counts = await _changes_of(
+        clickhouse, (written, picked, hidden, today), (written, today)
+    )
+    after = record_bound_ns(written_at)
+    assert listed == [("m", "added", None, after, record_bound_ns(hidden_at))]
+    assert counts == {"added": 1}
+
+
+@pytest.mark.parametrize("stamped", ["by_the_bound", "after_the_bound"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_under_the_other_name_overtakes_no_version_that_ends_the_served_one(
+    clickhouse: Any, way: str, stamped: str
+) -> None:
+    """A key served at the time asked from a version the reader reads under one name,
+    whose other name holds a version the reader reads that counts from three hours after
+    that time (`domain.past_time.counts_from`, as a judged retirement does), stamped by
+    the time asked or after it, and a hidden version stamped above it that counts before
+    it: a read by key answers every field as in the namespace without the hidden
+    version, where the version that counts later supersedes the served one when it
+    counts. Fails when a version the reader may not read overtakes one it reads
+    (`domain.past_time.overtaken`): by the rows read for a version stamped by the time
+    asked, and by the name's turns (`store.past_time._turns`) for one stamped after it,
+    so the served version is superseded only at the other name's head today."""
+    stamp = _BETWEEN if stamped == "by_the_bound" else _ASKED + timedelta(hours=1)
+    served = _readable(way, across=True)
+    late = _readable(way, at=stamp, invalid_at=_ASKED + timedelta(hours=3))
+    hidden = _hidden(way, at=stamp + timedelta(hours=1))
+    today = _readable(way, at=_LATER)
+    versions, heads = (served, late, today), (served, today)
+    with_hidden = await _read_key(clickhouse, (*versions, hidden), heads, _ASKED)
+    without = await _read_key(clickhouse, versions, heads, _ASKED)
+    # A version's times are read back with no zone.
+    at = (_ASKED + timedelta(hours=3)).replace(tzinfo=None)
+    assert without[0][:4] == ("value", record_bound_ns(_WRITTEN), "current", at)
+    assert with_hidden == without
 
 
 @pytest.mark.parametrize("across", [False, True])
