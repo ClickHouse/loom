@@ -584,8 +584,8 @@ async fn a_route_answer_refused_for_its_status_is_logged_as_a_final_failure() {
     }
 }
 
-/// Fails when a call goes out on a connection idle long enough for the server, which closes
-/// one after 5 seconds, to be closing it.
+/// Fails when a call goes out on a connection idle past the client's limit, which drops it
+/// before a server closes it at 5 seconds.
 #[tokio::test]
 async fn a_connection_idle_for_four_seconds_is_not_used_again() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
