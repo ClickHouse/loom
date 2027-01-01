@@ -38833,7 +38833,78 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one. A rollback needs no step. `tests/unit/test_consolidate_counts_served.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1445. **The limit on open change requests counts the changes its caller is shown** (no
+1445. **A namespace assignment's turn counts are withheld from a caller whose labels may
+      hide a document of the namespace, or could not be read, its copy counts count the
+      copies the caller reads, and a mirrored assignment's turn marks and times go to no
+      reader** (no migration, no setting, no stored form; one wire field, the pause
+      answer's `counts_withheld`; `source_passes.counts_decided`,
+      `source_passes.counts_shown_to`, `sources.served_copies`). Of a source assigned to a
+      worker subject whose copies live in the namespace, N withholds from a caller whose
+      label scope may hide a row of the namespace or of its derived shadow
+      (`served_counts.counts_whole`), or could not be read, which it notes
+      `label_scope_unread`, a namespace admin included, the last turn's counts, held
+      files, `profile_changed`, `copies_expired_at` and `last_full_at` in `sync` (and
+      `knowledge.source.list_org`'s `last_full_at`), the turn's access counts, a listing's
+      unread counts (every reason in `uncounted`), the progress counts and rate (and the
+      catalogue's admitted figure) and the last good passes, and marks the source's entry
+      `counts_withheld`; the list's `expired_sources_week` counts only the sources whose
+      `copies_expired_at` it shows. Of a mirrored assignment, N shows no reader, its
+      registrant and admins included, `profile_changed`, `copies_expired_at` or
+      `last_full_at` (nor `list_org`'s `last_full_at`), which N-1 shows every reader, and
+      counts none of them in `expired_sources_week`. To a caller whose counts are withheld
+      a pause answers `expiring` with its two times and `counts_withheld`, decided before
+      the pause is stored. For any other caller it judges the `copies` of a pause, and for
+      every caller it counts a switch preview's `copies` and an acknowledgement's
+      `counted` and `other`, over the copies the caller's labels let it read. N-1 shows
+      every count to every reader, and the turn's access counts and unread counts to every
+      namespace admin, marks no such entry and counts every live copy. While both builds
+      serve, the same source can show a caller its counts, marks and times from N-1 and
+      withhold them from N, a pause can answer `none` from N-1 where N answers `expiring`,
+      and an acknowledgement stored by N-1 keeps every copy's count in its summary. The
+      dashboard and CLI of N show `Counts withheld` in place of N's zeros, and the
+      dashboard's Content section says the held files are not shown. Those of N-1 read N's
+      withheld entry as the zeros it carries: the dashboard shows `Synced` with zero
+      counts, its Content section says "No file of this source waits for a regression
+      suite.", and it shows no `Field profile changed` badge, `Copies removed` line or
+      `Last complete listing` row, and the CLI prints the zeros; neither shows a held line
+      or offers to accept the loss of a retirement the source may hold, both show the
+      listing's reasons as unknown, and both ignore the pause's `counts_withheld`. Both
+      builds hash an acknowledgement the same way and do the same to the copies. A
+      rollback needs no step. `tests/unit/test_source_turn_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1446. **A read at a past time on ClickHouse takes the head of a row key whose stored head
+      is another person's kept version from its history** (no migration, no setting, no
+      wire field; no stored row changes shape; `past_time.bounds_and_heads`,
+      `past_time._changes`, `past_time.heads_behind`, `past_time._heads_taken`,
+      `upstream_reads.ladder_versions`, `upstream_reads.version_states`). A person's kept
+      version written over a shared version or delete under the same name and identity in
+      the derived shadow is that row key's stored head in `loom.memory`. For a request that
+      reads a set of the shadow and not the kept set, N on ClickHouse takes the head of
+      such a row key from the history: its newest version the request does not leave out,
+      judged under the whole condition, and no head where the history holds no version at
+      or above the stored head. So at a past time `memory.get`, `memory.list`,
+      `memory.search` and the guards of `memory.history` on N serve such a reader the
+      shared line as where the kept version was never written, and `memory.changes`,
+      `namespace.history_coverage` and the gaps a list counts list and count it alike,
+      where N-1 answers the key as one that never existed at every bound and lists and
+      counts nothing of it. N's upstream ladder leaves another person's kept version out
+      before it judges an identity's list under the shadow, under either authority, and
+      its kind states leave it out alike. Where that version lies below a readable one, N
+      lists the versions below it and N-1 cuts the list there. Where it is the list's
+      newest, N on ClickHouse lists the shared line and N-1 answers the list as missing;
+      under the Postgres authority the ladder checks the authority's head, which that
+      version is, so both builds answer the list as missing. Where the builds differ, an
+      edge into the key is judged over the shared line on N and without it on N-1. Under
+      the Postgres authority both builds read the heads of the reads by key (the
+      authority's) and of the changes and a list's gaps (ClickHouse's stored heads) under
+      the whole condition, so those answers are the same on both. While both builds serve,
+      a request gets the answer of the build that serves it; neither serves a row its
+      reader may not read. Both builds write the same rows, so a rollback needs no step.
+      `tests/unit/test_past_time_kept_heads.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1447. **The limit on open change requests counts the changes its caller is shown** (no
       migration, no setting; one output field). N refuses `memory.suggest_change` with 429
       `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
       shows the caller: of a memory it reads, with every ask's label admitting it. That is

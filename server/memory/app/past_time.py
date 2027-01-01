@@ -16,13 +16,16 @@ name a key is held under, the target and each readable shadow, is judged apart o
 own versions, bounds and head, and a read by key picks across the names as the live read
 picks a head (`judge_names`), so a row the request cannot read under one name changes no
 answer under another. The statements leave out another person's kept version
-(`label_scope.unkept_and`), so it decides nothing among a name's versions, while one
-that is the newest version under its name is still that name's head, which the request
-may not read, so that name contributes nothing. `read_scope` answers one page of a
-namespace's keys the same way: one statement names the page's keys in key order, and
-the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
-a scope too large to read is refused before it is read. A key those checks drop takes
-no place on a page: the page is the one a scope that never held the key answers with.
+(`label_scope.unkept_and`), so it decides nothing among a name's versions. One that is
+the newest version under its name is that name's stored head: on ClickHouse the name's
+head is taken from its history instead (`store.bounds_and_heads`), the version it would
+hold had the kept version never been written; under the Postgres authority the
+authority's head is the kept version, which the request may not read, so that name
+contributes nothing. `read_scope` answers one page of a namespace's keys the same way:
+one statement names the page's keys in key order, and the keys are then read as
+`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
+is refused before it is read. A key those checks drop takes no place on a page: the page
+is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,

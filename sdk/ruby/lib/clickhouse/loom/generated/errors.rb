@@ -1205,7 +1205,7 @@ module ClickHouse
       CODE = "QUESTION_LIMIT"
     end
 
-    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's `usage` as counted at `measured_at`…
+    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds, under the Postgres memory authority: `unit` (`memories`, `documents`, or `stored_bytes`, the bytes its content namespaces store)…
     class QuotaExceeded < Error
       CODE = "QUOTA_EXCEEDED"
     end

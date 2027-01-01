@@ -334,8 +334,12 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. A source's last good passes go only to a caller shown its `sync` block,
-read from the passes of the last seven days
+from its card. Of an assigned source whose copies live in the namespace, each carrying its
+upload's label, a caller whose labels may hide a document of the namespace, or could not be
+read, gets `scope: admitted` with no figure, as its card counts every copy
+(`source_passes.counts_shown_to`, [labels](labels.md#reading-labelled-rows)). A
+source's last good passes go only to a caller shown its `sync` block, read from the passes
+of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -397,7 +401,10 @@ chat channels: `all_private`); only such a source lists private items.
 alone (`answers`): the shared part, byte-identical whether or not the listing noted private
 entries, so nothing an admin receives is computed from one. For a source whose every item is
 private the admin gets `private_only: true` with no counts, from the source's configuration
-and with no read, so it is never told that the listing read everything. List and inspect
+and with no read, so it is never told that the listing read everything. Of a source
+assigned with namespace access, an admin whose labels may hide a document of the namespace,
+or could not be read, gets the listing alone with every reason in `uncounted`
+([labels](labels.md#reading-labelled-rows)). List and inspect
 both carry the keep-out lines in `items`, and inspect adds the sampled rows of the source's
 namespace, which holds the shared part's rows alone. A failed read answers `unread: null`
 and names `unread_failed` in `degraded`.
@@ -1514,16 +1521,20 @@ it, and a trust never makes an agent's namespace over a name that holds an activ
 which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included. That
-subject sends the assignment again from the API, with `loom knowledge source assign`,
-or with **Edit assignment** on the dashboard's Sources list, which edits the items and
+subject sends the assignment again from the API, with `loom knowledge source assign`, or
+with **Edit assignment** on the dashboard's Sources list, which edits the items and
 `max_documents` and saves only an assignment the preview answered.
-`knowledge.source.list` and `inspect` show it to every reader of the namespace, since
-it holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
+`knowledge.source.list` and `inspect` show it to every reader of the namespace, since it
+holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
 `worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
-and its `sync`. `add`, `update`, `check`, `rotate`, the push ops and the sealed
-registration's ops refuse it as they refuse any worker source. An assignment names no
-owner, so no owner's deletion can have removed it: no restore check counts it, and a
-restore leaves it as the backup held it.
+and its `sync`. A copy carries its upload's label, so a reader whose labels may hide a
+document of the namespace, or could not be read, is shown none of the turn's counts, held
+puts, `profile_changed`, `copies_expired_at` or `last_full_at` in `sync`, as for a mirrored
+assignment, and its entry says `counts_withheld`
+([labels](labels.md#reading-labelled-rows)). `add`, `update`,
+`check`, `rotate`, the push ops and the sealed registration's ops refuse it as they
+refuse any worker source. An assignment names no owner, so no owner's deletion can have
+removed it: no restore check counts it, and a restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
@@ -2049,8 +2060,9 @@ recorded under, the suite, its revision and what its results say. The entry is b
 from the refusal as the server holds it, so it carries the state and the counts
 whatever the caller was served. `knowledge.source.list` and `inspect` serve the record
 as `sync.checks_held` (the first 20 by address) and `sync.checks_held_total`, to every
-reader of the namespace; a token narrowed below the namespace reads no state and no
-counts.
+reader of the namespace but, of a source whose copies live in the namespace, one whose
+labels may hide a document of the namespace, or could not be read; a token narrowed below
+the namespace reads no state and no counts.
 
 - **The key.** An entry is keyed by the 64 hex characters that end the copy's address.
   It holds no document id and no upstream revision, each of which may be 2,048 bytes:
@@ -2214,19 +2226,22 @@ and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names
 resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
 writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
-The subject that assigned the source pauses and resumes it with
-`knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
-else, a platform admin included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value
-the assignment already holds writes nothing. A pause needs the writer role. A resume
-restarts the worker subject's writes, so it needs namespace administration, the role
-`worker_assign` needs: the assigning subject without it is answered `AUTH_INSUFFICIENT`
-(403). Nothing verifies a paused source, so the copies it holds
-[expire](#copies-of-a-connection-nobody-verified): the pause answers `copies: expiring`
-with `copies_withheld_at` and `copies_delete_at`, the two times the source's list entry
-shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
-`inspect` answers the assignment's `ref`, `generation`,
-`profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
-`assignment`.
+The subject that assigned the source pauses and resumes it with `knowledge.source.update`
+(`paused`), under the rule a re-sent assignment has: anyone else, a platform admin
+included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value the assignment already
+holds writes nothing. A pause needs the writer role. A resume restarts the worker subject's
+writes, so it needs namespace administration, the role `worker_assign` needs: the assigning
+subject without it is answered `AUTH_INSUFFICIENT` (403). Nothing verifies a paused source,
+so the copies it holds [expire](#copies-of-a-connection-nobody-verified): the pause answers
+`copies: expiring` with `copies_withheld_at` and `copies_delete_at`, the two times the
+source's list entry shows, or `copies: none` when it holds no copy the caller's labels let
+it read. The pause decides what it answers before it is stored, and to a caller whose
+labels may hide a document of the namespace, or could not be read
+(`served_counts.counts_whole`), it answers `expiring` with the two times and
+`counts_withheld` true, with no count read, as a removal answers `retiring`; it never
+refuses for the label scope. A resume answers `copies: kept`. `inspect` answers the assignment's `ref`,
+`generation`, `profile_digest`, `selection` and `changed_since` to the subject that
+assigned it, in `assignment`.
 
 The seven ops have their own rate classes, apart from the knowledge buckets a reader
 draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
@@ -2262,17 +2277,20 @@ Under the namespace's source lease the request writes the row inactive and queue
 retirement entry with `reason` `removed`, filed under the namespace itself. It then takes
 the source's turn lease and retires the copies in pages of up to 500, the bound of
 `knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
-`knowledge.delete` audit row that carries the source id, the count and the reason. Under the
-Postgres authority the copies also include those a sync turn committed whose publication to
-ClickHouse is still owed or parked: each is retired from its newest commit, in pages after
-the ones ClickHouse lists. The answer's `documents_pending` is the number of copies still
-live. Under the Postgres authority it adds the owed copies left: it can count a copy twice
-or count one whose tombstone is not yet published, and past 500 owed copies it is a lower
-bound. A sync turn in flight holds the turn lease, so the request retires nothing and
-the worker finishes. A lease or a page that fails in the request is logged and the request
-still answers the count: the row is already inactive and the entry queued, so the removal
-stands and the worker finishes. The op's latency budget prices this request as its
-`assigned` shape, apart from every other removal.
+`knowledge.delete` audit row that carries the source id, the count and the reason. Under
+the Postgres authority the copies also include those a sync turn committed whose
+publication to ClickHouse is still owed or parked: each is retired from its newest commit,
+in pages after the ones ClickHouse lists. The answer's `documents_pending` is the number of
+copies still live. Under the Postgres authority it adds the owed copies left: it can count
+a copy twice or count one whose tombstone is not yet published, and past 500 owed copies it
+is a lower bound. A caller whose labels may hide a document of the namespace is answered
+null with `documents_withheld`: the pages go in address order, hidden copies included, so
+which copies it reads are left depends on the hidden ones
+([labels](labels.md#counts-over-every-document)). A sync turn in flight holds the turn lease, so
+the request retires nothing and the worker finishes. A lease or a page that fails in the
+request is logged and the request still answers the count: the row is already inactive and
+the entry queued, so the removal stands and the worker finishes. The op's latency budget
+prices this request as its `assigned` shape, apart from every other removal.
 
 The `knowledge_source_retire` worker retires the rest the same way, under the turn lease and
 inside its pass bound. It clears the entry only when the entry is older than a sync turn's
@@ -2723,7 +2741,10 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
-list shows, beside `copy_counts.withheld_sources`.
+list shows, beside `copy_counts.withheld_sources`. The pass writes `copies_expired_at` and
+clears `last_full_at` only where the source holds a copy, so both go only where the list
+shows the source's turn counts: never for a mirrored assignment, and for a namespace
+assignment only to a caller whose labels hide no document of the namespace.
 
 ### What differs from a source read through the operator's worker
 
