@@ -71,13 +71,16 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
+    judged_whole,
     note_gone_whole,
     retire_for_privacy,
+    stored_apart,
     verdict_of,
 )
 from server.memory.domain import protection
 from server.memory.domain.decision_lineage_links import source_address
 from server.memory.domain.delete_marks import is_cascade
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     DECIDABLE_STATUSES,
@@ -94,11 +97,13 @@ from server.memory.domain.lineage import (
     own_edges,
     source_name_of,
 )
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, decision_reviews, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
 from server.memory.store.decision_sources import Candidate
+from server.memory.store.rows import IdentityKey
 from server.observability import audit, metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
@@ -650,10 +655,11 @@ class _Read(NamedTuple):
 async def _read_batch(
     org: str, namespace: str, rows: Sequence[Candidate], pass_id: str, counts: Counter[str]
 ) -> _Read:
-    """Everything a batch decides on: the keys' edges as stored, their heads, the
-    documents they cite where the last write is (any owner, `facts`), the removal records
-    of the gone ones, each gone edge's cause, the served heads' authors, and for each
-    revive candidate whether another writer holds the key."""
+    """Everything a batch decides on: the keys' edges as stored, their heads where the
+    decisions are stored (`_where_stored`), the documents they cite where the last write
+    is (any owner, `facts`), the removal records of the gone ones, each gone edge's cause,
+    the served heads' authors, and for each revive candidate whether another writer holds
+    the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)
@@ -661,10 +667,9 @@ async def _read_batch(
         k[4]: sorted((e for e in stored.get(k, ()) if e.state != "deleted"), key=_address)
         for k in keys
     }
-    found = await memory_rows_by_identity_keys(
-        [(org, *k) for k in keys], sequential=True, include_tombstoned=True
-    )
-    heads = {k[5]: row for k, row in found.items()}
+    idents = [(org, *k) for k in keys]
+    found = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
+    heads = {k[5]: row for k, row in (await _where_stored(idents, found)).items()}
     every = [e for es in edges.values() for e in es]
     facts = await _facts(org, every)
     # Every address with no live head, a PR's too: a privacy record there tells a purged
@@ -685,21 +690,45 @@ async def _read_batch(
         org, [e for e in every if not live(e.address)], facts, removed
     )
     batch = Batch(org, namespace, pass_id, heads, edges, live, causes, counts)
+    served = [h for h in heads.values() if decision_lineage.served(h)]
     authors = await store.content_authors(
-        org,
-        namespace,
-        [
-            (h.memory_key, row_content_sha256(h))
-            for h in heads.values()
-            if decision_lineage.served(h)
-        ],
+        org, namespace, [(h.memory_key, row_content_sha256(h)) for h in served]
     )
+    # A head stored under the other name whose content no version here holds: the versions
+    # here came before the move, so the first version holding it is there.
+    apart = [h for h in served if h.namespace != namespace and h.memory_key not in authors]
+    if apart:
+        authors |= await store.content_authors(
+            org, apart[0].namespace, [(h.memory_key, row_content_sha256(h)) for h in apart]
+        )
     others = {
         key
         for key in _revive_candidates(batch)
         if await decision_lineage.other_writer(org, namespace, key)
     }
     return _Read(batch, removed, authors, others, facts)
+
+
+async def _where_stored(
+    idents: Sequence[IdentityKey], found: Mapping[IdentityKey, MemoryRow]
+) -> dict[IdentityKey, MemoryRow]:
+    """Each key's head where its decision is stored: its newest row under the namespace's
+    name (`found`), or for a key with none there, or whose newest row there is the
+    tombstone a move left (`labels.left_by_a_move`), its newest row under the key's other
+    name, where the move stored it, unless that is a move's tombstone too. So a verdict
+    judges the row its readers are served, and what a person stands behind there keeps it
+    (R7-R9) from the purge, which takes a key's rows under both names
+    (`decision_purge.purge_decisions`)."""
+    wanted = {
+        other_name(i): i for i in idents if (row := found.get(i)) is None or left_by_a_move(row)
+    }
+    if not wanted:
+        return dict(found)
+    elsewhere = await memory_rows_by_identity_keys(
+        list(wanted), sequential=True, include_tombstoned=True
+    )
+    stored = {wanted[o]: row for o, row in elsewhere.items() if not left_by_a_move(row)}
+    return {**found, **stored}
 
 
 def _address(e: LineageEdge) -> tuple[str, str]:
@@ -791,8 +820,9 @@ async def _decide_batch(
     version by version first (`act_versions`): its row moves off what goes at once, as a
     delete's phase 1 takes the row out of every read, and its purge waits too while the
     mutation tables are behind. The whole decision's verdict runs only when no version
-    stays. The keys whose act changed what their lineage keeps send their lineage link
-    sets together once every act is done (`_relink`)."""
+    stays. A decision stored apart, under the key's other name, is judged whole
+    (`judged_whole`). The keys whose act changed what their lineage keeps send their
+    lineage link sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
@@ -805,7 +835,9 @@ async def _decide_batch(
         # An orphaned purge takes the whole key, under a privacy cause too: no version is
         # kept for anyone.
         whole = orphan_marked(batch.edges[row.memory_key])
-        if verdict is not None and not whole and by_version(batch, row.memory_key):
+        if verdict is not None and not whole and stored_apart(batch, row.memory_key):
+            verdict = judged_whole(batch, row.memory_key, verdict, frozen)
+        elif verdict is not None and not whole and by_version(batch, row.memory_key):
             if versions_ready is None:
                 versions_ready = await decision_gates.versions_ready()
             # Read again for each key until they are behind: a plan's purge adds mutations.

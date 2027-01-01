@@ -505,6 +505,36 @@ def by_version(batch: Batch, memory_key: str) -> bool:
     return any(c in PRIVACY_CAUSES for c in out.values()) or 0 < len(out) < len(own)
 
 
+def stored_apart(batch: Batch, memory_key: str) -> bool:
+    """Whether the key's head as the batch read it is stored under the key's other name,
+    where a move stored the decision (`decision_cascade._where_stored`)."""
+    head = batch.heads.get(memory_key)
+    return head is not None and head.namespace != batch.namespace
+
+
+def judged_whole(batch: Batch, memory_key: str, verdict: Verdict, frozen: str) -> Verdict:
+    """The verdict of a key whose head is stored apart (`stored_apart`), which is never
+    judged version by version: a decision's row there takes no new version
+    (`labels.refuse_kind_row_in_shadow`), and the version steps read and write the
+    namespace's name, so no plan moves it off a version a removal took. Where `by_version`
+    selects the key, under a privacy cause on an own edge or document, a provider's terms
+    first, the row stays while a person or a process stands behind it (`_active_frozen`)
+    and the cause is not a provider's terms, its edges kept with their quotes emptied
+    (R8), and otherwise goes whole, as when a plan keeps no version (`_whole`). Any other
+    key, a keep or a delete `decide` gave, and a removal with no privacy cause leave
+    `verdict`."""
+    if not by_version(batch, memory_key) or verdict.action in ("keep", "delete"):
+        return verdict
+    causes = [c for c in _removals(batch, memory_key).values() if c in PRIVACY_CAUSES]
+    if not causes:
+        return verdict
+    cause = next((c for c in causes if c in TERMS_CAUSES), causes[0])
+    kept_by = _active_frozen(batch, memory_key, frozen)
+    if kept_by and cause not in TERMS_CAUSES:
+        return Verdict("keep", cause, kept_by)
+    return Verdict("delete", cause)
+
+
 async def act_versions(
     batch: Batch,
     memory_key: str,
@@ -1319,8 +1349,10 @@ __all__ = [
     "act_versions",
     "by_version",
     "due_by",
+    "judged_whole",
     "note_gone_whole",
     "purge_derived_of",
     "retire_for_privacy",
+    "stored_apart",
     "verdict_of",
 ]
