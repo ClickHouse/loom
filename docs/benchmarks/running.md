@@ -2831,26 +2831,29 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   the victim's searches alone run on the loop that times them.
 - `cost`, after the other legs: each class's queries searched one at a time as the server
   runs them, over namespaces drawn as the latency leg draws them, by the cost model's
-  reference reader, granted 0.3 of a fixed namespace's groups. A pass of warm searches first
-  fills the caches, and its answer times are forgotten; warm searches then fill each shard's
-  answer times to `content_hedge_min_samples`, so the warm searches after them hedge as a
-  warm server's do. Then every class is searched warm, then warm by the latency leg's
-  reader, and last with the shards' caches dropped, each search hedging on the warm answer
-  times and adding none of its own, as a cold search among a warm server's many warm ones
-  does, so its GETs include the ones its hedge repeats. Past a cold share of 5% the p95
-  would sit among cold answers and fewer cold statements would hedge than are priced. From
-  every replica's query log it reads each search's candidate statements' CPU, a hedge's
-  apart by the query id the server sent it under, its rescoring past the first round, a cold
-  search's GETs and the bytes a GET fetched, and the bytes its statements returned. Beside
-  them it reads the search service's vCPU before the load, idle, the inserting service's CPU
-  over the load a chunk row written, the neighbours' copies and the slices' trainings
-  included, and the first namespace's code bytes a live row, the scanned bytes a chunk. Each
-  component is priced a PB-month at the E6 mix from the model file's `cost_rates`, the rates
-  and prices `COST_RATES` in `bench/content_scale_gates.py` names, and the run refuses to
-  start while the model lacks one. A component whose figure the leg could not read, such as
-  the inserting service's CPU once its metric log no longer holds the load's start, is left
-  out, so the judge fails it as not measured. The judge adds the model's other cost lines
-  and needs the total at or below 300,000 dollars a PB-month and the scanned bytes a chunk
+  reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches first
+  fills the caches, unhedged and with no deadline, so each statement reads every list it
+  reaches, and its times are forgotten; warm searches then fill each shard's answer times to
+  `content_hedge_min_samples`, so the warm searches after them hedge as a warm server's do.
+  Then every class is searched warm, then warm by the latency leg's reader, and last with
+  the shards' caches dropped, each search hedging on the warm answer times and setting its
+  cut-offs on the warm stage times, adding none of its own, as a cold search among a warm
+  server's many warm ones does, so its GETs include the ones its hedge repeats. Past a cold
+  share of 1% a server's cut-offs would set aside cold stage times and cut a cold search's
+  candidates sooner, and past 5% its p95 would sit among cold answers, so the object-storage
+  requests and the hedged statements are priced above what it would send. From every
+  replica's query log it reads each search's candidate statements' CPU, a hedge's apart by
+  the query id the server sent it under, its rescoring past the first round, a cold search's
+  GETs and the bytes a GET fetched, and the bytes its statements returned. Beside them it
+  reads the search service's vCPU before the load, idle, the inserting service's CPU over
+  the load a chunk row written, the neighbours' copies and the slices' trainings included,
+  and the first namespace's code bytes a live row, the scanned bytes a chunk. Each component
+  is priced a PB-month at the E6 mix from the model file's `cost_rates`, the rates and
+  prices `COST_RATES` in `bench/content_scale_gates.py` names, and the run refuses to start
+  while the model lacks one. A component whose figure the leg could not read, such as the
+  inserting service's CPU once its metric log no longer holds the load's start, is left out,
+  so the judge fails it as not measured. The judge adds the model's other cost lines and
+  needs the total at or below 300,000 dollars a PB-month and the scanned bytes a chunk
   within 10% of the model's.
 
 #### Rung H3

@@ -2731,6 +2731,7 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
     seen: set[tuple[str, tuple[str, ...]]] = set()
     state = {"cache": load.Cache.WARM}
     service = _Service(searches)
+    stage = content_search.Stage.CANDIDATES
 
     async def clients(run_, ns=hosted.FIXED):
         return service, service
@@ -2753,7 +2754,7 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
         # a query's first search over its namespaces, and each warm one a little slower than
         # the last, so past the p95 of warm times alone. It is hedged as the server hedges
         # it, once its shard has timed enough answers and it runs past their p95; then the
-        # answer is timed.
+        # answer and the candidate stage are timed.
         for _ in range(2):
             await vector_leg.rescore_round([], None)
         read = (text, tuple(namespaces))
@@ -2767,6 +2768,7 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
             hedge = content_search._query_id()
         window = settings.content_hedge_window
         content_search.answer_times(1, content_search.CANDIDATES).add(elapsed, window)
+        content_search.stage_times(content_search.ORG, stage).add(elapsed, window)
         searches.append(
             SimpleNamespace(
                 tag=tag,
@@ -2808,11 +2810,15 @@ async def test_the_cost_leg_prices_the_reference_readers_searches_as_its_gate_re
         assert len(drawn) == 6 and all(d == drawn[0] for d in drawn)
         assert all(s.whole_org == (cls == "org") for p in passes[k::3] for s in p)
     # Every priced search runs past the p95 of the warm answers before it and hedges, the
-    # cold ones too, whose answers join no window; a query's slow first answer kept in the
-    # window would leave the warm ones unhedged.
+    # cold ones too, whose answers and stage times join no window; a query's slow first
+    # answer kept in the window would leave the warm ones unhedged.
     assert all(s.hedge for p in passes for s in p)
-    times = content_search.answer_times(1, content_search.CANDIDATES)
-    assert times.percentile(1.0, window=settings.content_hedge_window, least=1) < 1.0
+    window = settings.content_hedge_window
+    for times in (
+        content_search.answer_times(1, content_search.CANDIDATES),
+        content_search.stage_times(content_search.ORG, stage),
+    ):
+        assert times.percentile(1.0, window=window, least=1) < 1.0
     assert results["figures"] == {
         "candidate_cpu_s": pytest.approx(0.03),
         "whole_candidate_cpu_s": pytest.approx(0.02),
@@ -2842,10 +2848,15 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
     searched: list[list[str]] = []
     read: set[tuple[str, int]] = set()
     dead: set[int] = set()
+    percentile = content_search._percentile
+    modes: list[tuple[bool, bool]] = []
 
     async def search_once(org, namespaces, text, caller, *, whole_org, tag):
         assert (org, caller, whole_org) == (load.ORG, run.caller, namespaces == org_scope)
         searched.append(list(namespaces))
+        uncut = content_search.budget_s(content_search.ORG) == hosted.UNCUT_S
+        assert uncut == (ch.class_timeout_s("read") == hosted.UNCUT_S)
+        modes.append((uncut, content_search._percentile is not percentile))
         for ns in namespaces:
             for shard in set(run.entries[ns].shard_ids()) - dead:
                 # A query's first answer from a shard reads what no cache holds.
@@ -2864,6 +2875,9 @@ async def test_the_warm_passes_fill_each_shards_answer_times_or_fail(monkeypatch
     await hosted.warmed(run, scopes, run.caller)
 
     assert searched == ([[hosted.FIXED]] * 3 + [org_scope] * 3) * 3
+    # The filling pass runs uncut and unhedged, so a cold statement reads every list; the
+    # warm passes as the server runs them.
+    assert modes == [(True, True)] * 6 + [(False, False)] * 12
     window = settings.content_hedge_window
     for shard in range(len(load.NAMESPACES)):
         times = content_search.answer_times(shard, content_search.CANDIDATES)
