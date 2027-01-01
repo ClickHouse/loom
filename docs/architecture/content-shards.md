@@ -1640,7 +1640,7 @@ yet. For a namespace it:
    recomputes the trained centres from their lists' rows, and rebuilds the bitmaps with
    their counts;
 5. recounts `term_df`, up to `knowledge_content_recount_now_concurrency` term ranges at once
-   as a [restore](#restore) does, and writes its rollup;
+   (see [restore](#restore)), and writes its rollup;
 6. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -2913,7 +2913,7 @@ A whole shard restores into a new shard:
    metering worker's hour markers: a backup taken while a [move](#moving-a-namespace) copied
    onto the shard holds what it had copied and no `placement` row of it, whatever became of
    the move or its org since.
-3. Each namespace comes back on its own, smallest first, as below.
+3. The namespaces come back smallest first, several at once, each as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, and it is not restored again. Where its service still answers,
    the run then drops its database, as a move drops its source copy, since no erasure or org
@@ -2964,13 +2964,14 @@ Each namespace, under its writer leases:
   of the batches whose outcome no record names. Each bucket holds the rows it read and
   parses a batch only when the replay takes it, so it also holds one parsed batch waiting
   for its turn. A batch has no size bound, so a read or a page passes its bound by at most
-  one batch. The buckets' batches go in one order, by when each was logged, a bucket's own
-  in head order. A batch row is replayed when the bucket's next row records that it reached
-  its head insert, or when no row records its outcome: its callers got no answer
-  (`outcome_unknown`). One a record says did not land is skipped, so a write answered with
-  an error never appears, and so is one above its epoch's lowest closing row. A closing
-  row's `withdrawn` heads are inserted. Where a move off the shard flipped before the backup
-  started and its set-back placed the namespace back there later (see [the target
+  one batch. Each namespace the run brings back at once reads and holds pages of its own.
+  The buckets' batches go in one order, by when each was logged, a bucket's own in head
+  order. A batch row is replayed when the bucket's next row records that it reached its head
+  insert, or when no row records its outcome: its callers got no answer (`outcome_unknown`).
+  One a record says did not land is skipped, so a write answered with an error never
+  appears, and so is one above its epoch's lowest closing row. A closing row's `withdrawn`
+  heads are inserted. Where a move off the shard flipped before the backup started and its
+  set-back placed the namespace back there later (see [the target
   lost](#moving-a-namespace)), the rows are read from an hour before the flip instead: such
   a backup can hold the source copy as the flip left it, without what was written on the
   target since.
@@ -3044,55 +3045,56 @@ Each namespace, under its writer leases:
   every `placement` row of it, on the new shard after a whole shard's restore, and its
   leases are handed back.
 
-The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount), up
-to `knowledge_content_recount_now_concurrency` at a time (1 by default, one after another),
-and writes each range's corrections once it has read them. It never reads more at a time
-than `ch_pool_maxsize` when that is above 0: past the pool a statement would wait for a slot
-and be refused. The ranges' terms are disjoint and each statement reads only its own terms'
-`term_df` rows, so every range writes the rows, under the deduplication token, it would
-write with the ranges read one after another. The first range that fails cancels the others,
-no range starts after it, and the run fails. A cancelled range's insert may have landed: the
-run started again reads that range as exact and writes nothing for it, and an insert sent
-again under its token adds nothing. A split's step 6 and a cutover recount the same way, and
-the namespace serves only once every range has ended.
+The run brings the namespaces back several at once, smallest first, under one bound of
+`knowledge_content_recount_now_concurrency` (8 by default) at a time: a namespace's steps
+hold one slot, but for its `term_df` recount, each of whose term ranges holds one. No more
+namespaces are under way than the bound, so each one's steps wait behind few others'. The
+bound is at most `ch_pool_maxsize` when that is above 0: past the pool a statement would
+wait for a slot and be refused. Each namespace serves once its own steps end, while the
+others go on.
+
+The `term_df` recount reads the term ranges of the [daily recount](#the-daily-recount) and
+writes each range's corrections once it has read them. The ranges' terms are disjoint and
+each statement reads only its own terms' `term_df` rows, so every range writes the rows,
+under the deduplication token, it would write with the ranges read one after another. The
+first range that fails cancels the namespace's others, no range of it starts after it, and
+its recount fails. A cancelled range's insert may have landed: the run started again reads
+that range as exact and writes nothing for it, and an insert sent again under its token adds
+nothing. A split's step 6 and a cutover recount one namespace the same way, up to
+`knowledge_content_recount_now_concurrency` ranges at once, and the namespace serves only
+once every range has ended.
 
 The content scale gates hold a restored shard to serving within 4 hours
 (`bench/content_scale_gates.py`). A shard of 10^9 chunks holds about 7.4×10^10 word
 postings, 74 a chunk (pair postings have no `term_df` row), and a range's statement reads
-about 2×10^6 postings a second on 8 threads: one range at a time takes about 10.3 hours,
-37,000 s, and 8 at a time 4,625 s, 77 minutes. With the copy of a 5.6 TB shard, 93 minutes
-at 1 GB/s, and minutes of batch log replay, a restored shard then serves in about 2.9 hours.
-The 4 hours leave the recount about 137 minutes, which takes about 9×10^6 postings a second,
-5 ranges at once, so 8 keep about an hour of margin. At 8, a split of half a shard recounts
-3.7×10^10 postings in about 39 minutes of its writers' pause.
+about 2×10^6 postings a second on 8 threads: one statement at a time takes about 10.3 hours,
+37,000 s, and 8 at a time 4,625 s, 77 minutes, whether the shard holds a few namespaces of
+many ranges or many of one range each, such as 10^4 namespaces of 10^5 chunks. With the copy
+of a 5.6 TB shard, 93 minutes at 1 GB/s, and minutes of batch log replay, a restored shard
+then serves in about 2.9 hours. The 4 hours leave the recount about 137 minutes, which takes
+about 9×10^6 postings a second, 5 statements at once, so 8 keep about an hour of margin,
+shared with the namespaces' other steps, which take the same slots. At 8, a split of half a
+shard recounts 3.7×10^10 postings in about 39 minutes of its writers' pause.
 
-The setting bounds the ranges of one namespace, and the namespaces come back one at a time.
-A namespace's ranges are even, so at 8 a namespace of n ranges reads in ceil(n/8) rounds,
-about n / ceil(n/8) ranges at once. Those figures hold only for a shard whose postings sit
-in namespaces of a multiple of 8 ranges or of many ranges. Past 8 ranges the fewest at once
-is 4.5, for 9: a shard of namespaces of 9 ranges recounts in about 137 minutes and serves in
-about 4 hours, at the gates' bound. A namespace of at most
-`knowledge_content_recount_range_postings` postings is one range and gains nothing: a shard
-of 10^4 namespaces of 10^5 chunks still recounts one statement at a time, in about 10 hours.
+Those times assume writer replicas of at least 2 × 32 vCPU for the run. A statement keeps
+the measured rate only where it gets its 8 threads: 8 at once need 64 vCPU and about 8 GB of
+memory, a statement peaking near 1 GB as its join and grouping spill past 256 MB. A whole
+shard restores into a service whose writer replicas are scaled so, and scaled back once the
+run ends, about 192 vCPU-hours a shard restored; a split's target is scaled the same way
+before its step 4. On writer replicas of 2 × 8 vCPU each, 8 statements share 16 vCPU: at
+best about 4×10^6 postings a second, about 5 hours for a whole shard, since more statements
+on the same cores only queue. The writer replicas the recount runs on also take writes, and
+those writes slow meanwhile: an org's restore runs in place while the shard's other orgs
+write, a split's target serves its other namespaces, and in a whole shard's restore the
+namespaces already back write while the others come back. At 1 the statements run one after
+another. The commands read the setting from their own environment or settings file, not from
+the deployment's runtime overrides.
 
-A statement keeps that rate only where it gets the 8 threads it was measured on: 8 at once
-need 64 vCPU and about 8 GB of memory, a statement peaking near 1 GB as its join and
-grouping spill past 256 MB. The writer replicas the recount runs on also take writes: an
-org's restore runs in place while the shard's other orgs write, a split's target serves its
-other namespaces, and in a whole shard's restore the namespaces already back, the smaller
-ones, write while the larger ones recount. So the setting stays 1 but for a run on writer
-replicas scaled for it: a whole shard restores into a service whose writer replicas have at
-least 2 × 32 vCPU, with the setting at 8 in the environment of its `loom content restore`,
-and the replicas are scaled back once the run ends, about 192 vCPU-hours a shard restored; a
-split's target is scaled the same way before its step 4, with the setting in the environment
-of its `loom content move`. The commands read the setting from their own environment or
-settings file, not from the deployment's runtime overrides. On writer replicas of 2 × 8 vCPU
-each, 8 statements share 16 vCPU, at best about 4×10^6 postings a second, 5.1 hours for a
-whole shard whatever the setting, since more ranges on the same cores only queue.
-
-A failure leaves the namespaces not yet back `restoring` and named in `coverage`, and the
-run started again goes on. Every statement on a shard goes through its `ContentShardClient`,
-under the decision settings.
+A namespace whose step fails is logged as it fails and stays `restoring`, named in
+`coverage`, while the others go on. The run then fails with the first failed namespace's
+error, leaving the namespaces not yet back `restoring`, and the run started again goes on.
+Every statement on a shard goes through its `ContentShardClient`, under the decision
+settings.
 
 ## Moving a namespace
 
@@ -3384,8 +3386,8 @@ differ in these ways:
   then rebuilds every bitmap on the target from the copied groups and members. It copies no
   `term_df` row or metering hour: the target's `term_df` and live documents are recounted
   from what it holds (`content_recount.recount_now`, up to
-  `knowledge_content_recount_now_concurrency` term ranges at once as a
-  [restore](#restore)'s), and its term statistics written whole from that count.
+  `knowledge_content_recount_now_concurrency` term ranges at once; see [restore](#restore)),
+  and its term statistics written whole from that count.
 - The flip writes the target's `placement` row before the directory commits the new entries
   and every other shard's row `active` at the new generation after it, the source's
   included, and the move's row records the source's clock under every lease (`drop_before`).

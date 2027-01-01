@@ -2,10 +2,10 @@
 split and a cutover run (docs/architecture/content-shards.md#restore), with no ClickHouse:
 the store's reads and inserts faked over a namespace's live postings and a `term_df` that
 takes each inserted delta once a token. Its term ranges run up to
-`knowledge_content_recount_now_concurrency` at a time, within a bounded pool, and write the
-rows, under the tokens, that one range after another writes; a failed range or a stopped
-pass fails the recount with its own error and starts nothing after it, and a retry of the
-same run adds nothing."""
+`knowledge_content_recount_now_concurrency` at a time, within a bounded pool, or within a
+bound shared with other namespaces' recounts, and write the rows, under the tokens, that one
+range after another writes; a failed range or a stopped pass fails the recount with its own
+error and starts nothing after it, and a retry of the same run adds nothing."""
 
 from __future__ import annotations
 
@@ -239,6 +239,32 @@ async def test_the_corrections_are_those_of_one_range_after_another(
     assert one.exact() and eight.exact()
 
 
+async def test_recounts_that_share_a_bound_read_no_more_ranges_at_once_than_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two namespaces' recounts given one bound of 3, as a restore's namespaces share one,
+    read 3 ranges at once between them, and one's failure leaves the other's going."""
+    _ranges(monkeypatch, 8)
+    firsts, live, term_df, plan = _ten_steps()
+    failing, going = Shard(live, term_df, plan), Shard(live, term_df, plan)
+    release = asyncio.Event()
+    for shard in (failing, going):
+        shard.holds = dict.fromkeys(firsts, release)
+    failing.failing.add(firsts[0])
+    slots = asyncio.Semaphore(3)
+    runs = [
+        asyncio.create_task(content_recount.recount_now(cast(Any, shard), ORG, NS, "r1", slots))
+        for shard in (failing, going)
+    ]
+    await _settle()
+    assert failing.running + going.running == 3
+    release.set()
+    with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
+        await runs[0]
+    assert await runs[1] == 10 and going.exact()
+    assert going.most <= 3
+
+
 async def _fail_midway(shard: Shard, firsts: list[int]) -> None:
     """At 5 ranges at a time, the 2nd range's insert lands and waits for its answer, the
     3rd's waits before it lands, and the 4th range's read fails while the 1st's and 5th's
@@ -317,8 +343,8 @@ async def test_a_failure_as_another_range_is_answered_starts_nothing_after_it(
 
 
 async def test_a_stopped_pass_stops_the_recount_as_itself(monkeypatch: pytest.MonkeyPatch) -> None:
-    """At 2 at a time, a stop between the 2nd range's heavy term slices escapes as
-    `PassStopped` itself, not wrapped in an exception group, and no range starts after it."""
+    """At 2 at a time, a stop as the 2nd range reads its heavy term escapes as `PassStopped`
+    itself, not wrapped in an exception group, and no range starts after it."""
     live, term_df, plan = _namespace(3)
     steps = recount_steps(plan.postings, plan.heavy, 50, 0, LAST_TERM)
     assert steps[1].heavy
