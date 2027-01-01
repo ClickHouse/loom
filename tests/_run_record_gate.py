@@ -11,15 +11,11 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _run_reads_gate_never_opened() -> Iterator[None]:
-    """No process of the deployment has found the run record's gate open: its key reads
-    absent and takes no write, with no statement, and no test carries this process's answer
-    to the next. A key that a server, or a lifespan run in this process, stored on an
-    integration test's stores would otherwise make a test that sends no heartbeat refuse a
-    bot 503 `fleet_unread`. The gate still opens on a live replica at the migration, such
-    as CI's server. A test of the gate replaces `gate_opened` and `note_gate_opened` in
-    `server.memory.store.run_reads`. (Not the `monkeypatch` fixture: an autouse fixture
-    that takes it makes every test's monkeypatch outlive the unit suite's process-state
-    check.)"""
+    """Each test starts with the run record's gate never opened: its key reads absent and is
+    never written, and the process's cached answer is reset before and after. A key a server
+    or an in-process lifespan stored would otherwise make a test with no heartbeat refuse a
+    bot 503 `fleet_unread`. A gate test patches `gate_opened` and `note_gate_opened`
+    itself."""
     from server.memory.app import run_reads
     from server.memory.store import run_reads as store
 
@@ -31,6 +27,8 @@ def _run_reads_gate_never_opened() -> Iterator[None]:
 
     # Before too: a module-scoped fixture may have asked the gate before this one ran.
     run_reads._reset_for_tests()
+    # Not the monkeypatch fixture: taken by an autouse fixture, it outlives the unit suite's
+    # process-state check.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(store, "gate_opened", absent)
         patch.setattr(store, "note_gate_opened", no_write)
