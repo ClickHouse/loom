@@ -779,8 +779,9 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
             ]
             # Once the hold is let go, the release leg runs the wait the restore wrote.
             await pg.execute("UPDATE loom.legal_holds SET state = 'released' WHERE org = $1", org)
-            content_directory.clear()
-            await content_erasure.finish_waits(content_holds.Released(), float("inf"))
+            released = content_holds.Released()
+            await content_erasure.finish_waits(released, float("inf"))
+            assert (released.waits, released.failed, released.unreadable) == (1, [], 0)
             row = await new.query_one(head_sql, keys)
             assert row is not None and row["state"] == "erased"
             assert [w["done"] for w in await new.query_all(waits_sql, keys)] == [1]
