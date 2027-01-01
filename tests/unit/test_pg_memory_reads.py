@@ -1386,15 +1386,26 @@ async def test_live_sibling_heads_bind_the_suffix_and_each_base_once(fake: _PG) 
     assert fake.calls == []
 
 
+# The bounds of a pick that reads every agent, user, session and run.
+_EVERY_ROW: dict[str, Any] = {
+    "agent": None,
+    "user_id": None,
+    "session_id": None,
+    "session_ids": [],
+    "run_id": None,
+}
+
+
 async def test_newest_live_ids_bind_each_pair_once_and_never_an_unstorable_one(fake: _PG) -> None:
     """One statement over the exact pairs, inside the scope; that it picks the newest live
     head through the live-head index is proven against a real Postgres."""
-    assert await pg_memory.newest_live_ids("o", [("n", NUL)], scope=WHOLE_NAMESPACE) == []
-    assert await pg_memory.newest_live_ids(NUL, [("n", "k")], scope=WHOLE_NAMESPACE) == []
+    every = _EVERY_ROW
+    assert await pg_memory.newest_live_ids("o", [("n", NUL)], scope=WHOLE_NAMESPACE, **every) == []
+    assert await pg_memory.newest_live_ids(NUL, [("n", "k")], scope=WHOLE_NAMESPACE, **every) == []
     assert fake.calls == []
     fake.rows = [{"memory_id": "m", "namespace": "n", "memory_key": "k"}]
     rows = await pg_memory.newest_live_ids(
-        "o", [("n", "k"), ("n", "k"), ("n", NUL)], scope=OWN_SESSION
+        "o", [("n", "k"), ("n", "k"), ("n", NUL)], scope=OWN_SESSION, **every
     )
     assert rows == [{"memory_id": "m", "namespace": "n", "memory_key": "k"}]
     sql, args = fake.only()
@@ -1408,11 +1419,12 @@ async def test_newest_live_ids_pick_inside_the_readers_label_condition(fake: _PG
     (`test_served_reads_sql`), whose condition is the same rule."""
     shadow = "n~derived"
     label = LabelScope(targets=("n",), shadows={shadow: (8,)})
-    await pg_memory.newest_live_ids("o", [(shadow, "k")], scope=WHOLE_NAMESPACE, label=label)
+    asked: dict[str, Any] = {"scope": WHOLE_NAMESPACE, **_EVERY_ROW}
+    await pg_memory.newest_live_ids("o", [(shadow, "k")], label=label, **asked)
     sql, args = fake.only()
     assert args[:3] == ("o", [shadow], ["k"]) and shadow in args[3:] and "label_set_id" in sql
     fake.calls.clear()
-    await pg_memory.newest_live_ids("o", [(shadow, "k")], scope=WHOLE_NAMESPACE)
+    await pg_memory.newest_live_ids("o", [(shadow, "k")], **asked)
     sql, args = fake.only()
     assert len(args) == 3 and "label_set_id" not in sql
 

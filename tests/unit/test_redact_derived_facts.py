@@ -238,7 +238,15 @@ async def _counted(ch: _StatefulLocalCH) -> list[str]:
     """The objects of the operands the aggregate over the namespace's bike purchases
     counts, sorted."""
     out = await ms.fetch_derived_aggregate(
-        ch, org="o", namespace="n", category="bikes", session_id=None, session_ids=[]
+        ch,
+        org="o",
+        namespace="n",
+        category="bikes",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert out is not None and out["count"] == len(out["items"])
     return sorted(item["object"] for item in out["items"])

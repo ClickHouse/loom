@@ -3115,6 +3115,9 @@ jobs:
       LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
       LOOM_TRUSTED_CALLERS: gateway
+      # Delegation on: the leakage file's delegated read case reads as a person through a
+      # bot's delegation token, which a server with delegation off refuses.
+      LOOM_AUTH_DELEGATION_ENABLED: "true"
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
@@ -3198,9 +3201,12 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      # `-rfEs --no-fold-skipped`: the short summary names each failed, errored and skipped
+      # case by its node id, a skip with its reason. Without the flag pytest folds skips
+      # that share a `pytest.skip` call into one line that names no case.
       - name: pytest tenant isolation
         run: >-
-          pytest -q
+          pytest -q -rfEs --no-fold-skipped
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
           tests/integration/test_role_matrix.py

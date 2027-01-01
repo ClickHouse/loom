@@ -1347,7 +1347,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
     recency and length orders are one plain statement. Every shape the
     service builds — default, agent-bound with a user (the key-prefix
     variant), case-insensitive, a long number matched on digits, the
-    recency order and the length order — goes through `EXPLAIN QUERY TREE`."""
+    recency order, the length order and a read filtered to a run — goes through
+    `EXPLAIN QUERY TREE`."""
     from server.memory import store as memory_repo
 
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -1358,6 +1359,7 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         {"identifiers": ["20202201042", "SampleUser"]},
         {"order": "recency"},
         {"query_embedding": None},
+        {"run_id": "r1"},
     ]
     for v in variants:
         ch = StubCH()
@@ -1370,8 +1372,10 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            user_id=None,
             session_id=None,
             session_ids=[],
+            run_id=None,
             ch=ch,
         )
         kw.update(v)
@@ -1399,9 +1403,11 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         markers=["root cause"],
         session_id=None,
         session_ids=[],
+        run_id=None,
+        user_id=None,
     )
     calls += ch.query_all_calls
-    assert len(calls) == 6 + 1
+    assert len(calls) == 7 + 1
     for i, (sql, params) in enumerate(calls):
         assert "PREWHERE" not in sql
         try:
