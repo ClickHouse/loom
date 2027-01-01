@@ -2223,13 +2223,15 @@ async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
 async def test_on_the_real_tables_the_census_counts_the_admitted_reached_rows_left() -> None:
     """One statement over every reach table: a reached row the plan admits counts, a
     tombstone too, as the step deletes it; a reached row the plan leaves, a row of another
-    set and a row of another namespace do not."""
+    set and a row of another namespace do not. The change requests' asks, which it reads in
+    a statement of its own, hold none here."""
     cols = "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, value"
     ch = clickhouse_local.LocalCH(
         *(
             clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
             for t in steps_labels.REACH_TABLES
         ),
+        clickhouse_local.ddl("memory_change_requests"),
         f"INSERT INTO loom.memory ({cols}, version, label_set_id, reach_removed, tombstoned_at) "
         "VALUES "
         "('o', 'c~derived', 'a', '-', '-', generateUUIDv4(), 'late', 'semantic', 'v', 1, 7, [], "

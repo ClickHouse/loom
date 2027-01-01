@@ -49,7 +49,7 @@ from server.memory.store import reads as memory_reads
 from server.observability import invocation
 from server.transport.http import server_timing_header
 from tests.unit.claims_fake import memory_claims
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.memory_store import MemoryStore, heads_from
 from tests.unit.test_labelled_row_rewrites import (
     BOT,
@@ -632,6 +632,49 @@ async def test_an_erasure_of_a_label_namespace_takes_the_requests_its_label_reac
         "SELECT namespace, label_set_id FROM loom.memory_change_requests"
     )
     assert left == [{"namespace": "c", "label_set_id": 8}]
+
+
+class SentCH(KeptCH):
+    """A `KeptCH` that records the statements it reads with."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        self.sent.append(sql)
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_the_census_of_a_label_erasure_counts_the_reached_requests_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the census of what a label erasure's step leaves (`label_reach.residue`,
+    through `steps_labels.count_reached`) misses a request its reach takes, stored by a
+    late ask after the step read: the erasure would complete beside it. One the plan admits
+    counts, judged as a row of its label as the step deletes it; one the plan leaves, one
+    of another set and one of another namespace do not. The requests' statement is sent on
+    every call, whatever either statement finds."""
+    monkeypatch.setattr(steps_labels, "REACH_TABLES", ("loom.memory",))
+    ch = SentCH(tmp_path, ddl_less_vector_codec("memory"), ddl("memory_change_requests"))
+    await ch.insert(
+        domain.TABLE,
+        [
+            _ask("c", "r1", input_namespaces=["r#5"], label_set_id=7),
+            _ask("c", "r2", input_namespaces=["r#5", "q#1"], label_set_id=8),
+            _ask("c", "r3", input_namespaces=["q#5"], label_set_id=9),
+            _ask("e", "r4", input_namespaces=["r#5"], label_set_id=7),
+            _ask("d", "r5", reach_removed=["r#5:everyone"]),
+        ],
+    )
+    table = domain.TABLE
+    assert await steps_labels.count_reached(ORG, "c~derived", [7, 8], [], [7], ch=ch) == {table: 1}
+    every = await steps_labels.count_reached(ORG, "c~derived", [7, 8], [], None, ch=ch)
+    assert every == {table: 2}
+    removed = await steps_labels.count_reached(ORG, "d", [], ["r#5:everyone"], None, ch=ch)
+    assert removed == {table: 1}
+    assert await steps_labels.count_reached(ORG, "f~derived", [7], [], None, ch=ch) == {}
+    assert len(ch.sent) == 8
 
 
 def test_a_request_stores_its_label_in_the_memory_rows_columns() -> None:

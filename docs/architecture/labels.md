@@ -9650,7 +9650,8 @@ which store the labels rows carry as they are, and a derivation (an embedding, a
 summary) that read a reached row before the step deleted it and copies the row's label.
 So the namespace's residue census reads the reached rows again as the step reads them and
 counts those the request's plan admits that are still stored (`label_reach.residue`): the
-rows of each table the step erases from (`steps_labels.count_reached`), the document
+rows of each table the step erases from and the change requests' asks it takes as rows of
+their label, read in a statement of their own (`steps_labels.count_reached`), the document
 versions at an address no hold covers, and under the Postgres authority the heads
 (`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
 erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
