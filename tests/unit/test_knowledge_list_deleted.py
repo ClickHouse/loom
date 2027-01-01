@@ -554,9 +554,18 @@ def _audit(
     )
 
 
+class _AuditCH(LocalCH):
+    """A `LocalCH` that answers an audit row's `ts` as a datetime, as the server's client
+    reads a `DateTime64` back, so the events read ranks rows by their time."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        return [r | {"ts": datetime.fromisoformat(r["ts"])} if "ts" in r else r for r in rows]
+
+
 def _logged(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
     """The removal events read by the server's statement over `rows`, the whole audit log."""
-    local = LocalCH(ddl("audit_log"), *rows)
+    local = _AuditCH(ddl("audit_log"), *rows)
     monkeypatch.setattr(document_state, "removal_events", _READ_EVENTS)
     monkeypatch.setattr(deletions, "_default_client", lambda: local)
 
@@ -599,15 +608,55 @@ def _judged(monkeypatch: pytest.MonkeyPatch, *, admitted: bool) -> None:
     monkeypatch.setattr(audit_label, "served", served)
 
 
+def _bulk_delete(at: datetime) -> str:
+    """Bo's `knowledge.bulk_delete` of `a.md` and `b.md`, a labelled document stored in the
+    derived shadow: its one audit row names both addresses and carries b's label."""
+    return _audit(
+        at,
+        "knowledge.bulk_delete",
+        "eng",
+        {"source_uris": ["a.md", "b.md"], audit_label.FIELD: _LABELLED},
+        "human:bo",
+    )
+
+
 @_SQL
+@pytest.mark.parametrize(
+    ("admitted", "by"),
+    [(True, "human:bo"), (False, "human:ana")],
+    ids=["label served", "label not served"],
+)
 async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool, by: str
+) -> None:
+    """Fails when the events read ignores the labels an audit row carries: ana deleted
+    `a.md`, and ten minutes later bo's bulk delete of `a.md` and the labelled `b.md` found
+    `a.md` gone and removed `b.md`. A writer outside b's label lists `a.md` and reads it as
+    deleted by bo, from an audit row `audit.list` withholds from them, and not by ana. A
+    writer served the label reads the newest delete of the rows it is served, bo's."""
+    world.rows = [doc("a.md")]
+    world.counts = {
+        "a.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _judged(monkeypatch, admitted=admitted)
+    _logged(
+        monkeypatch,
+        _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
+        _bulk_delete(AT + timedelta(minutes=10)),
+    )
+    assert _why((await world.page()).rows) == {"eng": ("person", by, "", 3)}
+
+
+@_SQL
+async def test_a_document_a_withheld_bulk_delete_removed_names_no_one(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the events read ignores the labels an audit row carries: bo, whose label
-    scope admits the derived shadow's label, deleted the shadow's document at an address
-    whose namespace document ana had deleted. A writer outside that label, who lists the
-    namespace's row alone, reads it as deleted by bo, from an audit row `audit.list`
-    withholds from them, and not by ana."""
+    """Fails when the events read ignores the labels an audit row carries: bo's bulk delete
+    removed `a.md` and the labelled `b.md`, and its one audit row carries b's label. A
+    writer outside that label lists `a.md` and reads it as deleted by bo, from an audit row
+    `audit.list` withholds from them; it reads no one, as if no delete had happened."""
     world.rows = [doc("a.md")]
     world.counts = {
         "a.md": RestorableCounts(
@@ -615,18 +664,8 @@ async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_r
         )
     }
     _judged(monkeypatch, admitted=False)
-    _logged(
-        monkeypatch,
-        _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
-        _audit(
-            AT + timedelta(minutes=10),
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
-    )
-    assert _why((await world.page()).rows) == {"eng": ("person", "human:ana", "", 3)}
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
+    assert _why((await world.page()).rows) == {"eng": ("", "", "", 3)}
 
 
 @_SQL
@@ -635,22 +674,16 @@ async def test_a_row_whose_events_carry_more_label_lists_than_the_bound_reads_no
     world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
     """Fails when a row whose candidate events carry more label lists than
-    `deletions.LABEL_SETS_MAX` is answered from the lists the read kept: whether the
+    `deletions.LABEL_LISTS_MAX` is answered from the lists the read kept: whether the
     caller's event is among them then turns on rows the caller may not be served. Past the
     bound the row reads as one with no event, whatever the caller's label scope."""
-    monkeypatch.setattr(deletions, "LABEL_SETS_MAX", 1)
+    monkeypatch.setattr(deletions, "LABEL_LISTS_MAX", 1)
     world.rows = [doc("a.md")]
     _judged(monkeypatch, admitted=admitted)
     _logged(
         monkeypatch,
         _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
-        _audit(
-            AT + timedelta(minutes=10),
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
+        _bulk_delete(AT + timedelta(minutes=10)),
     )
     assert _why((await world.page()).rows) == {"eng": ("", "", "", 0)}
 
@@ -661,9 +694,10 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
     world: _World, monkeypatch: pytest.MonkeyPatch, per_item: bool
 ) -> None:
     """Fails when the deleted list shows who deleted a row from a delete row whose label
-    set the caller's scope reads through items and does not mark the answer as one that
-    read a mirror (`audit_label.answered`), as a reader that shows audit rows marks it:
-    the answer's `Server-Timing` then keeps its store parts. A plain set marks nothing."""
+    set the caller's scope reads through items, here bo's bulk delete that also removed
+    the labelled `b.md`, and does not mark the answer as one that read a mirror
+    (`audit_label.answered`), as a reader that shows audit rows marks it: the answer's
+    `Server-Timing` then keeps its store parts. A plain set marks nothing."""
 
     async def load(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(
@@ -674,16 +708,7 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
 
     monkeypatch.setattr(label_scope, "_loader", load)
     world.rows = [doc("a.md")]
-    _logged(
-        monkeypatch,
-        _audit(
-            AT,
-            "knowledge.delete",
-            "eng",
-            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
-            "human:bo",
-        ),
-    )
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
     with request_work.bind(request_work.RequestWork()):
         rows = (await world.page()).rows
         marked = request_work.mirror_marked()

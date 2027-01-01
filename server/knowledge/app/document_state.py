@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params, label_scope, request_work
+from server.core import audit_label, ch_params, label_scope, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.naming import target_of
 from server.knowledge.app import copy_freshness
@@ -183,14 +183,13 @@ async def removal_events(
     request is served counts (`audit_label.served_labels`), and the labels of the rows
     answered are noted on the request as a reader that shows audit rows notes them
     (`audit_label.answered_labels`). A row with none is absent, and so is one whose
-    candidates carry more than `deletions.LABEL_SETS_MAX` distinct label lists, the
+    candidates carry more than `deletions.LABEL_LISTS_MAX` distinct label lists, the
     unlabelled one included, served or not."""
-    from server.core import audit_label
     from server.knowledge.store import deletions
 
     found = await deletions.removal_events(org, namespace, deleted_at)
     lists = Counter(_event_key(r) for r in found)
-    rows = [r for r in found if lists[_event_key(r)] <= deletions.LABEL_SETS_MAX]
+    rows = [r for r in found if lists[_event_key(r)] <= deletions.LABEL_LISTS_MAX]
     shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
     out: dict[tuple[str, str], tuple[RemovalEvent, str]] = {}
     for r in rows:

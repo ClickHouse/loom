@@ -327,3 +327,36 @@ def test_a_key_is_found_under_a_name_of_any_bytes() -> None:
         )
     )
     assert [(r["doc_namespace"], r["actor"]) for r in got] == [("équipe", "human:ana")]
+
+
+def test_a_key_answers_one_label_list_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the statement's bound on a key's rows moves: with the cap at one list, a
+    key whose candidate rows carry three label lists answers exactly two rows, one past
+    the cap, which tells the caller the cap was passed."""
+    monkeypatch.setattr(deletions, "LABEL_LISTS_MAX", 1)
+
+    def labelled(set_id: int) -> list[dict[str, Any]]:
+        return [{"namespace": "team~derived", "label_set_id": set_id, "input_namespaces": []}]
+
+    rows = [
+        ddl("audit_log"),
+        _row(
+            "2030-01-01 05:00:00", "knowledge.delete", "team", {"source_uri": "v.md"}, "human:ana"
+        ),
+        *(
+            _row(
+                f"2030-01-01 05:0{n}:00",
+                "knowledge.delete",
+                "team",
+                {"source_uri": "v.md", audit_label.FIELD: labelled(20 + n)},
+                "human:bo",
+            )
+            for n in (1, 2)
+        ),
+    ]
+    got = asyncio.run(
+        deletions.removal_events(
+            "acme", "team", {("team", "v.md"): _T + timedelta(hours=5)}, ch=LocalCH(*rows)
+        )
+    )
+    assert [(r["doc_namespace"], r["source_uri"]) for r in got] == [("team", "v.md")] * 2

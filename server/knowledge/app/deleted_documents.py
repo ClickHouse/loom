@@ -173,14 +173,11 @@ def _sources(row: Mapping[str, Any]) -> list[str]:
 
 async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     """The reads behind each row's reason: one events read, keyed by the name each row is
-    stored under and its address, each row's from its own deletion time, so a target's row
-    and a shadow's row at one address are not both read from one of their times and a
-    move counts only for the row under the name it left; for a page with source copies
-    one sources read and one exclusion-lists read, and one retirement read when a copy has
-    no event of its own. The events are read under `ns`, where a delete files its row
-    whichever name the document is stored under; that row names no stored name, so of two
-    such rows on the page the older answers no event of a later removal of the newer
-    (`_later_events_left_out`)."""
+    stored under and its address, each row's from its own deletion time: a delete's row,
+    filed under `ns` whichever name the document is stored under, counts for either name,
+    and a move's own row only for the row under the name it left; for a page with source
+    copies one sources read and one exclusion-lists read, and one retirement read when a
+    copy has no event of its own."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
     events = await document_state.removal_events(

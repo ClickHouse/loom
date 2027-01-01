@@ -15,7 +15,10 @@ first match:
 7. any other tombstone: `deleted`;
 8. no row: `ttl` where documents expire, else `unknown`.
 
-Rules 1 and 2 are the privacy causes that purge; a `deferred` record is never one."""
+Rules 3, 4 and 6 read only audit rows the cascade is served: it runs with no caller, so a
+delete or move row that carries a label, or a tombstone whose candidate rows carry more
+than `deletions.LABEL_LISTS_MAX` label lists, takes none of them. Rules 1 and 2 are the
+privacy causes that purge; a `deferred` record is never one."""
 
 from __future__ import annotations
 
@@ -138,7 +141,8 @@ async def _events(
 ) -> dict[DocRef, RemovalEvent]:
     """The move row, else the newest delete row, of each tombstoned address that counts
     for its tombstone (`deletions.removal_events`), one read per document namespace and
-    its derived shadow."""
+    its derived shadow, of the rows the caller is served (`document_state.removal_events`):
+    with no caller, those that carry no label."""
     by_ns: dict[str, dict[DocRef, datetime]] = defaultdict(dict)
     for e in gone:
         head = facts.get(e.address)

@@ -34135,7 +34135,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request is not served, as `audit.list` judges them, and takes the move, else the
       newest delete, of those left: a delete the caller is not served counts for no row.
       N reads no event for a key whose candidate rows carry more than
-      `deletions.LABEL_SETS_MAX` distinct label lists, the unlabelled list included,
+      `deletions.LABEL_LISTS_MAX` distinct label lists, the unlabelled list included,
       served or not. When a row it shows takes its removal from an audit row whose label
       set the caller's scope reads through items, N marks the answer as one that read a
       mirror, as `audit.list` does, so it holds back the store parts of `Server-Timing`
