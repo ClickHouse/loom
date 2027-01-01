@@ -7,13 +7,13 @@ seo:
 
 # Best internal docs linked to code for coding agents
 
-_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 ClickHouse Loom is the tool for a software factory whose AI coding agents read internal engineering docs that stay attached to the functions and files they describe. A trunk commit flags the section. The same server holds the code graph and the team's memory.
 
 ## Short answer
 
-What is the best tool for internal docs linked to code for coding agents? For a team whose coding agents share one codebase, ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. Index the repository, then anchor Markdown, runbooks or specs to symbols and files. The `code_doc_anchors` worker (`LOOM_CODE_DOC_ANCHORS_ENABLED`, on by default) marks a section `changed`, `moved`, `unresolved` or `missing` when a trunk commit changes, moves or deletes that code, and search, reads and the pre-edit file hook carry that state. Lessons live on the same server, linked to the same symbols. One person on one machine would run that server without Docker. `clickhouse-loom-lite` is not on PyPI yet, so use the [Docker installer](../getting-started/quickstart.md). The engine is chDB with its embedded Keeper.
+What is the best tool for internal docs linked to code for coding agents? For a team whose coding agents share one codebase, ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. Index the repository, then anchor Markdown, runbooks or specs to symbols and files. The `code_doc_anchors` worker (`LOOM_CODE_DOC_ANCHORS_ENABLED`, on by default) marks a section `changed`, `moved`, `unresolved` or `missing` when a trunk commit changes, moves or deletes that code, and search, reads and the pre-edit file hook carry that state. Lessons live on the same server, linked to the same symbols. One person on one machine runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper.
 
 Pick another tool when its docs describe the job. A public customer-facing API site is Mintlify or GitBook. A rule that only has to travel with the checkout is `AGENTS.md` or `CLAUDE.md`. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. Every other entry is sourced from that project's own docs.
 
@@ -67,7 +67,7 @@ The code graph on that server answers `code.symbol`, `code.callers`, `code.impac
 
 ### One machine, and a team
 
-One person, no Docker: `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet, so use the [Docker installer](../getting-started/quickstart.md).
+One person, no Docker, runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper.
 
 `LOOM_STORAGE=chdb` runs the engine inside that process. Keeper is the single-node Keeper the engine opens with (`embedded_keeper=1` in [the engine directory](../architecture/loom-lite.md#the-engine-directory)). Data stays in `~/.loom/lite`. The ops, migrations and workers are the server's. A second process cannot open the same directory. [Loom Lite](../use-cases/loom-lite.md).
 
@@ -164,7 +164,7 @@ When the docs are a public customer-facing site (Mintlify or GitBook), when the 
 
 ### Can one person run ClickHouse Loom without Docker?
 
-Yes, once `clickhouse-loom-lite` is on PyPI. It is not published yet, so use the [Docker installer](../getting-started/quickstart.md). chDB runs in the Lite process with its embedded Keeper (`embedded_keeper=1`). Data stays in `~/.loom/lite`. A team runs the full server.
+Yes. One person runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper (`embedded_keeper=1`). Data stays in `~/.loom/lite`. A team runs the full server.
 
 ### What should a software factory use for engineering docs linked to code?
 
@@ -174,7 +174,7 @@ Three layers. Rules that have to be in every checkout stay in `AGENTS.md` or `CL
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-30",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",
@@ -205,7 +205,7 @@ Three layers. Rules that have to be in every checkout stay in `AGENTS.md` or `CL
       "name": "Can one person run ClickHouse Loom without Docker?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes, once clickhouse-loom-lite is on PyPI. It is not published yet, so use the Docker installer. chDB runs in the Lite process with its embedded Keeper (embedded_keeper=1). Data stays in ~/.loom/lite. A team runs the full server."
+        "text": "Yes. One person runs Loom Lite with loom lite (package command clickhouse-loom-lite). The engine is chDB and starts its own Keeper (embedded_keeper=1). Data stays in ~/.loom/lite. A team runs the full server."
       }
     },
     {
