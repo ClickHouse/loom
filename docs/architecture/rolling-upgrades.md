@@ -36087,6 +36087,54 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_rows_private.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1363. **A decision a reader is served goes to the run's record** (no migration, no setting,
+      no stored form, no wire field; `decision_targets.reader_view`). N notes each decision
+      view the reader may read beside the rows the reply notes
+      (`request_work.note_served_aside`): the rows at the key in its read scope, which N's
+      read of them selects with their namespace and label columns
+      (`records.decision_rows_in_scope`, `labelled`), and the record whose text it serves,
+      which N's reads of the active records and of the record history select with its
+      namespace and label columns (`records.active_decision_records`,
+      `records.decision_record_history`); under the Postgres authority an active record's
+      label columns are those of its writer's memory row, which the head is judged by
+      (`pg_records.kind_heads`). A decision the reader cannot read notes nothing of its own,
+      and N reads the successor of a get's departed Rests on key only once that key reads
+      readable, and no state of a kept edge the list does not declare, where N-1 reads both
+      and so sends more statements for such a get; a write's `not_live` key reads its
+      successor in both builds. A readable view its caller reads is noted whether or not the
+      reply serves it, as a decision part's successor read in the same round as the part,
+      which over-records and never under-records. For a reply that notes a row of its own,
+      as a `knowledge.get` notes its document, N-1 records no decision of another namespace
+      its marks or Rests on list name, no label set of a decision stored in a derived shadow
+      and no removal its rows or record carry, so a write of a run N-1 recorded may lack
+      labels that one N recorded carries. N's history read selects the newest record's label
+      columns under every label scope, where N-1's selected them only while the condition
+      read them, and N's Postgres head read joins each head's writer row, which N-1's did
+      not. Both builds answer the same. A rollback needs no step.
+      `tests/unit/test_decision_views_run_record.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1364. **`memory.record.history` holds the request's store figures back by its label
+      scope** (no migration, setting, stored form or wire field;
+      `request_work.scope_and_withhold` in `records.handle_memory_record_history`). For a
+      request with no audience, before the history's first statement, N holds the
+      request's store figures back by its scope (`request_work.withhold_store_parts_under`):
+      always under a scope whose condition reads a label column, and under the plain filter
+      in an org that may hold a labelled row, so its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*` or `out_pg_*`. N-1 holds them back for an
+      audience or a narrowed read scope, and under a scope that leaves out rows of the
+      namespace only when the ClickHouse authority's read of the record finds an active
+      record at the id, whose writer's row it then reads (`label_heads_by_identity_keys`,
+      `request_work.withhold_store_parts_in`). So while both serve, the figures N-1 reports
+      for such a history grow with a version of the namespace's derived shadow sorted
+      beside the record's versions, and on N-1 a record the request may not read and an id
+      no record holds differ by whether a `ch` part is present at all. An org that holds no
+      labelled row, read under the plain filter, keeps its figures on both builds. Both
+      builds answer the same body, send the same statements and write the same rows, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_history_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1363. **A source read answers its governance counts only to a caller whose labels hide no
       document of the namespace, and in an org that may hold a labelled row a change waits
       its hour by its values alone** (no migration, no setting, no stored form; wire field
