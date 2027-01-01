@@ -32,6 +32,7 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.session_reach import session_reach
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.probation import UNHELD_TURN_SQL
 from server.memory.domain.prompt_fence import printed_key
 from server.memory.domain.provenance import fenced_class
@@ -104,7 +105,7 @@ async def fetch_turns_with_literal(
               AND namespace = {{ns:String}}
               AND role = 'user'
               AND positionCaseInsensitive(content, {{lit:String}}) > 0{in_scope}
-            ORDER BY evidence_id, created_at DESC
+            ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC
             LIMIT 1 BY evidence_id
         )
         WHERE tombstoned_at IS NULL AND {in_reach}{unheld}

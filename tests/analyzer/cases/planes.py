@@ -4280,7 +4280,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
     its counts alone, the open decisions of departed owners and those whose owner their
     item's list does not admit; then S-Q2's marked keys, with and without a key and a
-    cursor."""
+    cursor, and under the Postgres authority, where it reads no status of `loom.memory`."""
+    from unittest import mock
+
+    from server.core import pg
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4316,6 +4319,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
+    with mock.patch.object(pg, "enabled", return_value=True):
+        await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
 
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
