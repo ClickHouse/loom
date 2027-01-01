@@ -3,13 +3,12 @@ the abstention when nothing fused, and the score explanation."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.routes import _scoped_route
-from server.code.app.search.script_evidence import fit_factory
+from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
@@ -184,8 +183,8 @@ async def _serve_page(
             and len(result.units) == min(len(ranked), top_k)
             and any(result.units[i].elided for i in group)
             and (
-                alternative := await asyncio.to_thread(
-                    fit_factory, ranked[:top_k], group, token_budget
+                alternative := await factory_page(
+                    ranked[:top_k], group, token_budget, result.budget
                 )
             )
         ):

@@ -10,6 +10,7 @@ from server.code.app.search.related_methods import place_related
 from server.code.app.search.script_evidence import fit_factory, select_script
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.deadline import Budget
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 
@@ -152,6 +153,8 @@ def test_multiple_receiver_calls_do_not_identify_one_helper() -> None:
     "text",
     [
         "// return this.#printer.formatText(data)",
+        "const ratio = a / b; // return this.#printer.formatText(data);",
+        "const ratio = a / b; /* return this.#printer.formatText(data); */",
         "/* return this.#printer.formatText(data); */",
         "const example = 'return this.#printer.formatText(data)';",
         "const example = `placeholder\nreturn this.#printer.formatText(data)`;",
@@ -330,6 +333,65 @@ def test_an_unavailable_grammar_keeps_the_normal_page(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(script_evidence, "_parser", Mock(side_effect=ImportError))
     assert fit_factory([_TOGGLE, _ACTION, _GUARD], (0, 1, 2), 450) is None
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+def test_a_window_cannot_start_inside_a_comment(continuation: bool) -> None:
+    text = _ACTION.body.replace("  api.notify", "  const ratio = a / b; /*\n  api.notify")
+    text = text.replace("  return api;", "  */\n" + "  log();\n" * 120 + "  return api;")
+    if continuation:
+        text = "// … continued from export function sender(\n" + text[text.index("  api.notify") :]
+    factory = _unit(_ACTION.path, _ACTION.symbol, text)
+    if continuation:
+        factory.end_line -= 1
+    assert select_script([_TOGGLE, factory, _GUARD], _TOGGLE_QUERY) == ()
+    assert fit_factory([_TOGGLE, factory, _GUARD], (0, 1, 2), 350) is None
+
+
+async def test_an_expired_request_keeps_the_page_without_parsing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.search import script_evidence
+
+    parser = Mock(side_effect=ImportError)
+    monkeypatch.setattr(script_evidence, "_parser", parser)
+    lead = _TOGGLE.model_copy(update={"via": "both"})
+    body = _ACTION.body.replace("  return api;", "  log();\n" * 180 + "  return api;")
+    factory = _unit(_ACTION.path, _ACTION.symbol, body)
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    order = place_related(st, [lead, factory, _GUARD], _TOGGLE_QUERY, [])
+    st.result.budget = Budget(0)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=3,
+        token_budget=350,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=_TOGGLE_QUERY,
+    )
+    parser.assert_not_called()
+    assert st.result.budget.partial
+    assert (st.result.units, st.result.tokens_returned) == budget_units(order, 350)
+
+
+def test_the_first_parse_can_use_up_the_time_for_the_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.search import script_evidence
+
+    deadline = Mock(spec=Budget)
+    deadline.left_ms.side_effect = [20, 0]
+    window = Mock(return_value=_ACTION)
+    monkeypatch.setattr(script_evidence, "_source_window", window)
+    assert fit_factory([_TOGGLE, _ACTION, _GUARD], (0, 1, 2), 1, deadline) is None
+    window.assert_called_once()
 
 
 @pytest.mark.parametrize("case", ["chain", "split", "gap", "overlap", "another", "duplicate"])

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import NamedTuple
 
 from server.code.app.search.called_helpers import _SCRIPT
 from server.code.app.search.priors import _noise_path, query_names_file
+from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
@@ -32,7 +34,9 @@ _LOOKUP = re.compile(
 # quoted keys for registrations and discard the rest of the literal.
 _NON_CODE = re.compile(
     r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?"""
-    r"|`(?:\\.|[^`\\])*`?|/(?:\\.|[^/\\\n])+/[dgimsuvy]*",
+    r"|`(?:\\.|[^`\\])*`?"
+    # Division must not eat the opening slash of a following comment.
+    r"|(?:(?<=[=(:,;!&|?\[])|(?<==>)|(?<=\breturn))[ \t]*/(?![*/])(?:\\.|[^/\\\n])+/[dgimsuvy]*",
     re.S,
 )
 _MEMBER = r"(?<![\w.$])this\.#?(\w+)\.(\w+)\s*\("
@@ -98,10 +102,15 @@ def _code(u: CodeUnit) -> str:
     )
     if not lines:
         return ""
-    return _NON_CODE.sub(
+    code = _NON_CODE.sub(
         lambda m: m[0] if m[0][0] in "'\"" and m[0][1:-1].isidentifier() else " ",
         "".join(lines),
     ).strip()
+    # A continuation can start inside a block comment. Only keep an
+    # unmasked slash between ordinary operands.
+    if "/" in code and re.search(r"(?<![\w)\]])/|/(?![\w(\[])", re.sub(r"[ \t]+", "", code)):
+        return ""
+    return code
 
 
 def _method(u: CodeUnit) -> str:
@@ -270,8 +279,10 @@ def _first_line(code: str, site: _Call, guard: bool) -> int | None:
     return code.count("\n", 0, start)
 
 
-def _last_line(path: str, lines: list[str], guard: bool) -> int | None:
+def _last_line(path: str, lines: list[str], first: int, guard: bool) -> int | None:
     """Let the grammar distinguish division, line comments and regular expressions."""
+    prefix = "class Context {\n" if guard else ""
+    data = (prefix + "".join(lines) + ("\n}" if guard else "")).encode()
     try:
         parser = _parser(_grammar_for(path))
         wait = bounded_parse.LockWait(0.025)
@@ -279,7 +290,7 @@ def _last_line(path: str, lines: list[str], guard: bool) -> int | None:
             wait.deadline = min(parent.deadline, wait.deadline)
         token = bounded_parse.LOCK_WAIT.set(wait)
         try:
-            tree = bounded_parse.parse(parser, "".join(lines).encode())
+            tree = bounded_parse.parse(parser, data)
         finally:
             bounded_parse.LOCK_WAIT.reset(token)
     except (
@@ -291,15 +302,18 @@ def _last_line(path: str, lines: list[str], guard: bool) -> int | None:
         bounded_parse.ParseTimeout,
     ):
         return None
-    # Chunks can end in the middle of a later statement. Only the leading
-    # statement can stand on its own and it must occupy complete lines.
-    if not tree.root_node.named_child_count:
-        return None
-    stmt = tree.root_node.named_child(0)
-    if not stmt or stmt.has_error or not stmt.named_child_count or stmt.start_point[0] != 0:
+    # Parse from the start of the chunk. An isolated suffix can turn a
+    # comment or a template string into a valid-looking method assignment.
+    start = len((prefix + "".join(lines[:first])).encode())
+    start += len(lines[first]) - len(lines[first].lstrip(" \t"))
+    stmt = tree.root_node.descendant_for_byte_range(start, start + 1)
+    expected = "if_statement" if guard else "expression_statement"
+    while stmt and stmt.type != expected:
+        stmt = stmt.parent
+    if not stmt or stmt.start_byte != start or stmt.has_error or not stmt.named_child_count:
         return None
     if guard:
-        if stmt.type != "if_statement" or stmt.child_by_field_name("alternative"):
+        if stmt.child_by_field_name("alternative"):
             return None
         block = stmt.child_by_field_name("consequence")
         if not block or block.type != "statement_block":
@@ -319,6 +333,7 @@ def _last_line(path: str, lines: list[str], guard: bool) -> int | None:
         if not value or value.type != "function_expression":
             return None
     last, offset = stmt.end_point
+    last -= int(guard)
     if last >= len(lines) or len(lines[last].rstrip(" \t\r\n").encode()) != offset:
         return None
     suffix = "}" if guard else "};"
@@ -333,9 +348,8 @@ def _source_window(unit: CodeUnit, site: _Call, *, guard: bool) -> CodeUnit | No
         return None
     code = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), "".join(lines))
     first = _first_line(code, site, guard)
-    if first is None or (end := _last_line(unit.path, lines[first:], guard)) is None:
+    if first is None or (last := _last_line(unit.path, lines, first, guard)) is None:
         return None
-    last = first + end
     while guard and first and lines[first - 1].lstrip().startswith("//"):
         first -= 1
     return unit.model_copy(
@@ -351,7 +365,7 @@ def _source_window(unit: CodeUnit, site: _Call, *, guard: bool) -> CodeUnit | No
 
 
 def fit_factory(
-    page: list[CodeUnit], group: tuple[int, ...], budget: int
+    page: list[CodeUnit], group: tuple[int, ...], budget: int, deadline: Budget | None = None
 ) -> tuple[list[CodeUnit], int] | None:
     """If the method, its caller and the guard all fit, keep that exact source."""
     lead, factory, guard = (page[i] for i in group)
@@ -363,6 +377,8 @@ def fit_factory(
     trial = page.copy()
     # Keep the complete caller whenever trimming the factory alone suffices.
     for index in group[1:]:
+        if deadline is not None and not deadline.left_ms():
+            return None
         window = _source_window(page[index], site, guard=index == group[2])
         if not window:
             return None
@@ -371,3 +387,24 @@ def fit_factory(
         if len(units) == len(page) and all(units[i].body and not units[i].elided for i in group):
             return units, tokens
     return None
+
+
+async def factory_page(
+    page: list[CodeUnit], group: tuple[int, ...], budget: int, deadline: Budget | None
+) -> tuple[list[CodeUnit], int] | None:
+    if not page[group[0]].path.endswith(_SCRIPT) or page[group[1]].symbol.count("::") != 1:
+        return None
+    if deadline is not None and not deadline.left_ms():
+        deadline.drop("script excerpt")
+        return None
+    try:
+        async with asyncio.timeout(deadline.left_ms() / 1000 if deadline else None):
+            result = await asyncio.to_thread(fit_factory, page, group, budget, deadline)
+    except TimeoutError:
+        if deadline:
+            deadline.drop("script excerpt")
+        return None
+    if deadline is not None and not deadline.left_ms():
+        deadline.drop("script excerpt")
+        return None
+    return result
