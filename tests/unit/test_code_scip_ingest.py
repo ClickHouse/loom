@@ -1,8 +1,8 @@
 """code.scip_ingest: one part of a chunked SCIP delta upload. Size, count and
 sequence bounds refuse before any write; a part lands with its sha256; the
 batch row is created pending, refreshed by a re-upload, and once applied or
-failed reset only by a part that replaces the one stored; completion counts distinct parts received. Where MCP serves
-the upload ops, a part is accepted only for a namespace with a repository entry."""
+failed reset only by a part that replaces one stored, or is of another commit or part
+count; completion counts distinct parts received. Where MCP serves the upload ops, a part is accepted only for a namespace with a repository entry."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from pydantic import ValidationError as InputValidationError
 from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
 from server.code.store.index.scip_staging import StoredPart
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.settings import settings
 from tests.unit.claims_fake import memory_claims
 
@@ -29,6 +29,7 @@ SHA = "a" * 40
 class _Repo:
     def __init__(self, batch: dict[str, Any] | None = None) -> None:
         self.parts: dict[int, tuple[str, str]] = {}
+        self.copies: dict[int, frozenset[str]] = {}
         self.batch = batch
         self.upserts: list[dict[str, Any]] = []
 
@@ -44,9 +45,10 @@ class _Repo:
         copy: StoredPart,
     ) -> None:
         self.parts[seq] = (payload, payload_hash)
+        self.copies[seq] = self.copies.get(seq, frozenset()) | {payload_hash}
 
     async def stored_scip_part(self, org: str, ns: str, batch_id: str, seq: int) -> StoredPart:
-        return StoredPart(self.parts.get(seq, ("", ""))[1], datetime(1970, 1, 1))
+        return StoredPart(self.copies.get(seq, frozenset()), datetime(1970, 1, 1))
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
         return self.batch
@@ -104,7 +106,7 @@ def test_a_re_uploaded_part_counts_once(repo: _Repo) -> None:
 
 @pytest.mark.parametrize("status", ["applied", "failed"])
 def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status: str) -> None:
-    repo.batch = {"status": status, "created_at": "t0", "total_parts": 2}
+    repo.batch = {"status": status, "created_at": "t0", "total_parts": 2, "commit_sha": SHA}
     _ingest(seq=1)
     assert repo.upserts == []
     assert repo.batch["status"] == status
@@ -112,26 +114,21 @@ def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status
 
 @pytest.mark.parametrize("status", ["applied", "failed"])
 @pytest.mark.parametrize("settled", ["before", "while-it-lands"])
-@pytest.mark.parametrize("sent", ["other-bytes", "other-count", "the-same"])
+@pytest.mark.parametrize("sent", ["other-bytes", "other-count", "other-commit", "the-same"])
 def test_a_settled_batch_is_pending_again_only_for_a_part_that_replaces_its_own(
     repo: _Repo, sent: str, settled: str, status: str
 ) -> None:
     """The apply settles the batch before the upload reads its record, or between that read
     and the part's landing. A part of other bytes than the one stored, or of an upload of
-    another part count, is not what the apply read: the batch is pending again, before the
-    part lands where it was settled before, so a part whose insert got no answer is not
-    taken for a repeat when it is sent again. A part that repeats the one stored, as a
-    request sent again does, leaves the batch settled."""
+    another commit or part count, is not what the apply read: the batch is pending again. A
+    part that repeats the one stored, as a request sent again does, leaves it settled."""
     _ingest(seq=1, payload="{}")
     repo.upserts.clear()
-    done = {"status": status, "created_at": "t0", "total_parts": 2}
+    done = {"status": status, "created_at": "t0", "total_parts": 2, "commit_sha": SHA}
     repo.batch = done if settled == "before" else {**done, "status": "pending"}
     insert = repo.insert_scip_part
-    landing: list[str] = []
 
     async def lands(*args: Any, **kw: Any) -> None:
-        assert repo.batch is not None
-        landing.append(repo.batch["status"])
         await insert(*args, **kw)
         if settled == "while-it-lands":
             repo.batch = done
@@ -141,13 +138,43 @@ def test_a_settled_batch_is_pending_again_only_for_a_part_that_replaces_its_own(
         seq=1,
         payload='{"new": 1}' if sent == "other-bytes" else "{}",
         total_parts=3 if sent == "other-count" else 2,
+        commit_sha="b" * 40 if sent == "other-commit" else SHA,
     )
     if sent == "the-same":
         assert repo.batch == done and repo.upserts == []
         return
     assert repo.batch is not None and repo.batch["status"] == "pending"
-    assert landing == ["pending"]
     assert {u["created_at"] for u in repo.upserts} == {"t0"}
+
+
+@pytest.mark.parametrize("status", ["applied", "failed"])
+@pytest.mark.parametrize("held", ["pending", "settled"])
+@pytest.mark.parametrize("replaces", [True, False])
+def test_a_part_sent_again_after_its_insert_got_no_answer_counts_as_the_one_it_was(
+    repo: _Repo, replaces: bool, held: str, status: str
+) -> None:
+    """A part lands, but its insert gets no answer, so the upload records nothing, and the
+    apply settles the batch on the parts it read before. Sent again, the part repeats the
+    newest copy stored: where that copy replaced another, the batch is pending again, and
+    where it was the first, as the apply read it or no apply did, the batch stays settled."""
+    if replaces:
+        _ingest(seq=1, payload="{}")
+    done = {"status": status, "created_at": "t0", "total_parts": 2, "commit_sha": SHA}
+    repo.batch = done if held == "settled" else {**done, "status": "pending"}
+    repo.upserts.clear()
+    insert = repo.insert_scip_part
+
+    async def unanswered(*args: Any, **kw: Any) -> None:
+        await insert(*args, **kw)
+        raise BackendUnavailableError("no answer")
+
+    repo.insert_scip_part = unanswered  # type: ignore[method-assign]
+    with pytest.raises(BackendUnavailableError):
+        _ingest(seq=1, payload='{"new": 1}')
+    repo.insert_scip_part = insert  # type: ignore[method-assign]
+    repo.batch = done
+    _ingest(seq=1, payload='{"new": 1}')
+    assert repo.batch["status"] == ("pending" if replaces else status)
 
 
 @pytest.mark.parametrize("status", ["pending", "applied"])
@@ -168,6 +195,7 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
         "status": "pending",
         "created_at": "t0",
         "total_parts": 2,
+        "commit_sha": SHA,
         "producer": "typescript",
     }
     _ingest(producer="scip-typescript")

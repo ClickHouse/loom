@@ -19,6 +19,7 @@ it under its token; the upload records parts under a lease of its own, kept in
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -41,7 +42,7 @@ VALUES ($1, $2, $3, $4, $4, $4, $5::jsonb, 'infinity',
 ON CONFLICT (org, id) DO UPDATE SET updated_at = clock_timestamp(),
     fenced_until = GREATEST(j.fenced_until, EXCLUDED.fenced_until)
 WHERE j.kind = $3 AND j.namespace = $4 AND j.state <> 'cancelled'
-RETURNING j.payload
+RETURNING j.state, j.payload
 """
 _LOCK = (
     "SELECT state, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
@@ -230,15 +231,27 @@ async def begin_part(
     """Take a part for the batch's job under an upload lease of `UPLOAD_LEASE_S` from now
     (`upload_jobs`), and return the job's payload; None when an erasure has cancelled it
     (or another kind holds its id). A job created here keeps its parts under the bucket
-    prefix `parts_at`, or in ClickHouse for None, and every later part of it goes there."""
+    prefix `parts_at`, or in ClickHouse for None, and every later part of it goes there.
+    BatchRuns, before the part is stored, while a run applies the job as another commit or
+    part count."""
     placed = (
         {"parts_in": "bucket", "parts_at": parts_at} if parts_at else {"parts_in": "clickhouse"}
     )
     new = batch.fields() | placed | {"received": 0, "bytes": 0, "handed_back": 0}
     lease_s = float(upload_jobs.UPLOAD_LEASE_S)
     args = (org, _id(batch.batch_id, namespace), KIND, namespace, new, lease_s)
-    payload = await pg.fetchval(_BEGIN, *args)
-    return None if payload is None else dict(payload)
+    job = await pg.fetchrow(_BEGIN, *args)
+    if job is None:
+        return None
+    payload = dict(job["payload"])
+    if job["state"] == "running" and _sent_as(payload) != (batch.commit_sha, batch.total_parts):
+        raise BatchRuns
+    return payload
+
+
+def _sent_as(payload: Mapping[str, Any]) -> tuple[str, int]:
+    """The commit and the part count of the upload a job's payload names."""
+    return payload["commit_sha"], int(payload["total_parts"])
 
 
 async def record_part(
@@ -256,8 +269,8 @@ async def record_part(
     the put that stored it in the bucket (None for ClickHouse), and the job's counts.
     While the job is ready its batch fields follow the upload, as a pending batch's do
     under the ClickHouse authority, and it falls due once complete. An ended job is ready
-    again for a part that replaces the one recorded, or is one of another part count: its
-    run applied, or failed on, other parts than the upload's. One that repeats the part
+    again for a part that replaces the one recorded, or is one of another commit or part
+    count: its run applied, or failed on, another upload than the part's. One that repeats the part
     recorded leaves it ended. Returns the parts received and the batch's part count; None
     when the job is gone or cancelled. BatchRuns while a run applies the job as another
     commit or part count, and OverCap when the part would take the batch past `cap`
@@ -271,12 +284,13 @@ async def record_part(
         held = str(payload.get("producer") or "")
         if watermark_key_for(held) != watermark_key_for(batch.producer):
             raise OtherTier(held)  # its recorded parts are read as the job's tier
-        state, shape = found["state"], (payload["commit_sha"], int(payload["total_parts"]))
-        if state == "running" and shape != (batch.commit_sha, batch.total_parts):
+        state = found["state"]
+        other = _sent_as(payload) != (batch.commit_sha, batch.total_parts)
+        if state == "running" and other:
             raise BatchRuns
         recorded = await conn.fetchrow(_RECORDED, org, job, seq)
         replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
-        if state in ("done", "failed") and (replaces or shape[1] != batch.total_parts):
+        if state in ("done", "failed") and (replaces or other):
             await conn.execute(_RETRY, org, job, KIND, namespace)
             state, payload["handed_back"] = "ready", 0
         if state == "ready":

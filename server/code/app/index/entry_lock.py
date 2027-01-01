@@ -338,7 +338,7 @@ class NamedBatch(NamedTuple):
     """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
     commit it applies, `owed`, whether its move is still owed ("pending" while it is
     pending with every part in, "expired" once a part or its record expired before its
-    move, or once it was recorded failed with the key still naming it, with no marks, as
+    move, or once it was recorded failed before its move with the key still naming it, as
     a batch whose parts no apply takes is, or one a build before this one recorded, or a
     job under the Postgres authority whose runs reached their cap, or for a native pass's
     apply until its move landed; "" when it was recorded applied, or that move landed),
@@ -591,8 +591,9 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
     kept: no pass applies it again. A record whose producer applies for another tier is an
     upload sent under the ID since, which replaced the parts of the attempt the key names:
-    expired too, whatever its status, but once the tier's watermark records that attempt's
-    move (`moved_by`), which then owes nothing, also when that upload failed. A native
+    expired too, whatever its status. Once the tier's watermark records the move of the
+    attempt the key names (`moved_by`), that batch owes nothing, nor does one recorded
+    failed since, as an upload that stopped after it replaced some of its parts is. A native
     pass's apply (`name_pass_apply`) owes nothing once the watermark's row records its
     move at the commit the key holds (`pass_move_detail`), and reads expired otherwise:
     its move did not follow."""
@@ -622,13 +623,12 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
             landed = moved_by(moved, commit, batch_id, digest)
             return NamedBatch(batch_id, commit, "" if landed else "expired", since, digest)
         status, total, payload, producer = await _batch_status(repo, org, namespace, batch_id)
-        if status and watermark_key_for(producer) != watermark:
+        if not status:
+            return NamedBatch(batch_id, commit, "expired", since, digest)
+        if status == "failed" or watermark_key_for(producer) != watermark:
             moved = await repo.get_state_entry(org, namespace, watermark)
-            if moved_by(moved, commit, batch_id, digest):
-                return NamedBatch(batch_id, commit, "", since, digest)
-            return NamedBatch(batch_id, commit, "expired", since, digest)
-        if status in ("", "failed"):
-            return NamedBatch(batch_id, commit, "expired", since, digest)
+            landed = moved_by(moved, commit, batch_id, digest)
+            return NamedBatch(batch_id, commit, "" if landed else "expired", since, digest)
         if status != "pending":
             return NamedBatch(batch_id, commit, "", since, digest)
         if payload is not None and payload.get("parts_in") == "bucket":

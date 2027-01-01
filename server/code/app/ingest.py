@@ -387,18 +387,17 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     if watermark_key_for(held) != watermark_key_for(input.producer):
         raise _other_tier(input, held)
     copy = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
-    # What the apply read of the batch, or reads now, is not what the upload sends: the
-    # batch is pending again even where it was settled. A part that repeats the one stored,
-    # as a request sent again does, or that comes once the batch's parts expired, leaves a
-    # settled batch so: applied again it would take the tier's watermark back to its commit.
+    # What the apply read of the batch, or reads now, may not be what the upload sends: the
+    # batch is pending again even where it was settled. Any stored copy of other bytes says
+    # so, not the newest alone: a part that landed though its insert got no answer is sent
+    # again, and the batch may have been settled on the copy before it. A part whose every
+    # copy holds its bytes, as a request sent again leaves, or one with no copy, as once the
+    # batch's parts expired, leaves a settled batch so: applied again it would take the
+    # tier's watermark back to its commit.
     replaces = existing is not None and (
-        int(existing["total_parts"]) != input.total_parts
-        or copy.payload_hash not in ("", payload_hash)
+        _sent_as(existing) != (input.commit_sha, input.total_parts)
+        or bool(copy.hashes - {payload_hash})
     )
-    if replaces and not _is_pending(existing):
-        # Before the part: one stored whose insert got no answer is sent again, and then
-        # repeats itself.
-        await _record_batch(repo, org, ns, input, existing)
     await repo.insert_scip_part(
         org, ns, input.batch_id, input.seq, input.payload, payload_hash, copy=copy
     )
@@ -422,6 +421,11 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
 
 def _is_pending(batch: ScipBatch | None) -> bool:
     return batch is None or str(batch.get("status")) == "pending"
+
+
+def _sent_as(batch: ScipBatch) -> tuple[str, int]:
+    """The commit and the part count of the upload the batch's record names."""
+    return sha_text(batch["commit_sha"]), int(batch["total_parts"])
 
 
 # not a setting: with `settle_writes` the block ends `rmt_carry.send_bound_s()` before the
@@ -503,6 +507,14 @@ def _batch_gone(batch_id: str) -> NotFoundError:
     )
 
 
+def _batch_runs(batch_id: str) -> OverloadedError:
+    return OverloadedError(
+        f"scip batch {batch_id} is being applied as another commit or part count;"
+        " send the part again once it has ended, or the upload under a batch_id of its own",
+        retry_after_s=30,
+    )
+
+
 async def _ingest_job(
     repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, payload_hash: str, size: int
 ) -> CodeScipIngestOutput:
@@ -528,7 +540,10 @@ async def _ingest_job(
     if settings.document_object_store == "s3":  # refused here when its keys would not fit
         parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
     started = time.monotonic()
-    job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    try:
+        job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    except pg_scip_jobs.BatchRuns:
+        raise _batch_runs(input.batch_id) from None
     if job is None:
         raise _batch_gone(input.batch_id)
     held = str(job.get("producer") or "")
@@ -558,12 +573,8 @@ async def _ingest_job(
         raise _over_cap(cap) from None
     except pg_scip_jobs.OtherTier as e:
         raise _other_tier(input, e.producer) from None
-    except pg_scip_jobs.BatchRuns:
-        raise OverloadedError(
-            f"scip batch {input.batch_id} is being applied as another commit or part count;"
-            " send the part again once it has ended, or the upload under a batch_id of its own",
-            retry_after_s=30,
-        ) from None
+    except pg_scip_jobs.BatchRuns:  # its run began after the part did
+        raise _batch_runs(input.batch_id) from None
     if recorded is None:
         raise _batch_gone(input.batch_id)
     received, total = recorded

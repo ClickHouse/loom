@@ -13,6 +13,7 @@ import pytest
 
 from server.code.app.index import scip_delta as sd
 from server.code.workers import scip_apply as w
+from server.core.errors import BackendUnavailableError
 from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
 
 _KEY = "scip_commit_py_applying"
@@ -69,6 +70,43 @@ async def test_parts_replaced_while_they_applied_move_no_watermark(
     assert bool(repo.states) is not replaced
     assert repo.past == ([] if replaced else [("applied", 7)])
     assert repo.applying[_KEY] == ("b1" if replaced else "")  # a claim waits for its rows
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_parts_are_not_read_again_after_its_apply_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store does not answer the read of the stored parts after the apply: the batch is
+    not recorded failed, its files not marked and its watermark not moved, and the next
+    pass applies it."""
+    repo = _VersionedRepo([pending_batch("code-x", "b1")], {"b1": _payload("old")})
+    marks: list[dict[str, str]] = []
+    hashes = repo.scip_part_hashes
+    applies = unanswered = 0
+
+    async def read(batches: Any) -> Any:
+        nonlocal unanswered
+        if applies and not unanswered:
+            unanswered += 1
+            raise BackendUnavailableError("no answer")
+        return await hashes(batches)
+
+    async def marked(_org: str, _ns: str, rows: dict[str, str]) -> None:
+        marks.append(rows)
+
+    async def apply(*_args: Any, **_kw: Any) -> Any:
+        nonlocal applies
+        applies += 1
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(repo, "scip_part_hashes", read)
+    monkeypatch.setattr(repo, "set_states", marked)
+    result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    assert (unanswered, marks, repo.states, repo.past) == (1, [], [], [])
+    result = await _pass(monkeypatch, repo, apply)
+    assert (applies, result.batches_applied) == (2, 1)
+    assert repo.past == [("applied", 7)]
 
 
 @pytest.mark.asyncio

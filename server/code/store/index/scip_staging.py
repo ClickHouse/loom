@@ -51,10 +51,10 @@ class ScipPart(TypedDict):
 
 
 class StoredPart(NamedTuple):
-    """The newest copy of one part stored: its content hash, and its stamp; "" and the
-    epoch for a part with none."""
+    """The copies of one part stored: the content hashes among them, and the newest one's
+    stamp; none and the epoch for a part not stored."""
 
-    payload_hash: str
+    hashes: frozenset[str]
     stored_at: datetime
 
 
@@ -62,12 +62,12 @@ class ScipStagingMixin(CodeRepoBase):
     """Staged SCIP uploads."""
 
     async def stored_scip_part(self, org: str, ns: str, batch_id: str, seq: int) -> StoredPart:
-        """The newest copy of the batch's part at `seq`, one another replica stored a moment
-        ago included; its payload is not read."""
+        """The copies of the batch's part at `seq`, one another replica stored a moment ago
+        included; no payload is read."""
         with own_write_reads():
             row = await self._ch.query_one(
                 """
-                SELECT toString(argMax(payload_hash, created_at)) AS payload_hash,
+                SELECT groupUniqArray(toString(payload_hash)) AS hashes,
                        max(created_at) AS stored_at
                 FROM loom.code_scip_parts
                 WHERE org = {org:String} AND namespace = {ns:String}
@@ -76,7 +76,7 @@ class ScipStagingMixin(CodeRepoBase):
                 {"org": org, "ns": ns, "bid": batch_id, "seq": seq},
             )
         assert row is not None  # an aggregate over no row is a row
-        return StoredPart(sha_text(row["payload_hash"]), row["stored_at"])
+        return StoredPart(frozenset(map(sha_text, row["hashes"])), row["stored_at"])
 
     async def insert_scip_part(
         self,

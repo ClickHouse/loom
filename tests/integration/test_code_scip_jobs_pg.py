@@ -456,11 +456,14 @@ async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHo
     assert await _due(batch) == "infinity"
     assert await _claim() == []
 
-    # While a run applies the batch, a part of another count is refused, to send again.
+    # While a run applies the batch, a part of another count is refused, to send again,
+    # before its bytes are stored.
     await _upload(batch, 1, total=2, payload="dd")
     (run,) = await _claim()
+    stored = len(ch.parts)
     with pytest.raises(OverloadedError, match="is being applied"):
         await _upload(batch, 2, total=3, payload="ee")
+    assert len(ch.parts) == stored
     assert sorted(await _hashes(batch)) == [0, 1]
     await jobs.complete(run)
     late = await _upload(batch, 2, total=3, payload="ee")
@@ -869,6 +872,40 @@ async def test_a_part_recorded_after_the_run_that_missed_it_ended_makes_the_job_
     ch.hold = None
     assert (await _job(batch))["state"] == "ready"
     assert (await _apply_pass()).batches_applied == 1
+
+
+async def test_a_part_of_another_commit_makes_an_ended_job_ready(ch: _ClickHouse) -> None:
+    """The upload is sent again with the same bytes and the right commit, as after a run
+    that failed for the commit its record named."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
+    assert (await _apply_pass()).batches_applied == 0
+    await pg.execute("UPDATE loom.jobs SET state = 'failed', finished_at = now()")
+    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
+    assert (await _job(batch))["state"] == "failed"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    job = await _job(batch)
+    assert (job["state"], job["payload"]["commit_sha"]) == ("ready", SHA)
+    assert (await _apply_pass()).batches_applied == 1
+
+
+async def test_a_part_of_another_count_whose_batch_a_run_took_as_it_landed_is_refused(
+    ch: _ClickHouse,
+) -> None:
+    """The upload takes the ready job's lease and stores its part, and a run claims the job
+    before the part is recorded: the run read the upload's old fields."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA)
+    ch.hold, ch.held = asyncio.Event(), asyncio.Event()
+    upload = asyncio.create_task(_upload(batch, 1, total=2, payload="{}"))
+    await ch.held.wait()
+    (run,) = await _claim()
+    ch.hold.set()
+    with pytest.raises(OverloadedError, match="is being applied"):
+        await upload
+    ch.hold = None
+    assert await _hashes(batch) == {0: (_sha(DELTA), len(DELTA))}
+    assert await pg_scip_jobs.complete(run, {0: _sha(DELTA)})
 
 
 @pytest.mark.parametrize("when", ["applied", "moved"])

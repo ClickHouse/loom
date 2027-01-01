@@ -70,7 +70,7 @@ class _Store:
         self.parts[(ns, seq)] = payload
 
     async def stored_scip_part(self, org: str, ns: str, batch_id: str, seq: int) -> StoredPart:
-        return StoredPart("", datetime(1970, 1, 1))
+        return StoredPart(frozenset(), datetime(1970, 1, 1))
 
     async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
         return self.batch

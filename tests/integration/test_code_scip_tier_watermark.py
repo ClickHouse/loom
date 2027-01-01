@@ -6316,6 +6316,56 @@ async def test_an_upload_a_pass_read_half_of_is_applied_once_it_is_whole(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lands", ["as-the-pass-records-it", "once-it-is-applied"])
+async def test_a_replacement_whose_insert_got_no_answer_is_applied_once_it_is_sent_again(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, lands: str
+) -> None:
+    """An upload replaces the batch's part as the pass records the batch applied, or after
+    that. The part lands, but its insert gets no answer, so the upload records nothing and
+    the batch stays applied for the old part. Sent again, the part repeats the newest copy
+    stored, not the one the pass read: the next pass applies it."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    org, ns = unique_org("scip-ts-unanswered"), "code-ts-unanswered"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
+    old, new = (
+        ScipDelta(commit=C1, files=[_symbol_file(TS, f"app.{tag}")]).model_dump_json()
+        for tag in ("old", "new")
+    )
+    batch = str(uuid.uuid4())
+    await _send(org, ns, batch, C1, [old], 0)
+    insert, upsert = CodeRepo.insert_scip_part, CodeRepo.upsert_scip_batch
+
+    async def unanswered(self: CodeRepo, *args: Any, **kw: Any) -> None:
+        await insert(self, *args, **kw)
+        raise BackendUnavailableError("the insert did not answer")
+
+    async def lost() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(CodeRepo, "insert_scip_part", unanswered)
+            with pytest.raises(BackendUnavailableError):
+                await _send(org, ns, batch, C1, [new], 0)
+
+    async def records(self: CodeRepo, *args: Any, **kw: Any) -> None:
+        if kw.get("status") == "applied":
+            await lost()
+        await upsert(self, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        if lands == "as-the-pass-records-it":
+            patch.setattr(CodeRepo, "upsert_scip_batch", records)
+        await _apply_uploads(org, monkeypatch, None)
+    if lands == "once-it-is-applied":
+        await lost()
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await _names(repo, org, ns, TS) == {"app.old"}
+    assert (await _send(org, ns, batch, C1, [new], 0)).complete
+    await _apply_uploads(org, monkeypatch, None)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await _names(repo, org, ns, TS) == {"app.new"}
+
+
+@pytest.mark.asyncio
 async def test_a_replica_behind_a_replaced_batch_s_parts_does_not_fail_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

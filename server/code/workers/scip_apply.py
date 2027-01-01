@@ -190,7 +190,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 tier=tier_for(producer),
                 at=watermark_time(delta.indexed_at),
                 digest=digest,
-                stored=functools.partial(_stored_digest, repo, batch),
+                stored=functools.partial(_digest_now, repo, batch),
             )
             if stats is None:
                 held.add(watermark)
@@ -259,6 +259,20 @@ async def _stored_digest(repo: CodeRepo, batch: PendingScipBatch) -> str:
 class PartsAtOdds(ValidationError):
     """A batch whose parts are no delta of the commit its record names (`_decode`): broken,
     or those of two uploads under its ID, one of them still landing (`_landing`)."""
+
+
+async def _digest_now(repo: CodeRepo, batch: PendingScipBatch) -> str | None:
+    """`_stored_digest`, or None where the read fails: the batch then waits with its rows
+    written, and a later pass applies it again."""
+    try:
+        return await _stored_digest(repo, batch)
+    except Exception as e:  # noqa: BLE001 — unread, the parts may have been replaced: pending
+        logger.warning(
+            "code_scip_apply: batch %s waits: its parts were not read again: %s",
+            batch["batch_id"],
+            caller_text(e),
+        )
+        return None
 
 
 # not a setting: past the 60 s the uploader gives a part's request (`scip_to_delta.py`)
@@ -632,28 +646,28 @@ async def _apply_held(
     at: datetime | None,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
     digest: str,
-    stored: Callable[[], Awaitable[str]],
+    stored: Callable[[], Awaitable[str | None]],
 ) -> ScipApplyStats | None:
     """Apply the batch's delta and move its watermark (`_publish`, no later than `at`) under
     its tier's rows lease (`batch_held`), so no native pass of the tier, of any process,
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, a read of the mirror it needs fails (`OrderUnread`), the parts
-    `stored` by then are not those of `digest`, as an upload replaced them, or the move
-    is held. A batch whose base is not the commit its tier's watermark holds marks the
-    files of the window between that it does not list stale (`window_unbuilt`). A batch
-    of a commit its tier's watermark follows, or the later commit a late batch's move
-    kept in it, by the entry's mirror
-    (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
-    stale, and marks those it writes that the window from its commit to the later one can
-    move, but where the later commit's build ran from its commit (`later_build_base`,
-    `apply_delta`'s `late`). It marks the window before its base only where that base
-    follows its commit, as after a push back (`window_unbuilt`). Its move takes the
-    watermark back to its commit, from which the tier's next build applies them again,
-    keeping that later commit and the base its build ran from (`moved_detail`), so another
-    batch of its commit, or a run of this one whose move landed, is late too. A move records
-    the batch's own base there where its build listed every file its window moved
-    (`_listed_base`), which a late batch past it reads.
+    `stored` by then are not those of `digest`, as an upload replaced them, or were not
+    read (None), or the move is held. A batch whose base is not the commit its tier's
+    watermark holds marks the files of the window between that it does not list stale
+    (`window_unbuilt`). A batch of a commit its tier's watermark follows, or the later
+    commit a late batch's move kept in it, by the entry's mirror (`watermark_past`), is
+    late: its apply leaves the files a later build wrote, marked stale, and marks those it
+    writes that the window from its commit to the later one can move, but where the later
+    commit's build ran from its commit (`later_build_base`, `apply_delta`'s `late`). It
+    marks the window before its base only where that base follows its commit, as after a
+    push back (`window_unbuilt`). Its move takes the watermark back to its commit, from
+    which the tier's next build applies them again, keeping that later commit and the base
+    its build ran from (`moved_detail`), so another batch of its commit, or a run of this
+    one whose move landed, is late too. A move records the batch's own base there where its
+    build listed every file its window moved (`_listed_base`), which a late batch past it
+    reads.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
     nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
@@ -665,7 +679,8 @@ async def _apply_held(
     its watermark moved, before its job ends (`_apply_job`). One whose apply or move fails
     marks its files stale and gives the key up before it is recorded failed (`_keep_stale`),
     as no claim waits for a failed batch, unless the move of its parts (`digest`) landed
-    (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
+    (`_moved`); a batch the key still names when it fails stays pending (`_named`), but for
+    one whose parts no attempt can apply, which fails (`_run`). Each
     write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews it
     there, and one that lost it writes nothing more (`jobs.JobLost`)."""
     from server.code.app.index.entry_lock import EntryLockHeld, batch_held
@@ -723,12 +738,13 @@ async def _apply_held(
                     late=later,
                     late_base=later_base,
                 )
-                if await stored() != digest:
-                    logger.info(
-                        "code_scip_apply: batch %s waits: an upload replaced its parts while"
-                        " they applied",
-                        batch["batch_id"],
-                    )
+                if (now := await stored()) != digest:
+                    if now is not None:
+                        logger.info(
+                            "code_scip_apply: batch %s waits: an upload replaced its parts"
+                            " while they applied",
+                            batch["batch_id"],
+                        )
                     return None
                 async with leased():
                     await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
