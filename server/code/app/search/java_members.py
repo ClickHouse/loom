@@ -1,0 +1,107 @@
+"""Select the implementations of calls on named Java types from the existing pool."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from itertools import chain
+
+from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
+from server.code.domain.anchor import unnumbered
+from server.code.domain.index.question_kind import asks_about_behavior
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import CodeUnit
+
+_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' + "|" + r"'(?:\\.|[^'\\])*'")
+_POLAR = re.compile(r"(?:^|[.?!,]\s+)(?:is|are|will|does|do|can|would)\s+[^?]+\?", re.I)
+
+
+def _body(unit: CodeUnit, name: str) -> bool:
+    if (
+        unit.kind != "function"
+        or unit.elided
+        or unit.granularity != "unit"
+        or unit.start_line < 1
+        or not 0 < len(unit.body) <= 4096
+        or not unit.body.rstrip().endswith("}")
+    ):
+        return False
+    lines = retained_source_lines(
+        dict(content=unit.body, start_line=unit.start_line, end_line=unit.end_line)
+    )
+    if not lines:
+        return False
+    declaration = "".join(lines).partition("{")[0]
+    return bool(re.search(rf"\b{re.escape(name)}\s*\(", declaration))
+
+
+def _owners(ranked: list[CodeUnit], query: str) -> dict[str, CodeUnit]:
+    names = set(re.findall(r"\b[A-Z]\w*\b", query))
+    return {
+        owner: u
+        for u in ranked[:_FIRST_PAGE]
+        if u.kind == "class_skeleton"
+        and (owner := u.symbol.rpartition("::")[2]) in names
+        and u.path.rsplit("/", 1)[-1] == f"{owner}.java"
+        and not _noise_path(u.path, prose=True)
+    }
+
+
+def select_java_members(
+    ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> tuple[int, ...]:
+    """Group a method on two types, or two calls on one type, ahead of class outlines."""
+    from server.code.app.answer_excerpts import called_names
+    from server.code.app.search.function_question import group_subject
+
+    text = _LITERAL.sub(" ", query)
+    if (
+        ranked[0].kind != "class_skeleton"
+        or "(" not in text
+        or not (asks_about_behavior(text) or _POLAR.search(text))
+        or not asks_for_implementation(text)
+    ):
+        return ()
+    owners = _owners(ranked, text)
+    calls = called_names(text)
+    if not calls or not any(u is ranked[0] for u in owners.values()):
+        return ()
+
+    hits: dict[tuple[str, str], int] = {}
+    seen: Counter[tuple[str, str]] = Counter()
+    for i, u in enumerate(chain(ranked, duplicates)):
+        if not u.path.endswith(".java"):
+            continue
+        scope = unnumbered(u.symbol).rpartition("::")[2]
+        if scope in owners and owners[scope].path != u.path:
+            return ()
+        owner, _, name = scope.partition(".")
+        if owner not in owners or name not in calls or name == owner:
+            continue
+        key = (owner, name)
+        seen[key] += 1
+        if (
+            i < min(len(ranked), _POOL_KEEP)
+            and u.path == owners[owner].path
+            and u.symbol == f"{owners[owner].symbol}.{name}"
+            and u.via == "both"
+            and _body(u, name)
+        ):
+            hits[key] = i
+    if len(hits) != 2 or any(seen[key] != 1 for key in hits):
+        return ()
+    (left, a), (right, b) = hits
+    if (left != right and a != b) or ranked[0].symbol.rpartition("::")[2] not in (left, right):
+        return ()
+    # A call qualified by a different receiver need not refer to either outline.
+    qualified = {
+        (receiver, method)
+        for receiver, method in re.findall(r"\b(\w+)\s*\.\s*(\w+)\s*\(", text)
+        if method in (a, b)
+    }
+    if qualified and qualified != hits.keys():
+        return ()
+    selected = tuple(hits.values())
+    ids = tuple(ranked[i].unit_id for i in selected)
+    return selected if group_subject(query, ranked[:_FIRST_PAGE], ids) else ()
