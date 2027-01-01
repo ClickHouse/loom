@@ -163,7 +163,11 @@ def test_activation_reads_the_guides_and_pins_the_member_took_up(shared: Shared)
     )
     shared.ok(shared.owner, "memory.pin", {**team, "memory_key": "clock", "value": pin})
     home = {"namespace": shared.home, "agent": "setup"}
-    shared.ok(shared.member, "memory.set", {**home, "memory_key": "recent", "value": recent})
+    shared.ok(
+        shared.member,
+        "memory.set",
+        {**home, "memory_key": "recent", "value": recent, "labels": []},
+    )
     shared.ok(shared.member, "memory.pin", {**home, "memory_key": "check", "value": home_pin})
 
     def activate() -> str:
@@ -352,6 +356,7 @@ def test_taken_up_under_an_all_mine_default_reads_no_less(
 
     assert default_scope(value="all_mine").status_code == 200
     try:
+        overrides_adopted_sync()  # the packs compared may each reach another process
         team_row = f"memory:{shared.team}/decisions/deploy-day"
 
         def settled() -> dict[str, Any] | None:

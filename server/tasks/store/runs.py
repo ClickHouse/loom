@@ -1,6 +1,7 @@
 """SQL for the run ledger: `loom.agent_runs` and the reads a run derives from
 the planes that carry its `run_id` / `session_id` (`loom.memory`,
-`loom.search_trace_log`, `loom.agent_turn_usage`, `loom.read_receipts`).
+`loom.agent_turn_usage`, `loom.read_receipts`). The keys a run's searches served are the
+memory plane's read (`server.memory.store.run_traces`).
 
 `loom.agent_runs` is a ReplacingMergeTree on (org, namespace, run_id): every
 write is a whole version row (`run_row` fills the columns a partial row
@@ -469,6 +470,12 @@ HOLLOW = (
     f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
     f" AND NOT {OFF_RECORD})"
 )
+# The same two folds for a caller served no key a run's row stores
+# (`key_holders.names_served`: labels that may hide a row of the namespace, a live label set
+# of its shadow they do not read, or a shadow row of a set no longer stored): every run's
+# lists answer it empty, so they read none.
+MEMORY_ACTIVE_UNSERVED = f"(status = 'active' OR {OFF_RECORD})"
+HOLLOW_UNSERVED = f"(status != 'active' AND NOT {OFF_RECORD})"
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -547,15 +554,30 @@ async def request_rows(
 
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
-# FINAL), so an OFFSET page boundary never repeats or skips a run.
+# FINAL), so an OFFSET page boundary never repeats or skips a run. `{duration}` is the
+# duration a run sorts by (`list_runs`).
 LIST_ORDERS: dict[str, str] = {
     "started_desc": "started_at DESC, run_id DESC",
     "started_asc": "started_at ASC, run_id ASC",
-    "duration_desc": "duration_ms DESC, started_at DESC, run_id DESC",
-    "duration_asc": "duration_ms ASC, started_at ASC, run_id ASC",
+    "duration_desc": "{duration} DESC, started_at DESC, run_id DESC",
+    "duration_asc": "{duration} ASC, started_at ASC, run_id ASC",
     "relied_on_desc": "length(memories_used) DESC, started_at DESC, run_id DESC",
     "relied_on_asc": "length(memories_used) ASC, started_at ASC, run_id ASC",
 }
+# The order each relied-on order takes for a caller served no key a run's row stores: it
+# reads every run's `memories_used` as empty, so the order falls to its ties.
+UNSERVED_ORDERS: dict[str, str] = {
+    "relied_on_desc": "started_desc",
+    "relied_on_asc": "started_asc",
+}
+
+# The duration a curator pass sorts by for a caller not served its figures: 0, the one its
+# row serves (`run_privacy.withhold_pass_figures`), so where a pass falls in an order by
+# duration tells nothing of how long it ran. The shape is `is_pass_run_id`'s; the prefix
+# test first spares every other run the pattern.
+_WITHHELD_DURATION = (
+    "if(startsWith(run_id, 'cur-') AND match(run_id, '^cur-[0-9]{10}$'), 0, duration_ms)"
+)
 
 
 async def list_runs(
@@ -568,11 +590,14 @@ async def list_runs(
     limit: int,
     offset: int,
     order_by: str,
+    pass_figures: bool,
 ) -> list[RunLedgerRow]:
     """One page of the namespace's runs matching the extra `where` fragments, in
-    `order_by` order (a key of LIST_ORDERS), `offset` runs in."""
+    `order_by` order (a key of LIST_ORDERS), `offset` runs in. `pass_figures`: the
+    caller is served the figures of a curator pass, its duration included."""
     # The order is written into the statement: only a LIST_ORDERS key gets that far.
-    order = LIST_ORDERS[order_by]
+    duration = "duration_ms" if pass_figures else _WITHHELD_DURATION
+    order = LIST_ORDERS[order_by].format(duration=duration)
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
@@ -926,20 +951,6 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
     return last
 
 
-async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
-    """Distinct keys memory.search returned under the run, from the trace log."""
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-        FROM loom.search_trace_log
-        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {rid:String}
-        LIMIT {lim:UInt32}
-        """,
-        params={"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT},
-    )
-    return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
-
-
 @dataclass(frozen=True)
 class ReceiptLabel:
     """Which receipts a read of `loom.read_receipts` takes: those under a run's labels,
@@ -1215,9 +1226,11 @@ __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
+    "HOLLOW_UNSERVED",
     "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
+    "MEMORY_ACTIVE_UNSERVED",
     "NOT_A_CURATOR_ROW",
     "NOT_A_REQUEST",
     "OFF_RECORD",
@@ -1227,6 +1240,7 @@ __all__ = [
     "RUN_COLUMNS",
     "RUN_HEAD_COLUMNS",
     "RUN_TEXT_MATCH",
+    "UNSERVED_ORDERS",
     "count_runs",
     "fetch_run",
     "idle_client_runs",
@@ -1245,6 +1259,5 @@ __all__ = [
     "runs_by_id",
     "runs_served",
     "runs_to_grade",
-    "traced_recall_keys",
     "written_keys",
 ]

@@ -6,7 +6,7 @@ import asyncio
 from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
@@ -24,6 +24,7 @@ from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_KEYS, SHIPMENT_UNFINISHED_KEY
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.code_search_world import PickModel
 from tests.unit.test_ch_client_hygiene import _NET, _client, _FakeAsync
 
@@ -176,21 +177,26 @@ def _route_repo(names=_ORDER):
 
 
 async def _page(repo, *, query=_QUERY, method="support", bodies="none", **options):
-    return await search(
-        repo,
-        "org",
-        "ns",
-        query=query,
-        bodies=bodies,
-        embedder=SimpleNamespace(model="model", embed=AsyncMock(return_value=[1.0, 0.0])),
-        embedding_model="model",
-        legs="hybrid",
-        llm_legs="none",
-        rerank_endpoint="none",
-        connectivity=method,
-        deadline_ms=0,
-        **options,
-    )
+    # These in-memory walks test ordering. A pause on the host must not turn
+    # one into a partial answer. The timeout and elapsed checks share a clock.
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    with idle_time(loop, clock), patch.object(graph, "time", clock):
+        return await search(
+            repo,
+            "org",
+            "ns",
+            query=query,
+            bodies=bodies,
+            embedder=SimpleNamespace(model="model", embed=AsyncMock(return_value=[1.0, 0.0])),
+            embedding_model="model",
+            legs="hybrid",
+            llm_legs="none",
+            rerank_endpoint="none",
+            connectivity=method,
+            deadline_ms=0,
+            **options,
+        )
 
 
 @pytest.mark.asyncio
@@ -934,6 +940,27 @@ async def test_empty_listwise_pick_keeps_the_unit_its_confidence_describes() -> 
     )
     assert [u.symbol for u in units] == ["noise", "handler", "writer"]
     assert st.result.pick_confidence == "low" and not repo.calls
+
+
+@pytest.mark.asyncio
+async def test_a_walk_that_spent_its_budget_without_yielding_keeps_the_fused_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, st = _Repo(), _state()
+    clock = ManualClock()
+    monkeypatch.setattr(graph, "time", clock)
+    read = repo.edges_for_symbols
+
+    async def expensive(*args: Any, **kwargs: Any) -> Any:
+        if not repo.calls:
+            clock.advance(graph._MAX_SECONDS)
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "edges_for_symbols", expensive)
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: deadline"
+    assert "connectivity_support" not in st.work
 
 
 @pytest.mark.asyncio

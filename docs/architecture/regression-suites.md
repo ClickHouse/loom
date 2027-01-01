@@ -313,9 +313,12 @@ case's origin before it answers, in this order:
    ledger.
 3. A report entry is served when `knowledge.reports.get` would answer the caller for
    that report: the caller filed it, or administers the report's namespace. The
-   caller's person is resolved once, and the reports are read in one statement over
-   `loom.knowledge_reports` for all the report entries that passed step 1. A caller
-   whose person the directory cannot name matches no reporter and is served as an
+   caller's person is resolved once, the caller's role is asked once for each namespace
+   of those entries before any report is read, and the reports are read in one statement
+   over `loom.knowledge_reports` for all the report entries that passed step 1. Unless
+   the caller administers every one of those namespaces, that statement is private work,
+   which no figure of the request counts ([knowledge reports](knowledge-reports.md)). A
+   caller whose person the directory cannot name matches no reporter and is served as an
    administrator only.
 
 So a reporter whose grant on the report's namespace was removed is served nothing, and
@@ -559,10 +562,12 @@ refusal.
   namespace it is written to: a shadow has none of its own. Its row is compared with what
   its key serves in the target too, so a labelled pin or restatement of that text is no
   candidate. A write, an update or a copy that repeats a version its writer is not served is
-  refused as any other text is (`early_admission.refuse_hidden_text`, asked before the
-  commit). A `memory.amend` asks too, for the review rule and the memory protection: a suite
-  judges only the newest row of a key, which there is the copy of the head. The state of a
-  text's results is told for every text a writer sends, whether or not a version holds it.
+  refused as any other text is: its commit judges that version as one of another text
+  (`admission.unserved`), with the heads it reads for any write, so the write sends the
+  same statements whether or not such a version holds its text. A `memory.amend` is judged
+  so too, for the review rule and the memory protection: a suite judges only the newest row
+  of a key, which there is the copy of the head. The state of a text's results is told for
+  every text a writer sends, whether or not a version holds it.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.
 - **The read.** The commit function reads the suites before it takes its fences or opens its
@@ -726,7 +731,7 @@ would leave every earlier batch written and the namespace in neither its state b
 nor the state asked for. Both read everything they would write before their first write
 to check it against the blacklist, and the suite's check is made in that pass, so each
 writes everything or nothing of what its caller is told of, as far as the suites stand at
-that read. A rollback's keys with a row the caller does not read are the exception: they
+that read. A rollback's keys whose head the caller does not read are the exception: they
 are checked and written after the call answered, each held key left as it is.
 
 - **A rollback** (`server/memory/app/namespace_rollback.py::held_by_suite`) reads which
@@ -739,10 +744,10 @@ are checked and written after the call answered, each held key left as it is.
   raises the 409 before the first write and writes no memory and no audit row. The
   request carried no value, so the hash of a row graded `high` is not served. Suites
   that cannot be read answer 503 on the dry run too: a plan that cannot say what is
-  held is not answered. Of the derived shadow, the plan holds only the keys whose rows
-  the caller reads; a key with a row it does not read is checked by the pass that
-  writes it once the call has answered, which leaves a held key as it is and tells the
-  caller nothing ([labels](labels.md#snapshots-restores-and-transfers)).
+  held is not answered. Of the derived shadow, the plan reinstates only the keys whose
+  head and version then the caller reads; a key whose head it does not read is checked
+  by the pass that writes it once the call has answered, which leaves a held key as it
+  is and tells the caller nothing ([labels](labels.md#snapshots-restores-and-transfers)).
 - **A restore** (`server/memory/app/snapshot_rows.py::refuse_held`) asks `held_now` for
   the payload's rows as the last step of the payload's validation, after the erased
   memories were left out and the blacklist was checked, and before the target's

@@ -382,6 +382,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (
@@ -701,6 +702,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (
@@ -764,7 +766,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
         ),
     ),
-    ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
+    # the cached responses that list a key of the user, then the org's that list none
+    ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),) * 2),
     ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
     ("code_answers.delete", ((L, "loom.code_answers"),)),
     ("memory_versions.delete", ((D, "loom.memory_versions"), (D, "loom.memory_versions"))),
@@ -797,16 +800,18 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "memory.retire",
         (
             # the user's late rows stamped, the summaries' and the user's search rows
-            # deleted, the answers that quoted either, the shared copies with their search
-            # rows and what a summary written since fed (the copies and the chunks each
-            # stamped, then deleted between the two deletes of the answers that list one),
-            # the spelling counts rebuilt after the last search row's delete, then the rows
+            # deleted, the answers that quoted either and the org's cached responses that
+            # list no key, the shared copies with their search rows and what a summary
+            # written since fed (the copies and the chunks each stamped, then deleted
+            # between the two deletes of the answers that list one), the spelling counts
+            # rebuilt after the last search row's delete, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
             (D, "loom.memory_event_refs"),
             (L, "loom.memory_embeddings"),
+            (D, "loom.llm_response_cache"),
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),

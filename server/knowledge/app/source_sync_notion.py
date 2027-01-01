@@ -53,7 +53,7 @@ from typing import Any
 
 from server.clients import notion
 from server.clients._checked_access import Credential
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, EmbeddingRouteHeld, ValidationError
 from server.core.hashing import sha256_text
 from server.knowledge.app import mirror_readiness, native_write, source_covering
 from server.knowledge.app import source_sync as sync
@@ -752,6 +752,8 @@ async def _write(
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(result, e)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:

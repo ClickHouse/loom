@@ -20,6 +20,16 @@ async def _step():
     await coordinator.coordinate_once(await coordinator.configurations())
 
 
+@pytest.fixture(autouse=True)
+def _no_target_left(monkeypatch):
+    """Each step notes its change's target space for Health; none outlives the test."""
+    from server.llm import embedding_route
+
+    monkeypatch.setattr(coordinator, "_noted", None)
+    yield
+    embedding_route.note_target("")
+
+
 @pytest.fixture
 def setup(monkeypatch):
     row = {"config_id": uuid4(), "state": "queued", "version": 1, "progress": "{}"}
@@ -100,6 +110,62 @@ async def test_no_drain_and_no_step_while_an_older_build_serves(setup, monkeypat
     coordinator.distributed_drain.assert_not_awaited()
     writes.assert_not_awaited()
     step.assert_not_awaited()
+
+
+def _opened(monkeypatch, identity, first: Exception) -> list[object]:
+    """Installs a `_target` whose first call, Health's note before the leader's own, raises
+    `first`; returns the rows it was called for."""
+    opened: list[object] = []
+
+    def target(row):
+        opened.append(row)
+        if len(opened) == 1:
+            raise first
+        return None, identity
+
+    monkeypatch.setattr(coordinator, "_target", target)
+    return opened
+
+
+@pytest.mark.asyncio
+async def test_a_target_health_cannot_open_for_now_is_opened_again_at_the_next_step(
+    setup, monkeypatch
+):
+    """Fails when a sealed configuration Health's note could not open for now (a sealing
+    root not unwrapped yet) escapes before this process acknowledges the drain, or is kept
+    for the change's state, so its target is never noted."""
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app.provider_rebuild_target import target_space
+    from server.llm import embedding_route
+
+    _, identity, _, step, _ = setup
+    opened = _opened(monkeypatch, identity, SealingUnavailable())
+    await _step()
+    coordinator.acknowledge_drain.assert_awaited_once()
+    step.assert_awaited_once()
+    assert embedding_route.target_space() == ""
+    await _step()
+    assert len(opened) == 4  # Health's note again, then the leader's own
+    assert embedding_route.target_space() == target_space(identity)
+    await _step()
+    assert len(opened) == 5  # the leader's own alone
+
+
+@pytest.mark.asyncio
+async def test_a_target_no_root_opens_stops_no_step_and_is_opened_once(setup, monkeypatch):
+    """Fails when the note of a change's target space for Health lets a sealed
+    configuration no root opens escape before this process acknowledges the drain, or
+    opens it again at every step."""
+    from server.llm import embedding_route
+
+    _, identity, _, step, _ = setup
+    opened = _opened(monkeypatch, identity, ValueError("provider_configuration_unreadable"))
+    await _step()
+    coordinator.acknowledge_drain.assert_awaited_once()
+    step.assert_awaited_once()
+    assert embedding_route.target_space() == ""
+    await _step()
+    assert len(opened) == 3  # the leader's own again, not Health's note
 
 
 @pytest.mark.asyncio

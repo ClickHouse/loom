@@ -4,13 +4,15 @@ list and its judging, the orgs a scan finds and the ones it names malformed or t
 Postgres skip scan's plan and its index refusal, and the writer check on real users, grants
 and objects. The configured ClickHouse databases are scratch databases of the test's own and
 the Postgres database is the test's own, each dropped afterwards. A cluster of several hosts
-is covered by the unit tests' fake. Needs LOOM_PG_DSN and LOOM_CH_HOST."""
+is covered by the unit tests' fake, but for a sync on a cluster with a replica that never
+answers, which CI's ClickHouse lists. Needs LOOM_PG_DSN and LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -19,14 +21,14 @@ import pytest
 
 from server.cli import cell_scan, cell_writers
 from server.cli.cell_scan import Table, TableList
-from server.core import cell, cell_ch, ch_names, pg
-from server.core.cell_ch import Refused
+from server.core import cell, cell_ch, cell_sync, ch_names, pg
+from server.core.cell_ch import Refused, Topology
 from server.core.cell_sync import Budget
 from server.core.ch import get_client
 from server.insights.store import cell_catalog
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._resources import unique_org
+from tests.integration._resources import REPLICA_DOWN, replica_down_since, unique_org
 from tests.log_tables import LOGGED, closure
 
 pytestmark = pytest.mark.lite_differs(
@@ -561,3 +563,29 @@ async def test_a_detached_table_refuses_the_listing(
         assert listed.clickhouse == []
     finally:
         await ch.execute(f"ATTACH TABLE {schema}.memory")
+
+
+async def test_a_sync_with_a_replica_down_names_the_host_that_did_not_finish(ch: Any) -> None:
+    """Fails when the sync sends 'throw' with the DDL bound at the statement's: the client
+    asks for the whole body, so the timeout comes with no host's row as the budget runs out,
+    and the refusal blames the budget, or names both hosts, the finished one included.
+    Fails too when it waits its whole DDL bound (26 s here) for the replica that is down,
+    which `--scan-budget`'s default puts at about two hours."""
+    since = await replica_down_since(ch)
+    topology = Topology(REPLICA_DOWN, 1, (("localhost", 9000), ("127.0.0.1", 1)))
+    sql = f"SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER {ch_names.quote(REPLICA_DOWN)}"
+    started = time.monotonic()
+    with pytest.raises(Refused) as refused:
+        await cell_sync._system(ch, sql, topology, Budget(30), "the flush")
+    took = time.monotonic() - started
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    [sent] = await ch.query_all(
+        "SELECT count() AS n FROM system.query_log"
+        " WHERE event_time_microseconds >= {at:DateTime64(3)}"
+        " AND type != 'QueryStart' AND is_initial_query AND position(query, {q:String}) > 0",
+        {"at": since, "q": sql},
+    )
+    (refusal,) = refused.value.refusals
+    assert refusal.reason == "SYSTEM FLUSH ASYNC INSERT QUEUE did not finish on 127.0.0.1"
+    assert sent["n"] == 1
+    assert took < 10  # a replica with no active DDL worker reads NULL at once

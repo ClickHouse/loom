@@ -62,10 +62,11 @@ PUT_QUERY_TAG = "llm_response_cache.put"
 # (`ask.synthesis._publish_window_keys`). Every model call of the ask that
 # follows (the premise check, each synthesis, the deep pass's selector, the
 # judge) stores that list, in the ask's context or in a task started from it.
-# An ask empties the list when it starts (`ask.handler._handle_ask`), and a model call
-# of the ask that prints memory rows while it is empty skips the cache
-# (`ask.synthesis._holds_unkeyed_text`): a row written with no window has no key axis
-# and leaves with the TTL.
+# An ask empties the list when it starts (`ask.handler._handle_ask`), as does each MCP
+# entry (`transport._common.begin_call`), and a model call of the ask that prints memory
+# rows while it is empty skips the cache (`ask.synthesis._holds_unkeyed_text`): a row
+# written with no window lists no key: `memory.redact` finds none, and a `user_id`
+# erasure deletes every such row of the org.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
 
@@ -264,17 +265,19 @@ class CachedLLMClient:
             async def _bg() -> None:
                 global errors
                 try:
-                    from server.core.ch import set_query_tag
+                    from server.core.ch import set_query_tag, without_quota_key
 
                     set_query_tag(PUT_QUERY_TAG)  # detached: no request tag to inherit
-                    await self._client().insert(
-                        table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
-                    )
+                    # Every caller's writes share one async-insert buffer: no quota key.
+                    with without_quota_key():
+                        await self._client().insert(
+                            table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
+                        )
                 except Exception as e:  # noqa: BLE001 — a lost write costs one provider call later
                     errors += 1
                     log.debug("llm response cache write failed: %s", str(e)[:120])
 
-            _TASKS.spawn(_bg(), name="llm-response-cache-put", detached=True)
+            _TASKS.spawn(_bg(), name="llm-response-cache-put", keep_keys=True)
         except Exception as e:  # noqa: BLE001 — the write is optional, the answer is not
             errors += 1
             log.debug("llm response cache write skipped: %s", str(e)[:120])

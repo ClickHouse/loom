@@ -197,12 +197,12 @@ export async function linkEdge(
   return post<LinkResult>("/v1/memory.link", { org, ...args });
 }
 
-/** How many memories rest on `memoryKey` through a watched edge (`dependents_total` of
- *  memory.backlinks, which reads one link of each list besides it). */
+/** How many memories rest on `memoryKey` through a watched edge: memory.backlinks with
+ *  `dependents_only`, which reads `dependents_total` and no other part of its answer. */
 export async function countDependents(scope: Scope, memoryKey: string, opts: RequestOpts = {}): Promise<number> {
   const r = await post<{ dependents_total?: number }>(
     "/v1/memory.backlinks",
-    { org: scope.org, namespace: scope.namespace, agent: "-", memory_key: memoryKey, limit: 1 },
+    { org: scope.org, namespace: scope.namespace, agent: "-", memory_key: memoryKey, dependents_only: true },
     opts.signal,
   );
   return r.dependents_total ?? 0;

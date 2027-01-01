@@ -189,6 +189,12 @@ def _parity(base: str, org: str, writer: str) -> Parity:
 
 @pytest.fixture(scope="module")
 def parity(control_plane_url: str) -> Parity:
+    return _seed_parity(control_plane_url)
+
+
+def _seed_parity(control_plane_url: str) -> Parity:
+    # Keep the search corpus fixed across workers that cache its BM25 statistics.
+    # The dataset and thread each add documents to a separate org.
     org = unique_org("read-parity")
     writer = _token(org, "writer")
     scope = {"org": org, "namespace": NAMESPACE}
@@ -252,7 +258,7 @@ async def _run_ingest(org: str, ingestion_id: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def dataset(parity: Parity) -> None:
+def dataset(control_plane_url: str) -> Parity:
     """`ORDERS` published as the dataset `knowledge.query` reads, as
     test_knowledge_query_live publishes one: it needs an extractor that reads CSV and the
     store the server writes to, where this process runs the job."""
@@ -261,6 +267,7 @@ def dataset(parity: Parity) -> None:
     ch_target()
     if "csv" not in asyncio.run(available_formats()):
         pytest.skip("no configured document extractor declares csv")
+    parity = _seed_parity(control_plane_url)
     scope = {"org": parity.org, "namespace": NAMESPACE}
     upload = {**scope, "filename": "orders.csv", "sha256": hashlib.sha256(ORDERS).hexdigest()}
     up = past_rate_limit_sync(
@@ -277,14 +284,16 @@ def dataset(parity: Parity) -> None:
     job = _post(parity.base, parity.writer, "knowledge.ingest", ingest)
     assert job.status_code == 200, job.text
     asyncio.run(_run_ingest(parity.org, job.json()["ingestion_id"]))
+    return parity
 
 
 @pytest.fixture
-def chat_thread(parity: Parity) -> None:
+def chat_thread(control_plane_url: str) -> Parity:
     """The Slack thread the `knowledge.get` vector reads with its turns: an app's alert
     carried by an attachment, then a person's reply. No op writes a turn map, so this
     process writes the thread as the Slack sync does."""
     ch_target()
+    parity = _seed_parity(control_plane_url)
     alert = {
         "ts": CHAT_TS,
         "thread_ts": CHAT_TS,
@@ -308,6 +317,7 @@ def chat_thread(parity: Parity) -> None:
         )
     )
     assert uri == VECTORS["knowledge.get"]["request"]["source_uri"]
+    return parity
 
 
 def _http(p: Parity, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -395,21 +405,22 @@ def test_every_leg_gives_the_same_answer(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     op, asked = vector["op"], vector["request"]
-    parity: Parity = request.getfixturevalue("live" if op.startswith("live.") else "parity")
-    if op == "knowledge.query":
-        request.getfixturevalue("dataset")
-    if op == "knowledge.get":
-        request.getfixturevalue("chat_thread")
+    fixture = {"knowledge.query": "dataset", "knowledge.get": "chat_thread"}.get(op, "parity")
+    parity: Parity = request.getfixturevalue("live" if op.startswith("live.") else fixture)
     body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
     if op == "memory.get_by_id":
         body["memory_id"] = parity.note_id
-    if op == "knowledge.search":
+    if op in {"knowledge.search", "memory.search"}:
         # An MCP connection is served the rows an item admits; a client that names no
         # build asks for them.
         body["include_per_item"] = True
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)
 
+    if op == "context.pack":
+        # A cold health audit can finish after the other sections of the first pack.
+        status, health = _http(parity, op, {**body, "only_sections": ["namespace_health"]})
+        assert status == 200, health
     if op == "knowledge.catalog":
         # The first read starts the count of the pushed sets and answers without it.
         wait_until(

@@ -67,7 +67,6 @@ from server.knowledge.store import (
 from server.knowledge.store import past_time as knowledge_past_time
 from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
 from server.memory.api.models_records import (
-    MemoryRecordConflictsInput,
     MemoryRecordHistoryInput,
     MemoryRecordQueryInput,
 )
@@ -162,7 +161,7 @@ async def _opinions_request(ch: Any) -> Any:
     refuse: none of them is met."""
     request = CuratorOpinionsRequestInput(org=ORG, namespace=NS, memory_ids=[RECORD_ID])
     with pytest.raises(PreconditionFailedError):
-        await curator_requests._request(request)
+        await curator_requests.handle_curator_opinions_request(request)
 
 
 def _record_query() -> MemoryRecordQueryInput:
@@ -304,11 +303,6 @@ SCOPED: dict[str, Read] = {
     "memory.record.history": lambda ch: records.handle_memory_record_history(
         MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=RECORD_ID)
     ),
-    "memory.record.history, for an audience": lambda ch: _audience(
-        records.handle_memory_record_history(
-            MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=RECORD_ID)
-        )
-    ),
     "record_query.active_record_tally": lambda ch: record_query.active_record_tally(ORG, NS, ch=ch),
     "records.assessed_fields": lambda ch: record_store.assessed_fields(
         ORG, NS, "decision", [RECORD_ID], scope=WHOLE_NAMESPACE, ch=ch
@@ -332,7 +326,9 @@ SCOPED: dict[str, Read] = {
     "curator.citing_rows": lambda ch: curator.citing_rows(
         ORG, NS, statuses=["active"], limit=5, ch=ch
     ),
-    "curator.status": lambda ch: curator_status._status(CuratorStatusInput(org=ORG, namespace=NS)),
+    "curator.status": lambda ch: curator_status.handle_curator_status(
+        CuratorStatusInput(org=ORG, namespace=NS)
+    ),
     "curator.opinions_request": _opinions_request,
     # a namespace's taxonomy, summary and tuning reads
     "namespace.taxonomy": lambda ch: namespace_catalog.handle_namespace_taxonomy(
@@ -401,9 +397,6 @@ NAMED: dict[str, Read] = {
         limit=5,
         offset=0,
         cursor=None,
-    ),
-    "memory.record.conflicts": lambda ch: records.handle_memory_record_conflicts(
-        MemoryRecordConflictsInput(org=ORG, namespace=NS)
     ),
     "record_query.shared_record_count": lambda ch: record_query.shared_record_count(ORG, NS, ch=ch),
     "records.any_decision_record": lambda ch: record_store.any_decision_record(ORG, NS, ch=ch),

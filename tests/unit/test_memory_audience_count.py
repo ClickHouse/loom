@@ -54,6 +54,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import coverage_tally, vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
 from server.memory.app.retrieval import memory_vector_leg
@@ -70,6 +71,10 @@ from tests.unit.test_knowledge_audience_count import ANSWER_TOKEN, CUT_SHADOW, G
 from tests.unit.test_memory_vector_leg_plan import _CH as _FactLegCH
 from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
 from tests.unit.test_memory_vector_leg_plan import world as world  # the fixture
+
+
+async def _no_ceiling(*_args: Any) -> None:
+    """The scope ceiling's check, serving every search."""
 
 
 def _hit(key: str, score: float) -> SearchHit:
@@ -114,6 +119,7 @@ def _ctx(*, top_k: int = 2, planes: tuple[str, ...] = ("fact", "chunk")) -> Sear
         pool_top_k=10,
         endpoint="",
         prompt_template="",
+        reads=Reads.of("acme", ("k",)),
         actual_work={"vector_queries": 0},
     )
 
@@ -132,9 +138,9 @@ def user_rows(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     asked: list[list[str]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
-        asked.append(list(namespaces))
+        asked.append([ns for label in labels for ns in label.targets or ()])
         return False
 
     monkeypatch.setattr(audience_count.reach, "narrowed", lambda: True)
@@ -421,7 +427,7 @@ async def test_a_memory_of_one_user_marks_the_tally_and_keeps_the_count(
     the search serves are still asked."""
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         return True
 
@@ -442,7 +448,7 @@ async def test_the_presence_read_asks_for_the_statuses_the_search_serves(
     asked: list[tuple[str, ...]] = []
 
     async def holds_user_rows(
-        org: str, namespaces: list[str], statuses: Any, *, ch: Any = None
+        org: str, labels: list[LabelScope], statuses: Any, *, ch: Any = None
     ) -> bool:
         asked.append(tuple(statuses))
         return False
@@ -793,7 +799,7 @@ async def _answered(
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     degradations.begin()
     return await handler.handle_memory_search_op(asked)
@@ -901,7 +907,7 @@ def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_
         return False
 
     monkeypatch.setattr(handler, "_memory_search", search)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(audience_label, "audience_labels", labels)
@@ -997,22 +1003,23 @@ class _Recorder:
 
 
 async def test_the_presence_read_asks_once_and_overstates_at_most() -> None:
-    """One statement over the namespaces, without `FINAL`, stopping at the first row and
-    reading live rows in the statuses asked; nothing is sent for no namespace."""
+    """One statement over the namespaces' scopes, without `FINAL`, stopping at the first
+    row and reading live rows in the statuses asked; nothing is sent for no namespace."""
     ch = _Recorder()
     assert await _holds_user_rows("acme", [], SERVED, ch=ch) is False and ch.sent == []
-    assert await _holds_user_rows("acme", ["s", "k", "s"], SERVED, ch=ch) is False
+    plain = [LabelScope(targets=(ns,)) for ns in ("k", "s")]
+    assert await _holds_user_rows("acme", plain, SERVED, ch=ch) is False
     [(sql, params)] = ch.sent
     assert "FINAL" not in sql and sql.endswith("LIMIT 1") and "user_id != '-'" in sql
     assert "tombstoned_at IS NULL AND status IN {statuses:Array(String)}" in sql
-    assert params == {"org": "acme", "nss": ["k", "s"], "statuses": list(SERVED)}
-    assert await _holds_user_rows("acme", ["k"], SERVED, ch=_Recorder({"held": 1})) is True
+    assert params == {"org": "acme", "u0_t0": "k", "u1_t0": "s", "statuses": list(SERVED)}
+    assert await _holds_user_rows("acme", plain[:1], SERVED, ch=_Recorder({"held": 1})) is True
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_only_a_live_served_row_of_one_user_in_the_namespaces_asked_answers() -> None:
     ch = _Recorder()
-    await _holds_user_rows("o", ["n", "m"], SERVED, ch=ch)
+    await _holds_user_rows("o", [LabelScope(targets=(ns,)) for ns in ("n", "m")], SERVED, ch=ch)
     [(sql, params)] = ch.sent
 
     def setup(*rows: tuple[str, str, str, str, str]) -> list[str]:
@@ -1215,7 +1222,7 @@ async def _replied(
     install_search_fakes(monkeypatch)
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
-    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", _no_ceiling)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(reach, "_namespaces", group_reads)
     context.set_current_auth(ANSWER_TOKEN)

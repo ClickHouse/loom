@@ -701,6 +701,11 @@ _INSTEAD: dict[str, str] = {
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "org.sso.get": _ORG_TRUST_READ,
+    # The dashboard sets no embedding route.
+    "org.set_embedding_endpoint": _credential_instead(
+        "an org admin sets the org's embedding endpoint and its key through the API or an SDK"
+    ),
+    "org.embedding_endpoint": _ORG_TRUST_READ,
     "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),
@@ -903,12 +908,13 @@ _BOT_THREADS = (
     f"keep. {_NO_WORKAROUND}"
 )
 _PUBLIC_GRANT = (
-    "A collection admin who is also an org admin, or a platform admin, grants a collection "
-    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
-    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
-    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
-    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
-    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    "A collection admin who is also an org admin, signed in on their own token, grants a "
+    "collection to public, as viewer, after a dry run: in the dashboard (Documents → the "
+    "collection → Share → Grant readable outside the org…) or with the SDK CLI: `loom call "
+    "grants.create org=<org> namespace=<collection> subject=public role=viewer dry_run=true` "
+    "prints what the grant opens and its preview_sha256, then the same call with "
+    "`preview_sha256=<hash>` in place of `dry_run=true` grants it. Tell the user which "
+    "collection to open. "
     f"{_NO_WORKAROUND}"
 )
 _DISCLOSURE = (
