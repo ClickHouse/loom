@@ -33,8 +33,10 @@ from server.knowledge.store.pg_documents import decode_row
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
 # copy verified (`pg_cursors.copy_position`).
 CONSUMER: Final = "content_cutover"
-# The run's own records: when steps 1-7 last ended for every org (an ISO time), each shard's
-# verified backup (that time, under the shard's number) and step 9's end (`DONE`).
+# The run's own records: when steps 1-7 first ended for every org and when they last did
+# (ISO times, the last one empty while a run copies again), each shard's verified backup
+# (the last end it covers, under the shard's number) and step 9's end (`DONE`).
+FIRST_COPIED: Final = "content_cutover.first_copied"
 COPIED: Final = "content_cutover.copied"
 BACKED_UP: Final = "content_cutover.backed_up"
 FINISHED: Final = "content_cutover.finished"
@@ -46,6 +48,18 @@ SELECT namespace FROM loom.namespaces WHERE org = $1
 UNION SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1
 ORDER BY 1
 """
+# The (org, namespace) pairs of main's document heads for the statements that read every
+# org's: a skip scan, one primary key probe a pair, not a read of every head.
+_HEAD_NAMESPACES = """
+heads (org, namespace) AS (
+    (SELECT org, namespace FROM loom.knowledge_heads ORDER BY org, namespace LIMIT 1)
+    UNION ALL
+    SELECT n.org, n.namespace FROM heads p CROSS JOIN LATERAL (
+        SELECT h.org, h.namespace FROM loom.knowledge_heads h
+        WHERE (h.org, h.namespace) > (p.org, p.namespace)
+        ORDER BY h.org, h.namespace LIMIT 1
+    ) n
+)"""
 # A page of a namespace's document heads in address order, deleted ones included: each with
 # its row less its text's size, the version whose chunks it serves where its commit recorded
 # them for its revision (`serving.serves`), and whether a delivery of its version is owed.
@@ -199,11 +213,16 @@ async def verified(org: str) -> set[str]:
 
 
 # The namespaces a document head or a member of a source's sync state names, whose rows
-# step 9 drops, with no verified copy.
-_UNVERIFIED = """
+# step 9 drops, with no verified copy. A member is written with its head (`pg_cursors.put`),
+# so the sync heads with a member name them; a head alone, which a namespace on its shard
+# from the start keeps (`shard_sync`), names none.
+_UNVERIFIED = f"""
+WITH RECURSIVE {_HEAD_NAMESPACES}
 SELECT d.org, d.namespace FROM (
-    SELECT DISTINCT org, namespace FROM loom.knowledge_heads
-    UNION SELECT DISTINCT org, namespace FROM loom.cursor_entries WHERE consumer = $1
+    SELECT org, namespace FROM heads
+    UNION SELECT s.org, s.namespace FROM loom.cursors s WHERE s.consumer = $1
+        AND EXISTS (SELECT 1 FROM loom.cursor_entries e WHERE e.org = s.org
+            AND e.consumer = s.consumer AND e.namespace = s.namespace AND e.scope = s.scope)
 ) d
 WHERE NOT EXISTS (SELECT 1 FROM loom.cursors c WHERE c.org = d.org AND c.consumer = $2
     AND c.namespace = d.namespace AND c.scope = '' AND c.value = $3)
@@ -418,10 +437,11 @@ async def counts(
 
 # -- the per-document tables, originals, holds and waits (steps 2 and 6) ------------------
 
-_ORGS = """
+_ORGS = f"""
+WITH RECURSIVE {_HEAD_NAMESPACES}
 SELECT org FROM loom.namespaces
-UNION SELECT DISTINCT org FROM loom.knowledge_heads
-UNION SELECT DISTINCT org FROM loom.cursors WHERE consumer = $1
+UNION SELECT org FROM heads
+UNION SELECT org FROM loom.cursors WHERE consumer = $1
 ORDER BY 1
 """
 # Each cell table's engine and sort key, and the types of its columns.
@@ -862,6 +882,7 @@ __all__ = [
     "COPIED",
     "DROPPED_PG",
     "FINISHED",
+    "FIRST_COPIED",
     "HEAD_SUMS",
     "CellTable",
     "PageHead",
