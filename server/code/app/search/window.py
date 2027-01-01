@@ -303,9 +303,13 @@ def _diverse_window(
     # Both source and location requests can refill the same short pool.
     # Give an explicit constructor the same position for either request.
     if allow_constructor or (refillable and allow_forwarded):
-        placed = constructors.place_constructor(st, original, query, top_k)
-        if placed is not original:
-            ranked, distinct, duplicates = _diversify(placed, top_k)
+        # Only distinct hits consume positions on the page. Keep the tail
+        # visible for the ambiguity checks on both the class and its method.
+        complete = distinct + duplicates if duplicates else distinct
+        placed = constructors.place_constructor(st, complete, query, top_k)
+        if placed is not complete:
+            distinct = placed[: len(distinct)]
+            ranked = distinct if len(distinct) >= top_k else placed
     return ranked, distinct, duplicates, refillable
 
 

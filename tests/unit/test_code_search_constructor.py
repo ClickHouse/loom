@@ -86,8 +86,14 @@ async def test_the_first_page_and_its_cursor_agree_on_the_constructor(
 @pytest.mark.parametrize("retry_bodies", ["auto", "none"])
 @pytest.mark.parametrize("offset", [2, 5])
 @pytest.mark.parametrize("owner", ["", "Packet "])
+@pytest.mark.parametrize("repeat_at", [4, 6])
 async def test_a_later_constructor_cannot_displace_a_method_across_the_cursor(
-    monkeypatch: pytest.MonkeyPatch, bodies: str, retry_bodies: str, offset: int, owner: str
+    monkeypatch: pytest.MonkeyPatch,
+    bodies: str,
+    retry_bodies: str,
+    offset: int,
+    owner: str,
+    repeat_at: int,
 ) -> None:
     # Keep the outline behind the first page in both retrieval legs.
     monkeypatch.setattr(settings, "code_fusion_signals", True)
@@ -105,9 +111,11 @@ async def test_a_later_constructor_cannot_displace_a_method_across_the_cursor(
     by_name = {c.scope.rpartition("::")[2]: asdict(c) for c in chunks}
     by_name["repeat"] = by_name["current"]
     order = ["render_text", "other", "collect", "current", "Packet", "__init__", "repeat"]
+    hits = order.copy()
+    hits.insert(repeat_at, hits.pop())
     rows = tuple(
         dict(by_name[name], chunk_id=name, lex_score=10 - i, distance=0.1 + i / 10)
-        for i, name in enumerate(order)
+        for i, name in enumerate(hits)
     )
     monkeypatch.setattr(_Channels, "rows", rows)
 
