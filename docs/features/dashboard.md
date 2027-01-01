@@ -3728,13 +3728,15 @@ shows the same namespace.
 - **A single sign-on** started on a page returns to it, within ten minutes.
 - **The namespace picker** lists namespaces only, each with its description, and folds
   repositories, tracker records and every three or more memory namespaces whose names
-  share a prefix into groups of their own. An org admin's picker also lists its org's
+  share a prefix into groups of their own. An org admin's picker, on a token of its org
+  that the server reads whole (its own reach, or a flat `*` claim), also lists the org's
   memory namespaces (`namespace.list`) in **Other namespaces in your org**, a group that
   starts open, and so does a namespace a link opened through the reach described above.
-  Picking one opens it as such a link does. The org's namespaces you have not picked or
-  opened stay out of the questions bell and the Runs board; one you picked or opened joins
-  them. A uuid in a name counts as one part, so names
-  built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
+  A platform admin in an org it opened lists none of that org's namespaces there, whatever
+  it administers in its own org. Picking one opens it as such a link does. The org's
+  namespaces you have not picked or opened stay out of the questions bell and the Runs
+  board; one you picked or opened joins them. A uuid in a name counts as one part, so
+  names built as `<kind>-<owner uuid>-<id>` fold per owner. A namespace you reach and have
   not taken up is badged **Not in your sessions** until you pick it there
   (`namespace.mark_seen`): picking it takes it up, which is when
   [its guide and pinned memories reach your sessions](namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces).

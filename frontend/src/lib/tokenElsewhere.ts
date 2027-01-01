@@ -4,7 +4,7 @@ import { type MineRows, type MyNamespaceEntry, ownsToken, signedOut, storedToken
 import { openedOrg } from "./openedOrg";
 import { isReferenceKind, referenceKinds } from "./namespace";
 import { keepRoleLimits, roleLimits } from "./namespaceRole";
-import { checkingRoles, hasOwnReach, readsOrg } from "./role";
+import { checkingRoles, listsOrgNamespacesOf, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
@@ -169,7 +169,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   }
   if (!current()) return;
   if (storedToken() !== token) return restart();
-  if (hasOwnReach(now)) {
+  if (listsOrgNamespacesOf(now, org)) {
     const reach = await import("./ownReach").catch(() => null);
     if (!reach || !current()) return;
     if (storedToken() !== token) return restart();

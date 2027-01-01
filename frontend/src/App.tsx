@@ -23,7 +23,7 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasOwnReach, readsOrg } from "./lib/role";
+import { listsOrgNamespacesOf, readsOrg } from "./lib/role";
 import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
@@ -546,8 +546,9 @@ export default function App() {
         bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
         bootView(target.view ?? "memories");
         // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
-        // up: a link to one opens through namespace.get above, a pick as that link would.
-        if (hasOwnReach(w))
+        // up: a link to one opens through namespace.get above, a pick as that link would. Never
+        // in an org a platform admin opened, where namespace.list refuses it.
+        if (listsOrgNamespacesOf(w, effectiveOrg))
           void ownReach().then(
             (m) => (current() ? m.reachOrg(effectiveOrg) : undefined),
             () => undefined,

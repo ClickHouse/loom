@@ -8,7 +8,7 @@ import {
   type WhoAmI,
 } from "../api";
 import { isCollectionName, landableClaims, reachableNamespaces, sameAnswer } from "./namespace";
-import { hasOwnReach, readsOrg, rolePerRow, rowRole } from "./role";
+import { listsOrgNamespacesOf, readsOrg, rolePerRow, rowRole } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -23,7 +23,7 @@ export function standardMemoryAccess(org: string, who: WhoAmI, row: MyNamespaceE
     isCollectionName(row.namespace)
   )
     return;
-  if (hasOwnReach(who)) return "claim";
+  if (listsOrgNamespacesOf(who, org)) return "claim";
   if (who.org !== org) return;
   if (!readsOrg(who)) return "grant";
   // A token-only row answers the wildcard role only outside named claims.
@@ -111,7 +111,7 @@ export async function reachOrg(org: string): Promise<void> {
   const { whoami } = useStore.getState();
   const listed = await sharedOrgNamespaces(org).catch(() => null);
   const now = useStore.getState();
-  if (!listed || now.whoami !== whoami || !hasOwnReach(whoami)) return;
+  if (!listed || now.whoami !== whoami || !listsOrgNamespacesOf(whoami, org)) return;
   // A previously restricted grant stays capped until we know this namespace is standard.
   const rows: MineRows | null = now.myNamespaces;
   if (now.identity?.org === org && !now.sessionExpired && rows?.grantOnly?.size) {

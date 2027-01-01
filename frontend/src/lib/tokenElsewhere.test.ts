@@ -1205,6 +1205,50 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
+  // namespace.list refuses a token of another org: a platform admin who administers its own
+  // org reads no list of the org it opened in this tab, and reads its own org's list there.
+  it.each([
+    ["in an org it opened", "other", false],
+    ["in its own org", null, true],
+  ])(
+    "reads the org picker after verifying a platform admin who administers its own org only there (%s)",
+    async (_where, opened, listed) => {
+      const saved = useStore.getState();
+      const admin = {
+        authenticated: true,
+        subject: "ada",
+        org: "home",
+        roles: ["PLATFORM_ADMIN", "ORG_ADMIN"],
+        reads_org: true,
+        org_reach: true,
+      };
+      const org = opened ?? "home";
+      const mine = vi.mocked(listMine).mockResolvedValueOnce([row("mine", "admin")]);
+      const verify = vi.mocked(whoamiWhenReady).mockResolvedValueOnce(admin);
+      const list = vi.mocked(listOrgNamespaces).mockClear();
+      if (opened) sessionStorage.setItem("loom_opened_org_v1", opened);
+      useStore.setState({
+        identity: { org, namespace: "mine", agent: "loom-ui" },
+        whoami: admin,
+        myNamespaces: [row("mine", "admin")],
+        orgNamespaces: [],
+        sessionExpired: false,
+      });
+      try {
+        await tokenChangedElsewhere("same-person", null);
+        expect(mine.mock.calls.at(-1)?.[0]).toBe(org);
+        expect(list.mock.calls.map(([o]) => o)).toEqual(listed ? ["home"] : []);
+        expect(useStore.getState().orgNamespaces.map((m) => m.namespace)).toEqual(listed ? ["fresh"] : []);
+      } finally {
+        sessionStorage.removeItem("loom_opened_org_v1");
+        mine.mockReset();
+        verify.mockReset();
+        invalidateShared();
+        useStore.setState(saved);
+      }
+    },
+  );
+
   it("rejects the previous tracker's membership answer during sign-in", async () => {
     const saved = useStore.getState();
     const previous = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"] };
