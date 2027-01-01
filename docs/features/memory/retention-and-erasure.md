@@ -2835,21 +2835,21 @@ lets run and an erasure that waited for a hold are found the same way. A retirem
 row and a released hold's delete list every document they delete, those a reader's labels
 hide included, so for a caller whose labels may hide a document of the namespace, or could
 not be read, the check leaves them out and answers `documents_withheld: true`, and for any
-other it leaves out a row that names a removal entry the caller does not hold. The answer's
-`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
-sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
-address each keyed hash names (each null on a read without `document`), so a client
-tells which list of an exclusion row names the document, since one call may exclude one
-document and let another back in, and which removal row a purge row follows when a Slack
-permalink names a thread and its channel day. **Check a document**
-in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
-as one sentence, then each row, newest first. A move's sentence names the place the
-document went to a reader of that place, and reads "Moved to another namespace" to any
-other. A sentence about a restorable delete ends with the day its 89-day restore window
-closes ("restorable until 2027-03-02"), or "no longer restorable" once it has. Where the
-answer left rows out (`documents_withheld`), both say "Some deletion rows for this
-namespace's documents are not shown to you, as they may name a document hidden from you."
-in place of "No deletion recorded", or after the sentence another row answers:
+other it leaves out a row that names a removal entry the caller does not hold or whose
+list of entries is null. The answer's `document_hmacs` names the keyed hashes the rows
+were matched on, `document_sha256s` the sha256s the rows an earlier build wrote hold, and
+`document_sha256_of` the sha256 of the address each keyed hash names (each null on a read
+without `document`), so a client tells which list of an exclusion row names the document,
+since one call may exclude one document and let another back in, and which removal row a
+purge row follows when a Slack permalink names a thread and its channel day. **Check a
+document** in the dashboard's audit log and the SDK's `loom audit document` print the
+newest of them as one sentence, then each row, newest first. A move's sentence names the
+place the document went to a reader of that place, and reads "Moved to another namespace"
+to any other. A sentence about a restorable delete ends with the day its 89-day restore
+window closes ("restorable until 2027-03-02"), or "no longer restorable" once it has.
+Where the answer left rows out (`documents_withheld`), both say "Some deletion rows for
+this namespace's documents are not shown to you, as they may name a document hidden from
+you." in place of "No deletion recorded", or after the sentence another row answers:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal

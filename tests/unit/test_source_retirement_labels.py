@@ -11,9 +11,9 @@ keyed hashes, and the document check matches none of them, to a reader not serve
 over the namespace's documents (the check says so), that does not hold every entry the row
 names, or with a caller where the row's list is null, and a snapshot's audit tail answers
 every caller so; an admin served every row that holds every entry named reads and matches
-them whole. A source's retirements go only to an
-admin served those counts, and a switch preview's decisions only to a caller whose scope of
-the namespace leaves no row out, decided before any read.
+them whole. A source's retirements go only to an admin served those counts, and a switch
+preview's decisions only to a caller whose scope of the namespace leaves no row out, decided
+before any read.
 
 Each case runs two worlds that differ only in a copy, or a decision, carrying a removal
 entry the reader does not hold. A defect these fail on: a count, a keyed hash, a record, a

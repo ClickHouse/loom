@@ -39325,9 +39325,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       names, a native one's included. N also serves a source op's row whose `label_hmacs`
       is null to no reader with a caller, where N-1 serves its counts to a reader whose
       scope keeps every row in an org that may hold no labelled row, so while both builds
-      serve the same caller can be answered those counts from N-1 and not from N. A
-      snapshot's audit tail from N answers every caller without the count and hashes. To
-      an admin whose labels may hide a document of the namespace, or could not be read
+      serve the same caller can be answered those counts from N-1 and not from N. A source
+      op a request with no caller sends names the lapsed entries on N
+      (`served_counts.counts_whole` reads them as a principal that holds none) and a null
+      list on N-1, which N serves to no reader with a caller. A snapshot's audit tail from
+      N answers every caller without the count and hashes. To an admin whose labels may
+      hide a document of the namespace, or could not be read
       (`served_counts.counts_whole`), N answers no `retirements` of any source in
       `knowledge.source.inspect`, and to a caller whose label scope leaves a row of the
       namespace out, a narrowing preview's `decisions` null. N-1 reads a row with the

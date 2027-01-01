@@ -76,7 +76,9 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     caller (auth off) has no reader to hide a row from, and is answered them. Keeps, for
     the audit row, the label state the scope was built from (`labels`), none where the
     scope could not be read; it hashes nothing, since only the ops that write such a row
-    ask for it."""
+    ask for it. A request with no caller has a scope that reads no removal, so it keeps
+    the scope of a principal that holds no entry instead (`_entries_scope`), and its row
+    names the lapsed entries a caller's row names."""
     _whole.set(None)
     scope: LabelScope | None = None
     try:
@@ -86,6 +88,8 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
         degradations.partial(op, "label_scope_unread", e)
         whole = False
+    if auth_context.current_auth() is None:
+        scope = await _entries_scope(org, namespace, "an op's audit row")
     _labels.set(_decided(org, namespace, scope))
     if not whole:
         request_work.withhold_store_parts()
@@ -191,9 +195,8 @@ def _decided(
     org: str, namespace: str, scope: LabelScope | None
 ) -> tuple[str, str, LabelScope] | None:
     """What `labels` names the lapsed removal entries of: None for a scope that could not
-    be read, a request with no caller, whose scope reads no removal, and removals that
-    could not be read."""
-    if scope is None or auth_context.current_auth() is None or scope.summary_unread:
+    be read and removals that could not be read."""
+    if scope is None or scope.summary_unread:
         return None
     return org, namespace, scope
 
@@ -285,21 +288,32 @@ async def lapsed_labels(org: str, namespace: str) -> list[str] | None:
     copies it retired (a retirement page's, a released hold's) names them by, whether a
     request or a worker writes it. Read as a principal that holds none
     (`namespace_labels.principal_scope`), so every lapsed entry, cleared or not, is among
-    its `unheld`, as a reader's scope takes them. None where the label state cannot be
-    read, the removals are unread or past their bound, and for more than
+    its `unheld`, as a reader's scope takes them (`_entries_scope`). None where the label
+    state cannot be read, the removals are unread or past their bound, and for more than
     `LABELS_RECORDED_MAX` entries."""
+    scope = await _entries_scope(org, namespace, "a delete's audit row")
+    if scope is None or scope.summary_unread:
+        return None
+    return _named(org, namespace, scope)
+
+
+async def _entries_scope(org: str, namespace: str, row: str) -> LabelScope | None:
+    """The scope a principal that holds no entry reads of `namespace`
+    (`namespace_labels.principal_scope`): every lapsed removal entry there, cleared or not,
+    is among its `unheld` whatever the principal, so the audit row `row` a request with no
+    caller or a worker writes names the entries a caller's row names. Taken inside
+    `request_work.uncollected()`, as it serves no row. None where the label state cannot be
+    read; a scope whose removals are unread is left to the caller to refuse."""
     try:
-        scope = await namespace_labels.principal_scope(org, namespace, ())
-    except Exception as e:  # noqa: BLE001 — an unread label state names no entry; the delete stands
+        with request_work.uncollected():
+            return await namespace_labels.principal_scope(org, namespace, ())
+    except Exception as e:  # noqa: BLE001 — an unread label state names no entry; the write stands
         log.warning(
-            "the lapsed removal entries of a delete's audit row could not be read (%s); the"
-            " row names none",
+            "the lapsed removal entries of %s could not be read (%s); the row names none",
+            row,
             type(e).__name__,
         )
         return None
-    if scope.summary_unread:
-        return None
-    return _named(org, namespace, scope)
 
 
 def _named(org: str, namespace: str, scope: LabelScope) -> list[str] | None:

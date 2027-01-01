@@ -84,10 +84,10 @@ def served(subject: Mapping[str, Any], shown: AuditCounts) -> bool:
     `LABELS_FIELD`, which a build that did not record it wrote, goes where a count over the
     shadow's documents goes (`AuditCounts.erasures`): to no reader with a caller in an org
     that may hold a labelled row. A null field, written where the label state could not
-    vouch for the entries (unread, past `LABELS_RECORDED_MAX`, or a request with no
-    caller), names an unknown set of them, and a field that is not a list of strings,
-    which no builder writes, names nothing to judge: neither serves a reader with a
-    caller, whatever the label state holds now."""
+    vouch for the entries (unread or past `LABELS_RECORDED_MAX`, and by an earlier build
+    for a request with no caller), names an unknown set of them, and a field that is not a
+    list of strings, which no builder writes, names nothing to judge: neither serves a
+    reader with a caller, whatever the label state holds now."""
     if not shown.documents:
         return False
     if LABELS_FIELD not in subject:
