@@ -378,6 +378,25 @@ def test_calling_a_generator_does_not_execute_its_body(target: int) -> None:
     assert _helpers(rows, _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize(
+    ("body", "immediate"),
+    [
+        ("return (validate(a) for a in addresses)", False),
+        ("checks = (validate(a) for a in addresses)\n    return bool(checks)", False),
+        ("return (a for a in addresses if bool(validate(a)))", False),
+        ("return (k for a in addresses for k in validate(a))", False),
+        ("return (a for a in validate(addresses))", True),
+        ("type Checks = validate(addresses)\n    return Checks", False),
+        ("return [validate(a) for a in addresses]", True),
+        ("checks = (str(a) for a in addresses)\n    return validate(addresses[0])", True),
+    ],
+)
+def test_only_eager_calls_can_connect_a_validator_to_an_entry(body: str, immediate: bool) -> None:
+    rows = _pool()
+    rows[0] = _unit("route", 1, f"def route(addresses):\n    {body}\n")
+    assert _helpers(rows, _QUESTION, []) == ((4, 3, 2) if immediate else ())
+
+
 def test_follow_returned_wrappers_through_a_constructor() -> None:
     rows = _pool()
     rows[0] = _unit(

@@ -253,7 +253,18 @@ def _calls(fn: ast.FunctionDef, error: str, caught: set[str]) -> set[str]:
         nodes = _binding_nodes(ast.Module(body=body, type_ignores=[]))
         if not _can_propagate(nodes, error, caught):
             return set()
+        deferred: set[ast.AST] = set()
         for node in nodes:
+            # Parents precede their children. Only the first iterable is
+            # evaluated when a generator expression is created.
+            if node in deferred or isinstance(node, ast.TypeAlias):
+                deferred.update(ast.iter_child_nodes(node))
+                continue
+            if isinstance(node, ast.GeneratorExp):
+                deferred.add(node.elt)
+                deferred.update(node.generators[0].ifs)
+                deferred.update(node.generators[1:])
+                continue
             match node:
                 case ast.Call(func=ast.Name(id=name)) | ast.Return(value=ast.Name(id=name)):
                     if not bound[name] and isinstance(node, ast.Call):
