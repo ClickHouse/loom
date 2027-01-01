@@ -1992,21 +1992,23 @@ async def heads_behind(
     after: KeyId | None = None,
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
-    listed: bool = False,
+    list_rule: tuple[tuple[str, ...], bool] | None,
     judged: Collection[KeyId] = (),
 ) -> tuple[KeyAnswer, ...]:
     """What the keys of `query`'s scope answer whose history holds no row the request may
-    read under the name of a head it may read, each without a row: `pending`, as a read
-    of that key answers (`head_verdict`), or `not_retained` under a window that has
-    passed. `after` and `up_to` bound the keys to those one page covers, and `keeps` the
-    heads to those whose label columns it keeps (`store.heads_behind`). With `listed` (a
-    list) the answers also include the keys the page leaves out for a hidden version that
-    decides at the bound, where a namespace without the hidden versions lists the key
-    (`store.HiddenKey`), judged as a read by key judges them (`judge_names`): the head a
-    read by key serves today (`served_head`), under the head check of its name
-    (`head_verdict`), which answers before the label check, and beside a head that check
-    serves another name's head the history lacks (`_hidden_answering`). One counts once,
-    where that check answers `pending` or `not_retained`.
+    read under the name of a head it may read, each without a row: `pending`, as a read of
+    that key answers (`head_verdict`), or `not_retained` under a window that has passed.
+    `after` and `up_to` bound the keys to those one page covers, and `keeps` the heads to
+    those whose label columns it keeps (`store.heads_behind`). With `list_rule`, the
+    statuses a list serves about either time and its `stated_dates_only`, the answers also
+    include the keys the page leaves out for a hidden version that decides at the bound,
+    where a namespace without the hidden versions names the key (`store.HiddenKey`), judged
+    as that namespace's list judges them (`judge_names` under the list's rule,
+    `read_scope`): the head a read by key serves today (`served_head`), under the head check
+    of its name (`head_verdict`), which answers before the label check, and beside a head
+    that check serves, the head of the name whose answer the rule picks, or another name's
+    head the history lacks (`_hidden_answering`). One counts once, where that check answers
+    `pending` or `not_retained`.
 
     A list and a search name their keys from the history, so neither names a key whose
     history holds no such row under any name. Each counts these answers in its coverage,
@@ -2024,8 +2026,10 @@ async def heads_behind(
     # The statement judges the window at the instant the answers do.
     now = utc_now()
     asked = None
-    if listed:
-        asked = store.Listed(instants.world, None if window is None else window.days, now)
+    if list_rule is not None:
+        days = None if window is None else window.days
+        served, stated_dates_only = list_rule
+        asked = store.Listed(instants.world, days, now, served, stated_dates_only)
     with sequential_reads(), caller_shaped(narrow=narrow):
         found = await store.heads_behind(
             query,
@@ -2079,12 +2083,14 @@ def _hidden_answering(
     held: store.HiddenKey, record_ns: int, window: Window | None, now: datetime
 ) -> tuple[Head, KeyBounds | None] | None:
     """The head, with its name's bounds, that a list counts a key it reads for a hidden
-    deciding version by, once, as a read of the key answers it (`judge_names`): the head
-    a read by key serves today where the head check answers for it, which then stands for
-    the key; where the check serves that head, or no head is served today, another
-    name's head above that name's history whose life began by the bound (`_began_by`),
-    for which a read by key adds `pending`. None where neither holds, or the check drops
-    the head served today."""
+    deciding version by, once, as the list judges a key it names (`judge_names` under the
+    list's rule): the head a read by key serves today where the head check answers for
+    it, which then stands for the key. Where the check serves that head, the head of the
+    name whose answer the rule picks (`_picked_name`) where the check answers for it, such
+    as another name's head the window removes beside the name's version the request may
+    read at the bound; else, or where no head is served today, another name's head above
+    that name's history whose life began by the bound (`_began_by`), for which the list
+    adds `pending`. None where none holds, or the check drops the head served today."""
     today = served_head(held.heads, now)
     if today is not None:
         name, head = today
@@ -2093,11 +2099,40 @@ def _hidden_answering(
             return head, held.bounds.get(name)
         if verdict == "drop":
             return None
+        picked = _picked_name(held, window, now)
+        picked_head, picked_bounds = held.heads[picked], held.bounds.get(picked)
+        if head_verdict(picked_head, picked_bounds, window, now) in _BEHIND:
+            return picked_head, picked_bounds
     for name, head in held.heads.items():
         bounds = held.bounds.get(name)
         if head_verdict(head, bounds, window, now) == "pending" and _began_by(head, record_ns):
             return head, bounds
     return None
+
+
+def _picked_name(held: store.HiddenKey, window: Window | None, now: datetime) -> str:
+    """Of the names of a key a list reads for a hidden deciding version, the one whose
+    answer the list's rule picks (`_picked`), as the list judges a key it names, from what
+    the heads statement reads of each: a name whose head the check serves where a version
+    the request may read decides there and the rule finds it, first; then a name it does
+    not answer as one that never existed, which a head the check drops or, under a head it
+    serves, a deciding version the request may not read makes; then, under a head it
+    serves, the version that decides there where the request may read it, and otherwise
+    the newest version at or below the bound the request may read there; the first name
+    in order on a tie. A name with no head the request may read answers as one that
+    never existed."""
+
+    def rank(name: str) -> tuple[bool, bool, int]:
+        verdict = head_verdict(held.heads[name], held.bounds.get(name), window, now)
+        served = verdict == "serve"
+        newest = held.at_bound.get(name, 0)
+        return (
+            served and name in held.readable_decides,
+            verdict != "drop" and not (served and name in held.hidden_decides),
+            (held.decided.get(name, 0) if served else 0) or newest,
+        )
+
+    return max(sorted(held.heads), key=rank)
 
 
 async def read_scope(
@@ -2107,13 +2142,14 @@ async def read_scope(
     after: KeyId | None,
     limit: int,
     stated_dates_only: bool,
-    rule: ReadRule,
+    served: tuple[str, ...],
     lists: Callable[[KeyAnswer], bool],
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> PastPage:
     """One page of the keys `query` held at `instants`, in key order after `after`: the
-    first `limit` keys that `lists` accepts, each judged by the guards of a read of
-    that key, and whether another such key follows.
+    first `limit` keys that `lists` accepts, each judged by the guards of a read of that key
+    under a list's rule, which serves the statuses `served` about either time and hides no
+    version past its expiry, and whether another such key follows.
 
     A key the guards drop takes no place on the page: the page is the one a scope that
     never held it answers with. The statement that names the keys leaves out the users
@@ -2154,6 +2190,7 @@ async def read_scope(
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
     run under the ceilings of a caller-shaped read: a scope that passes one is refused,
     never read in part. A store that fails fails the request."""
+    rule = ReadRule(served, served, expiry_applies=False)
     page = _PageRead(query, instants, stated_dates_only, rule, int(time.time()), utc_now())
     await _admit(query.org, query.namespace)
     for _ in range(_PAGE_READINGS_MAX):
@@ -2168,7 +2205,7 @@ async def read_scope(
                 after=after,
                 up_to=answer.position,
                 keeps=keeps,
-                listed=True,
+                list_rule=(served, page.stated_dates_only),
                 judged=answer.judged,
             )
             return replace(answer, behind=behind)

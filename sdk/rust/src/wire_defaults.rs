@@ -10610,6 +10610,9 @@ fn default_catalog_card_date_kind() -> String {
 fn default_catalog_card_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_catalog_card_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_catalog_card_facet_prefixes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }

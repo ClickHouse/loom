@@ -6225,7 +6225,9 @@ The outbound calls of a server process pass one check, `egress_check` in
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
-  file to a file host on another domain;
+  file to a file host on another domain. The cl100k encoding runs it before tiktoken
+  fetches its file, where the file is not in tiktoken's cache already
+  (`server/embedding/_provider.py`);
 - an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
   which a platform admin names in `instance.absorb`, before it opens either, and the
   operation refuses them in `enforce` before it queues the pass. It refuses an address

@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,11 +38,14 @@ import pytest
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
-from server.core.past_time import record_bound_ns
+from server.core.past_time import record_bound_ns, resolve_instants
+from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
+from server.memory.app import past_time_list
 from server.memory.app.search import past_time as search
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.settings import settings
 from tests.unit._past_time_labels import (
     HIDDEN,
     MINE,
@@ -81,7 +84,8 @@ class _Version:
     """One version of a key of agent `a`: its name, label set and removals, its text and
     the second value of its text's stored vector, when it was recorded (or its stamp),
     when it is stated to hold from, whether it is a delete, its status, its sensitivity,
-    its tags, and the reason it was redacted at its record time ('' for none)."""
+    its tags, the reason it was redacted at its record time ('' for none), when it
+    expires, when its life was first written, and when it is stated to hold until."""
 
     namespace: str
     key: str
@@ -96,6 +100,9 @@ class _Version:
     sensitivity: str = ""
     tags: tuple[str, ...] = ()
     redaction: str = ""
+    expires_at: datetime | None = None
+    created: datetime = _WRITTEN
+    valid_to: datetime | None = None
 
     @property
     def sha(self) -> str:
@@ -110,7 +117,7 @@ _ROW_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
     " valid_at, tombstoned_at, status, content_sha256, sensitivity, tags, redacted_at,"
-    " redaction_reason"
+    " redaction_reason, expires_at, valid_to"
 )
 _EMBEDDING_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, scope,"
@@ -124,10 +131,10 @@ def _row(v: _Version) -> str:
     return (
         f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', 'semantic', '{v.text}',"
         f" {record_bound_ns(v.at)}, {set_id}, {list(entries)}, {list(v.removed)},"
-        f" {_at(_WRITTEN)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
+        f" {_at(v.created)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
         f" {_at(v.valid_at)}, {_at(v.at if v.deleted else None)}, '{v.status}', '{v.sha}',"
         f" '{v.sensitivity}', {list(v.tags)}, {_at(v.at if v.redaction else None)},"
-        f" '{v.redaction}')"
+        f" '{v.redaction}', {_at(v.expires_at)}, {_at(v.valid_to)})"
     )
 
 
@@ -137,7 +144,7 @@ def _embedding(v: _Version) -> str:
         f"('{ORG}', '{v.namespace}', 'a', '-', '-', '{v.key}', 'semantic', 'private',"
         f" '{v.text}', 'm', 3, [1.0, {v.near}, 0.0], {record_bound_ns(v.at)}, '{v.sha}',"
         f" {set_id}, {list(v.removed)}, {_at(v.at if v.deleted else None)}, '{v.status}',"
-        f" {_at(_WRITTEN)})"
+        f" {_at(v.created)})"
     )
 
 
@@ -688,3 +695,469 @@ async def test_a_shadow_readers_search_beside_a_hidden_version_answers_as_never_
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
+
+
+async def _list(
+    clickhouse: Any,
+    history: tuple[_Version, ...],
+    heads: tuple[_Version, ...],
+    *,
+    world_time: bool,
+    reader: LabelScope = READER,
+    world: datetime = _ASKED,
+    stated_dates_only: bool = False,
+    include_superseded: bool = False,
+) -> Any:
+    """The one page of `memory.list` under `reader`'s scope at the time asked, about the
+    record alone or about `world` as a world time too, with `stated_dates_only` and
+    `include_superseded`, over a namespace whose history holds `history` and whose heads
+    today are `heads`."""
+    clickhouse(_setup(history, heads), reader)
+    times = {"known_as_of": _ASKED} | ({"as_of": world} if world_time else {})
+    input = MemoryListInput(
+        org=ORG,
+        namespace=NS,
+        agent="a",
+        limit=10,
+        stated_dates_only=stated_dates_only,
+        include_superseded=include_superseded,
+        **times,
+    )
+    asked = past_time_list.asked(input)
+    assert asked is not None
+    with request_work.http_owner({}):
+        out = await past_time_list.list_at(input, *asked)
+    assert out.next_cursor is None
+    return out.model_dump()
+
+
+async def _read_key(
+    clickhouse: Any,
+    history: tuple[_Version, ...],
+    heads: tuple[_Version, ...],
+    *,
+    world_time: bool,
+    reader: LabelScope = READER,
+    world: datetime = _ASKED,
+    stated_dates_only: bool = False,
+) -> Any:
+    """What a read of the key `m` under `reader`'s scope at the time asked, about the
+    record alone or about `world` as a world time too, with `stated_dates_only`, answers
+    with its coverage, over a namespace whose history holds `history` and whose heads
+    today are `heads`."""
+    clickhouse(_setup(history, heads), reader)
+    instants = resolve_instants(known_as_of=_ASKED, as_of=world if world_time else None, now=_NOW)
+    assert instants is not None
+    with request_work.http_owner({}):
+        read = await reads.read_keys(
+            ORG, NS, ("a", "-", "-"), ["m"], instants, stated_dates_only=stated_dates_only
+        )
+    answer = read.answers["m"]
+    return answer.verdict, sorted(answer.gaps), read.coverage.model_dump()
+
+
+def _gap_count(coverage: Any, reason: str) -> int | None:
+    """How many answers the coverage counts in its gap `reason`: removed by the retention
+    window (`retention_window`), or behind the history (`pending`)."""
+    gaps = [gap for gap in coverage["gaps"] if gap["reason"] == reason]
+    return gaps[0]["count"] if gaps else None
+
+
+async def _three_reads(
+    clickhouse: Any,
+    both: tuple[_Version, ...],
+    held: tuple[_Version, ...],
+    *,
+    world_time: bool,
+) -> list[tuple[Any, Any, Any]]:
+    """A read of the key `m`, the search and the list, over a namespace whose history
+    holds `both` and over one whose history holds `held`, each with its heads today
+    (`_heads`)."""
+    runs = []
+    for versions in (both, held):
+        heads = _heads(versions)
+        runs.append(
+            (
+                await _read_key(clickhouse, versions, heads, world_time=world_time),
+                (
+                    await _search(
+                        clickhouse,
+                        versions[:-1],
+                        world_time=world_time,
+                        reader=READER,
+                        current=versions[-1],
+                    )
+                )[0],
+                await _list(clickhouse, versions, heads, world_time=world_time),
+            )
+        )
+    return runs
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_removes_answers_alike(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden, above one the reader reads, and
+    whose head today is a delete the reader reads that the retention window removes,
+    answers on each read as in the namespace without the hidden version, and the list
+    counts what a read of the key answers: the read by key answers `not_retained`, since
+    the head check judges the window before the delete, the list counts the key once as
+    `retention_window`, and the search leaves it out as a key deleted since. Fails when
+    the list's statement that reads the heads leaves out every deleted head: the list
+    counts no gap for the key, where the namespace without the hidden version counts it
+    and a read of the key answers `not_retained`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    readable = _Version(NS, "m", SHARED, _READABLE_TEXT, 0.2)
+    # The key's head today: a delete past its own expiry, which the window removes.
+    delete = replace(readable, at=_LATER, deleted=True, expires_at=_LATER + timedelta(days=1))
+    held = (readable, delete)
+    both = (readable, _hidden_in(way, at=_BETWEEN), delete)
+    runs = await _three_reads(clickhouse, both, held, world_time=world_time)
+    (key, answer, page), (key_without, answer_without, page_without) = runs
+    assert key_without[:2] == ("not_retained", ["retention_window"])
+    assert key == key_without
+    assert _hits(answer_without) == _WITHOUT_M
+    assert answer == answer_without
+    assert [e["memory_key"] for e in page_without["entries"]] == ["a", "z"]
+    assert _gap_count(page_without["coverage"], "retention_window") == 1
+    assert _gap_count(page["coverage"], "retention_window") == 1
+    assert page == page_without
+
+
+async def _key_and_list(
+    clickhouse: Any,
+    versions: tuple[_Version, ...],
+    *,
+    world_time: bool,
+    include_superseded: bool = False,
+    **asked: Any,
+) -> tuple[Any, Any]:
+    """A read of the key `m` and the list over a namespace whose history holds `versions`,
+    with their heads today (`_heads`), each under what `asked` names of `_list`'s
+    reader, world time and `stated_dates_only`, the list with `include_superseded`."""
+    heads = _heads(versions)
+    key = await _read_key(clickhouse, versions, heads, world_time=world_time, **asked)
+    page = await _list(
+        clickhouse,
+        versions,
+        heads,
+        world_time=world_time,
+        include_superseded=include_superseded,
+        **asked,
+    )
+    return key, page
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("shape", ["deleted", "live"])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_hidden_at_the_time_asked_beside_a_live_head_counts_as_a_read_by_key_answers(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden, above one the reader reads, with
+    two heads today the reader reads: a live one in the shadow that the reader's own
+    later write left, and one in the namespace that the retention window removes, the
+    delete that write's supersession left there (`deleted`) or a live version past its
+    own expiry (`live`). A read by key serves the shadow's head today, which the window
+    keeps, and answers the namespace's `not_retained`: of the two names it picks the one
+    that holds a version the reader reads at the time asked. The list counts the key
+    once as `retention_window`, as in the namespace without the hidden version. Fails
+    when the list judges such a key by the head served today alone: the list counts no
+    gap where a read of the key answers `not_retained`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    readable = _Version(NS, "m", SHARED, _READABLE_TEXT, 0.2)
+    expiring = replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1))
+    mine = _Version(
+        SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=_LATER + timedelta(hours=1)
+    )
+    later: tuple[_Version, ...] = (expiring, mine)
+    if shape == "deleted":
+        # The supersession's delete carries the expiry of the version it ends.
+        later += (replace(expiring, at=_LATER + timedelta(hours=2), deleted=True),)
+    both = (readable, _hidden_in(way, at=_BETWEEN), *later)
+    key, page = await _key_and_list(clickhouse, both, world_time=world_time)
+    key_without, page_without = await _key_and_list(
+        clickhouse, (readable, *later), world_time=world_time
+    )
+    assert key[:2] == ("not_retained", ["retention_window"])
+    assert key == key_without
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert _gap_count(page["coverage"], "retention_window") == 1
+    assert page == page_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_hidden_under_the_name_a_read_by_key_serves_counts_the_other_names_answer(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden under a removal in the namespace,
+    above one the reader reads there, whose head there today is a live version the reader
+    reads, beside a version in the shadow that the reader's own write left after that
+    time, past its own expiry. A read by key serves the namespace's head today, drops that
+    name for its hidden deciding version, and answers the shadow's `not_retained`; the
+    list counts the key once as `retention_window`, as that read answers. Fails when the
+    list judges such a key by the head served today alone: the head check serves it, and
+    the list counts no gap."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    mine = _Version(
+        SHADOW,
+        "m",
+        MINE,
+        "harbor crane mike, mine",
+        0.2,
+        at=_LATER,
+        expires_at=_LATER + timedelta(days=1),
+    )
+    versions = (_readable(), _hidden(at=_BETWEEN), mine, _CURRENT)
+    key, page = await _key_and_list(clickhouse, versions, world_time=world_time)
+    assert key[:2] == ("not_retained", ["retention_window"])
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert _gap_count(page["coverage"], "retention_window") == 1
+
+
+# A reader who reads the shadow's label set 1 and knows sets 1 and 2 for kept sets, so a
+# read at a past time leaves out another person's kept version (`label_scope.unkept_and`).
+_KEEPER = replace(READER, kept={SHADOW: frozenset({MINE[0], THEIRS[0]})})
+
+
+def _under_both_names(
+    shape: str, newer: str, *, deletes: bool = False
+) -> tuple[tuple[_Version, ...], tuple[_Version, ...]]:
+    """The history of the key `m` under both names, and that history less its hidden
+    versions: in the namespace a version the reader reads below one hidden under a
+    removal, and a head today past its own expiry, which the window removes; in the
+    shadow the reader's own version of `shape`, below another person's kept version, and
+    a live head today. `newer` names the name whose version the reader reads is the newer
+    one; with `deletes` both hidden versions are deletes."""
+    shadow_at, namespace_at = _WRITTEN, _WRITTEN + timedelta(hours=1)
+    if newer == "shadow":
+        shadow_at, namespace_at = namespace_at, shadow_at
+    own: dict[str, Any] = {
+        "live": {},
+        "expired": {"expires_at": _BETWEEN},
+        "withdrawn": {"status": "superseded"},
+        "listed": {"status": "superseded"},
+        "aged": {"created": datetime(2010, 1, 1, tzinfo=UTC)},
+        "unstated": {},
+        "redacted": {"redaction": "owner request"},
+        "ended": {"valid_to": _BETWEEN},
+        # Ended before its first write, with no stated start: it has no start.
+        "unstarted": {"valid_to": _WRITTEN - timedelta(days=1)},
+    }[shape]
+    mine = _Version(SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=shadow_at, **own)
+    readable = _readable(at=namespace_at)
+    hidden = (
+        _hidden(at=_BETWEEN, deleted=deletes),
+        _Version(
+            SHADOW,
+            "m",
+            THEIRS,
+            _HIDDEN_TEXT,
+            0.05,
+            at=_BETWEEN + timedelta(hours=1),
+            deleted=deletes,
+        ),
+    )
+    # The namespace's head today, past its own expiry, and the shadow's, live.
+    today = (
+        replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1)),
+        replace(
+            mine,
+            at=_LATER + timedelta(hours=1),
+            created=_LATER,
+            expires_at=None,
+            status="active",
+            redaction="",
+            valid_to=None,
+        ),
+    )
+    return (mine, readable, *hidden, *today), (mine, readable, *today)
+
+
+# What the list asks beside the time for a shape of `_under_both_names`, and the shapes
+# whose version under the shadow the list serves.
+_ASKS: dict[str, dict[str, bool]] = {
+    "unstated": {"stated_dates_only": True},
+    "redacted": {"stated_dates_only": True},
+    "listed": {"include_superseded": True},
+}
+_SERVED_UNDER_THE_SHADOW = ("expired", "redacted", "listed", "unstarted")
+
+
+@pytest.mark.parametrize(
+    ("shape", "newer", "world_time", "answered", "counted"),
+    [
+        ("expired", "namespace", False, "not_retained", None),
+        ("expired", "namespace", True, "not_retained", None),
+        ("expired", "shadow", False, "ended", None),
+        ("expired", "shadow", True, "ended", None),
+        ("withdrawn", "namespace", False, "value", 1),
+        ("withdrawn", "namespace", True, "not_retained", 1),
+        ("listed", "namespace", False, "value", None),
+        ("listed", "namespace", True, "not_retained", None),
+        ("aged", "namespace", False, "not_retained", 1),
+        ("aged", "namespace", True, "not_retained", 1),
+        ("unstated", "namespace", False, "not_retained", 1),
+        ("unstated", "namespace", True, "not_retained", 1),
+        ("redacted", "namespace", False, "redacted", None),
+        ("redacted", "namespace", True, "redacted", None),
+        ("ended", "namespace", True, "not_retained", 1),
+    ],
+)
+async def test_a_key_hidden_under_both_names_counts_as_the_namespace_without_them(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    newer: str,
+    world_time: bool,
+    answered: str,
+    counted: int | None,
+) -> None:
+    """A key whose version at the time asked is hidden under a removal in the namespace,
+    above one the reader reads there, and is another person's kept version in the shadow,
+    above the reader's own version there, with a head today in the namespace that the
+    retention window removes and a live one in the shadow (`_under_both_names`). The
+    list ranks the names as it judges a key it names, by its own rule, so it counts the
+    key as the namespace without the hidden versions does. It serves the reader's
+    version past its expiry (`expired`), a `superseded` one with `include_superseded`
+    (`listed`) and, with `stated_dates_only`, a redacted one with no stated start
+    (`redacted`), and counts no gap. It serves no `superseded` version otherwise
+    (`withdrawn`), none whose life the window removed (`aged`), with `stated_dates_only`
+    none with no stated start (`unstated`), and about the world time none that ended by
+    then (`ended`), and then picks the name whose version the reader reads is newer and
+    counts the namespace's head once as `retention_window`. A read by key, which serves
+    any status about the record alone, the live ones about a world time and no version
+    past its expiry, answers `value` and `ended` or `not_retained` there. The naming
+    statement reads the other person's kept version, so where the namespace without the
+    hidden versions lists the key with the reader's version this one leaves it out: the
+    whole pages, with the entries and what the coverage counts of them, are compared
+    where neither lists it. Fails when the list ranks the names by the rule of a read by
+    key, which counts `retention_window` for an expired version and none for a
+    `superseded` one about the record alone, or pins the statuses to the live ones,
+    which counts `retention_window` for a `superseded` version the list serves."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    versions, without = _under_both_names(shape, newer)
+    asked = {"reader": _KEEPER} | _ASKS.get(shape, {})
+    key, page = await _key_and_list(clickhouse, versions, world_time=world_time, **asked)
+    _, page_without = await _key_and_list(clickhouse, without, world_time=world_time, **asked)
+    assert key[0] == answered
+    assert _gap_count(page["coverage"], "retention_window") == counted
+    assert _gap_count(page_without["coverage"], "retention_window") == counted
+    if shape not in _SERVED_UNDER_THE_SHADOW:
+        assert page == page_without
+
+
+@pytest.mark.parametrize(
+    ("shape", "world", "deletes", "answered", "counted"),
+    [
+        # No stored start is at or before a world time before 1970.
+        ("live", datetime(1960, 1, 1, tzinfo=UTC), True, "not_retained", 1),
+        # Every version of the key is first written after this one.
+        ("live", datetime(2025, 12, 1, tzinfo=UTC), True, "not_retained", 1),
+        # The reader's version has no start, so it holds then.
+        ("unstarted", datetime(2025, 12, 1, tzinfo=UTC), True, "value", None),
+        # Every stored start is at or before one past the end of a DateTime column.
+        ("withdrawn", datetime(2200, 1, 1, tzinfo=UTC), False, "not_retained", 1),
+    ],
+)
+async def test_a_key_hidden_under_both_names_about_a_world_time_before_or_after_its_versions_counts_as_without_them(
+    clickhouse: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    world: datetime,
+    deletes: bool,
+    answered: str,
+    counted: int | None,
+) -> None:
+    """The key of `_under_both_names` about a world time before 1970 and one before its
+    first write, with both hidden versions deletes, which the naming statement then
+    leaves the key out for, and one past 2106: the list ranks the names as the namespace
+    without the hidden versions judges them, where no version holds by the first two and
+    the shadow's `superseded` version is not served by the last, and counts the
+    namespace's head once as `retention_window`, as that namespace and a read by key do.
+    Before its first write, a version of the reader's that ended before it was first
+    written has no start, so it holds then (`unstarted`): the list serves it, as a read
+    by key does, and counts no gap; the naming statement leaves the key out there, where
+    that namespace lists it, so only the gap counts are compared. Fails when the list
+    takes the reader's live version as the one that decides where it holds only after
+    the world time, which picks the shadow and counts no gap, or takes a version with no
+    start as one that holds at no time, which picks the namespace and counts
+    `retention_window`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    versions, without = _under_both_names(shape, "namespace", deletes=deletes)
+    asked = {"reader": _KEEPER, "world": world}
+    key, page = await _key_and_list(clickhouse, versions, world_time=True, **asked)
+    _, page_without = await _key_and_list(clickhouse, without, world_time=True, **asked)
+    assert key[0] == answered
+    assert _gap_count(page["coverage"], "retention_window") == counted
+    assert _gap_count(page_without["coverage"], "retention_window") == counted
+    if shape not in _SERVED_UNDER_THE_SHADOW:
+        assert page == page_without
+
+
+async def test_a_key_whose_hidden_versions_hold_after_the_world_time_counts_as_without_them(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """About a world time, a key whose only version above the namespace's last delete is
+    one hidden under a removal that holds only after that time, with a live head there
+    today the reader reads, beside the reader's own version in the shadow below that
+    delete and another person's version above it, hidden too, with a head there today
+    that the retention window removes. The naming statement leaves the key out for the
+    hidden version under each name. The list's rule decides nothing in the namespace,
+    where no version above the delete holds then, and ranks it by that delete, newer
+    than the reader's version in the shadow: it picks the namespace, whose head the check
+    serves, and counts no gap, as the namespace without the hidden versions does, and a
+    read by key answers `no_recorded_assertion`. Fails when the list takes the hidden
+    version above the delete as the one that decides: it drops the namespace, picks the
+    shadow and counts `retention_window`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    mine = _Version(
+        SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=_WRITTEN + timedelta(hours=3)
+    )
+    readable = (_readable(), _readable(at=_WRITTEN + timedelta(hours=6), deleted=True))
+    hidden = (
+        _hidden(at=_BETWEEN, valid_at=_LATER),
+        _Version(SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_BETWEEN + timedelta(hours=1)),
+    )
+    # The namespace's head today, live, and the shadow's, past its own expiry.
+    today = (_CURRENT, replace(mine, at=_LATER, expires_at=_LATER + timedelta(days=1)))
+    versions = (mine, *readable, *hidden, *today)
+    key, page = await _key_and_list(clickhouse, versions, world_time=True)
+    _, page_without = await _key_and_list(clickhouse, (mine, *readable, *today), world_time=True)
+    assert key[0] == "no_recorded_assertion"
+    assert _gap_count(page["coverage"], "retention_window") is None
+    assert page == page_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_key_hidden_under_the_name_a_read_by_key_serves_counts_a_later_head_the_history_lacks(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden under a removal in the namespace,
+    above one the reader reads there, whose head there today is a live version the reader
+    reads, beside a head in the shadow that the reader's own write left after that time,
+    past its own expiry, whose history row has not landed. A read by key serves the
+    namespace's head today, drops that name for its hidden deciding version, and answers
+    the shadow's `pending`; the list counts the key once as `pending`, as that read
+    answers, though the shadow's life began after the time asked. Fails when the list
+    counts such a key only for a head whose life began by the time asked: it counts no
+    gap."""
+    later = _Version(
+        SHADOW,
+        "m",
+        MINE,
+        "harbor crane mike, mine",
+        0.2,
+        at=_LATER,
+        expires_at=_LATER + timedelta(days=1),
+        created=_LATER,
+    )
+    history = (_readable(), _hidden(at=_BETWEEN), _CURRENT)
+    heads = (_CURRENT, later)
+    key = await _read_key(clickhouse, history, heads, world_time=world_time)
+    page = await _list(clickhouse, history, heads, world_time=world_time)
+    assert key[:2] == ("pending", ["pending"])
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert _gap_count(page["coverage"], "pending") == 1
