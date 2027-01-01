@@ -126,6 +126,24 @@ async def test_an_argument_is_not_the_receiver() -> None:
     assert not st.body_group
 
 
+@pytest.mark.parametrize("suffix", ["js", "ts"])
+@pytest.mark.parametrize("early_return", [False, True])
+async def test_a_direct_return_must_supply_every_result(suffix: str, early_return: bool) -> None:
+    source = _SOURCE.replace(
+        "const answer = this.#persist(value);\n        this.last = answer;\n        return answer;",
+        ("if (!value) return 0;\n        " if early_return else "")
+        + "return this.#persist(value);",
+    )
+    rows = _rows(source, suffix)
+    st = _state()
+    result = await _order(st, rows, _PAIR)
+    if early_return:
+        assert not st.body_group
+    else:
+        assert result[1:3] == rows[-2:]
+        assert st.body_group == tuple(u.unit_id for u in rows[-2:])
+
+
 @pytest.mark.parametrize(
     "value",
     [
