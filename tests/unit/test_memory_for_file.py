@@ -62,6 +62,11 @@ class _CH:
         return [r | {"namespace": ns} for r in self.rows] if ns else self.rows
 
 
+def _writer(row: dict[str, Any]) -> dict[str, Any]:
+    """The writer of `row`, which its links and its head carry."""
+    return {c: row[c] for c in ("agent", "user_id", "session_id", "memory_key")}
+
+
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "memory_id": f"id-{key}",
@@ -237,10 +242,11 @@ def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_f
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_linked_read_keeps_the_rows_stored_at_each_linked_name_and_id() -> None:
-    """The linked read binds each (namespace, memory id) its links are stored at: a person's
-    kept version in the derived shadow holds the shared row's id, and each of the two is
-    read only where links stored at its own name name it."""
+def test_the_linked_read_keeps_the_rows_stored_where_each_link_was_made_from() -> None:
+    """The linked read binds each stored row its links were made from (namespace, writer,
+    key and id): a person's kept version in the derived shadow and a copy restored into the
+    namespace under another agent hold the shared row's id, and each of the three is read
+    only where links made from it name it."""
     mid = "00000000-0000-0000-0000-000000000001"
     params = _file_params("src/a.py") | {"nss": ["n", "n~derived"]}
     scope = "namespace IN {nss:Array(String)}"
@@ -248,15 +254,38 @@ def test_the_linked_read_keeps_the_rows_stored_at_each_linked_name_and_id() -> N
         ddl("memory"),
         _stored("shared", 1, [], memory_id=mid),
         _stored("kept", 1, [], namespace="n~derived", memory_id=mid),
+        _stored("shared", 1, [], agent="b", memory_id=mid),
     ]
 
-    def read(*linked: tuple[str, str]) -> set[tuple[str, str]]:
+    def read(*linked: tuple[str, ...]) -> set[tuple[str, str, str]]:
         sql = mff._namespace_sql(scope, mff._LINKED)
         rows = run(setup, sql, params | {"linked": list(linked)})
-        return {(r["namespace"], r["memory_key"]) for r in rows}
+        return {(r["namespace"], r["agent"], r["memory_key"]) for r in rows}
 
-    assert read(("n", mid)) == {("n", "shared")}
-    assert read(("n~derived", mid)) == {("n~derived", "kept")}
+    assert read(("n", "a", "-", "-", "shared", mid)) == {("n", "a", "shared")}
+    assert read(("n~derived", "a", "-", "-", "kept", mid)) == {("n~derived", "a", "kept")}
+    assert read(("n", "b", "-", "-", "shared", mid)) == {("n", "b", "shared")}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_restored_under_another_agent_is_a_hit_beside_its_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without source links the answer keeps one row a writer and id: a copy
+    `namespace.restore` wrote under another agent with the original's id holds links of its
+    own, so the two are each a hit where they name the file. The same writer's row of the
+    id read twice, as under both names of a namespace, is one hit."""
+    value = json.dumps("Keep 32 workers.")
+    rows = [
+        _row("rules/workers", value, memory_id="id-x"),
+        _row("rules/workers", value, memory_id="id-x", agent="restorer"),
+        _row("rules/workers", value, memory_id="id-x"),
+    ]
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert sorted(h.agent for h in out.hits) == ["claude-code", "restorer"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -762,6 +791,7 @@ async def test_listing_rows_says_when_the_links_read_failed_and_keeps_the_file_m
     async def one_link(*a: Any, **k: Any) -> list[dict[str, Any]]:
         return [
             {
+                **_writer(row),
                 "namespace": "code-a",
                 "memory_id": "id-design/spill",
                 "code_namespace": "code-a",
@@ -1880,9 +1910,9 @@ async def test_the_block_and_the_hit_name_moved_code_only_from_current_readable_
         monkeypatch, "server.memory.app.for_file"
     )
     head = {
+        **_writer(row),
         "mid": "id-rules/moved",
         "namespace": "code-a",
-        "user_id": "-",
         "tags": [],
         "files": [],
         # the memory was rewritten after the link was made from its earlier text
@@ -2477,9 +2507,9 @@ async def test_the_served_block_names_the_definition_a_fix_record_is_linked_to(
         monkeypatch, "server.memory.app.for_file"
     )
     head = {
+        **_writer(row),
         "mid": row["memory_id"],
         "namespace": "code-a",
-        "user_id": "-",
         "tags": row["tags"],
         "files": [],
         "sha": "s1",

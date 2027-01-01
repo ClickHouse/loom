@@ -1930,7 +1930,9 @@ between cells](../operations/cell-move.md).
   whose rows its delete takes as any org's, as the ClickHouse partition drop does. It reads
   the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and leaves them
   out of its reads and of the day's delete, which also leaves out an org fenced since, so
-  the delete removes only rows the check read.
+  the delete removes only rows the check read. The redacted operand sweep reads each
+  namespace once, so it passes by a `moved` org alone and holds at an org listed `moving`,
+  `sealed` or `incoming` until its move has ended.
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after

@@ -97,6 +97,7 @@ flags of the entries the command can mean; where those are more than four it nam
   existing shared lock file.
 
   - `.clone-lock`, `.fetch-lock` and `.gc-lock` beside each mirror
+  - `.git/loom-tier-lock` in each compiler-tier checkout
   - `.sweep-lock` in `LOOM_CODE_REPOS_ROOT` and each shared tier cache root
   - `scip.*.lock` in `LOOM_CODE_SCIP_LOCK_DIR`
   - `lock` inside each shipment spool
@@ -1146,6 +1147,26 @@ memory the workers process has. The full index of such a tree takes about an hou
   the same way, each with its own interval and room check: every fetch of a new pin
   adds to its store. Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
+- **Checkout locks.** Every compiler-tier pass holds its checkout's `.git/loom-tier-lock`,
+  a whole-file `flock`, from the moment it accepts the checkout to the end of its work on
+  the entry, and skips an entry whose checkout another process holds ("checkout held
+  (another process runs git in it)"). Each git job the pass starts in the checkout that
+  can outlive its worker (a plain or Seatbelt job, not a bwrap one), and the checkout gc,
+  inherits the lock, so such a job keeps the checkout until it exits. Where coreutils'
+  `timeout` is on `PATH`, a plain or Seatbelt git job that holds the lock ends at most a
+  minute past its own timeout, with or without its worker; a checkout gc that outlived its
+  worker keeps the lock until it finishes. Harness and dependency-install jobs do not
+  inherit the lock: a build daemon they leave would keep the checkout from the tier.
+  Before each git command in the checkout, with the lock held, the pass removes every git
+  lock file in the checkout's `.git` (`index.lock`, `HEAD.lock`, `shallow.lock`,
+  `packed-refs.lock`, `config.lock` and any `*.lock` under `refs`, in each submodule store
+  under `.git/modules` too) that is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, the
+  timeout of each of those git steps, and logs a warning naming it. Such a lock is one a
+  stopped git left: with the lock held no git that Loom started runs there, and a shell's
+  or an agent's git does not live that long. A younger lock stays, and the step fails with
+  kind `git_lock` until it clears. The pass removes nothing it reaches through a link, and
+  nothing outside the checkout's `.git`; a pass that lost its entry's lease removes
+  nothing.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
   (`var/cron/locks`), `scip.<org>.<namespace>.lock` with both names percent-encoded
@@ -1167,15 +1188,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   one and a half times its timeout. In Postgres mode the Python, TypeScript and Go passes
   take the entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock
   file, and skip an entry another process holds ("entry lease held (another process runs
-  it)"); ClickHouse-only deployments take none. A manual harness run goes under
+  it)"); ClickHouse-only deployments take none. In both modes every compiler-tier pass
+  also holds its checkout's lock file, inside the entry lock or lease where it takes one,
+  and skips an entry whose checkout another process holds (checkout locks, above). A
+  manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
   exits 75 when another pass holds the entry, and kills the command (exit 3) if the key is
   lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the
   harness's uploads carry: `code.scip_ingest` refuses a part (409 `ENTRY_LEASE_NOT_HELD`)
   once that holder no longer has the key, so a pass that lost its entry completes no batch
   for `scip_apply`. With `--tier <producer>` it also records the command's exit as that
-  compiler tier's health on the entry (`tier_health` in `code.repos`), and relays the
-  command's output, stderr included, to stdout.
+  compiler tier's health on the entry (`tier_health` in `code.repos`), relays the
+  command's output, stderr included, to stdout, and holds that tier's checkout lock for
+  the command's run, exiting 75 when another process holds it. The command does not
+  inherit that lock, so a daemon it leaves does not keep the checkout.
 - **TypeScript dependencies are automatic.** Fresh checkouts install dependencies before
   compiler indexing, including development dependencies containing type definitions. Loom
   uses npm, pnpm, Yarn (classic or modern) or Bun according to the lockfile and disables
@@ -2610,8 +2636,13 @@ authority also sweeps those of the entries another pod owns ([entry shards](#ent
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
 merges the small packs its fetches write and leaves the large one, under the same room
-check as the gc (without room it logs a warning and tries again next round). The
-`loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
+check as the gc (without room it logs a warning and tries again next round). A gc or
+repack still running after `LOOM_CODE_MIRROR_GC_TIMEOUT_S` (4 hours by default), or when
+its pass is cancelled, is killed with every git process it started. The partial pack files a
+killed gc, repack or fetch leaves in `objects/pack` (`tmp_*`, `.tmp-*`), which a gc without
+prune keeps, are deleted at the next round, with the gc on or off, once older than both that
+timeout and `LOOM_CODE_GIT_FETCH_TIMEOUT_S`. The `loom.host.disk.free_bytes` /
+`loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
 
@@ -3011,6 +3042,10 @@ failed passes in a row. The next pass that succeeds clears it. A tier run from c
 records the same way when it runs under `loom code entry-lock --tier <tier>`;
 `loom code scip-delta` and `scip-full` record by themselves.
 
+A `git_lock` failure in a compiler tier's checkout clears itself: once the lock is older
+than `LOOM_CODE_GIT_FETCH_TIMEOUT_S` and no git Loom started on this host runs there, the
+tier's next pass removes it (the checkout locks in [Compiler tier](#compiler-tier)).
+
 A Go module whose dependencies this host cannot fetch (Go reports a private repository,
 often the repository's own modules through a vanity import path) is not a failure: the
 Go tier indexes the rest and records the tier `unavailable`, kind
@@ -3161,6 +3196,7 @@ the output to read.
 | embedding provider refuses the key (a 403, a 401 outside the workload-token bearer mode, or Gemini's 400 for a bad key) | `loom code backfill --embed` exits 2 before indexing; ingest stores a refused batch as stubs with one call; on a 401 or that 400, `code_embed_recovery` leaves the org's stubs with no attempt spent and records a failed leg each time it asks, at most once per full-scan interval, and `--phase embed` stops and exits 1; a 403 is charged to each text, stored as its status and code                                                                                                                                                                                              | fix the key: recovery embeds them once the wait (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`) is over; rows already marked failed, by 403s for example, need `loom code backfill --phase embed --include-poisoned`                                                                                                                                                                                                                                                                            |
 | compiler-tier apply fails                                                                                               | batch `failed` with the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `loom code scip-retry <batch_id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | a compiler-tier pass fails or hangs                                                                                     | the harness's timeout ends a hang, and the pass deadline (that timeout plus headroom for the git steps and the apply) cancels anything else; the entry lock is freed; a failure the pass reports (the harness's own timeout included) is recorded with its kind and fix in `tier_health`                                                                                                                                                                                                                                                                                               | the next pass; `workers.status` names the timeout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| a pass is killed during a git step (a rollout, an eviction, a killed worker)                                            | git leaves its lock file (often `.git/index.lock`), and the next pass's git step in that checkout fails with kind `git_lock`; a git step that outlived its worker keeps the checkout's lock, and the passes skip the entry until it exits, at most a minute past its own timeout where `timeout` is on `PATH`; a checkout gc that outlived its worker keeps it until the gc finishes                                                                                                                                                                                                   | in a compiler tier's checkout the tier removes the lock once it is older than `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, and the next pass runs                                                                                                                                                                                                                                                                                                                                                          |
 | compiler-tier window base unknown (history rewritten, pruned mirror)                                                    | every `scripts/scip_harness/` tier exits 3, never an empty delta; the Python, TypeScript and Go workers clear the tier's watermark                                                                                                                                                                                                                                                                                                                                                                                                                                                     | the next run is a full index for that tier (`code_scip_full` for C/C++)                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | a compiler-tier document fails to parse or convert (a string that is not UTF-8, say)                                    | the converter skips it with a warning, which the worker logs, and converts the rest; the file keeps its compiler rows; a delta marks it stale if that file is in its window, and after one that fails to parse, so is a window file with a factory call, whose constructor may be in it, or with a symbol the rest of the index leaves with several bases, one of which it may show to reach another (`code.callers` and `code.callees` name it in `scip_stale_files`), and a full run does not retire them; with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` the pass fails instead | the next delta that carries the file without skipping it empties the mark, and N-1 neither reads nor empties one (rule 150); a mark of a file the entry no longer keeps is emptied by the tier's next apply, and one of a tier the entry no longer runs by `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND startsWith(state_key, 'scip_stale:<tier>:')`                                                                                               |
 | a compiler-tier document's path is not UTF-8                                                                            | the converter drops it with the warning a window gives such a name (`scip_to_delta: warning: skipping a path that is not UTF-8`), which the worker does not log, and converts the rest; nothing is listed or marked stale, with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` too                                                                                                                                                                                                                                                                                                      | none: no tier holds a row under such a name                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
