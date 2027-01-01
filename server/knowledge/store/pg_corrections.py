@@ -21,8 +21,9 @@ the list's order, under its own predicate, at most `knowledge_corrections_scan_c
 and applies the caller's other filters to the rows it walked: what it reads is bounded
 whatever the filters match, and a walk that stopped at the cap names where it stopped
 (`CorrectionPage.resume`). A report's corrections are read through the GIN index on
-`report_ids`. A statement that the waiting index serves writes its predicate as literals,
-which a generic plan can prove.
+`report_ids`, except for one opener's page, which walks the opener's index. A statement
+that the waiting index serves writes its predicate as literals, which a generic plan can
+prove.
 """
 
 from __future__ import annotations
@@ -298,11 +299,14 @@ async def list_corrections(
     `knowledge_corrections_scan_cap` rows, newest change first, each with `interrupted`.
 
     The corrections that name `report_id` are read through its GIN index when at most the
-    cap's corrections name it. Any other page walks one index in the list's order from
-    `after` (`_Filters.walk`), reads at most the cap's rows and applies the other filters
-    to them: a page short of `limit` whose walk read the cap with more rows past it names
-    the last row it read (`resume`), where the next page goes on. Every statement of a page
-    (the GIN probe, the page and the resume probe) reads one snapshot."""
+    cap's corrections name it and the page is not one opener's. Any other page walks one
+    index in the list's order from `after` (`_Filters.walk`), reads at most the cap's rows
+    and applies the other filters to them: a page short of `limit` whose walk read the cap
+    with more rows past it names the last row it read (`resume`), where the next page goes
+    on. Every statement of a page (the GIN probe, the page and the resume probe) reads one
+    snapshot. An opener's page by report walks the opener's index: the probe counts every
+    opener's corrections, so which read it chose, and the page and cursor that read
+    answers, would move with corrections other people opened."""
     bound = (org, namespace, opener or "", states or [], plan_states or [], report_id)
     if pg.unstorable(bound) or (after is not None and pg.unstorable(after[1])):
         return CorrectionPage([])
@@ -311,6 +315,7 @@ async def list_corrections(
     async with _snapshot() as conn:
         if (
             report_id
+            and opener is None
             and await conn.fetchval(_NAMED_PAST_CAP, org, namespace, report_id, cap) is None
         ):
             return CorrectionPage(await _report_corrections(conn, org, namespace, f, after, limit))

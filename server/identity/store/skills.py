@@ -31,7 +31,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch as clickhouse
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 
@@ -234,9 +234,12 @@ async def first_acts(
 ) -> tuple[datetime | None, datetime | None]:
     """When the oldest stored act on any skill of the namespace was recorded, and when
     the oldest of the acts named `act` was; None where there is none. No text is
-    read."""
+    read. The statement tests the label condition on each act of the namespace's range,
+    so the request's store figures are held back by the scope first
+    (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "act": act}
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     names = await label_scope.where(params, org=org, targets=[namespace])
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT minOrNull(at) AS first, minOrNullIf(at, act = {act:String}) AS first_of_act "

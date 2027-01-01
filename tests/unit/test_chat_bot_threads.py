@@ -265,7 +265,7 @@ def test_a_chat_source_s_rule_is_shown_to_admins(
 
     src = KnowledgeSource(org="o", namespace="n", name="chat", kind=kind, source_id=SID)
     row = _row(bot_threads_keep_authors=[ALERTS_BOT]) if kind == "slack" else None
-    view = source_controls._view(src, row, [], None, 0, "", admin=admin, check_view=None)
+    view = source_controls._view(src, row, [], None, 0, "", admin=admin, counted=True, check=None)
     assert view.bot_threads == shown and view.fields()["bot_threads"] == shown
 
 

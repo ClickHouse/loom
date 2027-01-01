@@ -325,10 +325,26 @@ def typed_counts(by_type: object) -> str:
 
 def _change_counts(change: Mapping[str, Any], kind: str) -> str:
     """What a pending change deletes: its documents by type, or, for a chat source's
-    retention change that deletes none, the older messages of the threads it cuts."""
-    if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
+    retention change that deletes none, the older messages of the threads it cuts; what
+    it reaches, by its cause, when the server withholds the counts (both null)."""
+    cause = str(change.get("cause") or "")
+    if change.get("documents") is None and change.get("by_type") is None:
+        if cause == "store_check":
+            return "the transcripts Zoom deleted"
+        if cause.startswith("rule"):
+            return "the stored items it matches"
+        return "the documents past retention"
+    if kind == "slack" and cause == "retention" and not change.get("documents"):
         return "older messages of chat threads past retention"
     return typed_counts(change.get("by_type"))
+
+
+def _takes_effect(change: Mapping[str, Any], kind: str) -> bool:
+    """Whether a pending change is printed by when it takes effect: one that found nothing
+    (`cli_source_rules.found_nothing`), but a chat source's retention change, which may
+    cut older messages from threads it does not count."""
+    slack_cut = kind == "slack" and str(change.get("cause") or "") == "retention"
+    return cli_source_rules.found_nothing(change) and not slack_cut
 
 
 def window_words(days: object) -> str:
@@ -396,19 +412,26 @@ def store_check_line(
         return ""
     state = str(check.get("state") or "")
     checked, total = _count(check.get("checked")), _count(check.get("total"))
+    # The server withholds the counts (null) when the caller's labels may hide a transcript.
+    counted = check.get("total") is not None
     again = command(namespace, name, args, "--check-store")
     if state == "running":
-        return f"Checking Zoom: {checked} of {total} transcripts."
+        return f"Checking Zoom: {checked} of {total} transcripts." if counted else "Checking Zoom."
     if state == "done":
         missing = _count(check.get("missing_at_store"))
         apply = command(namespace, name, args, "--follow-store", "--dry-run")
+        found = f": Zoom no longer has {missing} of {total} transcripts" if counted else ""
+        # Null where the server withholds the check's times with its counts.
+        until = check.get("usable_until")
         return (
-            f"Zoom check finished: Zoom no longer has {missing} of {total} transcripts. Turn on "
-            f"deletion from this check until {_day(check.get('usable_until'))}: {apply}"
+            f"Zoom check finished{found}. Turn on deletion from this check"
+            f"{f' until {_day(until)}' if until else ''}: {apply}"
         )
     if state == "failed":
-        reason = _line(check.get("error") or "no reason given").rstrip(".")
-        return f"Zoom check stopped: {reason}. Check again: {again}"
+        # '' where the server withholds why from a caller whose labels may hide a transcript.
+        reason = _line(check.get("error") or "").rstrip(".")
+        stopped = f"Zoom check stopped: {reason}." if reason else "Zoom check stopped."
+        return f"{stopped} Check again: {again}"
     if state == "stale":
         return f"The Zoom check is older than 7 days. Check again: {again}"
     return ""
@@ -443,8 +466,19 @@ def _stop_line(
     return [f"To stop the deletion: {stop}"] if stop else []
 
 
+# A preview whose counts the server withholds: the caller's labels may hide a document of
+# the namespace, and the change reaches every document.
+WITHHELD = (
+    "  Counts withheld: your labels may hide documents of this namespace, and the change "
+    "reaches every document."
+)
+
+
 def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
-    """What a change deletes and the threads it cuts, then what it keeps."""
+    """What a change deletes and the threads it cuts, then what it keeps; that the counts
+    are withheld when the server withholds them."""
+    if would.get("counts_withheld") is True:
+        return [WITHHELD]
     lines: list[str] = []
     found = _found(would)
     if found:
@@ -480,6 +514,13 @@ def _shortened(would: Mapping[str, Any]) -> int:
 def _cuts(would: Mapping[str, Any]) -> int:
     """The threads a preview cuts older messages from, the held ones included."""
     return _shortened(would) + int(would.get("shortened_on_hold") or 0)
+
+
+def confirms(would: Mapping[str, Any]) -> bool:
+    """Whether applying a preview takes the name and the hash: it deletes a document or
+    cuts a thread, or its counts are withheld, which the server confirms whatever it
+    deletes."""
+    return would.get("counts_withheld") is True or bool(_found(would) or _cuts(would))
 
 
 def shortened_lines(n: int, *, timed: bool = False, held: int = 0) -> list[str]:
@@ -603,12 +644,14 @@ def follow_preview_lines(
             lines.append(f"Start one with: {command(namespace, name, args, '--check-store')}")
         return lines
     missing, total = _count(check.get("missing_at_store")), _count(check.get("total"))
-    lines = [
-        f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
-        f"{missing} of {total} transcripts."
-    ]
+    found = (
+        f": Zoom no longer has {missing} of {total} transcripts"
+        if check.get("total") is not None  # null: the server withholds the counts
+        else ""
+    )
+    lines = [f"Delete the transcripts Zoom has deleted, for {_line(name)}{found}."]
     flags = ["--follow-store"]
-    if _found(would):
+    if _found(would) or would.get("counts_withheld") is True:
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
@@ -662,7 +705,7 @@ def preview_lines(
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if _found(would) or _cuts(would):
+    if confirms(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
         expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
@@ -707,7 +750,10 @@ def answer_lines(
             else f"Retention change {change_id}"
         )
         when = utc_minute(change.get("deletes_at"))
-        lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
+        if _takes_effect(change, kind):
+            lines.append(f"{lead}: it takes effect at {when}.")
+        else:
+            lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
         lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
@@ -743,8 +789,9 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
                 shortened = _shortened(would)
-                # Cutting older messages from threads takes the confirm, as deleting does.
-                if _found(would) or _cuts(would):
+                # Cutting older messages from threads takes the confirm, as deleting does,
+                # and so does a preview whose counts are withheld.
+                if confirms(would):
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "
@@ -838,6 +885,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     elif days == 0 and answer.get("retention_scope") and not answer.get("pending_changes"):
         following = answer.get("follow_store") is True
         lines.append(f"{no_retention_label(kind, following=following)}.")
+    if answer.get("counts_withheld") is True:
+        # Every count over the namespace's documents reads 0 or null: never shown as none.
+        lines.append(f"Retention, rule and store check counts: ({_COUNTS_WITHHELD}).")
     if kind == "recording" and "follow_store" in answer:
         lines += _follow_lines(answer, namespace, name, args)
     # A source assigned to a worker: the only `mcp` source whose retention is read back.
@@ -847,11 +897,13 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         if not isinstance(change, Mapping):
             continue
         cause = str(change.get("cause") or "")
-        lines.append(
-            f"Pending {_line(change.get('id'))} ({_line(cause)}): "
-            f"{_change_counts(change, kind)} will be deleted at "
-            f"{utc_minute(change.get('deletes_at'))}."
+        when = utc_minute(change.get("deletes_at"))
+        what = (
+            f"takes effect at {when}"
+            if _takes_effect(change, kind)
+            else f"{_change_counts(change, kind)} will be deleted at {when}"
         )
+        lines.append(f"Pending {_line(change.get('id'))} ({_line(cause)}): {what}.")
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
     if kind == "recording" and "recording_links" in answer:
@@ -861,13 +913,23 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     if "secret_policy" in answer:
         lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
-    if isinstance(deferred, Mapping):
+    if answer.get("hold_counts_withheld") is True and (holds or answer.get("documents_on_hold")):
+        # Deferred deletions count every document's records, read or not: a withheld count
+        # is never shown as none.
+        lines.append(f"Deferred by legal holds: ({_HOLD_COUNTS_WITHHELD}).")
+    elif isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
         if counts:
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
+
+# Why a source read gives no retention, rule or store check counts (`counts_withheld`).
+_COUNTS_WITHHELD = "withheld: your labels may hide a document of this namespace"
+
+# Why a source read gives no deferred deletions (`hold_counts_withheld`).
+_HOLD_COUNTS_WITHHELD = "counts withheld: your labels may hide a document of this namespace"
 
 # What a source's documents do with a credential-shaped value, by its secret policy.
 _SECRET_WORDS = {

@@ -153,7 +153,15 @@ async def test_the_ungraded_page_holds_no_pass_and_the_plain_page_serves_it() ->
 
     async def page(where: list[str]) -> list[str]:
         rows = await runs_store.list_runs(
-            ch, "o", "n", where=where, params={}, limit=10, offset=0, order_by="started_desc"
+            ch,
+            "o",
+            "n",
+            where=where,
+            params={},
+            limit=10,
+            offset=0,
+            order_by="started_desc",
+            pass_figures=True,
         )
         return [str(r["run_id"]) for r in rows]
 

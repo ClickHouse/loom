@@ -241,7 +241,8 @@ class CloseOut(BaseModel):
     # would have closed it was cut off and a later state of the section holds), who (an
     # actor), their kind (person, agent, worker; '' with interrupted, which names no one),
     # the channel they stated (dashboard, cli, cli_unattended, http, mcp, worker) and their
-    # note.
+    # note. A `replaced` close names who made it only when `replaced_by` is a document you
+    # can read; otherwise `by`, `by_kind` and `by_channel` are ''.
     at: datetime
     how: ServedCloseHow
     by: str

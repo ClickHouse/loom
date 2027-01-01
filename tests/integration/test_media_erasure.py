@@ -26,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from server.erasure.domain.count_readers import WITHHELD_NOTE
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
@@ -212,14 +213,20 @@ def _step(steps: list[dict[str, Any]], name: str) -> tuple[int, int]:
     return i, int(step["rows_affected"])
 
 
-async def _audited_steps(ch: Any, erasure_id: str) -> list[dict[str, Any]]:
+async def _audited(ch: Any, erasure_id: str) -> dict[str, Any]:
+    """The erasure's `erasure.completed` audit row, which keeps the counts its answer
+    withholds from a signed-in caller (`counts_withheld`)."""
     row = await ch.query_one(
         "SELECT subject FROM loom.audit_log WHERE request_id = {rid:String}"
         " AND event_type = 'erasure.completed'",
         params={"rid": erasure_id},
     )
     assert row is not None
-    return list(json.loads(row["subject"])["steps"])
+    return dict(json.loads(row["subject"]))
+
+
+async def _audited_steps(ch: Any, erasure_id: str) -> list[dict[str, Any]]:
+    return list((await _audited(ch, erasure_id))["steps"])
 
 
 async def _erase(
@@ -284,13 +291,17 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     assert await ingestions.get_ingestion(org, ns, read["ingestion_id"]) is None
     assert await _slot_free(run.slot)
 
+    # The answer names its steps without their rows; the audit row keeps the counts.
+    assert out["counts_withheld"] is True and out["census"] is None
     at, rows = _step(out["steps"], CUT)
-    assert rows == 1
+    assert rows == 0
     assert at < _step(out["steps"], "documents.tombstone")[0]
-    assert [s for s in await _audited_steps(ch, out["erasure_id"]) if s["step"] == CUT] == [
-        out["steps"][at]
+    assert out["steps"][at]["notes"] == WITHHELD_NOTE
+    audited = await _audited(ch, out["erasure_id"])
+    assert [s for s in audited["steps"] if s["step"] == CUT] == [
+        {**out["steps"][at], "rows_affected": 1, "notes": ""}
     ]
-    assert out["census"]["loom.knowledge_ingestions"] == 0
+    assert audited["census"]["loom.knowledge_ingestions"] == 0
     # The call answered nothing: no booking, and no transcript stored.
     used, oldest = await app_media.audio_seconds_today(org, ns)
     assert (used, oldest) == (0.0, None)
@@ -339,7 +350,8 @@ async def test_an_erasure_of_another_namespace_leaves_a_running_transcription_al
     try:
         out = await _erase(control_plane_url, token, org, "namespace", erased)
         assert out["status"] == "completed", out
-        assert _step(out["steps"], CUT)[1] == 0
+        # The step counted no job, as the audit row keeps it; the answer withholds it.
+        assert _step(await _audited_steps(ch, out["erasure_id"]), CUT)[1] == 0
         await asyncio.sleep(0.5)  # five watch reads
         assert transcriber.cut == [] and not run.task.done()
         current = await ingestions.get_ingestion(org, kept, job["ingestion_id"])
@@ -386,7 +398,11 @@ async def test_a_mirrors_open_job_is_counted_and_its_receipt_withheld(
             headers={"Authorization": f"Bearer {admin}"},
         )
     assert r.status_code == 200, r.text
-    assert (r.json()["status"], r.json()["census"]) == ("completed", None)
+    # A mirror's receipt is codes only (`codes_only`): no verification time and no store
+    # reached, which a withheld receipt of another namespace keeps.
+    shown = r.json()
+    assert (shown["status"], shown["census"], shown["verified_at"]) == ("completed", None, None)
+    assert shown["copies_reached"] == [], shown
 
 
 @pytest.mark.asyncio

@@ -1933,7 +1933,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.domain.list": ("sdk_method",),
     "org.domain.remove": ("sdk_method",),
     "org.domain.verify": ("sdk_method",),
-    "org.embedding_endpoint": ("sdk_method",),
+    "org.embedding_endpoint": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.export_ontology": (
         "sdk_method",
         "dashboard",
@@ -1990,7 +1993,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.retention": ("sdk_method",),
     "org.scim.issue": ("sdk_method",),
     "org.scim.revoke": ("sdk_method",),
-    "org.set_embedding_endpoint": ("sdk_method",),
+    "org.set_embedding_endpoint": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.set_identity_source": (
         "sdk_method",
         "dashboard",

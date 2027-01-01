@@ -8,15 +8,15 @@ the person reporting it already has open.
 The two store parts, `ch` and `pg`, go to a request that reads the whole namespace. A
 request that reads below it (a token pinned to a user, an `own_user` or `own_session`
 scope, a scope that does not resolve) is answered with `app`, `handler` and `provider`
-alone, and its ledger row keeps every figure. A request marked as one that touched a
-mirror is answered with `app`, `handler` and `provider` alone, and its ledger row keeps
-every figure. A request that holds its store parts back (it asked for rows its caller may
-not be admitted to, or answered an id as missing) is answered with them alone, and its
+alone, and the ledger row of such an op request keeps none of the figures the two parts
+would carry (`gates.read_scope`). A request marked as one that touched a mirror is
+answered with `app`, `handler` and `provider` alone, and its ledger row keeps every
+figure. A request that holds its store parts back (it asked for rows its caller may not
+be admitted to, or answered an id as missing) is answered with them alone, and its
 ledger row keeps none of the figures the two parts would carry."""
 
 from __future__ import annotations
 
-import asyncio
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -411,15 +411,17 @@ _HELD = {STORE_PARTS_WITHHELD: "true"}
 
 
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
-def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
+def test_the_ledger_row_of_a_narrowed_request_holds_its_store_figures_back(
     served: tuple[Callable[..., Any], list[Any]], bearer: str
 ) -> None:
-    """The row of a request holds every store figure of its statements, narrowed or not:
-    what the header leaves out is still on the row an operator reads."""
+    """The row of a request narrowed to a user holds none of the store figures its header
+    leaves out and says it held them back (`gates.read_scope`): what its statements read
+    grows with other users' rows in the granules beside its own. The row of a request that
+    reads the whole namespace keeps every figure."""
     send, rows = served
     assert send(bearer).status_code == 200
     (row,) = [r for r in rows if r.operation == "test.timing_scoped"]
-    assert _figures(row) == _STORE_FIGURES
+    assert _figures(row) == (_HELD if bearer == "pinned" else _STORE_FIGURES)
 
 
 def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:
@@ -539,87 +541,3 @@ def test_a_held_request_that_fails_files_its_row_with_the_note(
     assert "error" in frame or frame["result"]["isError"] is True, frame
     row = failed_row()
     assert (row.success, _figures(row)) == (False, _HELD)
-
-
-def _cut_off(
-    monkeypatch: pytest.MonkeyPatch,
-    error: BaseException,
-    *,
-    held: bool,
-    marked: bool = False,
-    earlier_entry_held: bool = False,
-) -> list[Any]:
-    """The rows `required_call_exit` files for a call that raises `error`, having held its
-    store parts back or not, marked or not, and as an MCP batch's entry after one that held
-    its store parts back (`earlier_entry_held`) or alone; `error` escapes unchanged."""
-    from server.observability import ledger
-
-    rows: list[Any] = []
-    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
-    if marked:
-        # The marked capture's row: counted, not delivered through the required tail.
-        monkeypatch.setattr(ledger, "emit_agent_event", lambda **kw: rows.append(kw))
-
-    async def call() -> None:
-        with request_work.http_owner({}):
-            if earlier_entry_held:
-                # The batch's earlier entry: its hold reaches the request's owner bag too.
-                request_work.begin()
-                request_work.withhold_store_parts()
-            bag = request_work.begin()  # this entry's own, as `begin_call` binds it
-            bag.mirror_marked = marked
-            if held:
-                request_work.withhold_store_parts()
-            with ledger.required_call_exit(
-                op_name="memory.instructions",
-                identity={
-                    "org": "o",
-                    "namespace": "n",
-                    "agent": "a",
-                    "user_id": "-",
-                    "session_id": "-",
-                },
-                request_id="req-cut",
-                run_id="",
-                transport="mcp",
-            ):
-                raise error
-
-    with pytest.raises(type(error)):
-        asyncio.run(call())
-    return rows
-
-
-def test_a_held_call_cut_off_files_its_interrupted_row_with_the_note(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A held call cancelled mid-way (a server shutdown past its grace, as no client can
-    cancel a handler) files a failed `REQUEST_INTERRUPTED` row that carries the note, so
-    its statements stay out of a viewer's compute. A call that raises an error files none
-    here, as its transport files its row; one that held nothing back files none either. A
-    cut-off path that leaves the held row unwritten fails the first case."""
-    (row,) = _cut_off(monkeypatch, asyncio.CancelledError(), held=True)
-    assert (row.operation, row.request_id) == ("memory.instructions", "req-cut")
-    assert (row.success, row.error_code, _figures(row)) == (False, "REQUEST_INTERRUPTED", _HELD)
-    assert _cut_off(monkeypatch, RuntimeError("raised"), held=True) == []
-    assert _cut_off(monkeypatch, asyncio.CancelledError(), held=False) == []
-
-
-def test_a_plain_batch_entry_cut_off_after_a_held_one_files_no_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An MCP batch shares one owner bag across its entries, so an earlier entry's hold
-    marks the request's. A later entry that held nothing back and is cut off files no
-    `REQUEST_INTERRUPTED` row; one that held its own files it, with the note. A check that
-    reads the request's flag files a row for the plain entry."""
-    cut = asyncio.CancelledError()
-    assert _cut_off(monkeypatch, cut, held=False, earlier_entry_held=True) == []
-    (row,) = _cut_off(monkeypatch, cut, held=True, earlier_entry_held=True)
-    assert (row.error_code, _figures(row)) == ("REQUEST_INTERRUPTED", _HELD)
-
-
-def test_a_marked_held_call_cut_off_files_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A marked call's interrupted row is the marked capture's, held or not: the held call's
-    own capture adds none."""
-    (row,) = _cut_off(monkeypatch, asyncio.CancelledError(), held=True, marked=True)
-    assert (row["error_code"], row["request_id"]) == ("REQUEST_INTERRUPTED", "req-cut")

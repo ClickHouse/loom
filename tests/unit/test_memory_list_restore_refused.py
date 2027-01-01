@@ -74,7 +74,7 @@ def page(monkeypatch: pytest.MonkeyPatch) -> list[MemoryRow]:
     rows no instruction file names."""
     rows: list[MemoryRow] = []
 
-    async def nsv(org: str, ns: str) -> int:
+    async def nsv(org: str, ns: str, **kw: Any) -> int:
         return 0
 
     async def count(identity: Any, **k: Any) -> int:

@@ -58,8 +58,10 @@ def _admin_add_refusal(claim: bool) -> str:
 
     if not org_admins.kept():
         return (
-            "this deployment keeps no org admin rows (Postgres with no router): a platform "
-            "admin (LOOM_PLATFORM_ADMINS) is its org-wide authority"
+            "this deployment keeps no org admin rows (Postgres with no router): an org admin "
+            "there holds org_admin on its token, which `loom mint-token --org <org> --subject "
+            "<subject> --namespaces '*' --roles org_admin` mints from the host, audited in the "
+            "org"
         )
     if claim and not org_admins.local():
         return (

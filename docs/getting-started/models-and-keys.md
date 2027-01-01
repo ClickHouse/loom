@@ -1143,8 +1143,9 @@ deployment's own vectors and refuses an endpoint whose vectors differ.
 
 A platform admin first admits the endpoint's host for the org
 (`/v1/admin/embedding_endpoint.set` with `action: admit`; a private host with the address
-ranges it may resolve to). The org admin then sets the route on their own token, over HTTP
-or an SDK; MCP refuses an operation that takes a key:
+ranges it may resolve to). The org admin then sets the route on their own token, in
+Settings › Models & keys › **Embedding endpoint**, which shows the model and width to
+serve, or over HTTP or an SDK; MCP refuses an operation that takes a key:
 
 ```bash
 curl -s "$LOOM_URL/v1/org.set_embedding_endpoint" \
@@ -1158,13 +1159,17 @@ deployment's provider. `concurrency` is how many calls at once each Loom process
 endpoint. `org.embedding_endpoint` reads the route's state, never its key. A search's query
 embeds on the endpoint when every namespace it reads is routed, and on the deployment's
 model otherwise or when the endpoint is slow; it is never refused. Under the Postgres
-authority, `"role": "content"` sets a second route for the content embedding model.
+authority, `"role": "content"` sets a second route for the content embedding model, which
+the same Settings tab shows as **Content embedding endpoint** where the deployment's
+content namespaces embed at an endpoint of their own.
 
 Collections, restricted namespaces, repositories and namespaces with a default label stay
 on the deployment's model until their own admin opts them in for the endpoint's host, with
 `embedding_route_host` on `namespace.register`, or on `collection.settings_set` for a
 collection. [Embedding routes](../architecture/embedding-routes.md) explains the scope,
-the verification and the failure policy.
+the verification and the failure policy, and [Run embedding on a GPU
+host](../operations/embedding-on-a-gpu-host.md) sets up the host, for one org or the whole
+deployment.
 
 ## Apply changes and check the result
 
