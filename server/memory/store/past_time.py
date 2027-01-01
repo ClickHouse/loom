@@ -256,8 +256,6 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# not a setting: the most keys a page walks at once
-WALK_KEYS_MAX = 4096
 # For a read of named versions: the lowest version asked of the row's key at or above
 # the row, 0 above every one. `asked` holds each key's versions asked, lowest first, in
 # the order of `ids`. `transform` finds the key's place in `ids` by a hash lookup, where
@@ -831,9 +829,8 @@ async def versions_at(
     )
     sql = await _versions_filled(*statements, scope, params, org, namespace)
     out: dict[KeyId, list[MemoryRow]] = {}
-    for part in chunks(params["ids"]):
-        for r in await ch.query_all(sql, params | {"ids": part}):
-            out.setdefault(_key_id(r), []).append(_hydrate(r))
+    for r in await query_all_sliced(ch, sql, params, "ids"):
+        out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
 
 

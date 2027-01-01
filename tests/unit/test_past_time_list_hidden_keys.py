@@ -2430,8 +2430,8 @@ async def test_a_readable_head_above_more_hidden_ones_than_a_list_holds_answers_
     and the statements it counts as the namespace without them: the newest of the four
     rows read decides. Its status alone is undated, since the rows read leave the version
     below it unread, as a read of the newest two rows whatever their labels leaves it.
-    Fails when a key whose hidden versions pass what a list holds is refused or answered
-    otherwise."""
+    Fails when the read answers with no version, a `cut` gap or another version, or dates
+    the status by a version below it that it did not read."""
     _cap(monkeypatch)
     newest = _readable(way, version=_LONG_FROM + 5 * _STEP)
     hidden = tuple(_hidden(way, version=_LONG_FROM + i * _STEP) for i in range(5))
@@ -2453,8 +2453,8 @@ async def test_a_key_of_hidden_versions_alone_past_what_a_list_holds_answers_as_
 ) -> None:
     """With four rows a list, a read by key of a key whose five versions the reader may
     not read answers, with its coverage and the statements it counts, as a read of a key
-    the namespace never held. Fails when such a key is refused, or answered apart from a
-    missing one."""
+    the namespace never held. Fails when such a key answers with a `cut` gap, or
+    otherwise apart from a missing one."""
     _cap(monkeypatch)
     other = _values(NS, "a", SHARED)
     hidden = tuple(_hidden(way, version=_LONG_FROM + i * _STEP) for i in range(5))
@@ -2499,7 +2499,8 @@ async def test_a_list_and_a_search_beside_keys_past_what_a_list_holds_answer_as_
     versions does, and the second as a key it never held: the pages, the statements the
     list counts, the hits and the search's `pending` count are the same, but for the
     first key's status, undated as in a read of it by key. Fails when a list or a search
-    that walks such a key is refused or answers otherwise."""
+    that walks such a key drops or cuts the first key, lists the second, or counts
+    another page, gap or statement."""
     _cap(monkeypatch)
     newest = _readable(way, version=_LONG_FROM + 5 * _STEP)
     hidden = tuple(_hidden(way, version=_LONG_FROM + i * _STEP) for i in range(5))
@@ -2549,6 +2550,47 @@ async def test_a_name_whose_rows_reach_what_a_list_holds_short_of_its_readable_v
         assert (answer[0], answer[1], answer[5]) == ("no_recorded_assertion", None, ["cut"])
     else:
         assert answer == without
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_readable_correction_past_the_newest_rows_moves_a_start_as_without_hidden_ones(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, mirror: bool
+) -> None:
+    """With two versions walked a key and four rows a list, a read by key about the time
+    asked of a key under one name whose head today the reader reads: a hidden version
+    starting after that time, below it a version holding from before it, then a readable
+    bounded correction whose span lies after it, and a readable version holding from
+    before it. The correction lifts the start of the version above it past the time
+    asked, as in the namespace without the hidden versions: where that version is
+    readable nothing decides and the read is `cut`; with `mirror` it is hidden and no
+    longer decides, and the lowest version answers. A read of the newest two rows
+    whatever their labels does not reach the correction, so it serves the readable
+    version with an undated status, or with `mirror` answers as a key that never
+    existed. The hidden version on top widens the read to the other identities, as any
+    hidden newest version of the caller's own does (`past_time._holds`), so the answers
+    alone are compared. Fails when the read stops at the newest two rows."""
+    _cap(monkeypatch)
+    span = {
+        "valid_at": datetime(2026, 1, 10, tzinfo=UTC),
+        "valid_to": datetime(2026, 1, 20, tzinfo=UTC),
+    }
+    lowest = _readable(way, version=_LONG_FROM, valid_at=_WRITTEN)
+    correction = _readable(way, version=_LONG_FROM + _STEP, trace="amend:span", **span)
+    held = (_hidden if mirror else _readable)(
+        way, version=_LONG_FROM + 2 * _STEP, valid_at=_WRITTEN
+    )
+    top = _hidden(way, version=_LONG_FROM + 3 * _STEP, valid_at=_LATER)
+    today = _readable(way, at=_LATER)
+    versions = (lowest, correction, held, top, today)
+    left = (lowest, correction, today) if mirror else (lowest, correction, held, today)
+    answer, _ = await _read_key(clickhouse, versions, (today,), _ASKED, _ASKED)
+    without, _ = await _read_key(clickhouse, left, (today,), _ASKED, _ASKED)
+    if mirror:
+        assert without[:2] == ("value", _LONG_FROM)
+    else:
+        assert (without[0], without[1], without[5]) == ("no_recorded_assertion", None, ["cut"])
+    assert answer == without
 
 
 async def _plain(_org: str, targets: tuple[str, ...] | None) -> LabelScope:

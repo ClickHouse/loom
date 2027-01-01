@@ -38918,23 +38918,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.search` with a time field, and on the reads of a run's served versions:
       about a world time N can serve a readable version that N-1 leaves unread, where N-1
       answers with no version and a `cut` gap, N answers `cut` only where N-1 does too,
-      and N dates a status N-1 leaves undated. `complete`, the gap counts and the coverage
-      sentence can differ between builds with them. N's 512 rows hold N-1's 256, so every
-      version N-1 finds deciding N finds too. A read of named versions on N returns each
-      version of a key once, however many of the versions asked it lies under, where N-1's
-      statement returns it once for each; both send one statement for each slice of the
-      versions asked. Under a scope whose labels read label columns, N's statements count
-      the readable versions above each version with a window function and return up to 512
-      rows of a key under a name where N-1 returns 256: a read of a page of 4,096 keys
-      reads the same rows and bytes as on N-1 and took a fifth to a quarter more time. N's
-      erasure fence under a user erasure, and the guards of N's search where they test a
-      key for a version a consolidation wrote, judge a key's hidden versions among each
-      name's newest 256, as N-1 does, and the readable ones it reads below them, so under
-      the fence N can drop a key for a consolidated version the caller reads that N-1
-      never reads; the set each build's search ranks leaves such a key out at any depth.
-      The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      and N dates a status N-1 leaves undated, but for the one case below. `complete`, the
+      gap counts and the coverage sentence can differ between builds with them. N's 512
+      rows hold N-1's 256, so N reads every version N-1 finds deciding, and finds it
+      deciding too but where a readable bounded correction below N-1's 256 rows, whose
+      span lies after the world time, lifts the start of the version above it past that
+      time, as the rule gives: N reads the correction and N-1 does not. Where that version
+      is readable N can answer `cut` where N-1 serves it with an undated status, and where
+      it is hidden N can serve a version below it where N-1 answers as for a key that
+      never existed. A read of named versions on N returns each version of a key once,
+      however many of the versions asked it lies under, where N-1's statement returns it
+      once for each; both send one statement for each slice of the versions asked. Under a
+      scope whose labels read label columns, N's statements count the readable versions
+      above each version with a window function and return up to 512 rows of a key under a
+      name where N-1 returns 256: a read of a page of 4,096 keys reads the same rows and
+      bytes as on N-1 and took a fifth to a quarter more time. N's erasure fence under a
+      user erasure, and the guards of N's search where they test a key for a version a
+      consolidation wrote, judge a key's hidden versions among each name's newest 256, as
+      N-1 does, and the readable ones it reads below them, so under the fence N can drop a
+      key for a consolidated version the caller reads that N-1 never reads; the set each
+      build's search ranks leaves such a key out at any depth. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -197,20 +197,26 @@ versions the caller may read or reaches 512 versions, on a read by key and on a 
 alike, and only when none of the versions read decides it. A version the caller may not
 read takes none of the 256 places, so short of 512 versions it keeps no version the
 caller may read out of a read and changes no `cut`, though one that decides still answers
-as a key that never existed. It comes without its value and the columns drawn from it. The 512 versions hold
-the newest 256 under the name whatever the caller may read, so the version that decides
-among those is always read, and a key the caller may read no version of answers as one
-that never existed. Only a name with fewer than 256 versions the caller may read among
-its newest 512 depends on the versions it may not read: it is `cut` when none of them
-decides, and a version it serves with no version the caller may read below it among them
-reports `status_dated: false`, as a read of the newest 256 whatever the caller may read
-answers. On a read by key, a list's walk and a read of named versions, a version a
-consolidation wrote that the caller may not read counts only when it is among the 256
-newest at the record time under its name: only then does it drop the key while a user
-erasure is unfinished. The statements with which a list names and counts its keys drop a
-key for such a version at any depth while a user erasure is unfinished, and a search
-leaves the key out for one at any depth at or before the record time, as the set it ranks
-judges it ([search and ask](#search-and-ask), [reading labelled
+as a key that never existed. It comes without its value and the columns drawn from it. The
+512 versions hold the newest 256 under the name whatever the caller may read, so the
+version that decides among those is always read, and a key the caller may read no version
+of answers as one that never existed. Only a name with fewer than 256 versions the caller
+may read among its newest 512 depends on the versions it may not read: it is `cut` when
+none of them decides, and a version it serves with no version the caller may read below it
+among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
+may read answers. One case answers otherwise than that read, and as the rule gives: about
+a world time, a bounded correction the caller may read below the newest 256 versions,
+whose span lies after that time, moves the start of the version above it past the world
+time, and that read never reaches the correction. Where the caller may read that version,
+the key can answer `cut` where that read serves it with `status_dated: false`; where it
+may not, that version no longer decides, so a version below it can be served where that
+read answers as for a key that never existed. On a read by key, a list's walk and a read
+of named versions, a version a consolidation wrote that the caller may not read counts
+only when it is among the 256 newest at the record time under its name: only then does it
+drop the key while a user erasure is unfinished. The statements with which a list names
+and counts its keys drop a key for such a version at any depth while a user erasure is
+unfinished, and a search leaves the key out for one at any depth at or before the record
+time, as the set it ranks judges it ([search and ask](#search-and-ask), [reading labelled
 rows](../../architecture/labels.md#reading-labelled-rows)). A read of named versions
 reads each version once, however many of the versions asked it lies under.
 

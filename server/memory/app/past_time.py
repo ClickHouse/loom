@@ -457,8 +457,10 @@ def judge(
     is, which serves no version, so a hidden version never gives its place to the
     version below it. The fields of the answer, the version a list judges a key the rule
     served nothing of by (`newest`), and whether the versions read may leave out one below
-    them (`cut`) are read from the versions `label` admits alone. `admitted` is
-    `label`'s test of a row when the caller holds one that remembers its answers."""
+    them (`cut`) are read from the versions `label` admits alone, but a name's list also
+    counts as full when its rows reach `store.LIST_ROWS_MAX`, whatever their labels.
+    `admitted` is `label`'s test of a row when the caller holds one that remembers its
+    answers."""
     admitted = admitted or partial(_admits, label)
     readable = [r for r in rows if admitted(r)]
     newest = max(readable, key=lambda r: r.version, default=None)
@@ -484,7 +486,9 @@ def judge(
     # neither fills it nor marks it cut, until the name's rows reach the most a read
     # returns (`store.LIST_ROWS_MAX`): those hold its newest `VERSIONS_PER_KEY` rows, so
     # a page cut there holds no version that decides among them, and neither would a
-    # read of the newest `VERSIONS_PER_KEY` rows whatever their labels.
+    # read of the newest `VERSIONS_PER_KEY` rows whatever their labels, but where a
+    # readable correction below those rows moves the start of one among them, which
+    # that read does not see (`domain.past_time.decide`).
     truncated = len(readable) >= store.VERSIONS_PER_KEY or len(rows) >= store.LIST_ROWS_MAX
     # A version of an earlier life of the key that the window has removed. Within a
     # life `created_at` does not rise as the version falls, so when the window has
@@ -1785,7 +1789,7 @@ _FURTHER_READ_GROWTH = 4
 # key is held under, its newest versions down to its `VERSIONS_PER_KEY`-th one the request
 # may read, at most `store.LIST_ROWS_MAX` rows, so twice that for a key the target and its
 # shadow both hold
-_READ_KEYS_MAX = store.WALK_KEYS_MAX
+_READ_KEYS_MAX = 4096
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.
 # not a setting: bounds what one request reads of a scope whose keys it does not list

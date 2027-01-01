@@ -259,11 +259,13 @@ def decide[R: HeldVersion](
     caller knows it. `settled` is false while a write may still land at or below K.
     `exact_version` asks for that one revision whatever came after it. `truncated`
     says `rows` holds only the newest versions up to the caller's bound: the caller
-    counts toward it the versions it may read alone. `readable` says
-    whether the caller may read a row, every one when None: a status is dated by the
-    version below among those alone (`_status_dated`), and the start of a version is
-    lifted to the end of a bounded correction's span only when the version below it among
-    those is the correction, so one the caller may not read changes neither."""
+    counts toward it the versions it may read alone, and counts a name's list full too
+    when its rows reach `store.past_time.LIST_ROWS_MAX`, whatever their labels.
+    `readable` says whether the caller may read a row, every one when None: a status is
+    dated by the version below among those alone (`_status_dated`), and the start of a
+    version is lifted to the end of a bounded correction's span only when the version
+    below it among those is the correction, so one the caller may not read changes
+    neither."""
     newest_first = sorted(rows, key=lambda r: r.version, reverse=True)
     dated_by = newest_first if readable is None else [r for r in newest_first if readable(r)]
 
