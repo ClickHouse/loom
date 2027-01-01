@@ -486,7 +486,9 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
         if ref is None:
             return ListRequest(input, (), None, repo_unknown=True)
         repo_id = ref.repo_id
-        namespaces = await marks_read.repo_namespaces(input.org, repo_id, op="knowledge.list")
+        namespaces = await marks_read.repo_namespaces(
+            input.org, repo_id, op="knowledge.list", served_only=True
+        )
     else:
         namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     selection = await drafts.list_selection(

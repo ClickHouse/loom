@@ -213,10 +213,13 @@ _SERVED = {
 }
 # The whole answer of a reader whose rows name no memory id.
 _ANSWERS = {
-    "chunk_heads": {
-        ("n", "a", "u1", "k"): [("value of k", "semantic")],
-        ("n", "a", "u2", "h"): [("value of h", "semantic")],
-    },
+    "chunk_heads": (
+        {
+            ("n", "a", "u1", "k"): [("value of k", "semantic")],
+            ("n", "a", "u2", "h"): [("value of h", "semantic")],
+        },
+        set(),
+    ),
     "high_entities_by_ids": {str(HIGH_ID): ["Alice"]},
     # A procedure's whole body, opened; another head's row is not.
     "guidance_heads of a procedure": {KEY: None, PROCEDURE: PROCEDURE_BODY},

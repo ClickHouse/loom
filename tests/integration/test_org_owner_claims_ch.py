@@ -548,15 +548,20 @@ async def test_no_canary_round_starts_in_an_org_an_absorb_claims(
     key = f"absorb:d2:{org}"
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        with pytest.raises(security_canary.OrgAbsorbing):
-            await security_canary.start_or_attach(org)
-        assert await security_canary.running() == "" and spawned == []
+        try:
+            with pytest.raises(security_canary.OrgAbsorbing):
+                await security_canary.start_or_attach(org)
+            assert await security_canary.running() == "" and spawned == []
+        finally:
+            cc.forget_claim(ch_client, "loom", key)
+        round_id, started = await security_canary.start_or_attach(org)
+        assert started and len(spawned) == 1
+        assert await security_canary.running() == round_id
     finally:
-        cc.forget_claim(ch_client, "loom", key)
-    round_id, started = await security_canary.start_or_attach(org)
-    assert started and len(spawned) == 1
-    assert await security_canary.running() == round_id
-    await spawned[0]  # no round runs, and the round's lease is released
+        # No round runs, and each spawned round frees the deployment-wide round lease, so
+        # a failed assert does not leave it held for a later canary test.
+        for coro in spawned:
+            await coro
     assert await security_canary.running() == ""
 
 

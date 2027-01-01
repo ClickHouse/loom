@@ -133,6 +133,16 @@ The extractor's check for rows in another namespace (`_rows_elsewhere`) counts a
 row there that carries its own edge on the document, or that has no edge yet and would
 get one from the backfill; an edge alone, or an earlier one, is no row.
 
+The extractor (the decision mining and pull request workers, `loom decisions extract` and
+`loom decisions extract-pr`), the cascade, the re-derivation worker and the split of a
+narrowed source's decisions write in no request. Each judges the peers of a row it writes
+or revises in the label scope of no principal, only the rows every reader of the namespace
+reads, and reads its own rows as any read with no caller reads them ([reading labelled
+rows](labels.md#reading-labelled-rows)). So a decision that carries a removal entry whose
+rule lapsed flags none of their rows `conflicted` and keeps no candidate of the extractor
+unwritten as a frozen restatement of it, while a row of their own that carries one is
+still revised, moved or retired.
+
 ## The frozen rule
 
 A decision whose row a person or a process stands behind is frozen: the extractor does
@@ -822,6 +832,10 @@ name, which a move's tombstone or a row the purge read there records, or the nam
 move of decisions copied the edge from) counts for no caller. The `deleted` edges a
 decision move's own clean-up writes (cause `moved`, `lineage.MOVED_CAUSE`) count for no
 caller either: the decision lives on in another namespace, or held no row here already.
+A key keeps one address-less row per document namespace, and the clean-up writes none
+where that row records an earlier decision at the key purged for good, so that deletion
+still counts. A move copies no `deleted` edge, so the namespace it writes to counts none
+of the deletions made where it read: each counts once, in the namespace where it happened.
 
 A caller whose scope leaves no row of the namespace out counts every other edge, those
 whose decision has no row to judge under either name included: an earlier incarnation's at
@@ -2430,7 +2444,8 @@ what an earlier one left.
   at a time; the search documents and a long value's chunks through the paths that write
   their index copies; the proposals, their record JSON restamped as the records' are; the
   review records, lexical statistics, reinforcement row, pending re-derivations and
-  reference rows; the edges, with `scope` emptied and `doc_namespace` kept; and last every
+  reference rows; the edges but the `deleted` ones, with `scope` emptied and
+  `doc_namespace` kept; and last every
   extractor record of the key with its record id, status, validity and field rows, the
   record's `scope` and `origin_item` emptied (`records.copy_records`; under the Postgres
   authority the key's record lock is taken in both namespaces, the head copied as the

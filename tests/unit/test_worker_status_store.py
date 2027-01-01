@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -292,10 +291,10 @@ def _stop_after(
 ) -> None:
     """The cause of the stop that follows: a lapse of the workers lease (its renewals
     overdue) or a shutdown or hand-over, None to read the lease set; whether a loop-hold
-    watch runs, and whether it saw a hold just before."""
+    watch started, and whether it saw a hold just before."""
     if lapse is not None:
         monkeypatch.setattr(sup.leader, "lease_lapsed", lambda: lapse)
-    monkeypatch.setattr(loop_hold, "_watching", threading.Event() if watch else None)
+    monkeypatch.setattr(loop_hold, "_watch_started", watch)
     monkeypatch.setattr(loop_hold, "_held_at", time.monotonic() if hold else None)
 
 

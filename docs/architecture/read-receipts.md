@@ -1464,6 +1464,28 @@ It reads one range of the primary key. A receipt's stamp is a whole second, so t
 runs served in one second are ordered by id, and a cut keeps the same runs on every
 read.
 
+A receipt is filed under the namespace its read named, which a read by key, such as a
+history, names for a labelled row too, and what is stored at the item may be labelled or
+removed since: a later caller may not read it. So the item is judged first, in the
+judgment `run.reliance` gives the items its receipts name (`run._keys_served`), within what
+is left of the op's judged budget. A memory key is judged as a key a run's row stores is
+([labels](labels.md#reading-a-shadow)), after the request's one wait for Postgres: none
+while the caller's labels may hide a row of the namespace, and otherwise a key only while
+a row, live or deleted, or a live shared copy the caller's read scope reads is stored at
+it, and the caller reads every row stored there. A document is judged after the same wait,
+and a skill with none, by the rule a read of each takes: a document while a head the
+caller is served is stored at its address (`source_claims.served_heads`), a skill by the
+rule of a read of its revisions (`skills.stored_names`). An item the caller is not
+served lists no run and no cut, as one no run read does. When the wait fails, the
+judgment runs past its time or a memory key's read passes its ceiling, the item lists no
+run, `degraded` names `stored_keys_unread` and the `coverage` block lists an
+`access_unchecked` gap of `receipts`, as it does for a memory key while the caller's
+labels may hide a row. The judgment and the statement above, which runs only for an item
+served, are private work: whether the statement runs, and what the judgment reads, follow
+rows hidden from the caller, so they count in neither `Server-Timing` nor the request's
+ledger row, and an item hidden from the caller leaves on the request what one no run read
+leaves.
+
 ### The op that reads an item's revisions
 
 `run.revision_runs` reads the served receipts of one item in a window and answers its

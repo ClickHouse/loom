@@ -568,8 +568,9 @@ async def test_a_list_with_deleted_documents_holds_its_store_figures_back_first(
     deleted row across the names, reading the rows of both at the shadow's addresses
     whatever their labels: fails when the request keeps its store figures then, or when
     the statement leaves that term out. In an org that holds no labelled row no shadow row
-    can outrank a tombstone, and the statement is sent as before, without the term: fails
-    when it carries it."""
+    can outrank a tombstone, and the statement is sent as before, without the term, its
+    figures held back only under a scope whose condition reads a label column
+    (`request_work.decided_scope`): fails when it carries the term."""
     _scope_is_any(monkeypatch, scope)
     _org_may_hold_labels(monkeypatch, possible)
     seen: list[tuple[bool, bool]] = []
@@ -582,4 +583,5 @@ async def test_a_list_with_deleted_documents_holds_its_store_figures_back_first(
     work = request_work.RequestWork()
     with request_work.bind(work):
         await read(_Client())
-    assert (seen, work.store_parts_withheld) == ([(possible, possible)], possible)
+    held = possible or scope.reads_labels
+    assert (seen, work.store_parts_withheld) == ([(held, possible)], held)

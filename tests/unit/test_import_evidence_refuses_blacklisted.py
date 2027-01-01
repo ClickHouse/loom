@@ -263,18 +263,18 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
 
 
 class _DeletedInTarget(_Target):
-    """A target whose writer deleted each of `values` in `ns` itself: a read of another
-    name's policy, the derived shadow's, finds none. Keeps each name a policy read binds."""
+    """A target whose writer deleted each of `values` in `ns` itself: a policy read that
+    binds the derived shadow's name alone finds none. Keeps each name a policy read binds."""
 
     def __init__(self, *values: Any) -> None:
         super().__init__(*values)
         self.names: set[str] = set()
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        name = (params or {}).get("ns")
-        if "memory_refusals" in sql and name is not None:
-            self.names.add(name)
-            if name != "ns":
+        names = (params or {}).get("names")
+        if "memory_refusals" in sql and names is not None:
+            self.names.update(names)
+            if "ns" not in names:
                 return []
         return await super().query_all(sql, params)
 

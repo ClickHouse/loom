@@ -2613,22 +2613,33 @@ shadow's rows. A relabel in place keeps the name, so the links stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
 restatement or a declassification, tombstones its row under the old name as it writes
-the new one. A served row with no link under its name, whose id holds live links under
-the other name of its namespace all made from the same inputs, takes copies of those
-links with their state, baseline, `changed_since` and changed callees when a read of the
-heads of its id, taken for such a row alone, finds no live row under the other name.
-Beside a live row there, as for a shared row written again after a delete that left its
-kept version, or a kept version written with the shared row's text, the row is linked
-anew from its own text: the other row's links hold that row's code state, which a reader
-of this one may not be served. Each copy takes a fresh version, so it outlasts the
-tombstone of an earlier copy at its key, and is left uncovered so the follow engine
-checks it at the next head; the pass reads the row again after the insert, as it does a
-row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,
-`memory.bulk_get`, `memory.get_by_id`, `memory.for_file`, a symbol's lessons and the path
-lessons serve the code state the copies hold. The pass over a moved row's tombstone
-drops the old links. A row moved with another text is linked anew. The backfill reads
-rows by identity, so it can read a moved row's tombstone first: the old links go, and
-the moved row is linked anew.
+the new one, with source trace `superseded:label` (`labels.left_by_a_move`). A served row
+of the derived shadow with no link under its name, whose id holds live links in the
+target all made from the same inputs, takes copies of those links with their state,
+baseline, `changed_since` and changed callees when a read of the heads of its id, taken
+for such a row alone, finds every row of the id in the target left by a move and
+carrying no removal entry. A removal entry is what can hide a row of the target from a
+reader of its shadow, so a restore of the shadow row, or `namespace.restore`, by a caller
+who does not hold it tombstones that row unserved; its links hold a code state, and tell
+that it existed, which such a reader is not served. A row of the target takes no copies:
+one that comes from the shadow, by a declassification, by a restore of a key whose move
+its caller was not served, or by `namespace.restore`, is linked anew from its own text at
+the indexed head, as a new row is, and the history of the shadow row's code state is not
+carried, since it would reach every reader of the target. Beside a live row in the
+target, as for a kept version written with the shared row's text, the row is linked anew
+from its own text: the other row's links hold that row's code state, which a reader of
+this one may not be served. So is a row beside one a delete left there, as for a kept
+version written with the shared row's text in the batch that deleted the shared row, a
+row beside a move's tombstone that carries a removal entry, and a row whose id holds no
+head there. Each copy takes a fresh version, so it outlasts the tombstone of an earlier
+copy at its key, and is left uncovered so the follow engine checks it at the next head;
+the pass reads the row again after the insert, as it does a row it links, and links a
+text rewritten meanwhile. `memory.get`, `memory.list`, `memory.bulk_get`,
+`memory.get_by_id`, `memory.for_file`, a symbol's lessons and the path lessons serve the
+code state the copies hold. The pass over a moved row's tombstone drops the old links. A
+row moved with another text is linked anew. The backfill reads rows by identity, so it
+can read a moved row's tombstone first: the old links go, and the moved row is linked
+anew.
 
 `namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
 namespace with each memory's id under the other agent, so one id has rows under two keys
@@ -3817,6 +3828,78 @@ send it again when the ledger read after it names an erasure it did not leave ou
 saga purges the extractor's decisions that quote the person, with their records and
 conflict rows (`speaker.decisions`), and the fence names no person, so it leaves out every
 row the extractor wrote in the namespace until the saga ends.
+
+A step is checkpointed only once its deletes are done on every replica: the census counts
+on one replica, and a self-hosted ReplicatedMergeTree replica that has not applied a
+mutation still serves its rows to a read it reaches. `erasure/store/mutations.py` sends
+each mutation or lightweight delete with no wait and polls `system.mutations` on every
+server of the cluster (`replicas.read`, through `replica_cluster`) until each lists the
+command done; a failure any of them reports counts. A statement sent with
+`mutations_sync = 2` or `lightweight_deletes_sync = 2` is waited on by ClickHouse on every
+replica. An erasure's partition drop carries `alter_sync = 2` and
+`replication_wait_for_inactive_replica_timeout = 0`: it answers once every active replica
+has dropped the partition, and at once with UNFINISHED when a replica is inactive, where
+ClickHouse would wait 120 s for each inactive replica in turn, or for ever under a
+profile's -1. The drop is in the replication log either way, and an inactive replica
+applies it once it is back. Every listed drop is sent before the first one an inactive
+replica left unfinished fails the step (`DropUnfinished`), so the active replicas drop
+every partition. The listing that picks the partitions reads every replica
+(`clusterAllReplicas` with `skip_unavailable_shards = 0`), so a run again after a drop
+that did not end drops what a replica still holds.
+
+A step run again counts its scope on one replica, which can have applied a delete another
+has not, and then sends nothing. So every mutation of rows sent inside a saga carries the
+saga's mark (`saga_scope` sets `ch.marked_mutations`, and the client adds the mark to the
+statement's `WHERE` as a condition that always holds), and before the census
+`saga_steps.every_replica_done` reads every replica's `system.mutations` for commands
+carrying it (`wait_for_saga_done`) and waits until each replica lists each of them done. A
+replica that does not list one yet counts it pending. The wait lasts `CENSUS_WAIT_S`
+(300 s), or `erasure_mutation_wait_s` when shorter. A released hold's run of its documents
+(`hold_waits._run_docs`) waits the same way before its residue read, and `loom reconcile`
+at the end of its replay's steps (`replay._run_steps`), a speaker erasure's inside its
+saga too. The shared proven-query purge confirms a record by a count on one replica and
+leaves its mutations to this wait.
+
+Inside a worker pass every wait Loom polls for a mutation ends before the pass does
+(`saga_steps.pass_cut`, which sets `mutations.cut_at`): a saga's waits, a step's own, the
+census's and the proven-query purge's wait for other writers, a minute before the recovery
+pass's deadline, and a released hold's page at its leg's `stop_at` in the governance pass.
+A wait cut there raises `WaitCut`. `recovery.run_pass` starts no saga once the pass has
+`saga_steps.PASS_MARGIN_S` left, so the pass's tail (`_keep_pg_ledger`,
+`_publish_saga_states`, which feeds `LoomErasureBehind`, and `_settle_owner_notices`)
+runs. An erasure's partition drop waits for no inactive replica, and no drop starts past
+the cut. An erasure's read of every replica that a replica does not answer (no connection,
+or one that broke or timed out, `ch_errors.no_answer`) raises `ReplicaUnreachable`, and so
+does a drop an inactive replica leaves unfinished (`DropUnfinished`), once the step's
+other drops have gone. `saga._gives_back_attempt` gives `WaitCut` and `ReplicaUnreachable`
+back: an outage never abandons a deletion, and the recovery worker runs the saga again at
+a later pass. A released page cut there stays waiting. A wait that runs out its own limit
+counts the attempt (`MutationStillRunning`), and so does a replica that refuses the read,
+as one whose remote user lacks the grant, or one that accepts it and hangs until the
+read's own deadline (`BackendTimeoutError`, or 159). Such a saga ends abandoned after
+`max_attempts`, and `loom erasure-re-verify --resume` runs it again once the cause is
+fixed. A statement sent with `mutations_sync = 2` is waited on by ClickHouse, not polled,
+so the cut does not end it.
+
+A replica that lost its Keeper session still answers reads but applies no new command, and
+it is inactive; either outcome can follow. A step's wait for it reaches the cut, since the
+step's own limit (`erasure_mutation_wait_s`, an hour by default) outlasts the recovery
+pass, and a partition drop answers UNFINISHED: both give the attempt back. A step run again
+that counts nothing left on a replica that applied the delete sends nothing, and the census
+then waits for the inactive replica. Inside a removal's quorum scope a synchronous
+statement's wait accepts the active replicas
+([quorum writes](governance-journal.md#quorum-writes)), but the census waits for every
+replica, and a census wait that runs out its `CENSUS_WAIT_S` counts, so such a saga can end
+abandoned after `max_attempts`. The fix is the same either way: bring the replica back, or
+drop it from the Replicated database or the `LOOM_CH_CLUSTER` cluster definition, then
+resume an abandoned saga with `loom erasure-re-verify --resume`. A replica that never comes
+back holds every erasure, and `LoomErasureBehind` fires once a saga stays failed for 15
+minutes or one has been in progress for a day. A mutation sent to another ClickHouse
+service, such as a content shard, is waited for by its own step alone. On SharedMergeTree
+every replica lists the one shared command, and on ClickHouse Cloud these reads ask every
+replica of the `default` cluster. A worker's read of its own newest mutation
+(`latest_mutation`, the retention and patch-fold checks) leaves out a replica that does not
+answer, which still counts against the mutation being done.
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces

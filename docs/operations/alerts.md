@@ -2256,7 +2256,10 @@ replica of the replicated ClickHouse has not shown a published row for a minute 
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
 namespace score its marked writes from Postgres until they outnumber
 `LOOM_PG_SEARCH_OVERLAY_ROWS`, then wait for the markers and answer 503 `PROJECTION_BEHIND`,
-or read sequentially on SharedMergeTree.
+or read sequentially on SharedMergeTree. A search of a namespace its caller's label scope
+narrows has no overlay: it waits at once for the markers of the marked writes its caller
+reads, below the cap too, and answers 503 `PROJECTION_BEHIND` once the wait ends
+([waiting for publication](../architecture/labels.md#waiting-for-publication)).
 
 First step: the oldest markers' tables and namespaces, then the replicas that
 `LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,
