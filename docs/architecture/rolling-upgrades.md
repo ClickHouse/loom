@@ -38308,36 +38308,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1432. **Under the Postgres memory authority the memory heads read beside a code answer,
-      for `memory.for_file`, for the out-of-date marks and for a code answer's path hints
-      are the authority's, and the code link reports of `namespace.validate` and
-      `curator.status` list a memory only while the authority serves it at the version
-      read** (no migration, no setting, no stored form, no wire field;
-      `code_links.heads_by_identity` reads the heads that hold the linked ids with
-      `pg_memory.heads_holding_at`, under the request's label scope and the read scope,
-      and `code_links.path_hint_heads` the served heads a file listing shows that hold the
-      candidates' ids with `pg_memory.served_heads_holding`, under that label scope, each
-      in place of a FINAL read of `loom.memory` in ClickHouse;
-      `code_links.stale_of_served` and `linkable_of_namespace` send ClickHouse the
-      statement N-1 sends and keep a row only while `pg_memory.served_versions_at` answers
-      the version ClickHouse read for its key). Both builds read N's schema and write the
-      same rows. N-1 reads the heads from ClickHouse's copy, which follows the
-      authority's, and lists every row the reports' statements answer, so the two builds
-      can answer a lesson, an out-of-date mark, a path hint, a stale link, a rename edit or
-      an unlinked memory differently until ClickHouse has applied the memory's last write.
-      The stale links' count rides their rows: it is ClickHouse's on both builds while N
-      lists a row, and none on N where every row ClickHouse listed has left. N reads the
-      text of a memory the authority holds redacted as the redaction leaves it, where N-1
-      judges an unlinked memory by the text ClickHouse holds until its scrub lands. While
-      the authority does not answer, N names `code_links_stale`, `code_rename_edits` and the
-      unlinked-memory checks of `namespace.validate` in `skipped` once ClickHouse answered
-      their read a row, where N-1 lists ClickHouse's rows unless a Postgres read of its own
-      fails. The statements and bytes N reports for ClickHouse in `Server-Timing`, and the
-      ledger row's ClickHouse figures (`out_ch_statements`, `out_ch_read_rows`,
-      `out_ch_read_bytes`), hold neither heads read, where N-1's hold both; N's Postgres
-      figures (`out_pg_statements`) hold one statement for each heads read and one for each
-      report whose ClickHouse statement answered a row. Under ClickHouse alone both builds
-      send the same statements. A rollback needs no step.
+1432. **Under the Postgres memory authority the memory heads that a code link, an
+      out-of-date mark and a code answer's path hint are judged by are the authority's, and
+      the code link reports of `namespace.validate` and `curator.status` list a memory only
+      while the authority serves it at the version read** (no migration, no setting, no
+      stored form, no wire field; `code_links.heads_by_identity` reads the heads at the
+      identities its links and marks are stored at that hold the id named there with
+      `pg_memory.heads_holding_at`, under the request's label scope and the read scope, and
+      `code_links.path_hint_heads` the served heads a file listing shows at the identities
+      its candidates are stored at that hold the id named there with
+      `pg_memory.listed_heads_holding_at`, under that label scope, each in place of a FINAL
+      read of `loom.memory` in ClickHouse; `code_links.stale_of_served` and
+      `linkable_of_namespace` send ClickHouse the statement N-1 sends and keep a row only
+      while `pg_memory.served_versions_at` answers the version ClickHouse read for its
+      key). Both builds read N's schema and write the same rows. N-1 reads the heads from
+      ClickHouse's copy, which follows the authority's, so the two builds can answer a
+      lesson, an out-of-date mark or a path hint differently until ClickHouse has applied
+      the memory's last write. N-1 lists every row the reports' statements answer. On both
+      builds the two ops wait for publication before they read, so N leaves out a stale
+      link, a rename edit or an unlinked memory N-1 lists for a write made while the
+      request runs or for an earlier one their wait does not cover: a parked delivery among
+      them, and, in `namespace.validate`, any write not yet published when its wait runs
+      out. The stale links' `total` rides their rows: it is ClickHouse's on both builds
+      while N lists a row, and N answers no link and no `total` where every row ClickHouse
+      listed has left. N reads the text of a memory the authority holds redacted as the
+      redaction leaves it, where N-1 judges an unlinked memory by the text ClickHouse holds
+      until its scrub lands. While the authority does not answer, N names
+      `code_links_stale`, `code_rename_edits` and the unlinked-memory checks of
+      `namespace.validate` in `skipped` once ClickHouse answered their read a row, where
+      N-1 lists ClickHouse's rows unless a Postgres read of its own fails. The statements
+      and bytes N reports for ClickHouse in `Server-Timing`, and the ledger row's
+      ClickHouse figures (`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`),
+      hold neither heads read, where N-1's hold both; N's Postgres figures
+      (`out_pg_statements`) hold one statement for each heads read and one for each report
+      whose ClickHouse statement answered a row. Under ClickHouse alone both builds send
+      the same statements. A rollback needs no step.
       `tests/unit/test_code_link_reads_by_key.py`, `tests/unit/test_pg_memory_reads.py`,
       `tests/unit/test_code_link_heads_store_figures.py` and
       `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate

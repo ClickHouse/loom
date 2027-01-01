@@ -32,6 +32,7 @@ from server.memory.domain.code_link_keys import (
     REF_SORT_KEY,
     QueuePosition,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
@@ -456,8 +457,8 @@ async def path_hint_heads(
     first (`_held_heads_condition`). The candidates are bound a slice at a time, each
     under the field cap (`chunks`): a stored row of user and session ids renders in about
     170 bytes, so the links a source response may serve can pass one field. No heads when
-    the time runs out before a slice. Under Postgres they are the authority's heads under
-    the same scope, held back the same way (`_path_hint_heads_pg`)."""
+    the time runs out before a slice. Under Postgres they are the authority's heads at
+    the candidates under the same scope, held back the same way (`_path_hint_heads_pg`)."""
     if not candidates:
         return []
     if pg.enabled():
@@ -485,30 +486,31 @@ async def path_hint_heads(
 
 # The columns of the hint's head read, as a Postgres head holds them (`_pg_head`).
 _PATH_HINT_FIELDS = (
-    "namespace", "user_id", "mid", "sha", "tags", "files", "confirmed_at", "verified_by",
-    "verified_at", "verified_sha256",
+    "namespace", "agent", "user_id", "session_id", "memory_key", "mid", "sha", "tags", "files",
+    "confirmed_at", "verified_by", "verified_at", "verified_sha256",
 )  # fmt: skip
 
 
 async def _path_hint_heads_pg(
     org: str, candidates: list[StoredAt], until: float
 ) -> list[dict[str, Any]]:
-    """`path_hint_heads` under Postgres: the authority's heads that hold the candidates'
-    ids and that a file listing shows (`pg_memory.served_heads_holding`, which opens no
-    sealed content), under the scope the ClickHouse read holds first (`_held_heads_scope`),
-    in the hint's columns. As `_path_hint_rows`: nothing once the deadline `until` has
-    passed, a read cut at it, and nothing when more heads answer than the hint's bound."""
+    """`path_hint_heads` under Postgres: the authority's heads stored at `candidates`, each
+    while it holds the id named there, that a file listing shows
+    (`pg_memory.listed_heads_holding_at`, which opens no sealed content), under the scope
+    the ClickHouse read holds first (`_held_heads_scope`), in the hint's columns. One
+    statement names every candidate: Postgres binds its arrays whole, under no field cap,
+    and answers one head at most for each, so the read takes no row bound beside the one
+    the links were read under (`path_hint_links`). As `_path_hint_rows`: nothing once the
+    deadline `until` has passed, and a read cut at it."""
     label = await _held_heads_scope(org, [c.namespace for c in candidates])
     remaining = until - time.monotonic()
     if remaining <= 0:
         return []
-    limit = settings.code_result_path_hint_rows
-    # the pool's statement timeout is the deployment's, not the hint's: the wait is cut here
+    # for a caller that does not bound the read itself: `until` cuts it here, as
+    # `max_execution_time` cuts the ClickHouse one, since the pool's statement timeout is
+    # the deployment's, not the hint's
     async with asyncio.timeout(remaining):
-        held = sorted({(c.namespace, c.memory_id) for c in candidates})
-        heads = await pg_memory.served_heads_holding(org, held, label=label, limit=limit + 1)
-    if len(heads) > limit:
-        return []
+        heads = await pg_memory.listed_heads_holding_at(org, candidates, label=label)
     return [{c: h[c] for c in _PATH_HINT_FIELDS} for h in map(_pg_head, heads)]
 
 
@@ -1222,7 +1224,7 @@ async def heads_by_identity(
     if not memories:
         return []
     if pg.enabled():
-        label = await _held_heads_scope(org, [m[0] for m in memories])
+        label = await _held_heads_scope(org, [m.namespace for m in memories])
         heads = await pg_memory.heads_holding_at(org, memories, label=label, scope=scope)
         return [_pg_head(h) for h in heads]
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
@@ -1268,6 +1270,16 @@ def inputs_hash_sql(sha: str, files: str, cns: str, user_id: str) -> str:
     return f"lower(hex(SHA256(arrayStringConcat({joined}, char(0)))))"
 
 
+def _as_redacted(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as a redaction leaves it: each field a redaction clears that the row holds at
+    the value it leaves there (`sealed_memory.SCRUBBED`), and its `tags` without a
+    set-aside note, free text a person wrote (`redaction._NOTE_DROPPED`)."""
+    left = {f: v for f, v in sealed_memory.SCRUBBED.items() if f in row}
+    if "tags" in row:
+        left["tags"] = [t for t in row["tags"] if not t.startswith(SET_ASIDE_NOTE)]
+    return row | left
+
+
 async def _served_as_read(
     org: str, namespace: str, rows: list[dict[str, Any]], *, stored: str
 ) -> list[dict[str, Any]]:
@@ -1277,9 +1289,8 @@ async def _served_as_read(
     is kept only while the head of its key is served at that version under the report's
     label scope (`pg_memory.served_versions_at`, one statement for the rows), and a memory
     rewritten or deleted since leaves the list. A redaction keeps its head's version: a kept
-    row whose head is redacted reads each field a redaction clears as the redaction leaves
-    it (`sealed_memory.SCRUBBED`), whether or not ClickHouse has applied it. Under
-    ClickHouse every row is kept as read."""
+    row whose head is redacted reads as the redaction leaves it (`_as_redacted`), whether
+    or not ClickHouse has applied it. Under ClickHouse every row is kept as read."""
     if not rows or not pg.enabled():
         return rows
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
@@ -1298,8 +1309,7 @@ async def _served_as_read(
     for row in rows:
         version, redacted = served.get(at(row), (None, False))
         if version == int(row["version"]):
-            cleared = sealed_memory.SCRUBBED if redacted else {}
-            kept.append(row | {f: v for f, v in cleared.items() if f in row})
+            kept.append(_as_redacted(row) if redacted else row)
     return kept
 
 
@@ -1324,8 +1334,8 @@ async def stale_of_served(
     read (`own`), and no version an open publication request lets in
     (`label_scope.without_requested`). Under Postgres a link is listed only while the
     authority serves its memory at the version read (`_served_as_read`). `total` rides the
-    rows: it still counts a memory left out while another is listed, and a read whose rows
-    all left answers none."""
+    rows: it still counts a memory that left while another row is listed, and a read whose
+    rows all left answers no link and no `total`."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1403,7 +1413,8 @@ async def linkable_of_namespace(
     version. A report of the namespace's rows: the caller's own are read (`own`), and no
     version an open publication request lets in (`label_scope.without_requested`). Under
     Postgres a memory is listed only while the authority serves it at the version read,
-    with the value a redaction leaves once the authority holds one (`_served_as_read`)."""
+    with the value and the tags a redaction leaves once the authority holds one
+    (`_served_as_read`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
     names = await label_scope.where(

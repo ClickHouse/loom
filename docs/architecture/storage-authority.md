@@ -2296,29 +2296,36 @@ ClickHouse retrieves and ranks; Postgres says what is current
   (`code_links.live_links`), so a hit shows its link state once the link worker has written
   its links, whether or not its row's delivery has landed, and none once the authority holds
   its delete. A failed read of either store is noted in `degraded` and leaves the hits no
-  link state but `unlinked`, for one whose text names a file. The other reads of a linked
-  memory's head take it from the authority as well, under the label scope of the targets of
-  the names the heads are stored under. Beside a code answer's lessons, for
-  `memory.for_file` and for the out-of-date marks (`code_links.heads_by_identity`) they are
-  the heads at the identities the links and marks name that still hold the memory id named
-  there, a deleted one too, inside the read scope (`pg_memory.heads_holding_at`), each key
-  one lookup through the primary key. For a code answer's path hints
-  (`code_links.path_hint_heads`) they are the served heads a file listing shows that hold
-  the candidates' ids (`pg_memory.served_heads_holding`), found through
-  `memory_current_by_id` with no sealed content opened, inside the hint's deadline and up to
-  its row bound. The two reports on a namespace's code links, the stale links of
-  `namespace.validate` and `curator.status` (`code_links.stale_of_served`), which the
-  `code_rename_edits` of `namespace.validate` are planned from too, and the memories
-  `namespace.validate` reports as unlinked (`code_links.linkable_of_namespace`), read
-  ClickHouse as the diagnostic reports do and keep a row only while the authority serves its
-  key's head at the version ClickHouse read, under the report's label scope
-  (`pg_memory.served_versions_at`, one statement for the rows read): a memory rewritten or
-  deleted since leaves the list. A redaction keeps its head's version, so the row of a
-  redacted head stays and reads the fields a redaction clears as it leaves them, whether or
-  not ClickHouse has applied it. The stale links' `total` rides their rows: it still counts
-  a memory that left while another is listed, and a report whose listed rows all left counts
-  none. Where the authority does not answer the check, the report's read fails as any
-  Postgres read does, and `namespace.validate` names each check it feeds in `skipped`.
+  link state but `unlinked`, for one whose text names a file. The heads by which the other
+  reads judge a code link, an out-of-date mark or a path hint are the authority's as well,
+  under the label scope of the targets of the names the heads are stored under, each at the
+  identity its row is stored at: the original and a copy restored into its namespace under
+  another agent, which keeps the memory's id, are each judged by their own head. Beside a
+  code answer's lessons, for `memory.for_file` and for the out-of-date marks
+  (`code_links.heads_by_identity`) they are the heads at the identities the links and marks
+  name that still hold the memory id named there, a deleted one too, inside the read scope
+  (`pg_memory.heads_holding_at`). For a code answer's path hints
+  (`code_links.path_hint_heads`) they are the served heads a file listing shows at the
+  identities the hint's links name, each while it holds the memory id named there
+  (`pg_memory.listed_heads_holding_at`), with no sealed content opened, inside the hint's
+  deadline. Each read is one statement, each key one lookup through the primary key. The two
+  reports on a namespace's code links, the stale links of `namespace.validate` and
+  `curator.status` (`code_links.stale_of_served`), which the `code_rename_edits` of
+  `namespace.validate` are planned from too, and the memories `namespace.validate` reports
+  as unlinked (`code_links.linkable_of_namespace`), read ClickHouse as the diagnostic
+  reports do and keep a row only while the authority serves its key's head at the version
+  ClickHouse read, under the report's label scope (`pg_memory.served_versions_at`, one
+  statement for the rows read): a memory rewritten or deleted since leaves the list. Both
+  ops wait for publication before they read, so a row leaves for a write made while the
+  request runs or for an earlier one their wait does not cover: a parked delivery among
+  them, and, in `namespace.validate`, any write not yet published when its wait runs out and
+  it names `projection` in `skipped`. A redaction keeps its head's version, so the row of a
+  redacted head stays and reads as the redaction leaves it, its cleared fields and its tags
+  without a set-aside note, whether or not ClickHouse has applied it. The stale links'
+  `total` rides their rows: it still counts a memory that left while another row is listed,
+  and a read whose listed rows all left answers no link and no `total`. Where the authority
+  does not answer the check, the report's read fails as any Postgres read does, and
+  `namespace.validate` names each check it feeds in `skipped`.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'

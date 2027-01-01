@@ -394,55 +394,66 @@ async def test_heads_holding_at_reads_any_head_that_holds_the_id_asked_at_its_id
 
 
 @pytest.mark.asyncio
-async def test_served_heads_holding_reads_the_listed_heads_that_hold_the_ids(fake: _PG) -> None:
-    """The served heads that hold ids, each id under the name its head is stored under,
-    decoded: every head of a triple through the id index, inside the label condition, kept
-    while it is not deleted, unexpired, inside its validity, not labelled 'high' and of a
-    served status, up to the limit. Fails when the read selects a ciphertext or a content
-    key: it judges the plain fields alone."""
-    mid = str(uuid.uuid4())
-    typed = _head(memory_id=mid, content_sha256="ab")
+async def test_listed_heads_holding_at_reads_the_listed_heads_that_hold_the_id_asked_there(
+    fake: _PG,
+) -> None:
+    """The served heads at exact identities that a file listing shows, each while it holds
+    the id asked for there, decoded: the statement of `served_ids_at` with the head's typed
+    columns and its row less the ciphertext, kept while the head holds an id asked for, is
+    not deleted, unexpired, inside its validity and not labelled 'high'. Fails when a head
+    is answered that holds an id asked for at another identity, when the listing rule
+    leaves a deleted head to the served part of the statement, or when the read selects a
+    ciphertext or a content key: it judges the plain fields alone."""
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
     plain = pg_memory.encode_row({"tags": ["repo:x"], "verified_at": datetime(2026, 1, 1)})
-    fake.rows = [{**{col: typed.get(col, "") for col in TYPED_HEAD_FIELDS}, "row": plain}]
-    held = [("n", mid), ("n", mid), (NUL, mid)]
+
+    def stored(**typed: Any) -> dict[str, Any]:
+        head = _head(content_sha256="ab", **typed)
+        return {**{col: head.get(col, "") for col in TYPED_HEAD_FIELDS}, "row": plain}
+
+    fake.rows = [stored(memory_id=first), stored(memory_key="k2", memory_id=first)]
+    memories = [
+        ("n", "a", "u", "s", "k", first),
+        ("n", "a", "u", "s", "k2", second),
+        (NUL, "a", "u", "s", "k", first),
+    ]
     label = LabelScope(targets=("n", NUL))
-    (head,) = await pg_memory.served_heads_holding("o", held, label=label, limit=3)
-    assert (head["memory_id"], head["tags"], head["verified_at"]) == (
-        mid,
+    (head,) = await pg_memory.listed_heads_holding_at("o", memories, label=label)
+    assert (head["memory_key"], head["memory_id"], head["tags"], head["verified_at"]) == (
+        "k",
+        first,
         ["repo:x"],
         datetime(2026, 1, 1),
     )
     assert (head["status"], [f for f in CONTENT_FIELDS if head.get(f)]) == ("active", [])
     sql, args = fake.only()
-    assert args == (["o"], ["n"], [uuid.UUID(mid)], ["n"], ["active", "conflicted"], 3)
-    assert sql.startswith(
-        f"SELECT {pg_memory._HEAD_TYPED}, c.row - '{SEALED}' AS row {pg_memory._HOLDING_IDS_IN} "
-        "WHERE (c.namespace = ANY($4::text[])) AND "
+    assert args == (
+        ["o", "o"],
+        ["n", "n"],
+        ["a", "a"],
+        ["u", "u"],
+        ["s", "s"],
+        ["k", "k2"],
+        ["active", "conflicted"],
+        ["n"],
+        sorted([uuid.UUID(first), uuid.UUID(second)], key=str),
     )
-    assert "content_key" not in sql
-    for kept in (
-        "row->>'tombstoned_at' IS NULL",
-        "NOT coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)",
-        "coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)",
-        "row->>'sensitivity' IS DISTINCT FROM 'high'",
-        "coalesce(row->>'status', 'active') = ANY($5::text[])",
-    ):
-        assert f" AND {kept}" in sql
-    assert sql.endswith(" LIMIT $6")
-
-
-def test_the_heads_of_id_triples_share_one_join() -> None:
-    """The link worker's read of the heads that hold ids and the hint's read of the served
-    ones walk the id index by the same join."""
-    assert pg_memory._HEADS_HOLDING_IDS_IN == (
-        f"SELECT {pg_memory.HEAD_COLUMNS} {pg_memory._HOLDING_IDS_IN}"
+    assert sql == (
+        f"SELECT {pg_memory._HEAD_TYPED}, c.row - '{SEALED}' AS row {pg_memory._EXACT_KEYS} "
+        "WHERE (namespace = ANY($8::text[])) AND row->>'tombstoned_at' IS NULL "
+        "AND coalesce(row->>'status', 'active') = ANY($7::text[]) "
+        "AND c.memory_id = ANY($9::uuid[]) "
+        "AND row->>'tombstoned_at' IS NULL "
+        "AND NOT coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false) "
+        "AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true) "
+        "AND row->>'sensitivity' IS DISTINCT FROM 'high'"
     )
 
 
 @pytest.mark.asyncio
 async def test_the_reads_at_identities_send_nothing_they_cannot_store_or_name(fake: _PG) -> None:
     """An identity, an org or a target Postgres cannot store holds no head, and a scope
-    that names no target serves none: no read at identities or ids sends a statement."""
+    that names no target serves none: no read at identities sends a statement."""
     ident = ("n", "a", "-", "-", "k")
     mid = str(uuid.uuid4())
     named = LabelScope(targets=("n",))
@@ -463,8 +474,7 @@ async def test_the_reads_at_identities_send_nothing_they_cannot_store_or_name(fa
             await pg_memory.heads_holding_at(org, memories, label=label, scope=WHOLE_NAMESPACE)
             == []
         )
-        held = [(i[0], mid) for i in idents]
-        assert await pg_memory.served_heads_holding(org, held, label=label, limit=3) == []
+        assert await pg_memory.listed_heads_holding_at(org, memories, label=label) == []
     assert fake.calls == []
 
 

@@ -4,9 +4,9 @@ a restore replaced read as they do under FINAL alone. Real SQL on clickhouse-loc
 merges stopped so every version stays in its own part.
 
 Under the Postgres authority the memory heads these reads judge are the authority's: a
-read of heads at identities or ids sends ClickHouse no statement, and a report of a
-namespace keeps a row ClickHouse read only while the authority serves its key's head at
-the version read."""
+read of heads at identities sends ClickHouse no statement, and a report of a namespace
+keeps a row ClickHouse read only while the authority serves its key's head at the version
+read."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ from server.core.naming import shadow_of
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import code_links, code_plane_reads, pg_memory
-from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
@@ -353,10 +353,26 @@ class _Authority:
         self.order.append("figures held")
 
 
-def _held(key: str, mid: str, **cols: Any) -> dict[str, Any]:
-    """The row ClickHouse holds of a memory of `n` under `key` with the id `mid`."""
+class _Heads(_Authority):
+    """Postgres holding `rows` as its heads: of those that hold a memory id a statement
+    binds, it answers the ones at the identities the statement joins (`_EXACT_KEYS`, bound
+    first), and every one to a statement that joins no identity."""
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        await super().fetch(sql, *args)
+        ids = {i for a in args if isinstance(a, list) for i in a if isinstance(i, UUID)}
+        held = [h for h in self.rows if UUID(h["memory_id"]) in ids]
+        if pg_memory._EXACT_KEYS not in sql:
+            return held
+        at = set(zip(*args[:6], strict=True))
+        return [h for h in held if tuple(h[c] for c in code_links.IDENTITY) in at]
+
+
+def _held(key: str, mid: str, *, agent: str = "a", **cols: Any) -> dict[str, Any]:
+    """The row ClickHouse holds of a memory of `n` under `key` with the id `mid`, written
+    by `agent`."""
     row = projection_row(
-        org="o", namespace="n", agent="a", memory_key=key, memory_id=mid, value="text",
+        org="o", namespace="n", agent=agent, memory_key=key, memory_id=mid, value="text",
         tags=["repo:x"], files=["src/a.py"], **cols,
     )  # fmt: skip
     del row["value_text"]
@@ -440,45 +456,85 @@ def test_the_postgres_head_fields_are_the_columns_the_clickhouse_read_selects() 
     assert columns == {*code_links._HEAD_FIELDS, "mid", "sha", "status"}
 
 
+async def test_under_postgres_a_linked_memory_and_its_copy_each_read_their_own_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy restored into its namespace under another agent keeps the memory's id, and
+    each of the two rows holds links of its own. Fails when the head of a linked memory
+    under the Postgres authority is read by its id and name alone, which answers the
+    copy's head to a read of the original. Asked for both, the read answers each at the
+    identity it is stored at."""
+    own, copy = _held("k", ID["a"]), _held("k", ID["a"], agent="b", pinned=1)
+    authority = _Heads(monkeypatch, [_stored_head(r, opened=True) for r in (copy, own)])
+    original = _named("k", ID["a"])
+    ch = _Sent()
+    heads = await code_links.heads_by_identity("o", [original], scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert [(code_links.stored_at(h), h["pinned"]) for h in heads] == [(original, 0)]
+    both = [original, original._replace(agent="b")]
+    heads = await code_links.heads_by_identity("o", both, scope=WHOLE_NAMESPACE, ch=ch)  # type: ignore[arg-type]
+    assert sorted((code_links.stored_at(h), h["pinned"]) for h in heads) == [
+        (both[0], 0),
+        (both[1], 1),
+    ]
+    assert ch.sql == [] and len(authority.sent) == 2
+
+
 async def test_under_postgres_the_path_hint_heads_are_the_authority_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the heads of a path hint under the Postgres authority are read from
     loom.memory in ClickHouse, or from the authority with a head's ciphertext or content
     key, outside the scope of the candidates' targets, before the request's store figures
-    are held back or past the hint's bounds: one statement for the heads that hold the
-    candidates' ids, one row past the hint's row bound at most, no answer from a read
-    that fills the bound, and no statement once the deadline has passed."""
+    are held back or past the hint's deadline: one statement for the served heads a file
+    listing shows at the identities the candidates are stored at that hold a candidate's
+    id, and no statement once the deadline has passed."""
     rows = [_stored_head(_held(f"k{n}", ID[c]), opened=False) for n, c in enumerate("ab")]
     authority = _Authority(monkeypatch, rows)
     ch = _Sent()
     monkeypatch.setattr(code_links, "_default_client", lambda: ch)
-    monkeypatch.setattr(settings, "code_result_path_hint_rows", 2)
-    candidates = [("n", ID["a"]), ("n", ID["b"])]
+    candidates = [_named("k0", ID["a"]), _named("k1", ID["b"])]
     heads = await code_links.path_hint_heads("o", candidates, until=time.monotonic() + 60)
     assert ch.sql == []
     assert [tuple(h) for h in heads] == [code_links._PATH_HINT_FIELDS] * 2
-    assert sorted(h["mid"] for h in heads) == [ID["a"], ID["b"]]
+    assert [code_links.stored_at(h) for h in heads] == candidates
     assert authority.order == ["figures held", "authority"]
     ((sql, args),) = authority.sent
-    assert f"c.row - '{SEALED}' AS row" in sql and "content_key" not in sql
+    assert f"c.row - '{SEALED}' AS row {pg_memory._EXACT_KEYS}" in sql
+    assert "content_key" not in sql
     assert args == (
-        ["o", "o"], ["n", "n"], [UUID(ID["a"]), UUID(ID["b"])], ["n"], ["active", "conflicted"], 3,
+        ["o", "o"], ["n", "n"], ["a", "a"], ["-", "-"], ["-", "-"], ["k0", "k1"],
+        ["active", "conflicted"], ["n"], [UUID(ID["a"]), UUID(ID["b"])],
     )  # fmt: skip
-    monkeypatch.setattr(settings, "code_result_path_hint_rows", 1)
-    assert await code_links.path_hint_heads("o", candidates, until=time.monotonic() + 60) == []
-    assert len(authority.sent) == 2
+    assert sql.endswith(pg_memory._FILE_LISTING_VISIBLE)
     assert await code_links.path_hint_heads("o", candidates, until=time.monotonic() - 1) == []
-    assert len(authority.sent) == 2 and ch.sql == []
+    assert len(authority.sent) == 1 and ch.sql == []
+
+
+async def test_under_postgres_a_path_hint_reads_its_candidate_s_head_and_no_copy_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy restored into its namespace under another agent keeps the memory's id, and
+    the hint's candidate is the original's row alone. Fails when the heads read under the
+    Postgres authority is not by the identity the candidate is stored at: the copy's head
+    answers beside the original's, or the statement reads it to drop it afterwards."""
+    own, copy = _held("k", ID["a"]), _held("k", ID["a"], agent="b")
+    authority = _Heads(monkeypatch, [_stored_head(r, opened=False) for r in (copy, own)])
+    ch = _Sent()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    candidate = _named("k", ID["a"])
+    heads = await code_links.path_hint_heads("o", [candidate], until=time.monotonic() + 60)
+    assert [code_links.stored_at(h) for h in heads] == [candidate]
+    ((sql, args),) = authority.sent
+    assert pg_memory._EXACT_KEYS in sql and args[2] == ["a"] and ch.sql == []
 
 
 async def test_under_postgres_a_path_hint_heads_read_ends_at_the_hints_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the heads read of a path hint under the Postgres authority waits for the
-    authority past the hint's deadline: the pool's statement timeout is the deployment's,
-    not the hint's, and a pooled connection takes none for one statement, so the hint
-    would hold its code answer until that timeout, where ClickHouse cuts its read at the
+    """Fails when the heads read of a path hint under the Postgres authority, called under
+    no bound but its deadline, waits for the authority past it: the pool's statement
+    timeout is the deployment's, not the hint's, and a pooled connection takes none for
+    one statement, so the store cuts the read itself, as ClickHouse cuts its read at the
     hint's `max_execution_time`. The authority answers after an hour and the deadline is
     30 s away, on a clock that moves only while every task waits."""
     authority = _Authority(monkeypatch, [])
@@ -494,7 +550,7 @@ async def test_under_postgres_a_path_hint_heads_read_ends_at_the_hints_deadline(
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(code_links.time, "monotonic", clock.monotonic)
     with idle_time(asyncio.get_running_loop(), clock), pytest.raises(TimeoutError):
-        await code_links.path_hint_heads("o", [("n", ID["a"])], until=clock.monotonic() + 30)
+        await code_links.path_hint_heads("o", [_named("k", ID["a"])], until=clock.monotonic() + 30)
     assert len(authority.sent) == 1 and ch.sql == []
     assert clock.monotonic() == 1030.0
 
@@ -513,7 +569,8 @@ async def test_under_postgres_a_stored_hint_head_reads_as_the_clickhouse_row_of_
     authority = _Authority(monkeypatch, [_stored_head(row, opened=False)])
     ch = _Sent()
     monkeypatch.setattr(code_links, "_default_client", lambda: ch)
-    (got,) = await code_links.path_hint_heads("o", [("n", ID["a"])], until=time.monotonic() + 60)
+    candidate = _named("k", ID["a"])._replace(user_id="u")
+    (got,) = await code_links.path_hint_heads("o", [candidate], until=time.monotonic() + 60)
     assert ch.sql == []
     held = {c: row[c] for c in code_links._PATH_HINT_FIELDS if c not in ("mid", "sha")}
     assert got == held | {"mid": ID["a"], "sha": str(row["content_sha256"])}
@@ -525,10 +582,11 @@ async def test_the_postgres_hint_fields_are_the_columns_the_clickhouse_read_sele
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the hint's ClickHouse statement gains or loses a column the Postgres head
-    is not cut to: the two authorities then answer different heads to the same hint."""
+    is not cut to: the two authorities then answer different heads to the same hint, and
+    a head that lacks a column of the identity is not found by where its link is stored."""
     ch = _Sent()
     monkeypatch.setattr(code_links, "_default_client", lambda: ch)
-    await code_links.path_hint_heads("o", [("n", ID["a"])], until=time.monotonic() + 60)
+    await code_links.path_hint_heads("o", [_named("k", ID["a"])], until=time.monotonic() + 60)
     (sql,) = ch.sql
     select = sql.split("FROM")[0].replace("SELECT", "")
     columns = tuple(c.split(" AS ")[-1].strip() for c in select.split(","))
@@ -625,12 +683,14 @@ async def test_under_postgres_a_redacted_head_is_read_as_its_redaction_leaves_it
     the authority holds that head redacted: a redaction keeps the version, and ClickHouse
     is scrubbed after it. Fails when the read of the memories a link pass may link answers
     the text ClickHouse still holds, which `namespace.validate` reads for names of code,
+    or the set-aside note among its tags, free text a person wrote that a redaction drops,
     or changes a column a redaction keeps; or when the stale links, which read none of
     the cleared fields, lose or change the memory's row."""
     _Authority(monkeypatch, [_REPORT_SERVED[0] | {"redacted": True}])
-    held = _REPORT_READ[0] | {"value": '"see `pkg.mod.fn`"', "tags": ["repo:x"], "files": []}
+    tags = ["repo:x", f"{SET_ASIDE_NOTE}ask the owner"]
+    held = _REPORT_READ[0] | {"value": '"see `pkg.mod.fn`"', "tags": tags, "files": []}
     (linkable,) = await code_links.linkable_of_namespace("o", "n", limit=10, ch=_Sent([held]))  # type: ignore[arg-type]
-    assert linkable == held | {"value": REDACTED_VALUE}
+    assert linkable == held | {"value": REDACTED_VALUE, "tags": ["repo:x"]}
     stale = [_stale(_REPORT_READ[0], total=1)]
     ch = _Sent(stale)
     assert await code_links.stale_of_served("o", "n", ["changed"], ch=ch, **_STALE) == stale  # type: ignore[arg-type]
@@ -651,6 +711,28 @@ async def test_under_postgres_a_memory_is_linkable_while_the_authority_serves_it
     assert [r["memory_key"] for r in linkable] == ["k1"]
     assert ch.sql == alone.sql
     _checked_once(authority)
+
+
+async def test_under_postgres_a_copy_under_another_agent_is_judged_by_its_own_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse answers a memory and its copy restored under another agent, which keeps
+    the memory's id and key, each at the version it read; the authority serves the
+    original at that version and the copy at a newer one. Fails when a report judges a row
+    by the head of another writer's row under its key: the original would leave the list
+    with the copy, by the copy's newer version."""
+    original = _read("k1", ID["a"], 5)
+    copy = original | {"agent": "b", "version": 6}
+    served = [
+        {c: r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+        | {"version": version, "redacted": False}
+        for r, version in ((original, 5), (copy, 8))
+    ]
+    authority = _Authority(monkeypatch, served)
+    ch = _Sent([copy, original])
+    assert await code_links.linkable_of_namespace("o", "n", limit=10, ch=ch) == [original]  # type: ignore[arg-type]
+    ((_, args),) = authority.sent
+    assert args[2] == ["a", "b"]
 
 
 async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(
