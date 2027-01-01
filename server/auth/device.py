@@ -236,10 +236,10 @@ async def device_sign_in(request: Request) -> Response:
         return await _code_form(typed, "Invalid email or password.", 401)
     try:
         await oauth.admit_password_session(identity, address=address)
-    except oauth.OAuthError as e:  # 429 past a limit or busy, 503 the limits unread
+    except oauth.OAuthError as e:  # 429 past a limit or busy, 503 a limit or provisioning unread
         said = e.description or "Sign-in is unavailable right now. Try again in a minute."
         return await _code_form(typed, said, e.status_code, e.headers)
-    return await signed_in(user_code, identity, "")
+    return await signed_in(user_code, identity, "", provider="password")
 
 
 async def _decided_page(device: Device) -> Response:
@@ -289,11 +289,13 @@ async def signed_in(
     *,
     verified_email: str = "",
     via: Via = DEPLOYMENT_IDP,
+    provider: str = "oidc",
 ) -> Response:
     """The user has signed in: remember who, and ask them to confirm. Two
     different people signing in with one code means one of them got it from
     the other's screen; neither can tell which, so the grant ends and the
-    terminal has to start again. `via`: the IdP the sign-in came through."""
+    terminal has to start again. `via`: the IdP the sign-in came through. `provider`:
+    how the person signed in, for a refusal's audit row."""
     subject, org, *_ = identity
     if refused := await oauth._refused_sign_in(
         subject,
@@ -301,6 +303,7 @@ async def signed_in(
         upstream_refresh,
         org=org,
         verified_email=verified_email,
+        provider=provider,
     ):
         return refused
     ticket = secrets.token_urlsafe(32)

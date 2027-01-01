@@ -3795,7 +3795,10 @@ processes reaches the check at most the limit's number of times (10 per identifi
 address, per 15 minutes). A good password that starts a session is counted too, whatever
 becomes of the session, before a token, a code or a signed-in device grant is handed out: a
 dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
-its consent page or code, and the device page before its approval page. At most 20 an hour
+its consent page or code, and the device page before its approval page. It is counted once
+the provisioning read answered: a read that fails admits nothing (503) and spends none, and
+a person the policy refuses is counted as well, since a good password releases its sign-in
+attempt and this count is what bounds the audit rows of their refusals. At most 20 an hour
 per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
 since each session holds a sign-in state key for 30 days ([sign-in
 state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with
@@ -5434,10 +5437,11 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
-  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
-  its value carries no people field and no check flag either, and the reads, filters and
-  tag counts that
+  `high`), the preview of a `memory.move` dry run, the titles of a `governance.declassify`
+  dry run and of `governance.labelled_list` (a memory's title is its key), and
+  `erasure.speaker_preview` (an empty `outcome` for a `high` decision it lists). A `high`
+  decision that a read serves without its value carries no people field and no check flag
+  either, and the reads, filters and tag counts that
   [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
   lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
   keep it under no person and count it under no people tag.

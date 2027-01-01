@@ -29,13 +29,16 @@ still commit.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
-from typing import Any
+import functools
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from typing import Any, Final
 
 from server.core.ch import decision_settings
+from server.core.ch_errors import UNFINISHED_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.classes import CLASS_INDEXES, index_graphs
 from server.core.vectors.index.staging import checked_ids
+from server.erasure.store import mutations
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID, SESSION_TURN_COPIES
 
@@ -249,6 +252,64 @@ _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
     "WHERE {where} GROUP BY _partition_id ORDER BY _partition_id"
 )
+# The same listing of every replica of the cluster bound as `c`, in one statement: a
+# partition any of them holds, with the rows the one that holds the most counts. Each
+# replica answers inside `view()`, one that holds none with no row, and one that does not
+# answer fails the statement.
+_PARTITIONS_ON_REPLICAS = (
+    "SELECT partition_id, max(held) AS n FROM clusterAllReplicas({{c:String}}, view("
+    "SELECT _partition_id AS partition_id, count() AS held FROM {table} WHERE {where} "
+    "GROUP BY _partition_id)) GROUP BY partition_id ORDER BY partition_id "
+    "SETTINGS skip_unavailable_shards = 0"
+)
+# An erasure's drop answers once every active replica has dropped the partition, not the
+# one it reached alone (`alter_sync` 1, ClickHouse's default), so no replica serves the rows
+# once the step is recorded and the census counts. It waits for no inactive replica
+# (`replication_wait_for_inactive_replica_timeout = 0`), where ClickHouse waits 120 s for
+# each in turn by default, and for ever under a profile's -1: that wait could hold a worker
+# pass past its deadline or a knowledge write's answer, and its end changes nothing, since
+# the drop is in the replication log either way. The index build's drops go without it:
+# they remove copies the build no longer needs, and an inactive replica would fail each one.
+EVERY_REPLICA: Final = ", alter_sync = 2, replication_wait_for_inactive_replica_timeout = 0"
+
+
+class DropUnfinished(mutations.ReplicaUnreachable):
+    """An erasure's partition drop that an inactive replica left unfinished (UNFINISHED:
+    the drop waits for no inactive replica, `EVERY_REPLICA`). The active replicas dropped
+    the partition, and the drop waits in the replication log for the inactive one, which
+    applies it once it is back. An outage, so the saga gives the attempt back."""
+
+
+async def _each_drop(drops: Iterable[Callable[[], Awaitable[int | None]]]) -> int:
+    """Run each of `drops` and sum the rows they return. The first `DropUnfinished` is
+    raised once every drop ran: an inactive replica that left one drop unfinished does not
+    keep the others from the active replicas, so a run again finds only what that replica
+    holds. Any other failure raises at once."""
+    total, unfinished = 0, None
+    for drop in drops:
+        try:
+            total += await drop() or 0
+        except DropUnfinished as e:
+            unfinished = unfinished or e
+    if unfinished is not None:
+        raise unfinished
+    return total
+
+
+async def _drop_on_every_replica(ch: _CHClient, drop: str, partition_id: str) -> None:
+    """Send an erasure's `drop` of `partition_id`, which answers once every active replica
+    has dropped it (`EVERY_REPLICA`); past `mutations.cut_at` no drop starts (`WaitCut`).
+    UNFINISHED, a replica that is inactive (as after it lost its Keeper session), raises
+    `DropUnfinished`: a run again drops the partition again while the listing of every
+    replica finds it."""
+    if mutations.cut_left() <= 0:
+        raise mutations.WaitCut("a partition drop reached the end of its worker pass")
+    try:
+        await ch.execute(drop, params={"partition_id": partition_id})
+    except Exception as e:
+        if error_code(e) != UNFINISHED_CODE:
+            raise
+        raise DropUnfinished("an inactive ClickHouse replica did not drop the partition") from e
 
 
 async def _drop_partitions(
@@ -257,15 +318,28 @@ async def _drop_partitions(
     params: dict[str, Any],
     ch: _CHClient | None,
     keep: Collection[str] = (),
+    *,
+    every_replica: bool = True,
 ) -> int:
     """Drop every partition of `table` that holds a row under `where`, but those whose
     id `keep` names; the rows they held. The listing decides what is dropped, so a
     decision read. With no row in scope it issues no `ALTER`, so a step that runs again
-    costs one read."""
-    drop = _DROPS[table]
+    costs one read. `every_replica`: the listing reads every replica (`replica_cluster`),
+    so a run again after a drop that did not end drops again a partition another replica
+    still holds, and each drop answers once every active replica has dropped it
+    (`EVERY_REPLICA`, `_drop_on_every_replica`), every one sent before a `DropUnfinished`
+    is raised (`_each_drop`); a replica that does not answer the listing fails the step
+    (`mutations.ReplicaUnreachable`)."""
+    drop = _DROPS[table] + (EVERY_REPLICA if every_replica else "")
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        _PARTITIONS.format(table=table, where=where), params=params, settings=decision_settings()
+    cluster = await mutations.replica_cluster(ch) if every_replica else ""
+    listing = _PARTITIONS_ON_REPLICAS if cluster else _PARTITIONS
+    rows = await mutations.replica_rows(
+        ch,
+        cluster,
+        listing.format(table=table, where=where),
+        {**params, "c": cluster} if cluster else params,
+        settings=decision_settings(),
     )
     partitions = [
         (str(row["partition_id"]), int(row["n"]))
@@ -274,8 +348,14 @@ async def _drop_partitions(
     ]
     # Refused before any drop: an id of another shape is not one this step read.
     checked_ids(table, (partition_id for partition_id, _ in partitions))
-    for partition_id, _ in partitions:
-        await ch.execute(drop, params={"partition_id": partition_id})
+    if every_replica:
+        await _each_drop(
+            functools.partial(_drop_on_every_replica, ch, drop, partition_id)
+            for partition_id, _ in partitions
+        )
+    else:
+        for partition_id, _ in partitions:
+            await ch.execute(drop, params={"partition_id": partition_id})
     return sum(n for _, n in partitions)
 
 
@@ -286,23 +366,25 @@ async def drop_partitions_by_namespace(
     table: str = CHUNK_TABLE,
     keep: Collection[str] = (),
     scope: str = "",
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of `table`, one graph table or staging table, of the namespace, or
     of each namespace of a list, but those whose id `keep` names; with `scope`, those of
     that scope of the one namespace alone, in a table partitioned by scope (`MEMORY_TABLE`
-    and its staging table)."""
+    and its staging table). `every_replica`: as `_drop_partitions`, False for the index
+    build alone."""
     if scope:
         if not isinstance(namespace, str):
             raise ValueError("a scope's partitions are those of one namespace")
         where = f"{ORG_NS} AND scope = {{scope:String}}"
-        return await _drop_partitions(
-            table, where, {"org": org, "ns": namespace, "scope": scope}, ch, keep
-        )
-    if isinstance(namespace, str):
-        return await _drop_partitions(table, ORG_NS, {"org": org, "ns": namespace}, ch, keep)
-    names = {"org": org, "ns": [str(ns) for ns in namespace]}
-    return await _drop_partitions(table, ns_list_predicate(ORG_NS), names, ch, keep)
+        params: dict[str, Any] = {"org": org, "ns": namespace, "scope": scope}
+    elif isinstance(namespace, str):
+        where, params = ORG_NS, {"org": org, "ns": namespace}
+    else:
+        where = ns_list_predicate(ORG_NS)
+        params = {"org": org, "ns": [str(ns) for ns in namespace]}
+    return await _drop_partitions(table, where, params, ch, keep, every_replica=every_replica)
 
 
 async def drop_graph_partitions(
@@ -310,14 +392,23 @@ async def drop_graph_partitions(
     namespace: str | Sequence[str],
     *,
     table: str = CHUNK_TABLE,
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in each graph
-    table of the index whose first graph table is `table`."""
-    dropped = 0
-    for graph in GRAPH_TABLES_OF[table]:
-        dropped += await drop_partitions_by_namespace(org, namespace, table=graph, ch=ch)
-    return dropped
+    table of the index whose first graph table is `table`, each table's drops sent before
+    a `DropUnfinished` is raised (`_each_drop`). `every_replica`: as `_drop_partitions`."""
+    return await _each_drop(
+        functools.partial(
+            drop_partitions_by_namespace,
+            org,
+            namespace,
+            table=graph,
+            every_replica=every_replica,
+            ch=ch,
+        )
+        for graph in GRAPH_TABLES_OF[table]
+    )
 
 
 async def drop_index_by_namespace(
@@ -325,13 +416,34 @@ async def drop_index_by_namespace(
     namespace: str | Sequence[str],
     *,
     table: str = CHUNK_TABLE,
+    every_replica: bool = True,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of the namespace, or of each namespace of a list, in the staging
-    table and then in each graph table of the index whose first graph table is
-    `table`."""
-    staged = await drop_partitions_by_namespace(org, namespace, table=STAGING_OF[table], ch=ch)
-    return staged + await drop_graph_partitions(org, namespace, table=table, ch=ch)
+    table and then in each graph table of the index whose first graph table is `table`,
+    the graph tables' drops sent before a `DropUnfinished` of the staging table's is
+    raised (`_each_drop`). `every_replica`: as `_drop_partitions`, False for the index
+    build alone."""
+    return await _each_drop(
+        (
+            functools.partial(
+                drop_partitions_by_namespace,
+                org,
+                namespace,
+                table=STAGING_OF[table],
+                every_replica=every_replica,
+                ch=ch,
+            ),
+            functools.partial(
+                drop_graph_partitions,
+                org,
+                namespace,
+                table=table,
+                every_replica=every_replica,
+                ch=ch,
+            ),
+        )
+    )
 
 
 async def holds_session_turns(

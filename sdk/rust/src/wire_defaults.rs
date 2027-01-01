@@ -7334,6 +7334,9 @@ fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
 fn default_conflicts_list_output_next_version_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflicts_list_output_next_row_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_conflicts_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -9144,6 +9147,9 @@ fn default_erasure_list_row_waiting_on_holds() -> Option<Vec<WaitingOnHold>> {
 fn default_erasure_list_row_holds_partial() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_hold_counts_withheld() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_row_reference() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -9230,6 +9236,9 @@ fn default_erasure_request_output_waiting_on_holds() -> Option<Vec<WaitingOnHold
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_request_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_request_output_hold_counts_withheld() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_request_output_purge() -> bool {
@@ -9528,6 +9537,9 @@ fn default_erasure_status_output_waiting_on_holds() -> Option<Vec<WaitingOnHold>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_holds_partial() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_hold_counts_withheld() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_reference() -> String {

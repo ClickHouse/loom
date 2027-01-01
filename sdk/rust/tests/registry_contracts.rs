@@ -11839,6 +11839,11 @@ fn conflicts_list() {
         "conflicts.list:next_version_cursor"
     );
     assert_eq!(
+        encoded["next_row_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:next_row_cursor"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:total"
@@ -12032,6 +12037,11 @@ fn erasure_request() {
         "erasure.request:holds_partial"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.request:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["purge"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
@@ -12201,6 +12211,11 @@ fn erasure_status() {
         encoded["holds_partial"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:holds_partial"
+    );
+    assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:hold_counts_withheld"
     );
     assert_eq!(
         encoded["reference"],

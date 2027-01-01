@@ -8,6 +8,7 @@ from typing import Any
 from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
@@ -130,6 +131,7 @@ async def _serve_page(
             result.history = history_section
     with code_span("search.bodies", route=result.route):
         from server.code.app.search.function_question import called_body, group_subject
+        from server.code.app.search.go_callbacks import CALLBACK_STAGE
         from server.code.app.search_fanout import FANOUT_MEMBER
 
         prefer = (
@@ -143,13 +145,23 @@ async def _serve_page(
             and not history_rows
             and not history_section
             and not result.abstain
-            and not result.partial
+            # Timing out on optional supporting source does not undo a
+            # verified direct call. The reply still discloses the timeout.
+            and (
+                not result.partial
+                or (
+                    st.body_group
+                    and not result.incomplete_retrieval
+                    and result.budget is not None
+                    and result.budget.cut == [CALLBACK_STAGE]
+                )
+            )
         )
         preferred = None
         group: tuple[int, ...] = ()
         if prefer:
             allow_group = (st.body_group or st.named_method_id) and group_subject(
-                question, ranked[:top_k], st.body_group or (st.named_method_id,)
+                question, ranked[:top_k], st.body_group + st.supporting_ids or (st.named_method_id,)
             )
             if allow_group:
                 group = _body_group(st, ranked, top_k)
@@ -160,7 +172,7 @@ async def _serve_page(
                 and ranked[1].unit_id == st.named_method_id
             ):
                 preferred = 1
-            else:
+            elif not result.partial:
                 preferred = called_body(
                     question, ranked, page_size=top_k, verified_export=st.imported_id
                 )
@@ -177,6 +189,17 @@ async def _serve_page(
             preferred_body=preferred,
             body_group=group,
         )
+        if (
+            len(group) == 3
+            and len(result.units) == min(len(ranked), top_k)
+            and any(result.units[i].elided for i in group)
+            and (
+                alternative := await factory_page(
+                    ranked[:top_k], group, token_budget, result.budget
+                )
+            )
+        ):
+            result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
