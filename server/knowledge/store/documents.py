@@ -925,9 +925,9 @@ async def may_hold_moved(org: str, namespace: str) -> bool:
     judges the namespace's under the shadow too (`label_hidden`'s `deleted_heads`): a
     labelled write lands in the shadow of a namespace a caller writes, never of a reserved
     name (a mirror, a code store, a shadow), and only in an org that may hold a labelled
-    row. Decided by the name and the org's label state, never by a row: a write or delete
-    that decides over such a tombstone as over a head it is not served reads the target's
-    holds wherever this holds, whatever its addresses hold."""
+    row. Decided by the name and the org's label state, never by a row, so
+    `knowledge.bulk_add` decides by it whether it reads the target's holds whatever its
+    addresses hold (`writes._Bulk.hides_heads`)."""
     return not is_reserved_name(namespace) and await label_scope.may_hold_labelled_rows(org)
 
 
@@ -946,13 +946,14 @@ async def moved_away(
     judged by the write's own label checks. A write or a delete passes every address
     where it is served no live document, whatever it holds; the legal hold check under a
     request's scope (`legal_holds.assert_not_held`) passes every address it names
-    whenever the target's holds name a source (`legal_holds._stored_heads`), so a delete
-    in such a namespace sends the read before its claim and again under it. Which
-    addresses are passed depends on no row the caller is not served, so the request
-    sends the same statements over such a tombstone as over an address that never held a
-    document. Empty, with no read, without a scope and where the target may hold no such
-    tombstone (`may_hold_moved`): under a reserved name, and in an org that holds no
-    labelled row."""
+    whenever the target's holds name a source (`legal_holds._stored_heads`): a delete's
+    check before its claim names every address of the call, and its check under the
+    claim only an address whose served document is stored in the shadow. Which addresses
+    are passed depends on no row the caller is not served, so the request sends the same
+    statements over such a tombstone as over an address that never held a document.
+    Empty, with no read, without a scope and where the target may hold no such tombstone
+    (`may_hold_moved`): under a reserved name, and in an org that holds no labelled
+    row."""
     if scope is None or not source_uris or not await may_hold_moved(org, namespace):
         return set()
     return await label_hidden(

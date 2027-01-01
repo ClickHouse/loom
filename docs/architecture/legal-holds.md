@@ -220,8 +220,9 @@ never writes, also reads as unreadable. A `knowledge.add`, a `knowledge.upsert` 
 wire, and each `knowledge.bulk_add` entry written alone read the target's holds before
 the claim whatever the address holds, and again under the claim once the write reaches
 its commit; a `knowledge.bulk_add` call's batch, when the caller's label scope leaves out
-rows of the target, reads them before its claims and under them whatever its addresses
-hold. So a hold on a document the caller isn't served is decided after the statements of
+rows of the target or the target may hold a tombstone a labelled write left
+(`documents.may_hold_moved`), reads them before its claims and under them whatever its
+addresses hold. So a hold on a document the caller isn't served is decided after the statements of
 a write at an empty address
 ([one current version per key](labels.md#one-current-version-per-key)): while the holds
 can't be read, more than 200 of them included, every such write answers 503 and stores

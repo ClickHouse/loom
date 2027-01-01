@@ -347,10 +347,10 @@ async def test_a_write_at_a_moved_address_answers_and_stores_as_at_an_empty_addr
     under a set its writer does not read, decides over the tombstone that write left there
     as over a deleted document it is served: its row carries that document's original, or
     it answers, counts or stores otherwise than the same write at an address that never
-    held a document, the reads of the target's holds included. The revision still numbers
-    past the tombstone, as past any hidden head. The moved document goes as private work
-    under an upsert, as a hidden document under the other name does, and stays under a
-    bulk write, which reads the namespace alone."""
+    held a document, the reads of the target's holds included, one before the claim and
+    one under it. The revision still numbers past the tombstone, as past any hidden head.
+    The moved document goes as private work under an upsert, as a hidden document under
+    the other name does, and stays under a bulk write, which reads the namespace alone."""
     from tests.unit.test_hidden_head_write_work import (
         HIDDEN,
         NS,
@@ -377,7 +377,8 @@ async def test_a_write_at_a_moved_address_answers_and_stores_as_at_an_empty_addr
     reads.clear()
     first, at_empty = await _sent(seam, op)
     assert _counted(over_moved) == _counted(at_empty)
-    assert read_over_moved == reads != []
+    # The target's holds: once before the claim and once under it, whatever the address holds.
+    assert read_over_moved == reads == [NS, NS]
     assert _answered(out) == _answered(first)
     assert _stored(mine) == _stored(names[NS][HIDDEN[1]])
 

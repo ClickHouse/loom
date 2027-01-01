@@ -627,37 +627,65 @@ def test_holds_that_cannot_be_read_refuse_a_labelled_batch_whatever_it_is_over(
     assert (store.documents, removed.holds_read, removed.commits) == (before, 1, 0)
 
 
-def test_a_batch_whose_scope_leaves_out_no_document_of_the_target_reads_no_hold(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("unread", [False, True], ids=["holds read", "holds unreadable"])
+@pytest.mark.parametrize(
+    "labelled", [False, True], ids=["org holds no labelled row", "org may hold one"]
+)
+def test_a_batch_whose_scope_leaves_out_no_document_reads_holds_where_labels_may_be(
+    monkeypatch: pytest.MonkeyPatch, labelled: bool, unread: bool
 ) -> None:
-    """The caller's label scope reads a set of the shadow and leaves out no row of the
-    target (`LabelScope.leaves_out`), where the batch writes, and the target's holds
-    cannot be read. Fails when the batch reads the holds or refuses: no head it writes
-    over can be hidden from its caller, so it decides over each as read, and a write that
-    keeps its source tags reads no hold."""
+    """The caller's label scope leaves out no row of the target (`LabelScope.leaves_out`),
+    where the batch writes. In an org that holds no labelled row
+    (`label_scope._labels_possible` answers False), where the caller reads no set of a
+    shadow, no head of the target can be hidden from the caller: fails when the batch
+    reads the target's holds or refuses, since a write that keeps its source tags reads
+    no hold. In an org that may hold one, where the caller reads a set of the shadow, an
+    address may hold a tombstone a labelled write left, which the caller is not served
+    (`documents.may_hold_moved`): fails when the batch reads the holds other than once
+    before its claims and once under them, whatever its addresses hold, or when it
+    stores anything while they cannot be read instead of answering 503
+    `HOLDS_UNREADABLE`."""
     store = DocumentWrites(monkeypatch)
     _bulk(URI)
-    revision = store.documents[URI].revision
-    removed = _removing(monkeypatch, store, holds_unread=True)
+    before, revision = dict(store.documents), store.documents[URI].revision
+    removed = _removing(monkeypatch, store, holds_unread=unread)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        if not labelled:
+            return label_scope.LabelScope(targets=targets)
         return label_scope.LabelScope(
             targets=targets,
             shadows={SHADOW: (LABELLED,)},
             loaded={SHADOW: frozenset({LABELLED, UNREAD})},
         )
 
+    async def labels_possible(org: str) -> bool:
+        return labelled
+
+    async def newest_rows(
+        org: str, namespace: str, uris: list[str], *_: Any, **__: Any
+    ) -> dict[str, dict[str, Any]]:
+        held = store.apart.get(namespace, store.documents if namespace == NS else {})
+        return {u: held[u].model_dump() for u in uris if u in held}
+
     monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
     entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER)]
-    out = asyncio.run(
-        kh.handle_knowledge_bulk_add(
-            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
-        )
+    call = kh.handle_knowledge_bulk_add(
+        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
     )
+    if labelled and unread:
+        with pytest.raises(HoldsUnreadableError) as e:
+            asyncio.run(call)
+        assert e.value.status_code == 503 and "couldn't check legal holds" in e.value.message
+        assert (store.documents, removed.holds_read, removed.commits) == (before, 1, 0)
+        return
+    out = asyncio.run(call)
     answered = {o.source_uri: (o.outcome, o.revision) for o in out.outcomes or []}
     assert answered == {URI: ("published", revision + 1), OTHER: ("published", 1)}
     assert store.documents[URI].content == store.documents[OTHER].content == "new text"
-    assert (removed.holds_read, removed.commits) == (0, 0)
+    assert (removed.holds_read, removed.commits) == (2 if labelled else 0, 0)
 
 
 def _hold(hold_no: int, kind: str, value: str) -> Hold:
