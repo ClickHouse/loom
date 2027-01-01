@@ -8,6 +8,7 @@ from typing import Any
 from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
@@ -177,6 +178,17 @@ async def _serve_page(
             preferred_body=preferred,
             body_group=group,
         )
+        if (
+            len(group) == 3
+            and len(result.units) == min(len(ranked), top_k)
+            and any(result.units[i].elided for i in group)
+            and (
+                alternative := await factory_page(
+                    ranked[:top_k], group, token_budget, result.budget
+                )
+            )
+        ):
+            result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

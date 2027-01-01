@@ -33,6 +33,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { readNotices } from "../../lib/save-report.mjs";
+import { removeDir } from "../hook-sandbox.mjs";
 import { hostEnv } from "../host-env.mjs";
 import { runHook, wired } from "../mode-session.mjs";
 
@@ -286,7 +287,7 @@ async function main() {
         requests: rec.requests,
       }),
     );
-    fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeDir(box.dir);
   }
 }
 

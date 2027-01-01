@@ -963,9 +963,12 @@ included: the run's record takes them of a record a reader is served
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 
 A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
-(`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
-included; a read that loads heads by id or by key and filters them in Python
-(`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+(`parent_heads`, `duplicate_status`, `usage_rows`) included. The two that judge a hit tell
+a head it leaves out from one that shows no document ([waiting for
+publication](#waiting-for-publication)): `live_versions` selects the condition beside the
+head instead, and `chunk_heads` keeps it on the heads it opens and probes each writer once
+for a head it leaves out. A read that loads heads by id or by key and filters them in
+Python (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
 `heads_by_ids` reads each id under the names `key_sql` renders for the scope, the
 namespace and each shadow the scope reads, and serves a head under the name it is stored
 in; `heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names
@@ -1751,6 +1754,25 @@ covers it. A `mine` list decides before it reads the stewardship items (`steward
 so it answers with the figures of a namespace that holds no document. A list of deleted documents
 holds its figures back on every page, since it reads on past the documents removed for privacy.
 
+The `stale_section` kind of `namespace.worklist` counts and lists the open marks that alarm under
+the namespace's own name (`document_marks.open_count`, `open_oldest`), and a `namespace.list_mine`
+row asked with `include_review_counts` counts them as `open_marks`
+(`document_marks.namespace_open_counts`). A mark holds no label column, so each statement keeps one
+only where the request's condition admits its document, as the stale page does
+(`document_marks._served_open_set`), over the targets' own rows (`label_scope.without_shadows`),
+since a worklist entry is addressed in the namespace and a row's drafts are counted under its own
+name: a document carrying a removal the caller does not hold, or, while the removals are unread,
+any entry whose holder it does not hold, takes no place of the count or the page. Each loads its
+scope through `request_work.decided_scope`, one statement per piece of the names one form field
+carries for the list's rows (`label_scope.pieces`), and label state that cannot be read fails the
+read: the worklist answers the kind as unavailable, and the list answers the row's counts as null. A
+stewardship item's `open_marks` (`document_marks.open_counts`) counts the marks under the
+namespace's own name whole, only at the addresses whose head there the caller is served, an item
+the scope hides being answered as no item before it. The weekly reminder's `stale_sections`
+(`open_summary`) keeps a mark under the namespace's own name only where the condition admits its
+document (`document_marks._admitted_documents`), read in the scope of no principal as the
+reminder's items are.
+
 A `repo` list, and the repository totals of `knowledge.inspect`, find their namespaces in the
 org's open marks of every namespace, with no label condition and whatever namespace the caller
 reads (`marks_read.repo_namespaces`, `document_marks.repo_namespaces_page`, and the mark events
@@ -1822,7 +1844,17 @@ the duplicates of `memory.dedup_list` and `memory.dedup_collapse`
 and credit steps under the reader's label (`usage.newest_key_ids`), which run in their
 request's context and can end before its figures are reported. A status, an id, a run id
 or a key without its writer is no prefix of the sort key past the namespace, so each of
-these reads the namespace by its names. The scratchpad's block reads of
+these reads the namespace by its names. `memory.health` decides once, under the scope of its
+namespace, before any of its parts starts (`health.handle_memory_health`): its live rows
+(`health._live_rows`) and its event refs (`event_refs.cued_in_namespace`) take the namespace
+by its names, its upstream count reads the namespace's edges before its walk holds, and its
+conflicted count may come from the cache, so a label state that cannot be read refuses the
+call before its first statement. The conflict counts that `conflicts.list` and
+`memory.health` read are kept per scope, caller and audience for
+`memory_conflicts_count_ttl_s`, and a decision anywhere in the namespace drops them, one on
+a row the caller cannot read too, so `conflicts_ops._review_counts_cached` decides under the
+scope `count_review` reads before it looks in the cache, and a count the cache answers holds
+the figures back as the read that filled it did. The scratchpad's block reads of
 `loom.working_memory` (`scratchpad.run_rows`, `_session_rows`, before the Postgres blocks
 too) and the key reads of `loom.memory_embeddings` (`entities.row_entities`,
 `procedure._load_key_embeddings`) decide the same way. The reads of a row's usage events by
@@ -3200,7 +3232,12 @@ The other labelled tables follow the same placement:
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, for a converted read that keeps a namespace term of its own, and for a function
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
-`LabelScope` by hand.
+`LabelScope` by hand. A function reads the tables of each module string it uses, and of
+each string of its module that one is built of: joined with `+`, changed by `replace`
+(made across the whole string, the strings it and its replacement are built of included)
+or another method, or handed to a call. It does not follow a string imported from another
+module past the tables that string names itself, the statement a called function builds,
+or the keys of a dict.
 
 ### Waiting for publication
 
@@ -3253,11 +3290,12 @@ statements pass over every revision of those names, so the wait runs as private 
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
 `writes_parked` in `degraded`, refuses no review queue and withholds no dedup cluster's
-`bulk_revision`; the read serves what ClickHouse held before that write. The reads that
-judge rows by every label set stored, of a search trace's hits that name no row and of the
-keys a run's row stores, ask Postgres for such a revision of a set no longer stored, or,
-when they judge a chunk hit, a chunk written to the shadow that no confirm has seen, and
-serve none of those hits or keys while one is ([reading a shadow](#reading-a-shadow)). A
+`bulk_revision`; the read serves what ClickHouse held before that write, except where it
+judges a row by its key's head (a search's validation, below). The reads that judge rows
+by every label set stored, of a search trace's hits that name no row and of the keys a
+run's row stores, ask Postgres for such a revision of a set no longer stored, or, when
+they judge a chunk hit, a chunk written to the shadow that no confirm has seen, and serve
+none of those hits or keys while one is ([reading a shadow](#reading-a-shadow)). A
 revision the caller reads still holds the read, and answers 503 past the wait. One that
 parks while the read waits for it refuses a review queue, and names `writes_parked` for a
 read that names parked writes (for `memory.search_trace`, only while it is its key's live
@@ -3298,9 +3336,55 @@ groups); the reads of a namespace's records under a scope that leaves out a remo
 (`memory.record.query`, at present and at a past time, and `memory.record.conflicts`),
 which judge a record by its writer's row and so hide it only once ClickHouse holds that
 row; and a pass with no caller (the curator's worklist counts, a rollback's pass after its
-answer). A search reads its namespaces' gap from Postgres instead
-([search](storage-authority.md#search)), and its overlay's cap and wait count every owed
-delivery of the gap.
+answer).
+
+A `memory.search` reads from Postgres the gap of each namespace its scope reads whole and
+overlays it ([search](storage-authority.md#search)): every row of such a namespace is one
+its label scope admits, so every delivery its overlay's cap and wait count is one too.
+Which deliveries of a namespace whose rows the scope may leave out the caller reads is told
+by their journal rows, which the gap statement does not read. The search therefore decides
+from the scope alone, loaded before any read (`pg_validation.caller_scope`), that such a
+namespace has no gap read and no overlay, and it waits there as the reads above wait
+(`pg_validation.admit_readable`), on the deadline the overlaid namespaces wait on. Below
+the same bound, a revision the caller does not read changes neither whether the search
+overlays or waits, nor its deadline, nor whether it reads sequentially, names
+`writes_parked` or asks a replica for a marker, nor the statements it sends outside that
+private wait. That costs three things. Every write the caller reads in such a namespace is
+waited for, whoever wrote it, rather than overlaid, so a slow publication lane can answer
+503 `PROJECTION_BEHIND` there. A parked write the caller reads is named in
+`writes_parked` but is not scored from its staged vectors. And a scope whose removals
+could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may
+leave out rows of every namespace, so no search of that org is overlaid.
+
+A search then judges each hit by its key's head, as a read by key does: a hit whose key's
+head the caller's scope leaves out answers as one of a key with no head, as `memory.get`
+answers that key, whatever the head holds and whether or not it is published
+(`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
+holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
+stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
+`stale_dropped` and the names it reports rejected or replacing are decided as if such hits
+were served. Where only their places send a page on, or leave it shorter than it is if
+they were served, it reads the rest as private work that judges as the request did and
+keeps what it notes to itself (`namespace_labels.judged_apart`): no count or
+`Server-Timing` part counts it; only the search's time grows by it
+([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
+validation sends tell a key with such a head from one whose readable head still shows the
+document. A passage whose row its hit names is judged by that row's head, so a head the
+scope leaves out under another session of its writer changes neither. One whose row the
+hit does not name is judged by its writer, as no session is known to judge it by: when no
+head the scope admits cuts it, it answers as hidden, uncounted, if the writer holds a head
+under some session the scope leaves out, whatever that head holds, deleted or expired too,
+and as stale, counted, if it holds none. For such a passage alone, `stale_dropped`,
+whether validation sends its second, counted heads statement (`_reads_on` on the page as
+it is if hidden hits were served) and the rejected name and replacements it reports
+(`served_kept`, `named_replacements`) can tell a writer holding a head the caller does not
+read from one holding none. A check that read could not verify marks the answer the
+server's, as a links read's does: its rows fill no place, so an outage can leave the page
+short. The page is the one served once that head is published only where the refill picks
+what the ranking would: a page with no name fills a place in rank order, as it fills a
+stale hit's, under none of the ranking's per-key, session, summary or speaker limits.
+`memory.search_trace`, the recent-first and anchor-first tiers, a parked page and
+`memory.ask`'s pool drop such a hit uncounted too.
 
 ### The key-axis probe
 
@@ -4653,10 +4737,12 @@ carry its head's label:
   itself, the session's own reflection, whatever removal entries it carries, which its
   write would rewrite, or a reflection of another session of the same agent and user, or an
   accepted fact of any identity, with no removals. Before the model call for any other
-  session it picks, it asks the write's fact guard, judged as no principal, and skips the
-  session when the guard finds an accepted fact. Any other row there, such as a proposal
-  that carries a removal entry, an accepted fact whose removal lapsed, or a row in the
-  shadow, does not stop it
+  session it picks, it sends the reads of the write's fact guard and pin guard, judged as
+  no principal, and skips the session when the fact guard finds an accepted fact or the pin
+  guard a pinned row at the key, which refuses the write even where that scope leaves the
+  row out. Both skips are one count, `keys_holding_facts`. Any other row there, such as a
+  proposal that carries a removal entry, an unpinned accepted fact whose removal lapsed,
+  or a row in the shadow, does not stop it
   ([reflections](../features/memory/procedures-and-learnings.md#reflections)).
   The entity graph of a namespace comes from rows of the namespace itself, never of its
   shadow, so a reader whose scope leaves out none of those rows reads every source of the
@@ -6689,7 +6775,10 @@ document's records and is withheld from such a caller with `hold_counts_withheld
 hold op's audit row records its counts over every document, whoever sent the op, and
 `audit.list` and `erasure.export` serve each count only to a reader the hold's answer would
 serve it to, null with `counts_withheld: true` to any other
-([legal holds](legal-holds.md#counts-and-labels)).
+([legal holds](legal-holds.md#counts-and-labels)). An erasure's `held_skipped` and
+`waiting_on_holds` count the documents it skipped in any namespace it reached, so in an org
+that may hold a labelled row a caller with a principal is answered neither, with
+`hold_counts_withheld: true`, and no wait row is read for them.
 
 ### Counts over every document
 
@@ -10625,17 +10714,20 @@ is still in force, and reads that version's label from its row. An episode there
 label neither a stored version nor a taken one carries stays. Their vector copies go at
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them. A page of whole
-documents, in the step or at the release, reads the document index's two tables,
-`loom.chunk_vectors_staging` and `loom.chunk_vectors`, before its steps; a page whose
-documents had no vector copy in either reads both again after them, once
-`chunk_ivf.recentre` waited out the index build's fill statements that may have read their
-chunks, and asks for the rebuild when a copy is stored then; a page whose steps or second
-read failed asks for it unread ([legal holds](legal-holds.md#erasures-and-legal-holds)).
+`waiting_on_holds`, a shadow's document under its target, only for a request with no
+caller: such a document exists only in an org that may hold a labelled row, where a
+caller with a principal is answered neither
+([legal holds](legal-holds.md#counts-and-labels)). The memory index of each namespace
+that lost a row, and the document index of each that lost a document or version with
+vector copies, are built again at their next audit; the document index's rebuild is asked
+for once the documents are gone, also when the step stopped part way, since a rerun no
+longer finds them. A page of whole documents, in the step or at the release, reads the
+document index's two tables, `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before
+its steps; a page whose documents had no vector copy in either reads both again after them,
+once `chunk_ivf.recentre` waited out the index build's fill statements that may have read
+their chunks, and asks for the rebuild when a copy is stored then; a page whose steps or
+second read failed asks for it unread
+([legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one

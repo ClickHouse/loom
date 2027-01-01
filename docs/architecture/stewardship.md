@@ -465,10 +465,14 @@ map, zeros included:
 
 A queue in daily use always holds some proposal, so the number of pending proposals
 is shown and causes no post; the oldest one causes a post once it has waited the 14
-days a review is due in. Open marks are counted the same way, each only while the scope
-admits its document: the number holds moved code and labelled body changes too, so the
-objective words it as "3 document sections to recheck (oldest 15 days)", and only the
-age of the oldest mark that alarms causes a post.
+days a review is due in. Open marks are counted the same way: the number holds moved
+code and labelled body changes too, so the objective words it as "3 document sections to
+recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
+The pass counts the open marks in the scope it reads the items in: the marks stored under
+the namespace's own name of the documents every reader of the namespace reads, none of a
+document that carries a removal entry whose rule lapsed and none of a document stored in
+the derived shadow. `namespace.worklist` counts for its caller only the marks of the
+documents that caller's labels let them read.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored

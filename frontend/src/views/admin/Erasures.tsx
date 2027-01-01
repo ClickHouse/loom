@@ -53,7 +53,7 @@ import {
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
-import { holdBadge, holdCountsWithheld, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
+import { HELD_WITHHELD, holdBadge, holdCountsWithheld, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
@@ -801,6 +801,7 @@ function ErasureDetails({
                 nothing={status.scope_type === "user_id" ? "Nothing filed under this user id" : "Nothing"}
                 waiting={status.waiting_on_holds ?? []}
                 withheld={holdCountsWithheld(status)}
+                holdFieldsWithheld={status.hold_counts_withheld === true}
                 onClose={onClose}
               />
             ) : (
@@ -1224,19 +1225,32 @@ function HoldBadge({ waiting, withheld }: { waiting: WaitingOnHold[] | undefined
 }
 
 /** Nothing left behind, less the documents legal holds keep: each hold a link to it,
- *  without a count where the receipt withholds its hold counts (`holdCountsWithheld`). */
+ *  without a count where the receipt withholds its hold counts (`holdCountsWithheld`). Where
+ *  the hold fields are withheld (`hold_counts_withheld`), what the holds keep is never shown
+ *  as nothing. */
 function HeldLeft({
   nothing,
   waiting,
   withheld,
+  holdFieldsWithheld,
   onClose,
 }: {
   nothing: string;
   waiting: WaitingOnHold[];
   withheld: boolean;
+  holdFieldsWithheld: boolean;
   onClose: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
+  if (holdFieldsWithheld)
+    return (
+      <>
+        {nothing} outside legal holds{" · "}
+        <TipTarget tip={HELD_WITHHELD} underline>
+          any held documents not counted
+        </TipTarget>
+      </>
+    );
   if (waiting.length === 0) return <>{nothing}</>;
   return (
     <>
