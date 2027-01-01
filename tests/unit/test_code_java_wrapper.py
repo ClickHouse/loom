@@ -216,6 +216,34 @@ async def test_an_annotation_can_hide_the_entire_signature_in_a_java_outline(ext
             assert st.body_group == ("7", "5")
 
 
+async def test_the_next_outline_chunk_can_contain_an_overload() -> None:
+    fields = "".join(f" public static int value{i};\n" for i in range(240))
+    source = (
+        "public abstract class Source<T> {\n"
+        " public abstract T load(InputKey item) throws IOException;\n"
+        " /** A buffered view of the source. */\n"
+        " public final Source<T> buffered() { return new Buffered(); }\n"
+        " private final class Buffered extends Source<T> {\n"
+        "  @Override\n"
+        "  public T load(InputKey item) throws IOException { return Source.this.load(item); }\n"
+        " }\n"
+        f"{fields}"
+        " public T load(int index) { return null; }\n}\n"
+    )
+    rows = _rows()
+    chunks = chunk_file(parse_java(rows[5].path, source.encode()))
+    for unit in rows[5:]:
+        chunk = next(c for c in chunks if c.scope == unit.symbol)
+        unit.start_line, unit.end_line, unit.body = chunk.start_line, chunk.end_line, chunk.content
+    assert "load(int" not in rows[6].body
+    assert any(c.scope == rows[6].symbol and "load(int" in c.content for c in chunks)
+    rows[3].start_line = rows[3].end_line = rows[7].start_line - 1
+    state = _state()
+    query = _QUERY.replace("ready.load(item)", "ready.load(index)")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("query", [_QUERY, _QUERY.replace("I set", "I   set")])
 async def test_the_returned_type_identifies_the_right_namesake_on_every_page(query: str) -> None:
     rows = _rows()

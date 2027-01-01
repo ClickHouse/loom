@@ -11,6 +11,7 @@ from server.code.app.search.java_members import (
     _LITERAL,
     _POLAR,
     _body,
+    _closes_block,
     _request,
     _unresolved_type,
 )
@@ -173,6 +174,18 @@ def _signatures(body: str, *, nested: bool = False) -> bool:
     return True
 
 
+def _complete_outline(body: str) -> bool:
+    # A split after a nested class can look like the end of the owner.
+    # Each marker hides the closing brace of a multiline method, too.
+    if '"""' in body or r"\u" in body:
+        return False
+    code = _INERT.sub(" ", body).rstrip()
+    if re.search(r"""["']|/\*|\*/""", code):
+        return False
+    code = re.sub(r"\{[ \t]*\r?\n[ \t]*# … body elided", "", code)
+    return _closes_block(code.partition("{")[2])
+
+
 def _visible_signatures(outer: CodeUnit, inner: CodeUnit) -> bool:
     # Overrides in the nested class can implement known base methods.
     return _signatures(outer.body.replace(inner.body.strip(), "", 1)) and _signatures(
@@ -249,6 +262,7 @@ def _inside(
         or u.elided
         or u.granularity != "unit"
         or len(u.body) > MAX_BODY_CHARS
+        or not _complete_outline(u.body)
         for u in (outer, inner)
     ):
         return False
