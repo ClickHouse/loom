@@ -122,6 +122,10 @@ def test_only_a_behavior_question_about_one_named_hook_can_select(query: str) ->
         ),
         _SOURCE.replace("self.", 'self." "').replace('()")', '()")  # self.__orbit_after_load__()'),
         _SOURCE.replace("def load(self):", "Example"),
+        _SOURCE.replace(r"load(self):\n    ", "load(self): "),
+        _SOURCE.replace("parts = []", "parts = ['self.prepare()']").replace(
+            r'sep = "\n    "', r'sep = "\n  "'
+        ),
         _SOURCE.replace("sep.join(parts)", "sep.join(messages)"),
         _SOURCE.replace("sep.join(parts)", "formatter.join(parts)"),
         _SOURCE.replace(r'sep = "\n    "', "sep = factory()"),
@@ -140,10 +144,19 @@ def test_the_generator_must_return_the_code_it_assembles(source: str) -> None:
     )
 
 
-def test_a_literal_separator_can_assemble_the_method_body() -> None:
-    source = _SOURCE.replace("sep.join(parts)", "'; '.join(parts)")
+@pytest.mark.parametrize("separator", [r"'\n    '", r"'\r\n    '"])
+def test_a_literal_separator_can_assemble_the_method_body(separator: str) -> None:
+    source = _SOURCE.replace("sep.join(parts)", f"{separator}.join(parts)")
     public = _unit("record", _PUBLIC, 1)
     assert select_emitted_hook([public, _unit("render", source, 20)], _QUERY, []) == (1, 0)
+
+
+def test_a_trailing_comment_can_hide_the_hook_on_the_same_line() -> None:
+    public = _unit("record", _PUBLIC, 1)
+    source = _SOURCE.replace("parts = []", "parts = ['self.prepare()  # setup']")
+    assert select_emitted_hook([public, _unit("render", source, 20)], _QUERY, []) == (1, 0)
+    same_line = source.replace("sep.join(parts)", "'; '.join(parts)")
+    assert select_emitted_hook([public, _unit("render", same_line, 20)], _QUERY, []) is None
 
 
 def test_another_generator_in_the_package_makes_the_call_ambiguous() -> None:

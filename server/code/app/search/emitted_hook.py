@@ -68,7 +68,7 @@ def _hook(query: str, leader: CodeUnit) -> tuple[str, str] | None:
     return name, owner
 
 
-def _separator(fn: ast.FunctionDef, value: ast.expr) -> bool:
+def _separator(fn: ast.FunctionDef, value: ast.expr, indent: str) -> bool:
     """A custom join can transform the lines or comment out the next call."""
     if isinstance(value, ast.Name):
         name = value.id
@@ -87,7 +87,7 @@ def _separator(fn: ast.FunctionDef, value: ast.expr) -> bool:
     return (
         isinstance(value, ast.Constant)
         and isinstance(value.value, str)
-        and bool(re.fullmatch(r"[ \t]*(?:(?:\r?\n)+[ \t]+|;[ \t]*)", value.value))
+        and bool(re.fullmatch(r"[ \t]*(?:\r?\n)+" + re.escape(indent), value.value))
     )
 
 
@@ -109,7 +109,10 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
     if field.conversion != -1 or field.format_spec is not None:
         return False
     header = "".join(str(v.value) if isinstance(v, ast.Constant) else "_" for v in fields[:-1])
-    if not re.fullmatch(r"""def [^\W\d]\w*\(\s*self\b[^()#'"\n]*\):\s*""", header):
+    signature = re.fullmatch(
+        r"""def [^\W\d]\w*\(\s*self\b[^()#'"\n]*\):[ \t]*\r?\n([ \t]+)""", header
+    )
+    if not signature:
         return False
     body = field.value
     if isinstance(body, ast.IfExp):
@@ -120,7 +123,7 @@ def _returns_method(fn: ast.FunctionDef, parts: str) -> bool:
         case ast.Call(
             func=ast.Attribute(value=separator, attr="join"), args=[ast.Name(id=name)], keywords=[]
         ):
-            return name == parts and _separator(fn, separator)
+            return name == parts and _separator(fn, separator, signature[1])
     return False
 
 
