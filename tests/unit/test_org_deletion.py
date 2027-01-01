@@ -53,6 +53,7 @@ from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_ch_replica_bound_retry import _client
+from tests.unit.test_handler_refusal_names import _CELL, _PLACED, _RouterRows
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
 from tests.unit.test_org_suspension import local as local
 from tests.unit.test_org_suspension import router_directory as router_directory
@@ -468,6 +469,60 @@ async def test_the_routers_refusals_reach_the_caller_by_code() -> None:
         with pytest.raises(PreconditionFailedError) as refused:
             tenancy._raise_router_refusal("acme", 409, answer, None)
         assert refused.value.extra["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    ("rows", "change", "reason"),
+    [
+        (
+            _RouterRows(_PLACED),
+            lambda orgs: orgs.update(
+                _CELL, "credential", name="acme", version=1, actor="a", claim=(b"", 5, 60)
+            ),
+            "version",
+        ),
+        (
+            _RouterRows(_PLACED, value=_CELL),
+            lambda orgs: orgs.carry(_CELL, "credential", "acme", {"version": 1}),
+            "version",
+        ),
+        (_RouterRows(_PLACED), lambda orgs: orgs.deleted(_CELL, "credential", "acme"), "state"),
+    ],
+    ids=["reissue-at-another-claim-version", "carry-of-a-held-version", "close-of-an-active-org"],
+)
+def test_each_router_refusal_of_a_version_or_state_names_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: _RouterRows,
+    change: Callable[[Any], Awaitable[Any]],
+    reason: str,
+) -> None:
+    """The router's 409 `PRECONDITION_FAILED` names its reason, and the cell raises with
+    that reason rather than the `version` it assumes for an answer that names none."""
+    from server.router import directory, orgs
+    from server.router.org_routes import _refused
+
+    async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
+        return {"is_first": True}
+
+    monkeypatch.setattr(directory, "session", rows.session)
+    monkeypatch.setattr(orgs, "calling_cell", _first_cell)
+    with pytest.raises(orgs.OrgRefused) as refused:
+        asyncio.run(change(orgs))
+    sent = refused.value
+    assert (sent.status, sent.code, sent.extra) == (409, "PRECONDITION_FAILED", {"reason": reason})
+    answer = json.loads(_refused(sent.status, sent.reason, code=sent.code, extra=sent.extra).body)
+    with pytest.raises(PreconditionFailedError) as raised:
+        tenancy._raise_router_refusal("acme", sent.status, answer, None)
+    assert raised.value.extra["reason"] == reason
+
+
+async def test_with_no_router_the_close_of_an_org_not_deleting_names_its_state(
+    table: _Table,
+) -> None:
+    with pytest.raises(PreconditionFailedError, match="is active, not deleting") as refused:
+        await local_orgs.mark_deleted("acme")
+    assert refused.value.extra["reason"] == "state"
+    assert (table.row["state"], table.actions) == ("active", [])
 
 
 def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:

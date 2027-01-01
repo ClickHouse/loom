@@ -575,7 +575,7 @@ async def mark_deleted(name: str) -> dict[str, Any]:
             return answer(row)
         if row["state"] != org_names.DELETING:
             raise PreconditionFailedError(
-                f"org {quoted_name(name)} is {row['state']}, not deleting"
+                f"org {quoted_name(name)} is {row['state']}, not deleting", reason="state"
             )
         now = _now()
         new = {
