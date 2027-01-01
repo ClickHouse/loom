@@ -84,6 +84,7 @@ _REQUEUE = replay.requeue
 _RESTORE_RESET = index_state.request_restore_reset
 _BUILD_STATES = index_state.build_states
 _RECORD_CARRIED = memory_reconcile.record_carried_removals
+_RESTORED_RESIDUE = replay.restored_residue
 
 
 def _names(steps: Any) -> set[str]:
@@ -208,6 +209,16 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
     monkeypatch.setattr(records_boot, "relabel_after_restore", no_relabel)
+
+
+@pytest.fixture(autouse=True)
+def _no_restored_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No row of an erasure's scope in the restored ClickHouse, unless a case says so."""
+
+    async def no_row(input: Any, row: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(replay, "restored_residue", no_row)
 
 
 @pytest.fixture(autouse=True)
@@ -4753,13 +4764,17 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
     assert [a[10] for _sql, a in sent[1:]] == [["h1", "h2"], [], None, None]
 
 
-def _clickhouse_replay(
+def _restored_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
     fail: bool,
-    done: list[str] | None = None,
-    restored_status: str = "in_progress",
-    **entry: Any,
+    done: list[str] | None,
+    restored_status: str,
+    residue: dict[str, int] | BaseException | None,
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The stand-ins a replay after a ClickHouse restore runs over: fake saga steps, a
+    restored ledger row that names `done`, and, with `residue`, a count of the scope in
+    the restored tables that answers it, or raises it. The order of what runs (the count
+    as `count`), the checkpoints and the audit rows, each filled as the replay runs."""
     from server.erasure.store import ledger
 
     order: list[str] = []
@@ -4778,12 +4793,32 @@ def _clickhouse_replay(
             return None
         return {"status": restored_status, "completed_at": None, "done": set(done)}
 
+    async def count(input: Any, row: Any) -> dict[str, int]:
+        order.append("count")
+        if isinstance(residue, BaseException):
+            raise residue
+        return dict(residue or {})
+
     _steps(monkeypatch, order, fail=fail)
     monkeypatch.setattr(ledger, "trusted_row", restored)
     monkeypatch.setattr(replay, "checkpoint", checkpoint)
     monkeypatch.setattr(replay.audit, "emit", emit)
-    asyncio.run(replay.replay(_completed(**entry), "clickhouse", _now()))
+    if residue is not None:
+        monkeypatch.setattr(replay, "restored_residue", count)
     return order, checkpoints, audits
+
+
+def _clickhouse_replay(
+    monkeypatch: pytest.MonkeyPatch,
+    fail: bool,
+    done: list[str] | None = None,
+    restored_status: str = "in_progress",
+    residue: dict[str, int] | BaseException | None = None,
+    **entry: Any,
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    world = _restored_clickhouse(monkeypatch, fail, done, restored_status, residue)
+    asyncio.run(replay.replay(_completed(**entry), "clickhouse", _now()))
+    return world
 
 
 def test_a_clickhouse_replay_is_pending_until_every_step_ran(
@@ -4830,9 +4865,9 @@ def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its
 ) -> None:
     """Fails when a replay of a user erasure leaves out `llm_response_cache.delete`
     because the restored checkpoint names it: the step deletes cached model responses
-    alone, and a replay runs no census whose count would open it again, so a replay runs
-    it whatever the checkpoint names, once and in saga order, and its pending row does
-    not list it. `memory.retire` is left out where the checkpoint names it too."""
+    alone, so a replay runs it without asking its count, whatever the checkpoint names,
+    once and in saga order, and its pending row does not list it. `memory.retire` is
+    left out where the checkpoint names it too."""
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     pending = checkpoints[0]
     assert pending["status"] == "failed"
@@ -4891,10 +4926,9 @@ def test_a_clickhouse_replay_of_a_namespace_erasure_runs_the_stored_answer_steps
     """Fails when a replay of a namespace erasure, of one namespace or of a list, leaves
     out `ask_precedents.delete` or `llm_response_cache.delete` because the restored
     checkpoint names it: the two steps delete `memory.ask` precedents and cached model
-    responses alone, and a replay runs no census whose count would open them again, so a
-    replay runs each whatever the checkpoint names, once and in saga order, and its
-    pending row lists neither. `code_answers.delete` is left out where the checkpoint
-    names it too."""
+    responses alone, so a replay runs each without asking its count, whatever the
+    checkpoint names, once and in saga order, and its pending row lists neither.
+    `code_answers.delete` is left out where the checkpoint names it too."""
     order, checkpoints, _ = _clickhouse_replay(
         monkeypatch,
         fail=False,
@@ -4997,6 +5031,306 @@ def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_a_p
     ]
     assert checkpoints[-1]["status"] == "completed"
     assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+# A count of a scope in the restored tables that finds a turn and no memory.
+_A_TURN = {"loom.conversations": 1, "loom.memory": 0}
+_TURNS_STEP = "conversations.tombstone"
+
+
+@pytest.mark.parametrize(
+    "entry, done, left_out",
+    [
+        pytest.param({}, [_TURNS_STEP, "memory.retire"], "memory.retire", id="user"),
+        pytest.param(
+            {"scope_type": "namespace", "scope_value": "a"},
+            [_TURNS_STEP, "memory.tombstone"],
+            "memory.tombstone",
+            id="namespace",
+        ),
+        pytest.param(
+            {"scope_type": "namespace_list", "scope_value": _NAMESPACE_LIST},
+            [_TURNS_STEP, "memory.tombstone"],
+            "memory.tombstone",
+            id="namespace-list",
+        ),
+        pytest.param({}, ["memory.retire"], "memory.retire", id="user-step-not-named"),
+    ],
+)
+def test_a_clickhouse_replay_runs_again_a_step_its_restored_checkpoint_names_whose_table_the_count_finds_a_row_in(
+    monkeypatch: pytest.MonkeyPatch, entry: dict[str, str], done: list[str], left_out: str
+) -> None:
+    """Over a restored checkpoint that names `conversations.tombstone` and the step that
+    owns `loom.memory` in the scope, and a count of the scope that finds a row in
+    `loom.conversations` and none in `loom.memory`, a replay writes its pending row with
+    both names, counts once, right after that row and before its first step, runs
+    `conversations.tombstone` once, in saga order, and leaves the owner of `loom.memory`
+    out; the completed row names both. Over a checkpoint that names `memory.retire`
+    alone, the same count opens no step: `conversations.tombstone` runs once and
+    `memory.retire` is left out."""
+    scope_type = entry.get("scope_type", "user_id")
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch, fail=False, done=done, residue=_A_TURN, **entry
+    )
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == sorted(done)
+    assert pending["current_step"] == len(done)
+    assert order[:2] == ["checkpoint:failed", "count"] and order.count("count") == 1
+    ran = [n for n in order if n not in ("bump", "count") and not n.startswith("checkpoint:")]
+    replayed = [n for n, _ in replay._replayed(scope_type, "clickhouse")]
+    assert _TURNS_STEP in replayed and left_out in replayed
+    assert ran == [n for n in replayed if n != left_out]
+    assert checkpoints[-1]["status"] == "completed"
+    assert set(done) <= set(checkpoints[-1]["steps_completed"])
+
+
+@pytest.mark.parametrize(
+    "entry, done, restored_status",
+    [
+        pytest.param({}, None, "in_progress", id="no-restored-row"),
+        pytest.param(
+            {},
+            ["llm_response_cache.delete", "document_people.scrub"],
+            "in_progress",
+            id="user-steps-a-replay-always-runs",
+        ),
+        pytest.param(
+            {"scope_type": "namespace", "scope_value": "a"},
+            _NAMESPACE_ANSWERS,
+            "in_progress",
+            id="namespace-steps-a-replay-always-runs",
+        ),
+        pytest.param({}, ["memory.retire"], "completed", id="completed-row"),
+        pytest.param(
+            {},
+            ["verify.residue", "pg_memory.delete"],
+            "in_progress",
+            id="steps-a-replay-never-runs",
+        ),
+    ],
+)
+def test_a_clickhouse_replay_counts_nothing_where_it_leaves_no_step_out(
+    monkeypatch: pytest.MonkeyPatch,
+    entry: dict[str, str],
+    done: list[str] | None,
+    restored_status: str,
+) -> None:
+    """A replay makes no count where it leaves no step out, and answers "completed":
+    with no restored row, over a row that names only steps the replay runs whatever the
+    row names, over a row that reads completed, and over a row that names only steps a
+    replay after a ClickHouse restore never runs. Fails when any of them counts."""
+    counted = AssertionError("a replay that leaves no step out counts nothing")
+    _restored_clickhouse(monkeypatch, False, done, restored_status, counted)
+    assert asyncio.run(replay.replay(_completed(**entry), "clickhouse", _now())) == "completed"
+
+
+def test_a_speaker_erasure_s_replay_counts_nothing_and_opens_no_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over a speaker erasure the steps a replay runs again are none, whatever steps it
+    would leave out, and no count is made."""
+    from tests.unit import speaker_world
+
+    counted = AssertionError("a speaker erasure's replay counts nothing")
+    _restored_clickhouse(monkeypatch, False, None, "in_progress", counted)
+    scope = speaker_world.stored(speaker_world.request(), org="o")
+    input, row = replay._request(_completed(scope_type="speaker", scope_value=scope))
+    assert asyncio.run(replay._reopened(input, row, {"speaker.decisions"})) == set()
+
+
+@pytest.mark.parametrize(
+    "scope_type, scope_value, census_type, expanded, reaches",
+    [
+        pytest.param("user_id", "u1", "user_id", "u1", False, id="user"),
+        pytest.param(
+            "namespace_list", _NAMESPACE_LIST, "namespace", ["a", "b", "a-mirror"], True, id="list"
+        ),
+        pytest.param(
+            "session",
+            '{"namespace":"a","session_id":"s1"}',
+            "session",
+            '{"namespace":"a","session_id":"s1"}',
+            False,
+            id="session",
+        ),
+    ],
+)
+def test_the_count_of_a_clickhouse_replay_is_the_table_census_of_the_erasure_s_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    census_type: str,
+    expanded: Any,
+    reaches: bool,
+) -> None:
+    """The count a replay makes is the census of the ClickHouse tables alone
+    (`census.table_residue`), called once with the entry's org, the census scope type,
+    the scope with its mirrors, a user's spellings and contact keys, under the second
+    the erasure was recorded in and under the erasure's saga scope; a namespace scope adds
+    the rows of other namespaces its names reach (`label_reach.residue`), read under that
+    second too, and no other scope reads them. Fails when the count is the whole residue
+    census, which also reads the Postgres authority's tables, or runs outside the
+    recorded second or outside the saga scope."""
+    from server.erasure.store import mutations
+
+    counted: list[tuple[Any, ...]] = []
+    reached: list[tuple[Any, ...]] = []
+    user = census_type == "user_id"
+
+    async def spellings(org: str, kind: str, scope: Any) -> list[str]:
+        return ["u1", "u1@example.com"] if kind == "user_id" else []
+
+    async def contact_keys(org: str, kind: str, scope: Any) -> list[str]:
+        return ["k-u1"] if kind == "user_id" else []
+
+    @contextlib.asynccontextmanager
+    async def erased_scope(org: str, kind: str, scope: Any) -> AsyncIterator[Any]:
+        yield [*scope, "a-mirror"] if isinstance(scope, list) else scope
+
+    async def table_residue(
+        org: str, kind: str, scope: Any, *, spellings: Any, contact_keys: Any
+    ) -> dict[str, int]:
+        at, saga = mutations.recorded_at(), mutations.current_saga()[0]
+        counted.append((org, kind, scope, list(spellings), list(contact_keys), at, saga))
+        return {"loom.conversations": 1}
+
+    async def whole_census(*a: Any, **kw: Any) -> dict[str, int]:
+        raise AssertionError("the count reads the restored ClickHouse tables alone")
+
+    async def reached_rows(org: str, namespace: Any, row: Any) -> dict[str, int]:
+        reached.append((org, namespace, str(row["id"]), mutations.recorded_at()))
+        return {"label_reached:loom.memory": 2}
+
+    monkeypatch.setattr(replay, "census_spellings", spellings)
+    monkeypatch.setattr(replay, "census_contact_keys", contact_keys)
+    monkeypatch.setattr(replay, "erased_scope", erased_scope)
+    monkeypatch.setattr(replay.erasure_census, "table_residue", table_residue)
+    monkeypatch.setattr(replay.erasure_census, "residue_census", whole_census)
+    monkeypatch.setattr(replay.label_reach, "residue", reached_rows)
+    entry = _completed(org="org-a", scope_type=scope_type, scope_value=scope_value)
+    input, row = replay._request(entry)
+    recorded = row["requested_at"]
+    found = asyncio.run(_RESTORED_RESIDUE(input, row))
+    assert counted == [
+        (
+            "org-a",
+            census_type,
+            expanded,
+            ["u1", "u1@example.com"] if user else [],
+            ["k-u1"] if user else [],
+            recorded,
+            entry["id"],
+        )
+    ]
+    if reaches:
+        assert reached == [("org-a", expanded, entry["id"], recorded)]
+        assert found == {"loom.conversations": 1, "label_reached:loom.memory": 2}
+    else:
+        assert reached == [] and found == {"loom.conversations": 1}
+
+
+class _ErasedKeyCounts:
+    """A ClickHouse that answers 2 to a count over the message keys an erasure recorded
+    and 0 to every other count."""
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, int]:
+        return {"n": 2 if "{saved:" in sql or "{saved3:" in sql else 0}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return []
+
+
+def test_a_user_erasure_s_count_adds_the_rows_of_the_message_keys_its_erasure_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the count runs under the erasure's saga scope, so the
+    census of the ClickHouse tables reads the message keys the erasure recorded
+    (`steps_pg.erased_messages`) by the erasure's id and adds the rows of those keys
+    that name another user, as the saga's census counts them, and the replay runs
+    `conversations.tombstone` again over a checkpoint that names it. Fails when the
+    count runs outside that scope: the read of the keys names no erasure."""
+    from functools import partial
+
+    from server.erasure.store import census, memory_names
+
+    read: list[tuple[Any, ...]] = []
+    key = {"namespace": "n", "thread_id": "t", "agent": "a", "msg_id": "m1", "released_ts": None}
+
+    async def recorded_keys(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.erased_messages" in sql
+        read.append(args)
+        return [key]
+
+    async def spellings(org: str, kind: str, scope: Any) -> list[str]:
+        return ["u1"]
+
+    async def contact_keys(org: str, kind: str, scope: Any) -> list[str]:
+        return []
+
+    @contextlib.asynccontextmanager
+    async def erased_scope(org: str, kind: str, scope: Any) -> AsyncIterator[Any]:
+        yield scope
+
+    async def none_named(*a: Any, **kw: Any) -> memory_names.Named:
+        return memory_names.Named()
+
+    table_census = partial(census.table_residue, ch=_ErasedKeyCounts())
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", recorded_keys)
+    # The memories naming the user are read from the Postgres heads this case has none of.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
+    monkeypatch.setattr(replay, "census_spellings", spellings)
+    monkeypatch.setattr(replay, "census_contact_keys", contact_keys)
+    monkeypatch.setattr(replay, "erased_scope", erased_scope)
+    monkeypatch.setattr(replay.erasure_census, "table_residue", table_census)
+    monkeypatch.setattr(replay, "restored_residue", _RESTORED_RESIDUE)
+    entry = _completed(org="org-a", scope_type="user_id", scope_value="u1")
+    input, row = replay._request(entry)
+    found = asyncio.run(_RESTORED_RESIDUE(input, row))
+    assert read == [("org-a", uuid.UUID(entry["id"]))]
+    assert found["loom.conversations"] == 2 and found["loom.conversation_embeddings"] == 2
+    left_out = {_TURNS_STEP, "memory.retire"}
+    assert asyncio.run(replay._reopened(input, row, left_out)) == {_TURNS_STEP}
+
+
+def test_a_count_that_fails_leaves_the_replay_pending_with_no_step_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A count that fails raises out of the replay: the pending row, which lists the
+    steps the restored checkpoint names, is the one checkpoint written, and it is
+    written before the count; no step runs and no audit row is written. Fails when the
+    count runs before the pending row, or a failed count is read as no step to run
+    again."""
+    from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+
+    failure = RuntimeError("count")
+    order, checkpoints, audits = _restored_clickhouse(
+        monkeypatch, False, ["memory.retire"], "in_progress", failure
+    )
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(replay.replay(_completed(), "clickhouse", _now()))
+    assert raised.value is failure
+    (pending,) = checkpoints
+    assert pending["status"] == "failed" and pending["failure_reason"] == REPLAY_PENDING_REASON
+    assert pending["steps_completed"] == ["memory.retire"] and pending["current_step"] == 1
+    assert order == ["checkpoint:failed", "count"]
+    assert audits == []
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace", "session"])
+def test_every_step_that_owns_a_counted_table_is_a_step_a_clickhouse_replay_runs(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """With no Postgres authority, each step that owns a table the census counts in a
+    scope is a step the replay of that scope runs after a ClickHouse restore, so the
+    count of a replay can open every owner. Fails when a step that owns a counted table
+    is left out of a replay: its author then decides whether the replay runs it."""
+    from server.erasure.store import census
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    owners = set(census.step_owners(scope_type))
+    assert owners and owners <= _names(replay._replayed(scope_type, "clickhouse"))
 
 
 def test_the_census_step_a_reconcile_reads_is_the_step_a_saga_always_runs_again() -> None:
