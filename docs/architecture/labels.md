@@ -7069,10 +7069,13 @@ the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
 `memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
 without a time field, `memory.history`) and the `decision.review` row of its review are
-filed under the collection. So each such row names the decision's key, and its
-`row_labels` carries, beside the decision's own label, the entry of that item
-(`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
-item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
+filed under the collection. So are the `namespace.restricted_access` and
+`namespace.platform_access` rows of a read or review of it by id, whose call reaches the
+collection only through the decision (`decision_mirror.note_admitted_item`). So each such
+row names the decision's key, and its `row_labels` carries, beside the decision's own
+label where the call read its head, the entry of that item (`audit_label.item_entry`): the
+collection's shadow, no label set, and under `items` the item's mirror and `address_hmac`,
+a keyed hash of its address there: the hex HMAC-SHA-256
 of the compact JSON `[mirror, address]` under a key that is the HMAC-SHA-256 of the label
 `per-item-read-audit` under the root secret (`LOOM_JWT_SECRET`;
 `decision_mirror.item_hmac`). The row stores no address: an address can end in an upstream
@@ -7092,8 +7095,12 @@ item as served, so the reader's run records no read of the item. A decision purg
 out of the mirror, one that governs from another item now, a mirror the collection's reads
 no longer fold in, a check that fails, and a row written before a rotation of the root
 secret, which gives every item another value, or brought by an absorb from a deployment
-under another root secret, serve the row to nobody. So does a `decision.review` row that
-names its `review_rule` (`audit_label.PER_ITEM_REVIEW`), which only the review of a
+under another root secret, serve the row to nobody. So does an access row of a call by id
+the item's list refuses or that fails before the list admits its caller, or of a repeat
+answered from a stored answer that served a mirrored item, which keeps no decision key: it
+carries an entry of the collection's shadow with no label set and no item
+(`audit_label.unread_entry`), which no label scope admits. So does a `decision.review` row
+that names its `review_rule` (`audit_label.PER_ITEM_REVIEW`), which only the review of a
 per-item decision sets, and carries no item entry, as a build that wrote none stored it:
 it cannot be judged against the item's list, so `served` serves it to no caller,
 `LABELS_SQL` reads its labels as `null`, which no count counts, and the evidence pack's
