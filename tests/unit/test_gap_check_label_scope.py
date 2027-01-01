@@ -7,8 +7,10 @@ label set) is no peer of the write: the verdict reached again over the gap leave
 (`pg_admission.absorb`). So it sends the write back no more than a missing row does: no
 `VerdictStale` round, no peer read anew, no batch started over, no measure on ClickHouse's
 copy. Each test compares the world that holds such a revision with the one that does not.
-The fake commit models only the gap check's verdict: a real commit reads its gap whenever
-its namespace's generation moved, which every commit advances, hidden or not.
+A gap row is judged by the rule stage B judges a head by (`conflicts.admits_peer`), the
+writer's own rows of a set read on those rows alone included. The fake commit models only
+the gap check's verdict: a real commit reads the gap of each namespace whose generation
+moved, which every commit advances, hidden or not.
 """
 
 from __future__ import annotations
@@ -24,7 +26,9 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Rows
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import conflicts as cf
 from server.memory.app import pg_admission, set_commit
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import pg_memory
@@ -176,9 +180,113 @@ async def test_a_labelled_set_is_sent_back_by_no_gap_row_of_another_label_set(
     own = _rev("near", namespace=SHADOW, label_set_id=OWN_SET)
     assert await _set(monkeypatch, [own], label_set_id=OWN_SET) == (
         "sent back to its verdict",
-        ["commit"],
+        ["commit", f"gap of {NS}", f"gap of {SHADOW}"],
         None,
     )
+
+
+async def test_a_hidden_shadow_revision_beside_a_readable_one_costs_a_labelled_set_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row of another label set, committed beside a readable revision of
+    the target near a labelled `memory.set`, has the write read its peers anew where without
+    it the revision joins them: the statements the write sends and the peers its next verdict
+    is reached on depend on a row its readers are not served."""
+    _reads(monkeypatch, holds=True, sets=(OWN_SET, OTHER_SET))
+    near = _rev("near", removed=STANDING)
+    other = _rev("other", namespace=SHADOW, label_set_id=OTHER_SET)
+    hidden = await _set(monkeypatch, [near, other], label_set_id=OWN_SET)
+    assert hidden == await _set(monkeypatch, [near], label_set_id=OWN_SET)
+    assert hidden == (
+        "sent back to its verdict",
+        ["commit", f"gap of {NS}", f"gap of {SHADOW}", "measure near"],
+        ["near"],
+    )
+
+
+async def test_a_revision_into_another_set_of_a_shadow_peer_sends_a_labelled_set_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer read under the shadow, in the write's own set, whose key takes a revision of
+    another set there is no longer served to the write's readers: the write is sent back
+    and reads its peers anew, by the steps the peer's delete takes."""
+    _reads(monkeypatch, holds=True, sets=(OWN_SET, OTHER_SET))
+    peer = _rev("deploy_day", namespace=SHADOW, label_set_id=OWN_SET, vector=FAR)
+    moved = {**peer, "version": 4, "seq": 12, "label_set_id": OTHER_SET}
+    deleted = {**peer, "version": 4, "seq": 12, "tombstoned_at": "2026-01-02 03:04:05"}
+    out = await _set(monkeypatch, [moved], peers=[_peer(peer)], label_set_id=OWN_SET)
+    assert out == await _set(monkeypatch, [deleted], peers=[_peer(peer)], label_set_id=OWN_SET)
+    assert out == ("sent back to its verdict", ["commit", f"gap of {NS}", f"gap of {SHADOW}"], None)
+
+
+def _check(label: LabelScope) -> Any:
+    return pg_admission.set_gap_check(
+        memory_type="semantic",
+        memory_key="mine",
+        embedding=NEAR,
+        reach=0.3,
+        peers=[],
+        user_id="-",
+        write_scope=EVERYWHERE_KEY,
+        label=label,
+    )
+
+
+async def _stage_b(
+    monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]], label: LabelScope
+) -> list[str]:
+    """The keys of `heads` that stage B's read of the Postgres heads keeps as peers."""
+
+    async def by_keys(keys: list[tuple[str, ...]], **_: Any) -> dict[Any, Any]:
+        return {identity_key(h): h for h in heads}
+
+    monkeypatch.setattr(pg_memory, "heads_by_keys", by_keys)
+    read = await cf._peer_heads({"org": "o", "mt": "semantic"}, heads, label)
+    return sorted(str(p["memory_key"]) for p in read)
+
+
+@pytest.mark.parametrize("mode", ["own_only", "own_per_item"])
+async def test_a_gap_keeps_the_writers_own_rows_that_stage_b_keeps(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Fails when a labelled write's gap check rules out a near row of its own set that its
+    writer wrote, which stage B keeps (`conflicts._peer_heads`): the writer's own rows of a
+    set the request reads on those rows alone, or under `own` of a set that carries items.
+    The write would commit without weighing a row a fresh verdict weighs."""
+    actor = "writer-actor"
+    if mode == "own_only":
+        scope = LabelScope(targets=(NS,), own_only={SHADOW: frozenset({OWN_SET})}, own_actor=actor)
+        ceiling = Rows.ADMITTED
+    else:
+        scope = LabelScope(
+            targets=(NS,),
+            shadows={SHADOW: (OWN_SET,)},
+            per_item={SHADOW: frozenset({OWN_SET})},
+            own_actor=actor,
+        )
+        ceiling = Rows.OWN
+    label = label_scope.beside_write(scope, OWN_SET)
+    mine = _rev("mine_near", namespace=SHADOW, label_set_id=OWN_SET, actor=actor)
+    theirs = _rev("their_near", namespace=SHADOW, label_set_id=OWN_SET, actor="another")
+    with label_scope.per_item_ceiling(ceiling):
+        assert await _stage_b(monkeypatch, [mine, theirs], label) == ["mine_near"]
+        check = _check(label)
+        assert not check([mine])
+        assert check([theirs])
+
+
+async def test_a_key_whose_newest_gap_revision_is_hidden_is_no_peer_as_in_stage_b(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose newest gap revision carries a lapsed entry over an older readable one near
+    the write is no peer: its head is the hidden revision, which stage B leaves out too."""
+    _reads(monkeypatch, holds=True)
+    label = await pg_admission.peer_scope("o", NS, 0)
+    older = _rev("near")
+    newer = {**older, "version": 4, "seq": 12, "reach_removed": [LAPSED]}
+    assert await _stage_b(monkeypatch, [newer], label) == []
+    assert _check(label)([older, newer])
+    assert not _check(label)([older])
 
 
 async def test_a_version_under_the_other_name_of_a_peers_memory_is_no_change_to_that_peer(

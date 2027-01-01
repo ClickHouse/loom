@@ -1122,6 +1122,7 @@ async def _commit_batch(
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
     first = state.memory_rows[0]
     writer = str(first["user_id"])
+    label = None
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
         # batch of unsearchable rows, or only rows whose verdict reads no peer
@@ -1158,6 +1159,8 @@ async def _commit_batch(
             if state.retry.passed() or isinstance(moved, PeerErased):
                 raise  # out of rounds, or a linked peer erased: back to the verdicts
             pg_admission.restart_on_policy(moved.generations)
+            # With no entry the admission holds the policy alone, whose move restarts it above.
+            assert label is not None
             # Not cleared on this process's vectors: measure the gap on ClickHouse's.
             clear = await pg_admission.gap_is_clear(
                 captured=admission.generations,
@@ -1167,6 +1170,7 @@ async def _commit_batch(
                 entries=entries,
                 peer_ids=state.peer_ids,
                 user_id=writer,
+                label=label,
                 deadline=deadline,
             )
             if clear is None:

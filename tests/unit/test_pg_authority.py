@@ -377,6 +377,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=1234.5,
         )
 
@@ -11091,6 +11092,7 @@ async def test_gap_rows_another_process_staged_are_measured_without_waiting(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11243,6 +11245,7 @@ async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 
@@ -11319,6 +11322,7 @@ async def test_a_gap_key_with_no_live_vector_of_its_text_is_no_peer(
             entries=[entry],
             peer_ids=set(),
             user_id="-",
+            label=_READS_N,
             deadline=time.monotonic() + 0.5,
         )
 

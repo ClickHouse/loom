@@ -4805,6 +4805,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
     published, gives the same distances. Fails when the measure waits for publication: the
     absorb answers PROJECTION_BEHIND at the deadline."""
     from server.core import pg
+    from server.core.label_scope import LabelScope
     from server.embedding import get_embedder
     from server.memory.app import pg_admission
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
@@ -4871,6 +4872,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
                         entries=[entry],
                         peer_ids=set(),
                         user_id="-",
+                        label=LabelScope(targets=(ns,)),
                         deadline=deadline,
                     )
                     return cleared is not None
@@ -4905,6 +4907,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
     clears. Fails when the measure takes the live vector whatever its text: the absorb adds
     the restored row as a near peer and the batch starts over."""
     from server.core import pg
+    from server.core.label_scope import LabelScope
     from server.memory.app import pg_admission
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
@@ -4965,6 +4968,7 @@ async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
                     entries=[entry],
                     peer_ids=set(),
                     user_id="-",
+                    label=LabelScope(targets=(ns,)),
                     deadline=deadline,
                 )
                 assert cleared == {**captured, **moved}

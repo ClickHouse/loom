@@ -1887,7 +1887,9 @@ target's revisions and its derived shadow's, and a key is judged under each name
   (`pg_admission.peer_scope`: a shadow row of another label set, or a row that carries a
   removal entry whose rule lapsed, whether the writer holds it or not, which some readers
   of the written row are not served, [labels](./labels.md#storing-a-labelled-write)), and
-  a vector farther than the check reaches;
+  a vector farther than the check reaches. The scope judges a gap row by the rule the peer
+  read judges a head by (`conflicts.admits_peer`), so the writer's own rows of a set it
+  reads on those rows alone are kept by their `actor`, as the peer read keeps them;
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
@@ -1899,18 +1901,28 @@ target's revisions and its derived shadow's, and a key is judged under each name
   labelled row and judges its namespace alone, any row with the id of a row one of its
   entries' checks read.
 
-A cleared gap commits at the new generation. A revision the label scope leaves out moves
-the namespace's generation as every commit does, so a commit whose gap holds only such
-revisions reads that gap, one statement in its transaction whose time grows with the
-gap's rows, where a commit with nothing committed since its capture reads none. Nothing
-else depends on them: the write is not sent back, and none of them is measured or waited
-for. A gap that does not clear on the local vectors
-sends the write back to its verdict outside the transaction: `memory.set` measures the gap
-rows that could be its peers on their stored vectors, adds the ones within reach to its peer
-rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
-peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
-peers, else measures the rows that could be an entry's peer the same way and starts over if
-one is within that entry's reach or has no vector to measure (a placeholder hash, below).
+A cleared gap commits at the new generation. A gap that does not clear on the local
+vectors sends the write back to its verdict outside the transaction: `memory.set` measures
+the gap rows that could be its peers on their stored vectors, adds the ones within reach to
+its peer rows (`pg_admission.absorb`) and reaches its verdict again on them, without
+reading its peers anew; `memory.bulk_set` starts over at once when the gap changed one of
+its verdicts' peers, else measures the rows that could be an entry's peer the same way and
+starts over if one is within that entry's reach or has no vector to measure (a placeholder
+hash, below). A labelled `memory.set` reads the gaps of the target and of the derived
+shadow, one that did not move over an empty range, so the statements it sends do not
+depend on which of the two took a commit. It measures and adds the target's rows, and
+reads its peers anew when the shadow's gap holds a revision of one of its peers or a row
+that could be one.
+
+A revision the label scope leaves out sends the write back only as a change to one of the
+verdict's peers, and is never measured. Two things still depend on it:
+
+- it moves its namespace's generation as every commit does, so the commit reads that
+  namespace's gap, one statement in its transaction whose time grows with the gap's
+  rows, where with nothing committed there since the capture it reads none;
+- when a readable revision of a key is measured on ClickHouse's copy, the wait for that
+  key's search documents covers every gap revision of the key, one the scope leaves out
+  under the readable one included, so the wait can be longer for it.
 
 A key is measured by the search document its newest gap revision serves: its own, or for a
 revision that copies its key's content (an unpin, a status change) the one before it. While

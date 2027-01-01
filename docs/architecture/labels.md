@@ -4507,13 +4507,15 @@ a labelled write's verdict is reached at the generations of both the target and 
 shadow, and its commit judges both, so what either committed since is checked as
 commits to a written namespace are (`write._verdict_generations`,
 `pg_memory._judged_scopes`). The commit's gap checks judge its revisions under the
-scope its peers are read under too (`pg_admission.peer_scope`), so a revision that
-scope leaves out, near the write or not, sends a `memory.set` back to its verdict, or
+scope its peers are read under too (`pg_admission.peer_scope`), by the rule the peer read
+judges a head by (`conflicts.admits_peer`), so a revision that scope leaves out, near the
+write or not, sends a `memory.set` back to its verdict, has it read its peers anew, or
 starts a `memory.bulk_set` over or has it measured, no more than a missing row does. A
 revision of one of the verdict's peers that the scope leaves out still sends the write
-back, as the peer's delete does, and its next verdict is reached without that peer.
-Such a revision moves the namespace's generation as every commit does, so the commit
-reads its gap where it would read none
+back, as the peer's delete does, and its next verdict is reached without that peer. Such
+a revision moves its namespace's generation as every commit does, so the commit reads
+that namespace's gap where it would read none, and a wait to measure a readable revision
+of the same key on ClickHouse's copy waits for its search document too
 ([admission](./storage-authority.md#admission-under-concurrency)). A `knowledge.upsert` is judged by the target's review rules
 and required suites, and keeps the source tags the target's legal holds cover
 (`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
