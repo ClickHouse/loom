@@ -439,15 +439,15 @@ async def redact_other_name(
     """The memory versions `found` of the extractor's decision `key` under the key's other
     name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` (of
     `scrubbed_at`), `keeping` and `written_by` and the versions it wrote there since,
-    redacted as `purge_versions`
-    redacts a version under the namespace's name (`redact_decision_versions`), every other
-    row and version there left: what a privacy removal takes there while that name holds a
-    row it does not purge whole. The read runs again after the redaction, whose mutations
-    finish before it returns, so a key whose redaction landed is clean in the same call. A
-    version of `found` with no row in ClickHouse's history counts as left: under the
-    Postgres authority a write returns once its commit is in, and its rows reach ClickHouse
-    with the commit's publication, which the publication lanes may finish later
-    (`insert_versions_over_heads`), so the caller's next call redacts it."""
+    redacted as `purge_versions` redacts a version under the namespace's name
+    (`redact_decision_versions`), every other row and version there left: what a privacy
+    removal takes there while that name holds a row it does not purge whole. The read runs
+    again after the redaction, whose mutations finish before it returns, so a key whose
+    redaction landed is clean in the same call. A version of `found` with no row in
+    ClickHouse's history counts as left: under the Postgres authority a write returns once
+    its commit is in, and its rows reach ClickHouse with the commit's publication, which the
+    publication lanes may finish later (`insert_versions_over_heads`), so the caller's next
+    call redacts it."""
     if not found:
         return Redaction(left=False, refused=0)
     with pipeline_actor(CASCADE_ACTOR):

@@ -1016,9 +1016,11 @@ async def _redacted_there(org: str, key: MemoryKey, row: MemoryRow) -> bool:
     versions of that row's history that state a text the purge takes redacted, none left
     (`decision_purge.redact_kept_history`). A strip an earlier build queued, which read no
     other name, or a plan's redaction there still waiting at the deadline, leaves such a
-    version. A version the redaction refuses as the row's live head, which only a head
-    written there since the read can be, ends the wait, logged and noted a failure of the
-    pass, as in the cascade's redaction (`decision_cascade_acts._redact_there`)."""
+    version; a read that finds no text of the decision waits too (under the Postgres
+    authority, before the publication reaches ClickHouse). A version the redaction refuses
+    as the row's live head, which only a head written there since the read can be, ends the
+    wait, logged and noted a failure of the pass, as in the cascade's redaction
+    (`decision_cascade_acts._redact_there`)."""
     out = await decision_purge.redact_kept_history(org, key, row)
     if out.refused:
         log.warning(

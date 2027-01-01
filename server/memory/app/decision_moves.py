@@ -1334,8 +1334,9 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
     the author of its content, the orphaned purge's mark keeping none), each with the mark
     its `deleted` edges take: `RESTORED` for a restore, whatever reason comes first, read
     from the row's own `kept` edge (`restore_recorded`) or from its own `deleted` edge's
-    `kept_by`, where a confirm that stopped partway wrote it; `AUTHOR_UNREAD` for a row
-    whose author was not read, which stays; else the reason `frozen_by` gives. Read before
+    `kept_by`, where a confirm that stopped partway wrote it; else the reason `frozen_by`
+    gives, which reads the author only for an edit; else `AUTHOR_UNREAD` for a row whose
+    author was not read, which stays. Read before
     any of the purge's deletes: the author is read from the versions under `namespace`
     first. A move's purge takes every other row there, as the cascade's delete of a
     decision takes both names, and the history of a row it keeps loses the decision's
@@ -1367,10 +1368,12 @@ async def _apart(org: str, namespace: str, memory_keys: Collection[str]) -> _Apa
                 e.state == "deleted" and e.kept_by == RESTORED for e in own
             ):
                 mark = RESTORED
-            elif author is None:
-                mark = AUTHOR_UNREAD
             else:
-                mark = frozen_by(row, edge, content_author=author)
+                # The reason the row shows, which needs no author but an edit; else the
+                # author not read keeps it.
+                mark = frozen_by(row, edge, content_author=author) or (
+                    AUTHOR_UNREAD if author is None else ""
+                )
             if mark:
                 kept[k], marks[k] = row, mark
     return _Apart({k: int(row.version) for k, row in found.items()}, kept, marks)

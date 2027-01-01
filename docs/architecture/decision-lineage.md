@@ -3830,13 +3830,15 @@ row's history there loses the texts a delete of the whole decision takes, its ow
 kept in either stage form, as before the cascade's delete under a row kept beside
 (`decision_rederive._redacted_there`, over `decision_purge.whole_texts`): a strip an
 earlier build queued, which read no other name, or a plan's redaction there still waiting
-at the deadline, leaves such a text. While a version is left, nothing is purged and the
-rows stay pending for a later pass; a version refused as the row's live head ends the
-wait, logged and noted a failure of the pass. Each row turns `purged` with the reason of
-its last failed try or of the cap, else `deadline`, and its audit row names its own
-removal; a decision deleted meanwhile ends its rows `gone`. The expiry stops at the pass's
-deadline; a busy lease leaves the rows for the next pass, and while the mutation tables
-are behind every purge waits for a later pass.
+at the deadline, leaves such a text. While a version is left, or the read finds no text of
+the decision's records or memory versions (under the Postgres authority, before their
+publication reaches ClickHouse), nothing is purged and the rows stay pending for a later
+pass; a version refused as the row's live head ends the wait, logged and noted a failure
+of the pass. Each row turns `purged` with the reason of its last failed try or of the cap,
+else `deadline`, and its audit row names its own removal; a decision deleted meanwhile
+ends its rows `gone`. The expiry stops at the pass's deadline; a busy lease leaves the
+rows for the next pass, and while the mutation tables are behind every purge waits for a
+later pass.
 
 While a row is pending, the decision is served with `rederiving: true` by `memory.get`,
 `memory.get_by_id` and every decision row a read serves, and the version in

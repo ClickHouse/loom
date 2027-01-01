@@ -826,17 +826,16 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restored: bool, pinned: bool
 ) -> None:
     """The decision is served under both names of its key (a supersede that failed), and a
-    privacy removal deletes it while a person stands behind its row in the shadow: a
-    restore the cascade wrote on its edge, a pin, or a restore and then a pin, which
+    privacy removal deletes it while a person stands behind its row in the shadow: a restore
+    the cascade wrote on its edge, a pin, or a restore and then a pin, which
     `lineage.frozen_reason` names first. The cascade keeps that row and purges the
     namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
     `deleted`, on clickhouse-local, why the row stays in `kept_by`, a restore whatever
-    reason came first. Then
-    the lineage worker's residue turn reads the shadow, where the row is pinned no longer.
-    Fails when that turn purges a restored row, whose restore lived on the edge the purge
-    wrote `deleted` and which the row itself cannot show, or leaves the row whose pin was
-    removed and that no one restored: with nothing freezing it and its document removed
-    for privacy, the cascade deletes such a row (R9)."""
+    reason came first. Then the lineage worker's residue turn reads the shadow, where the
+    row is pinned no longer. Fails when that turn purges a restored row, whose restore lived
+    on the edge the purge wrote `deleted` and which the row itself cannot show, or leaves
+    the row whose pin was removed and that no one restored: with nothing freezing it and its
+    document removed for privacy, the cascade deletes such a row (R9)."""
     key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
     edge = _edge_of(key, restored=restored)
     ch, there = await _kept_world(monkeypatch, tmp_path, edge)

@@ -1481,6 +1481,60 @@ async def test_an_expiry_under_a_kept_row_redacts_its_history_before_the_purge(
     assert failures == (["redact_other_name"] if case == "refused" else [])
 
 
+async def test_an_expiry_under_a_kept_row_that_reads_none_of_the_decisions_texts_waits(
+    written: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expiry leaves the decision no version, and a person pinned its row under the
+    other name, but the read of the decision's records and memory versions under the
+    namespace's name finds none (under the Postgres authority, a commit whose publication
+    has not reached ClickHouse yet). Nothing then shows that row's history clean of the
+    decision's texts, so nothing is read there, nothing is purged and the rows stay pending
+    for a later pass. Fails when the expiry purges under the kept row all the same: its
+    confirm writes every edge of the key `deleted`, and no later pass finds the texts that
+    history may still state."""
+    head = SimpleNamespace(memory_id=MID, value="", tags=[])
+    there = SimpleNamespace(
+        namespace="team~derived",
+        memory_key=KEY[4],
+        memory_id=MID,
+        status="active",
+        tombstoned_at=None,
+        pinned=True,
+        verified_by="",
+        verified_sha256="",
+        value="Decided v2.",
+        content_sha256=sha256_value("Decided v2."),
+        tags=["decision"],
+    )
+    calls: list[Any] = []
+
+    async def stating(org: str, key: Any, texts: Any, **kw: Any) -> dict[int, str]:
+        calls.append("read")
+        return {}
+
+    async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
+        calls.append("purge")
+        written["stored"] = []
+        return 1
+
+    monkeypatch.setattr(app, "_head", _async(head))
+    monkeypatch.setattr(app, "review_lease", _lease)
+    monkeypatch.setattr(app, "expiry_plan", lambda *_a, **_k: SimpleNamespace(current=None))
+    monkeypatch.setattr(decision_versions_read, "versions", _async({}))
+    monkeypatch.setattr(decision_current, "key_edges", _async([]))
+    monkeypatch.setattr(decision_purge, "heads_under_other_name", _async({(ORG, *KEY): there}))
+    monkeypatch.setattr(
+        decision_sources, "content_authors", _async({KEY[4]: "worker:knowledge-source-sync"})
+    )
+    monkeypatch.setattr(decision_purge, "stated_by_key", _async(decision_purge.Stated([], [])))
+    monkeypatch.setattr(decision_purge, "stating_under_other_name", stating)
+    monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
+    late = [_row()]
+    written["stored"] = late
+    assert await app._expire_key(ORG, KEY, late) == 0
+    assert calls == [] and written["rows"] == [] and written["stored"] == late
+
+
 async def test_an_expiry_of_a_decision_deleted_meanwhile_ends_its_rows_gone(
     written: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -38961,56 +38961,59 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its `deleted` edges say why that row stays** (no migration, no setting, no wire field;
       `decision_moves._apart`, `decision_moves._redacted_there`, `decision_moves._purge`,
       `decision_moves.purge_moved`, `decision_purge.purge_keys`' `kept_there`,
-      `decision_purge.redact_kept_history`, `decision_purge._confirm`,
-      `decision_purge._purge_other_name`, `decision_residue.residue_cause`). A labelled
-      write of an earlier build stored some decisions in the namespace's derived shadow with
-      their identity and id. On N, the purge a move runs at its source after its copy, the
-      one a later call finishes once the source's rows are gone
-      (`decision_moves._finish_gone`), and a narrowing's purge of a decision it split take
-      each key's rows under the source's shadow's name too: the history under a move back's
-      tombstone, another hand's tombstone, a row in a status no verdict judges, and a served
-      row no one stands behind. Before its deletes N reads each key's newest row there, one
-      statement a purge, and for a served one the key's edges and the author of its content,
-      and it keeps a served row a person or a process stands behind, as the cascade's delete
-      keeps one, with the key confirmed; each purge call then runs a residue check there
-      too. Under a row it keeps, N first redacts from that row's history the memory versions
-      that state a text of the decision's records or of its memory versions, the row's own
-      text kept, as the cascade's delete does: a read of the decision's records and
-      versions, one of the versions there, the redaction's mutations and the read again. The
-      first call reads those texts under the source's name; a call that finishes the purge
-      once the source's rows are gone reads them from the copy at the target, and while that
-      copy's history does not hold its head version yet, or no text is found, it deletes
-      nothing of the key. While a version is left, or a key's read or redaction fails, N
-      deletes nothing of that key and leaves it unconfirmed, and the purge's other keys go
-      on. N writes why each kept row stays to `kept_by` of the key's `deleted` edges, as N's
-      cascade does: `restored` where the row's own `kept` edge records a restore, else the
-      reason the row shows, or `author_unread` for a row whose author was not read. The
-      confirm writes a restore's `kept` edges last, once every other edge of the key carries
-      the mark, so a confirm that stopped partway leaves the restore on an edge a later call
-      reads. The deletes there run only while the row there stands at the version read,
-      checked again inside the fence there: a move reads the row under the decision's review
-      lease, and the purge `_finish_gone` finishes holds no lease, so that check is what
-      guards it. A pin written since keeps the row and leaves the key unconfirmed with its
-      edges standing. N's residue pass judges a key a move wrote `deleted` when a mark names
-      it, keeping a restored row while served and taking it once deleted or rejected, and
-      judging any other from the row at each turn, so a row a move kept for a pin goes at
-      the turn after the pin is removed. A move's write leaves no mark where the key's
-      address-less edge holds a deletion the counts take, an earlier decision's purge for
-      good at the key, which stays; the pass does not judge that key, and its kept row
-      stays. N-1 purges the source's name alone, writes no mark and confirms the key, so a
-      decision N-1 moves keeps its rows under the source's shadow, its edges written
-      `deleted`, and a kept row's history keeps the decision's texts; the same holds for
-      every decision moved before the upgrade, and N judges none of those unmarked keys, as
-      before. A move N-1 left unconfirmed that N finishes takes both names: it reads the
-      texts to redact under a row it keeps from the copy at the target, so a row a person
-      pinned, edited or restored after N-1's call loses them before the key is confirmed, or
-      the key stays unconfirmed. Where N-1's confirm stopped partway after writing a
-      restore's `kept` edge `deleted`, with no mark, N reads no restore and takes that row
-      when the extractor wrote its content and nothing else freezes it. A move N left
-      unconfirmed that N-1 finishes takes the source's name alone, reads no mark on a
-      `deleted` edge, and leaves the rows under the shadow's name. Both builds write the
-      same rows otherwise, and a rollback needs no step: N-1 reads no `kept_by` of a
-      `deleted` edge. `tests/unit/test_decision_moves.py`
+      `decision_purge.redact_kept_history`, `decision_rederive._redacted_there`,
+      `decision_purge._confirm`, `decision_purge._purge_other_name`,
+      `decision_residue.residue_cause`). A labelled write of an earlier build stored some
+      decisions in the namespace's derived shadow with their identity and id. On N, the
+      purge a move runs at its source after its copy, the one a later call finishes once the
+      source's rows are gone (`decision_moves._finish_gone`), and a narrowing's purge of a
+      decision it split take each key's rows under the source's shadow's name too: the
+      history under a move back's tombstone, another hand's tombstone, a row in a status no
+      verdict judges, and a served row no one stands behind. Before its deletes N reads each
+      key's newest row there, one statement a purge, and for a served one the key's edges
+      and the author of its content, and it keeps a served row a person or a process stands
+      behind, as the cascade's delete keeps one, with the key confirmed; each purge call
+      then runs a residue check there too. Under a row it keeps, N first redacts from that
+      row's history the memory versions that state a text of the decision's records or of
+      its memory versions, the row's own text kept, as the cascade's delete does: a read of
+      the decision's records and versions, one of the versions there, the redaction's
+      mutations and the read again. The first call reads those texts under the source's
+      name; a call that finishes the purge once the source's rows are gone reads them from
+      the copy at the target, and while that copy's history does not hold its head version
+      yet, or no text is found, it deletes nothing of the key. While a version is left, or a
+      key's read or redaction fails, N deletes nothing of that key and leaves it
+      unconfirmed, and the purge's other keys go on. N writes why each kept row stays to
+      `kept_by` of the key's `deleted` edges, as N's cascade does: `restored` where the
+      row's own `kept` edge records a restore, else the reason the row shows, or
+      `author_unread` for a row whose author was not read. The confirm writes a restore's
+      `kept` edges last, once every other edge of the key carries the mark, so a confirm
+      that stopped partway leaves the restore on an edge a later call reads. The deletes
+      there run only while the row there stands at the version read, checked again inside
+      the fence there: a move reads the row under the decision's review lease, and the purge
+      `_finish_gone` finishes holds no lease, so that check is what guards it. A pin written
+      since keeps the row and leaves the key unconfirmed with its edges standing. N's
+      residue pass judges a key a move wrote `deleted` when a mark names it, keeping a
+      restored row while served and taking it once deleted or rejected, and judging any
+      other from the row at each turn, so a row a move kept for a pin goes at the turn after
+      the pin is removed. A move's write leaves no mark where the key's address-less edge
+      holds a deletion the counts take, an earlier decision's purge for good at the key,
+      which stays; the pass does not judge that key, and its kept row stays. N-1 purges the
+      source's name alone, writes no mark and confirms the key, so a decision N-1 moves
+      keeps its rows under the source's shadow, its edges written `deleted`, and a kept
+      row's history keeps the decision's texts; the same holds for every decision moved
+      before the upgrade, and N judges none of those unmarked keys, as before. A move N-1
+      left unconfirmed that N finishes takes both names: it reads the texts to redact under
+      a row it keeps from the copy at the target, so a row a person pinned, edited or
+      restored after N-1's call loses them before the key is confirmed, or the key stays
+      unconfirmed. Where N-1's confirm stopped partway after writing a restore's `kept` edge
+      `deleted`, with no mark, N reads no restore and takes that row when the extractor
+      wrote its content and nothing else freezes it. A move N left unconfirmed that N-1
+      finishes takes the source's name alone, reads no mark on a `deleted` edge, and leaves
+      the rows under the shadow's name. N's expiry, which redacts the history of a row it
+      keeps there through the same helper, waits too while it reads no text of the decision,
+      where N-1's expiry purged with that history as it was. Both builds write the same rows
+      otherwise, and a rollback needs no step: N-1 reads no `kept_by` of a `deleted` edge.
+      `tests/unit/test_decision_moves.py`
       (`test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow`,
       `test_a_kept_row_whose_history_still_states_the_decisions_text_holds_the_purge`,
       `test_a_kept_rows_redaction_that_fails_leaves_its_key_purging_and_the_others_move`,
@@ -39027,7 +39030,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `test_a_pinned_row_under_the_shadow_goes_with_a_decision_the_orphaned_purge_marked`,
       `test_a_row_written_under_the_shadow_since_the_moves_read_keeps_the_key_unconfirmed`,
       `test_a_row_under_the_shadow_written_since_the_read_names_no_key_stale`,
-      `test_a_row_written_since_the_read_leaves_the_group_and_the_other_keys_rows_go`) and
+      `test_a_row_written_since_the_read_leaves_the_group_and_the_other_keys_rows_go`),
+      `tests/unit/test_decision_rederive.py`
+      (`test_an_expiry_under_a_kept_row_that_reads_none_of_the_decisions_texts_waits`) and
       `tests/unit/test_decision_shadow_residue.py`
       (`test_of_the_keys_a_move_wrote_deleted_the_pass_judges_only_those_a_mark_names`,
       `test_a_row_a_move_kept_for_a_pin_goes_at_the_residue_turn_once_the_pin_is_removed`)

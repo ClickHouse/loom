@@ -550,6 +550,7 @@ LIVE = ("live", "", "")
         ({"pinned": True}, SYNC_WORKER_ACTOR, LIVE, "pinned"),
         ({}, "alice", LIVE, "edited"),
         ({}, None, LIVE, AUTHOR_UNREAD),
+        ({"pinned": True}, None, LIVE, "pinned"),
         ({}, SYNC_WORKER_ACTOR, ("kept", "", RESTORED), RESTORED),
         ({"pinned": True}, SYNC_WORKER_ACTOR, ("kept", "", RESTORED), RESTORED),
         ({}, SYNC_WORKER_ACTOR, ("deleted", MOVED_CAUSE, RESTORED), RESTORED),
@@ -563,6 +564,7 @@ LIVE = ("live", "", "")
         "a pinned row",
         "a person's edit",
         "a row whose author was not read",
+        "a pinned row whose author was not read",
         "a restored row",
         "a restored row pinned since",
         "a restore a confirm cut short left on a deleted edge",
@@ -591,7 +593,7 @@ def test_a_moves_purge_takes_the_sources_rows_under_its_derived_shadow(
     for the confirm to write to `kept_by` of the key's `deleted` edges (`purge_keys`'
     `kept_there`), which the lineage worker's residue pass judges the row by again: a
     restore the row's own edge records, whatever reason comes first, the reason the row
-    shows, or `AUTHOR_UNREAD`; or when a restore a confirm that stopped partway left
+    shows, its author read or not, or `AUTHOR_UNREAD` where it shows none; or when a restore a confirm that stopped partway left
     there, its `kept` edge deleted, is not read back: the row it keeps would go at the
     next call, which no longer sees the `kept` edge."""
     if there is not None:
