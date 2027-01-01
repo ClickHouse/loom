@@ -145,6 +145,8 @@ def test_a_replay_hands_discover_to_a_speaker_sagas_steps(
 
     monkeypatch.setattr(speaker_saga, "replay_steps", replay_steps)
     monkeypatch.setattr(replay, "_retain_mark", nothing)
+    # The wait until every replica finishes is checked in test_erasure_mutation_wait.py.
+    monkeypatch.setattr(replay, "every_replica_done", nothing)
     monkeypatch.setattr(replay.erasure_ledger, "trusted_row", nothing)
     monkeypatch.setattr(replay, "checkpoint", checkpoint)
     monkeypatch.setattr(replay.audit, "emit", nothing)

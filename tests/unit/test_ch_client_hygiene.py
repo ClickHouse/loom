@@ -376,6 +376,45 @@ async def test_an_insert_sent_without_dedup_gets_no_token(
     assert sent["min_insert_block_size_rows"] == 10
 
 
+async def test_an_on_cluster_statement_fails_without_rows_and_is_read_whole_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ON CLUSTER statement that names no output mode takes the server's
+    'throw': the status rows of the replicas that finished go out first and the error of one
+    that did not comes mid-body, which the client takes for a dropped connection and sends
+    the statement again."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    for sql in (
+        "SYSTEM FLUSH LOGS ON CLUSTER 'c' part_log",
+        "KILL QUERY on cluster 'c' WHERE query_id = '1' SYNC",
+        "SYSTEM SYNC REPLICA ON\nCLUSTER c db.t LIGHTWEIGHT",
+    ):
+        await c.execute(sql)
+    await c.execute("SYSTEM FLUSH LOGS part_log")
+    await c.execute("INSERT INTO loom.t (a) SELECT 1")
+    sent = [s for k, _t, s in fake.calls if k == "command"]
+    for cluster in sent[:3]:
+        assert cluster["distributed_ddl_output_mode"] == "none"
+        assert cluster["wait_end_of_query"] == 1
+    for alone in sent[3:]:
+        assert "distributed_ddl_output_mode" not in alone and "wait_end_of_query" not in alone
+
+
+async def test_a_named_output_mode_is_kept_and_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller's own output mode is replaced, or when a mode that sends status
+    rows is not read whole: its error would then come mid-body after the rows."""
+    fake = _FakeAsync()
+    c = _client(monkeypatch, fake)
+    mode = {"distributed_ddl_output_mode": "null_status_on_timeout_only_active"}
+    await c.execute("SYSTEM FLUSH LOGS ON CLUSTER 'c' part_log", settings=mode)
+    [sent] = (s for k, _t, s in fake.calls if k == "command")
+    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
+    assert sent["wait_end_of_query"] == 1
+
+
 async def test_execute_answers_the_rows_its_summary_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

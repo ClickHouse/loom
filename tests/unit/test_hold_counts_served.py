@@ -902,7 +902,7 @@ def test_a_request_with_no_caller_counts_a_shadows_waiting_document(
             ),
             False,
         ),
-        (LabelScope(targets=(NS,), shadows_only=True), False),
+        (LabelScope(targets=(NS,), shadows_only=frozenset({NS})), False),
     ],
 )
 def test_a_scope_keeps_every_row_only_where_its_label_state_hides_none(
