@@ -600,15 +600,16 @@ counted (`documents.deleted_heads_and`), and a document target at its address an
 an address that holds nothing, with no title (`documents.label_hidden` with
 `deleted_heads`). A person's kept version the caller does not read hides nothing: a
 shared document deleted beside it is listed and titled as a deleted document. The labels
-of the document targets are read under both names whatever the addresses hold, and the
-page and the counts read, in their one statement, the shadow's rows at the addresses of
-the namespace's deleted rows. A caller whose counts are answered reads every set of the
-shadow, and a request with no caller has no reader to hide a row from: neither sends
-such a read. A label read that fails refuses a dry run, a `get` and a `list`. A
-placement, an update or a release that stored its change answers instead, each document
-target it was to judge with a `null` title, and `degraded` names `hold_titles_unread`:
-under it, a `null` title means the title was not read, not that the address holds
-nothing. The answer's other reads after the write refuse it when they fail.
+of the document targets are read under both names whatever the addresses hold, the
+namespaces of a `list` page side by side (up to eight at once), and the page and the
+counts read, in their one statement, the shadow's rows at the addresses of the
+namespace's deleted rows. A caller whose counts are answered reads every set of the
+shadow, and a request with no caller has no reader to hide a row from: neither sends such
+a read. A label read that fails refuses a dry run, a `get` and a `list`. A placement, an
+update or a release that stored its change answers instead, each document target it was
+to judge with a `null` title, and `degraded` names `hold_titles_unread`: under it, a
+`null` title means the title was not read, not that the address holds nothing. The
+answer's other reads after the write refuse it when they fail.
 
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
@@ -700,10 +701,10 @@ a grant one names could not be read (`shadows_unread`), or a set that carries it
 refused with an item check unread or unverified (`items_unchecked`) or past the bound on
 what the request checks (`items_past_bound`); or a capped shadow's term binds only the
 set ids the loader read. Their titles, `get`'s page and the counts are still judged
-under that scope, which serves them fewer rows. An admin whose labels may hide a row of the namespace is
-answered every count null ([counts and labels](#counts-and-labels)), and a document
-target's title as they are served its head, so a copy they cannot read answers as an
-address that holds nothing.
+under that scope, which serves them fewer rows. An admin whose labels may hide a row of
+the namespace is answered every count null ([counts and labels](#counts-and-labels)), and
+a document target's title as they are served its head, so a copy they cannot read answers
+as an address that holds nothing.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

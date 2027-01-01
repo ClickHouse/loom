@@ -2584,6 +2584,60 @@ async def test_a_failed_answer_label_read_refuses_a_read_and_degrades_a_stored_c
     assert [w["hold_no"] for w in corpus.writes] == [8, 7, 7]
 
 
+async def test_an_answer_judges_its_namespaces_titles_side_by_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an answer whose holds name documents in several judged namespaces, as a
+    list page does, reads their labels one namespace after another, or more than
+    `_LABEL_READS_AT_ONCE` of them at once; when it reads a namespace whose rows the
+    caller reads whole; or when an address a read hides is not hidden in its namespace."""
+    judged = [f"team-{i:02}" for i in range(legal_holds._LABEL_READS_AT_ONCE + 3)]
+    counted = legal_holds._Counted(
+        LabelScope(targets=(*judged, "whole")), whole=frozenset({"whole"}), waits=None
+    )
+    running, peak, read = 0, 0, []
+
+    async def label_hidden(
+        org: str, namespace: str, uris: list[str], *, scope: LabelScope, deleted_heads: bool
+    ) -> set[str]:
+        nonlocal running, peak
+        assert scope is counted.scope and deleted_heads
+        running += 1
+        peak = max(peak, running)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        running -= 1
+        read.append(namespace)
+        return {u for u in uris if u.endswith("/moved")}
+
+    monkeypatch.setattr(documents_repo, "label_hidden", label_hidden)
+
+    def hold(namespace: str, no: int) -> Hold:
+        targets = (Target("document", "docs://moved"), Target("document", "docs://kept"))
+        return Hold(
+            ORG,
+            namespace,
+            no,
+            "active",
+            "M",
+            targets,
+            ADMIN,
+            PLACED,
+            ADMIN,
+            PLACED,
+            "",
+            None,
+            None,
+            1,
+        )
+
+    holds = [hold(ns, n) for n, ns in enumerate([*judged, "whole"], start=1)]
+    hidden = await legal_holds._hidden_targets(ORG, holds, counted)
+    assert hidden == {(ns, "docs://moved") for ns in judged}
+    assert sorted(read) == judged
+    assert peak == legal_holds._LABEL_READS_AT_ONCE
+
+
 # A top-level message in the reply's channel and day, stored in that channel-day alone.
 _MESSAGE = _Named(
     "https://acme.slack.com/archives/C0123ABCD/p1701234600000300",

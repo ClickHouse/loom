@@ -30,6 +30,7 @@ from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
 from server.core import ch, label_scope, leases, pg, request_work
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -132,6 +133,7 @@ LIST_COVERAGE_ROWS = 500_000  # not a setting: bounds one list page's coverage r
 # its deletion counts are exact.
 MAX_PREVIEW_ADDRESSES = decision_lineage.REMOVAL_EFFECTS_MAX
 _TITLE_CUT = 120  # not a setting: a refusal's title length
+_LABEL_READS_AT_ONCE = 8  # not a setting: an answer's namespaces whose titles are judged at once
 _TARGET_LIMIT = (
     "A legal hold takes up to 500 targets, and for an admin whose labels may hide a "
     "document, each address a link is held at counts as one. Add a source instead of its "
@@ -846,9 +848,10 @@ async def _hidden_targets(
     tombstone a labelled write left under the namespace when it moved the document into
     the derived shadow under a set the caller does not read, which that read would title
     (`documents.label_hidden` with `deleted_heads`). Read for each namespace `counted`
-    judges (`_Counted.judged`), under its scope, whatever the addresses hold; none in an
-    org that may hold no labelled row, where no shadow row outranks a tombstone and the
-    presence read leaves out each head the scope leaves out. `written` for the answer of a
+    judges (`_Counted.judged`), under its scope, whatever the addresses hold, up to
+    `_LABEL_READS_AT_ONCE` namespaces at once; none in an org that may hold no labelled
+    row, where no shadow row outranks a tombstone and the presence read leaves out each
+    head the scope leaves out. `written` for the answer of a
     hold this call stored, which a refusal would say failed: a label read that fails
     takes every document target it was to judge as hidden, so each answers a `null` title
     whatever is stored, and `degraded` names `hold_titles_unread`, under which such a
@@ -858,20 +861,24 @@ async def _hidden_targets(
         named = [t.value for t in h.targets if t.kind == "document"]
         if named and counted.judged(h.namespace) is not None:
             docs.setdefault(h.namespace, []).extend(named)
-    hidden: set[tuple[str, str]] = set()
+
+    async def one(namespace: str, uris: list[str]) -> set[tuple[str, str]]:
+        found = await documents_repo.label_hidden(
+            org, namespace, uris, scope=counted.scope, deleted_heads=True
+        )
+        return {(namespace, u) for u in found}
+
     try:
         with sequential_reads():  # where the last write is, as the heads are read
-            for namespace, uris in sorted(docs.items()):
-                found = await documents_repo.label_hidden(
-                    org, namespace, uris, scope=counted.scope, deleted_heads=True
-                )
-                hidden |= {(namespace, u) for u in found}
+            found = await bounded_gather(
+                _LABEL_READS_AT_ONCE, [one(ns, uris) for ns, uris in sorted(docs.items())]
+            )
     except Exception as e:  # a stored hold's answer withholds titles, never refuses
         if not written:
             raise
         degradations.partial("knowledge", "hold_titles_unread", error_summary(e))
         return {(namespace, u) for namespace, uris in docs.items() for u in uris}
-    return hidden
+    return set().union(*found)
 
 
 async def _titles_hidden(
@@ -894,7 +901,8 @@ async def _titles_hidden(
 
 def _target_out(t: Target, cov: Coverage, hidden: bool) -> HoldTargetOut:
     """One target on the wire; `hidden` when its namespace's document titles are withheld
-    (`_titles_hidden`): '' (untitled) and None (no row at the address) stay as they are."""
+    (`_titles_hidden`): '' (untitled) and None (no row at the address, or a title not read
+    under `hold_titles_unread`, `_hidden_targets`) stay as they are."""
     if t.kind == "source":
         return HoldTargetOut(
             kind="source",

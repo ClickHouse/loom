@@ -5334,21 +5334,22 @@ held; a value the hold names adds the forms it lacks. A removed value, or one in
 forms the hold names that no kept target's forms give, read the same way. Such a
 caller's hold answers carry no count ([legal hold counts](#legal-hold-counts)), and a
 document target's title is read as the caller is served its head, so a hidden copy
-answers as an address that holds nothing. A caller whose scope leaves no row of the
-namespace out has a link taken as the one address it resolves to and is refused a value
-that names no document with `unknown_document`. An address whose document a labelled
-write moved into the derived shadow under a set that caller does not read holds nothing
-for them, though the move left a tombstone under the namespace: the value is refused as
-one at an empty address and a link moves on to its next form, in a placement, an added
-or removed target and get's `if_removed`. A document target of a hold whose counts the
-caller is not answered is judged the same way for its title. Each of those reads sends
-the label read under the namespace and its shadow whatever the addresses hold; a caller
-who reads every row of the namespace and its shadow, a request with no caller and an org
-that holds no labelled row send neither. A caller whose scope cannot tell which rows of
-the shadow it reads (`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked`
-or `items_past_bound`; or a capped shadow with no `admit`) has a document target taken
-as every address it may name, as a caller whose scope leaves rows of the namespace out
-does ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+answers as an address that holds nothing. Only a caller whose scope leaves no row of the
+namespace out and vouches for its shadow has a link taken as the one address it resolves
+to, and is refused a value that names no document with `unknown_document`. An address
+whose document a labelled write moved into the derived shadow under a set that caller
+does not read holds nothing for them, though the move left a tombstone under the
+namespace: the value is refused as one at an empty address and a link moves on to its
+next form, in a placement, an added or removed target and get's `if_removed`. A document
+target of a hold whose counts the caller is not answered is judged the same way for its
+title. Each of those reads sends the label read under the namespace and its shadow
+whatever the addresses hold; a caller who reads every row of the namespace and its
+shadow, a request with no caller and an org that holds no labelled row send neither. A
+caller whose scope cannot tell which rows of the shadow it reads
+(`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked` or `items_past_bound`;
+or a capped shadow with no `admit`) has a document target taken as every address it may
+name, as a caller whose scope leaves rows of the namespace out does ([who sees a
+hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
