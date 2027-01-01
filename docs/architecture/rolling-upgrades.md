@@ -37481,7 +37481,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1405. **Each stored row of a memory keeps its own code links and event refs** (migration
+1405. **`run.list` by a `served_key` lists runs only for an item its caller is served**
+      (no migration, no setting, no stored form, no wire field; `run._runs_served`). N
+      judges the item first, as `run.reliance` judges the items its receipts name
+      (`run._keys_served`): a memory key after the request's wait for Postgres, none for a
+      caller whose labels may hide a row of the namespace, otherwise while a row is stored
+      at it, or a live shared copy the caller reads, and the caller reads every row
+      stored there; a document after the same wait, and a skill with none, by the rule a
+      read of each takes. An item not served lists no run and no `cut`; one whose
+      judgment could not run lists none either, with `stored_keys_unread` in `degraded`
+      and an `access_unchecked` gap in `coverage`, a gap reason N-1 never lists. N reads
+      the receipts only for an item served, and judges the item, as private work, so its
+      `Server-Timing` and its ledger row carry no statement count, rows or bytes of those
+      reads. N-1 reads the receipts on the request for every item and lists the runs they
+      name, so while both builds serve, a caller can be listed on N-1 the runs that read
+      an item N leaves out, until N-1 stops serving, and N-1 sends the receipts read in
+      `Server-Timing`. N lists no run for a memory key no row or shared copy holds any
+      more, or a document or a skill no longer stored, where N-1 lists their runs. In
+      every judgment of a key by its name (a trace's hit that names no row, a receipt, a
+      run's stored key), N serves a key that holds no memory row but a live shared copy
+      the caller reads, such as one promoted under another key, which N-1 leaves out.
+      Both builds read the same rows and write nothing, so a rollback needs no step, and
+      the upgrade needs no operator step. `tests/unit/test_run_stored_keys.py` and
+      `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1406. **The stale list's `stale_since` page leaves out a moved document's tombstone**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `document_marks.stale_page`, `documents.documents_term`, `documents.judged_and`,
+      `documents.outranked_and`). A labelled write that moved a document into the derived
+      shadow left a tombstone under the namespace, and the open marks the document held
+      there stay open until the delete's effects close them. In an org that may hold a
+      labelled row, N's page keeps such a tombstone out for every caller. With no document
+      filter, a scope that leaves rows out judges the documents at its marked addresses
+      across the namespace and the shadow, and the plain filter leaves out the marked
+      addresses whose deleted row that judgement would not keep. A document filter with
+      `include_superseded` judges them the same. N-1 lists the tombstone as a deleted
+      document with `include_superseded`, and without it, with no document filter, gives
+      the address a place on the page, so a page can end short with a cursor where N
+      serves the next document. A reader who does not read the moved row's set is
+      answered on N as at an address that never held a document; a reader of the set is
+      served the moved document where the shadow holds an open mark of it on both builds,
+      and on N-1 the tombstone beside it. N's page reads the rows of both names at the
+      shadow's addresses that hold a mark the page keeps, in the same one statement. An
+      org that holds no labelled row, and every address no labelled write moved, are
+      answered the same on both builds. Rows N-1 wrote stay as written, so a rollback
+      needs no step. `tests/unit/test_stale_list_moved_address.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1407. **Each stored row of a memory keeps its own code links and event refs** (migration
       `559_memory_code_link_identity_keys.sql`): the sort keys of
       `loom.memory_code_links` and `loom.memory_event_refs` gain the writer of the row a
       link or a ref was made from (`agent`, `user_id`, `session_id`, `memory_key`),

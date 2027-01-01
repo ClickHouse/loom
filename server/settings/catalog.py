@@ -335,6 +335,18 @@ def _mail_server(raw: str) -> str:
     return raw
 
 
+def _self_signup_org(value: str) -> str:
+    """`value` as written, `dev` when blank; `-` and `*` (cell.ORG_FREE) are refused,
+    compared stripped. An annotation, not a field validator, so the settings file's value
+    is checked even where the environment shadows it."""
+    name = value.strip()
+    if not name:
+        return "dev"
+    if name in ("-", "*"):
+        raise ValueError("LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none")
+    return value
+
+
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -821,8 +833,9 @@ class AuthSettings(BaseModel):
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens, and the only org a sign-up without an org admin's
-    # invitation link makes accounts in.
-    self_signup_org: str = "dev"
+    # invitation link makes accounts in. A blank value takes the default; `*` and `-` are
+    # refused: neither names an org.
+    self_signup_org: Annotated[str, AfterValidator(_self_signup_org)] = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
     # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres

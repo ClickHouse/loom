@@ -6,6 +6,7 @@ import ast
 import re
 
 from server.code.app.search import constructors
+from server.code.app.search.callable_factory import place_factory
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
@@ -231,14 +232,14 @@ async def place_python_behavior(
         or any(u.namespace or u.via == "definition" for u in ranked)
     ):
         return ranked
-    target = _target(query, ranked)
-    if not target:
-        return ranked
     # A longer cursor retry can reach a named class and give its constructor
     # priority. Keep the same prefix before that class enters the page.
     parts = re.split(r"\bconstructor\b", query, maxsplit=2, flags=re.IGNORECASE)
     if len(parts) == 2 and constructors._owner(ranked, parts[0], parts[1]) is not None:
         return ranked
+    target = _target(query, ranked)
+    if not target:
+        return await place_factory(repo, org, ns, st, ranked, query, duplicates)
     name, method, owner, public = target
     package = public.path.rpartition("/")[0]
     sources = _sources(ranked, name, method, package)
