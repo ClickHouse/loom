@@ -534,6 +534,7 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
         {SECRET: 2},
         listing_state="fresh",
         shows_follow_names=False,
+        walked=True,
     )
     secret, quiet = source_items_view.apply_channels(CHANNELS, view)
     assert (secret.documents, secret.oldest_seen, secret.listing_state, secret.acl_state) == (
@@ -559,7 +560,7 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
         items[0],
         {"type": "channel", "id": QUIET},
     ]
-    named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
+    named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True, walked=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]
 
 
@@ -702,7 +703,7 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     # A kind with a private option whose shared source the mirror can hold without it fails here:
     # the author who proves that access decides how a row names its items.
     assert not any(mirror_capable(k) or k in NATIVE_PERSON_LISTING for k in PRIVATE_OPTION)
-    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list", counted=True)
     chat = [
         {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"},
         {"type": "follow", "include": ["plans-*"], "exclude": []},
@@ -744,7 +745,7 @@ def test_an_update_narrowed_to_an_audience_answers_a_tracker_s_items_as_a_reader
     project = {"type": "project", "id": "p1"}
     items = [*teams, *workspace, project]
     whole = [dict(i) for i in items]  # a copy: a cut made in place on `items` differs from it
-    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list", counted=True)
     group = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
     person = reach.Audience("user", name="u1", sent="user:u1")
     other = reach.Audience("user", name="u2", sent="user:u2")

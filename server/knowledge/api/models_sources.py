@@ -462,7 +462,8 @@ _COUNTS_WITHHELD = (
     "and channels' counts read 0, null or empty, inspect answers no retirements, and the "
     "mining view answers 0 and false. Of a source assigned to a worker subject whose copies "
     "live in the namespace, its sync block's turn counts and held files read 0 or empty, "
-    "its access counts and unread counts are left out and its progress names no figure."
+    "its access counts and unread counts are left out, its progress names no figure, "
+    "inspect answers no retirements, and the mining view answers 0 and false."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -796,8 +797,8 @@ class PreviewBackfill(BaseModel):
     """What an apply of the change would re-derive."""
 
     # The source's stored items the backfill after an apply re-derives; 0 when no rule
-    # class it applies changes, and where the source's other sync counts are not shown,
-    # as for a mirrored source.
+    # class it applies changes, where the source's other sync counts are not shown, as for
+    # a mirrored source, and where your labels may hide a document of the namespace.
     items: int = 0
     # The profile classes whose rules the change alters, sorted: blocks, extractors,
     # facets, keys, links.
@@ -1183,9 +1184,11 @@ class KnowledgeSourceChannel(BaseModel):
     # next sync pass, or a place under knowledge_source_follow_max_channels once a sync
     # pass found none; '' otherwise.
     hint: str = ""
-    # On list, inspect and update: the channel's copies the caller may read, as the
-    # catalogue last counted them; null when not counted or shown by name alone, and in
-    # the channels of a probe, an add and a check.
+    # On list, inspect and update: the channel's copies as the catalogue last counted
+    # them, of a mirrored source those the caller may read and of another every copy;
+    # null when not counted or shown by name alone, on a shared source to a caller whose
+    # labels may hide a document of the namespace, and in the channels of a probe, an add
+    # and a check.
     documents: int | None = None
     # On list, inspect and update: a member-access source's access lists, fresh, stale
     # (its copies admit nobody) or unknown; '' for another source, and in the channels of

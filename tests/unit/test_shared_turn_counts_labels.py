@@ -545,26 +545,38 @@ def _channel(n: int) -> KnowledgeSourceChannel:
     )
 
 
+def _seen(src: KnowledgeSource, n: int, *, counted: bool) -> source_items_view.Seen:
+    """A read's view with the catalogue's count of `src`'s channel: every copy of a shared
+    source, HIDDEN's among them where `n` is 2."""
+    counts = {src.source_id: {source_items_view.CHANNEL_ITEM + "C1": n}}
+    return source_items_view.Seen(
+        frozenset(), "knowledge.source.list", counts=counts, counted=counted
+    )
+
+
 @pytest.mark.parametrize("counted", [False, True], ids=["labels_may_hide", "every_row"])
-def test_a_shared_chat_source_s_walk_figures_follow_the_read_s_decision(counted: bool) -> None:
-    """A walk of a shared chat source counts every message it saw. Fails when a read that
-    does not count over every document tells the two worlds apart by a channel's oldest
-    message or its copies past the window, or one that does is not shown them; a mirrored
-    source's channels are judged by their own copies either way."""
+def test_a_shared_chat_source_s_channel_figures_follow_the_read_s_decision(counted: bool) -> None:
+    """A walk of a shared chat source counts every message it saw, and the catalogue every
+    copy of a channel. Fails when a read that does not count over every document tells the
+    two worlds apart by a channel's oldest message, its copies past the window or its
+    copies, or one that does is not shown them; a mirrored source's channels are judged by
+    their own copies either way."""
     shared = KnowledgeSource(ORG, NS, "chat", "slack", "id-c", items=[{"type": "channel"}])
-    seen = source_items_view.Seen(frozenset(), "knowledge.source.list", counted=counted)
     shown = [
-        source_items_view.apply_channels([_channel(n)], seen.view(shared, [_channel(n)]))[0]
+        source_items_view.apply_channels(
+            [_channel(n)], _seen(shared, n, counted=counted).view(shared, [_channel(n)])
+        )[0]
         for n in (1, 2)
     ]
-    figures = [(c.name, c.oldest_seen, c.beyond_api_window) for c in shown]
+    figures = [(c.name, c.oldest_seen, c.beyond_api_window, c.documents) for c in shown]
     assert figures == (
-        [("design", "2026-02-02", 1), ("design", "2026-02-01", 2)]
+        [("design", "2026-02-02", 1, 1), ("design", "2026-02-01", 2, 2)]
         if counted
-        else [("design", "", 0), ("design", "", 0)]
+        else [("design", "", 0, None), ("design", "", 0, None)]
     )
     mirrored = dataclasses.replace(shared, access=domain.MIRRORED_ACCESS)
-    assert seen.view(mirrored, [_channel(2)]).walked is True
+    view = _seen(mirrored, 2, counted=counted).view(mirrored, [_channel(2)])
+    assert (view.walked, view.documents) == (True, {"C1": 2})
 
 
 @pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
@@ -590,6 +602,37 @@ def test_an_update_answers_a_shared_chat_source_s_walk_figures_as_list_decides(
     view = asyncio.run(update())
     [c] = source_items_view.apply_channels([_channel(2)], view)
     assert (c.oldest_seen, c.beyond_api_window) == (("", 0) if partial else ("2026-02-01", 2))
+    assert work.store_parts_withheld == partial
+
+
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+def test_a_profile_preview_counts_a_shared_source_s_backfill_only_where_every_row_is_served(
+    monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A profile change's preview in an update counts the copies its backfill would
+    re-derive: every copy, a hidden one's included, as inspect's lap counts do. Fails when
+    a caller whose labels may hide a document of the namespace is answered a count that
+    tells the world with the hidden copy from the one without it, or keeps the store
+    figures; or one served every row is not answered it."""
+    _install(monkeypatch, partial=partial)
+    shared = KnowledgeSource(ORG, NS, NAME, "gdrive", "id-d")
+    copies = iter((2, 3))  # the world without the hidden copy, then the one with it
+
+    async def live_count(org: str, namespace: str, tag: str) -> int:
+        return next(copies)
+
+    monkeypatch.setattr(source_profile.item_derive_store, "live_count", live_count)
+    work = request_work.RequestWork()
+
+    async def previews() -> list[Any]:
+        with request_work.bind(work):
+            return [
+                await source_profile._backfill(shared, NS, {"links": "a"}, {"links": "b"})
+                for _ in (1, 2)
+            ]
+
+    answers = [(b.items, b.classes) for b in asyncio.run(previews())]
+    assert answers == ([(0, ["links"])] * 2 if partial else [(2, ["links"]), (3, ["links"])])
     assert work.store_parts_withheld == partial
 
 
@@ -638,9 +681,11 @@ def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
     entries = [_entry(s) for s in found]
     shown = {s.name for s in found}
 
+    uncounted = app._uncounted(found, False)
+
     async def read() -> None:
         counts = await app._fill_mining(
-            ORG, found, entries, shown, op="knowledge.source.list", counted=False
+            ORG, found, entries, shown, op="knowledge.source.list", uncounted=uncounted
         )
         await app._fill_mining_views(
             ORG,
@@ -651,7 +696,7 @@ def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
             counts,
             None,
             windows={},
-            uncounted=app._uncounted(found, False),
+            uncounted=uncounted,
             op="knowledge.source.list",
         )
 

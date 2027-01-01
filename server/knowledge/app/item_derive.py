@@ -1214,7 +1214,7 @@ async def shown_derivation(
 
 
 async def set_derivation(
-    src: KnowledgeSource, action: Literal["cancel", "resume"]
+    src: KnowledgeSource, action: Literal["cancel", "resume"], *, counted: bool
 ) -> KnowledgeSourceDerivation:
     """Cancel the source's running lap, or resume a cancelled one, by its control row,
     which the next page applies (`due`): the answer is the state with it applied, and
@@ -1222,7 +1222,8 @@ async def set_derivation(
     while the source kind's gate cannot be read (503), with 409 when no lap runs to
     cancel or none is cancelled to resume, and with
     409 `profile_unreadable` over a stored profile row this build cannot decode, whose
-    laps only the release that wrote it runs. The caller checked the namespace admin."""
+    laps only the release that wrote it runs. The caller checked the namespace admin, and
+    decided whether it is answered counts made over every document (`counted`)."""
     if not await item_links_write.links_open():
         raise item_links_write.not_ready()
     try:
@@ -1249,5 +1250,6 @@ async def set_derivation(
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
     applied = due(state, control, stored.version, wanted, time.time()).state
-    # Counts only for a source every reader of its namespace is shown, as inspect answers.
-    return shown(applied, counts=served(src))
+    # Counts only for a source every reader of its namespace is shown, and to a caller
+    # `counted`, as inspect answers.
+    return shown(applied, counts=served(src) and counted)

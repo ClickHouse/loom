@@ -1872,20 +1872,19 @@ def _assigned_sync(
 def _withhold_unserved(
     found: Sequence[KnowledgeSource],
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
-    counted: bool,
+    uncounted: Collection[str],
 ) -> None:
-    """Withhold what the turns of each source of `found` counted (`_uncounted`) from a
-    caller not `counted`, whose label scope may hide a document of the namespace or could
-    not be read (`_counts_decided`), and mark its entry `counts_withheld`: the block's
-    zeros are no count, nor are the access counts, the progress figures, the mining counts
-    and the unread counts left out for such a caller. Of a source whose copies carry their
-    uploads' labels, the turn counts and held puts (`_withhold_turn_counts`); of a shared
-    namespace source, every field its turns derived from the documents they read
-    (`_withhold_shared_fields`). The counts were recorded once, for every copy, so no count
-    can be made again for the caller: it is shown none, as for a mirrored assignment. Runs
-    before the fills a block takes after its turn's fields (revocation, held values,
-    governance), which decide for themselves."""
-    uncounted = _uncounted(found, counted)
+    """Withhold what the turns counted of each source of `found` that `uncounted` names
+    (`_uncounted`: one whose counts every reader may see, where the caller's label scope
+    may hide a document of the namespace or could not be read), and mark its entry
+    `counts_withheld`: the block's zeros are no count, nor are the access counts, the
+    progress figures, the mining counts and the unread counts left out for such a caller.
+    Of a source whose copies carry their uploads' labels, the turn counts and held puts
+    (`_withhold_turn_counts`); of a shared namespace source, every field its turns derived
+    from the documents they read (`_withhold_shared_fields`). The counts were recorded
+    once, for every copy, so no count can be made again for the caller: it is shown none,
+    as for a mirrored assignment. Runs before the fills a block takes after its turn's
+    fields (revocation, held values, governance), which decide for themselves."""
     for src, entry in zip(found, entries, strict=True):
         if src.name not in uncounted:
             continue
@@ -1972,16 +1971,11 @@ async def _count_withheld(
     namespace: str,
     found: list[KnowledgeSource],
     entries: list[KnowledgeSourceEntry],
-    *,
-    counted: bool,
 ) -> None:
-    """The copy counts of each listed source's sync block as the caller is served them.
-    Of a source whose copies carry their uploads' labels, none to a caller not `counted`
-    (`_withhold_unserved`). Of every source whose copies are withheld, `copies_withheld`
-    counts the live copies it holds that the caller's scope of the namespace serves: one
-    statement for each 500 of them (`count_copies_by_source`), and none when no source is
-    withheld."""
-    _withhold_unserved(found, entries, counted)
+    """The withheld copies of each listed source's sync block as the caller is served
+    them: of every source whose copies are withheld, `copies_withheld` counts the live
+    copies it holds that the caller's scope of the namespace serves, one statement for
+    each 500 of them (`count_copies_by_source`), and none when no source is withheld."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -2537,6 +2531,8 @@ async def handle_knowledge_source_list(
         any(domain.retention_governed(s) or copies_labelled(s) for s in found),
         op="knowledge.source.list",
     )
+    # The sources whose turn and mining counts the caller is not shown.
+    uncounted = _uncounted(found, counted)
     # Before the entries: a Slack source's notice names its retention and reaction.
     views, mining_raw = await _governed(
         input.org, input.namespace, found, states, counted=counted, op="knowledge.source.list"
@@ -2625,7 +2621,8 @@ async def handle_knowledge_source_list(
             )
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
-    await _count_withheld(input.org, input.namespace, found, entries, counted=counted)
+    _withhold_unserved(found, entries, uncounted)
+    await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -2672,7 +2669,7 @@ async def handle_knowledge_source_list(
         counted=counted,
     )
     counts = await _fill_mining(
-        input.org, found, entries, synced, op="knowledge.source.list", counted=counted
+        input.org, found, entries, synced, op="knowledge.source.list", uncounted=uncounted
     )
     await _fill_mining_views(
         input.org,
@@ -2683,7 +2680,7 @@ async def handle_knowledge_source_list(
         counts,
         mail,
         windows=windows,
-        uncounted=_uncounted(found, counted),
+        uncounted=uncounted,
         op="knowledge.source.list",
     )
     applied = await _fill_unresolved(input, found, entries)
@@ -3502,7 +3499,8 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
         await _fill_inspected_sync(src, output, detail)
-        _withhold_unserved([src], [output], counted)
+        uncounted = _uncounted([src], counted)
+        _withhold_unserved([src], [output], uncounted)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3517,7 +3515,7 @@ async def handle_knowledge_source_inspect(
         await _fill_mailboxes([src], [output], states, viewer, mail, cards.contracts)
         if synced:
             counts = await _fill_mining(
-                src.org, [src], [output], synced, op="knowledge.source.inspect", counted=counted
+                src.org, [src], [output], synced, op="knowledge.source.inspect", uncounted=uncounted
             )
             await _fill_mining_views(
                 src.org,
@@ -3528,7 +3526,7 @@ async def handle_knowledge_source_inspect(
                 counts,
                 mail,
                 windows=windows,
-                uncounted=_uncounted([src], counted),
+                uncounted=uncounted,
                 op="knowledge.source.inspect",
             )
         await _fill_access_counts(
@@ -5428,7 +5426,8 @@ async def _set_derivation(
     src: KnowledgeSource, action: Literal["cancel", "resume"]
 ) -> KnowledgeSourceUpdateOutput:
     """Cancel or resume the re-derivation of the source's stored items, a namespace
-    admin's for every credential mode."""
+    admin's for every credential mode. The lap's counts take every copy, so they follow
+    the decision inspect's take (`source_passes.counts_decided`)."""
     # Imported here: the re-derivation imports the mirrors, which import this module.
     from server.knowledge.app import item_derive
 
@@ -5437,7 +5436,10 @@ async def _set_derivation(
         src.namespace,
         "a namespace administrator cancels or resumes a source's re-derivation",
     )
-    derivation = await item_derive.set_derivation(src, action)
+    counted = await source_passes.counts_decided(
+        src.org, src.namespace, [src], op="knowledge.source.update"
+    )
+    derivation = await item_derive.set_derivation(src, action, counted=counted)
     return KnowledgeSourceUpdateOutput(
         name=src.name, derivation=derivation, **await card_update_registration(src)
     )
@@ -7474,7 +7476,7 @@ async def _fill_mining(
     shown: Collection[str],
     *,
     op: str,
-    counted: bool,
+    uncounted: Collection[str],
 ) -> Mapping[str, mining_store.Counts] | None:
     """The mining counts of each entry that mines and whose sync block the caller is shown
     (`shown`, by name): as the mining worker's last pass over the org kept them, one point
@@ -7482,11 +7484,11 @@ async def _fill_mining(
     sync block takes and its `mining` view reads (`_fill_mining_views`). None with no such
     entry, and before then: an older process mines in its sync pass, and the counts its
     sync state holds stand, as they do when the read fails ({}). The pass counts every
-    document it mines, so a source whose counts the read withholds (`_uncounted`) is not
-    read: its entry keeps none, as `_withhold_unserved` left its block."""
+    document it mines, so a source whose counts the read withholds (`uncounted`,
+    `_uncounted`) is not read: its entry keeps none, as `_withhold_unserved` left its
+    block."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
-    uncounted = _uncounted(found, counted)
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)

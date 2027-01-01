@@ -95,7 +95,8 @@ class ItemsView:
     name channels and patterns (`shows_follow_names`), whether it is shown the channels a
     propose item offered and their count (`proposals`), how much it is shown of the
     team items whose team no turn listed (`unlisted`), and whether it is shown what the
-    source's walks counted of each channel (`walked`: `oldest_seen`, `beyond_api_window`).
+    source's walks counted of each channel (`walked`: `oldest_seen`, `beyond_api_window`),
+    given by every view, so a new one cannot show them by default.
     """
 
     visibility: Mapping[str, Visibility]
@@ -104,7 +105,7 @@ class ItemsView:
     shows_follow_names: bool
     proposals: bool = False
     unlisted: Visibility = "full"
-    walked: bool = True
+    walked: bool = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,10 +119,10 @@ class Seen:
     channels a propose item offered (`proposals`), each mirrored tracker source's own
     sync state in the mirror, which holds its teams (`team_states`, by source id, absent
     while there is none or when it could not be read), and whether the read counts over
-    every document of the namespace (`counted`, `source_passes.counts_decided`): where it
-    does not, a shared namespace source shows no figure its turns counted of a channel or
-    team, since a document they counted can carry a removal entry the caller does not
-    hold."""
+    every document of the namespace (`counted`, `source_passes.counts_decided`; every
+    constructor gives it): where it does not, a shared namespace source shows no figure
+    counted over its documents of a channel or team, by its turns or by the catalogue,
+    since a document they counted can carry a removal entry the caller does not hold."""
 
     admin_of: frozenset[str]
     op: str
@@ -129,13 +130,13 @@ class Seen:
     counts: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
     proposals: bool = False
     team_states: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
-    counted: bool = True
+    counted: bool = field(kw_only=True)
 
     def turns_shown(self, src: KnowledgeSource) -> bool:
-        """Whether the caller is shown what `src`'s turns counted of its channels or teams:
-        always for a source whose copies live in a mirror, where its items are judged by
-        the copies that admit the caller, and for a shared namespace source only where the
-        read is `counted`."""
+        """Whether the caller is shown what was counted over every document of `src`'s
+        channels or teams, by its turns or by the catalogue: always for a source whose
+        copies live in a mirror, where its items are judged by the copies that admit the
+        caller, and for a shared namespace source only where the read is `counted`."""
         return self.counted or not served(src)
 
     def view(self, src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]) -> ItemsView:
@@ -155,7 +156,8 @@ class Seen:
             copies = None if counts is None else counts.get(CHANNEL_ITEM + c.id, 0)
             private = private_item(mirrored=mirrored, private_source=private_source, held=_held(c))
             shown = visibility[c.id] = visible_item(private, mirrored, bool(copies), viewer)
-            if shown == "full" and copies is not None:
+            # A shared source's copies are counted whole, a hidden one's included.
+            if shown == "full" and copies is not None and self.turns_shown(src):
                 documents[c.id] = copies
         return ItemsView(
             visibility,
@@ -191,6 +193,7 @@ class Seen:
             source_access.listing_state(self.plan, src) if mirrored else "",
             shows_follow_names=True,
             unlisted=visible_item(mirrored, mirrored, False, viewer),
+            walked=self.turns_shown(src),
         )
 
 
@@ -228,7 +231,7 @@ async def read(
         plan = await source_access.prepare(org, [namespace])
     counts = await _counts(org, namespace, tallied, plan, op=op)
     team_states = await _team_states(org, namespace, [s for s in tracker if linear_mirrored(s)], op)
-    return Seen(admin_of, op, plan, counts, proposals, team_states, counted)
+    return Seen(admin_of, op, plan, counts, proposals, team_states, counted=counted)
 
 
 async def update_view(
@@ -364,10 +367,10 @@ def update_team_items(
     narrowed to an audience answers them as a list shows them to a reader who is no admin
     and whom no copy admits, over no team a turn has listed (`Seen.team_view`): no team
     item of a mirrored source, and every other item whole. It reads nothing and marks no
-    request."""
+    request. No team is listed, so nothing counted is shown (`counted` False)."""
     if not reach.narrowed():
         return [dict(item) for item in items]
-    view = Seen(frozenset(), "knowledge.source.update").team_view(src, [])
+    view = Seen(frozenset(), "knowledge.source.update", counted=False).team_view(src, [])
     return apply_team_items(items, view)
 
 
