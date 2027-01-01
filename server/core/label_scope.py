@@ -1391,6 +1391,21 @@ def keeps_every_row(scope: LabelScope, target: str) -> bool:
     return set(scope.shadows.get(shadow, ())).issuperset(scope.loaded.get(shadow, ()))
 
 
+def reads_plain(scope: LabelScope, target: str) -> bool:
+    """Whether `scope` reads `target` as the plain filter does (`LabelScope.plain`), by
+    the terms of the target's own name and its derived shadow's: every row of the target
+    and none of the shadow. A scope is plain exactly when it reads each of its targets so,
+    and a scope over many targets can read some of them so beside others it narrows. A
+    figure that a plain read of one target answers from the target's name alone does so
+    for each such target of a wider read too."""
+    shadow = naming.shadow_of(target)
+    if scope.summary_unread or scope.shadows_only or target in scope.unheld:
+        return False
+    return not any(
+        shadow in held for held in (scope.shadows, scope.capped, scope.own_only, scope.requested)
+    )
+
+
 def without_shadows(scope: LabelScope) -> LabelScope:
     """`scope` over its targets' own rows: no shadow row is read."""
     return _of_set(scope, 0)

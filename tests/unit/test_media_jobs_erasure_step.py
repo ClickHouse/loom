@@ -161,4 +161,6 @@ def test_a_job_row_saved_back_after_the_delete_runs_the_deleting_step_again(
 
     monkeypatch.setattr(census, "residue_census", found)
     with pytest.raises(saga_steps.ErasureResidueError):
-        asyncio.run(saga_steps._step_verify_residue("acme", "namespace", "team", {}))
+        asyncio.run(
+            saga_steps._step_verify_residue("acme", "namespace", "team", {}, {"detail": ""})
+        )
