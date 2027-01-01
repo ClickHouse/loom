@@ -129,8 +129,8 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         return True
 
     async def for_change(*_: Any, **__: Any) -> store.ChangeRows:
-        labels = [domain.AskLabel.of(r) for r in rows if r["requester"]]
-        return store.ChangeRows(rows, labels, apart=None)
+        asks = [r for r in rows if r["requester"]]
+        return store.ChangeRows(rows, [domain.AskLabel.of(r) for r in asks], None, len(asks))
 
     async def none_deleted(*_: Any, **__: Any) -> bool:
         return False
@@ -367,12 +367,16 @@ def test_fingerprint_ignores_spacing() -> None:
 
 
 def test_one_session_is_one_asker() -> None:
-    named = domain.requester("human:ann", "s-1", "r-1", "q-1")
-    assert named == domain.requester("human:ann", "s-1", "r-2", "q-2")
-    assert named != domain.requester("human:bob", "s-1", "r-1", "q-1")
-    by_run = domain.requester("human:ann", "-", "r-1", "q-1")
-    assert by_run == domain.requester("human:ann", "", "r-1", "q-2")
-    assert domain.requester("a", "-", "-", "q-1") != domain.requester("a", "-", "-", "q-2")
+    """Fails when a session, a run or a principal's asks that name neither count as more
+    than one asker, or two principals as one."""
+    named = domain.requester("human:ann", "s-1", "r-1")
+    assert named == domain.requester("human:ann", "s-1", "r-2")
+    assert named != domain.requester("human:bob", "s-1", "r-1")
+    by_run = domain.requester("human:ann", "-", "r-1")
+    assert by_run == domain.requester("human:ann", "", "r-1")
+    alone = domain.requester("a", "-", "-")
+    assert alone == domain.requester("a") != domain.requester("b")
+    assert alone not in {domain.requester("a", "s-1"), domain.requester("a", "", "r-1")}
 
 
 def test_open_after_accept_and_a_later_ask() -> None:
@@ -434,9 +438,15 @@ def _group(memory_id: str, fingerprint: str, at: datetime, **over: Any) -> domai
         "memory_id": memory_id, "memory_key": memory_id, "fingerprint": fingerprint,
         "action": "text", "value_sha256": "", "base_version": 1, "base_sha256": "a",
         "agent": "ann", "user_id": "-", "session_id": "-", "asked_by": "", "asked_agent": "bot",
-        "asked": 1, "agents": 1, "last_asked": at, "last_version": 7, **over,
+        "asked": 1, "agents": 1, "last_asked": at, "last_version": 7,
+        "place": domain.Place(at, memory_id, fingerprint), **over,
     }  # fmt: skip
     return domain.Group(**made)
+
+
+def _window(*groups: domain.Group) -> store.Window:
+    """A read of the open changes that found `groups` and no more."""
+    return store.Window(list(groups), None)
 
 
 def test_one_card_a_memory_the_last_asked_first() -> None:
@@ -528,8 +538,8 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     put: list[dict[str, Any]] = []
     later: list[Any] = []
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [unpin, gone]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(unpin, gone)
 
     async def keep(rows: Any) -> None:
         put.extend(rows)
@@ -560,9 +570,9 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
     async def head(*_: Any) -> MemoryRow:
         return _head()
 
-    async def open_changes(*_: Any, **__: Any) -> list[domain.Group]:
+    async def open_changes(*_: Any, **__: Any) -> store.Window:
         counts.append(sequential_reads_active())
-        return list(waiting)
+        return _window(*waiting)
 
     async def keep(rows: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
@@ -657,14 +667,17 @@ def _queue(
         *_: Any,
         memory_ids: Collection[str] = (),
         read: ReadFilters = WHOLE_NAMESPACE,
-        below: domain.Group | None = None,
+        below: domain.Place | None = None,
         **__: Any,
     ) -> Any:
         if counts is not None:
             counts.append(read)
-        after = waiting[waiting.index(below) + 1 :] if below is not None else waiting
+        places = [g.place for g in waiting]
+        after = waiting[places.index(below) + 1 :] if below is not None else waiting
         kept = [g for g in after if not memory_ids or g.memory_id in memory_ids]
-        return kept[: store.OPEN_READ_MAX]
+        window = kept[: store.OPEN_READ_MAX]
+        full = len(window) == store.OPEN_READ_MAX
+        return store.Window(window, window[-1].place if full else None)
 
     async def settling(_org: str, _ns: str, ids: Any, **__: Any) -> dict[str, list[MemoryRow]]:
         if heads_read is not None:
@@ -680,7 +693,7 @@ async def _judged() -> tuple[list[domain.Group], dict[str, list[MemoryRow]]]:
     the queue judges them (`_unsettled`), and the heads that read took."""
     heads: dict[str, list[MemoryRow]] = {}
     found = await store.open_changes("o", "n", label=LabelScope(("n",)))
-    waiting = await app._unsettled("o", "n", found, heads)
+    waiting = await app._unsettled("o", "n", found.changes, heads)
     return waiting, heads
 
 
@@ -691,7 +704,8 @@ def _opened(monkeypatch: pytest.MonkeyPatch, page: Callable[..., Awaitable[Any]]
     async def one(_org: str, _ns: str, memory_id: str, fingerprint: str, **_: Any) -> Any:
         found = await page()
         return next(
-            (g for g in found if (g.memory_id, g.fingerprint) == (memory_id, fingerprint)), None
+            (g for g in found.changes if (g.memory_id, g.fingerprint) == (memory_id, fingerprint)),
+            None,
         )
 
     monkeypatch.setattr(store, "open_changes", page)
@@ -994,8 +1008,8 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
     theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a12"
     heads = {_MID: _head(), theirs: _head(memory_id=theirs, memory_key="mine", user_id="u2")}
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [_group(_MID, "f1", _AT), _group(theirs, "f2", _LATER)]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(_group(_MID, "f1", _AT), _group(theirs, "f2", _LATER))
 
     async def texts(_org: str, _ns: str, shown: Any, **_: Any) -> dict[Any, domain.Asked]:
         return {pair: _texts(json.dumps(_NEW), "it moved") for pair in shown}
@@ -1361,8 +1375,10 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     async def keep(rows: Any) -> None:
         put.extend(rows)
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [_group(_MID, r["fingerprint"], _AT, value_sha256=sha256_value(_NEW)) for r in put]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(
+            *(_group(_MID, r["fingerprint"], _AT, value_sha256=sha256_value(_NEW)) for r in put)
+        )
 
     def close(coro: Any, name: str) -> None:
         coro.close()
@@ -1431,8 +1447,8 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
     revised: list[MemoryRow] = []
     put: list[dict[str, Any]] = []
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [text, unpin]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(text, unpin)
 
     def close(coro: Any, name: str) -> None:
         coro.close()
@@ -1486,8 +1502,8 @@ async def test_a_card_shows_the_newest_shared_head_its_caller_reads_and_notes_it
     _stored_heads(monkeypatch, lambda: [older, newer])
     _reads_set(monkeypatch, 7)
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [_group(_MID, "f1", _AT, value_sha256=sha256_value("another text"))]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(_group(_MID, "f1", _AT, value_sha256=sha256_value("another text")))
 
     async def texts(_org: str, _ns: str, shown: Any, **_: Any) -> dict[Any, domain.Asked]:
         return {pair: _texts(json.dumps("another text")) for pair in shown}
@@ -1518,8 +1534,8 @@ async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
     put: list[dict[str, Any]] = []
     later: list[Any] = []
 
-    async def page(*_: Any, **__: Any) -> list[domain.Group]:
-        return [change]
+    async def page(*_: Any, **__: Any) -> store.Window:
+        return _window(change)
 
     async def keep(rows: Any) -> None:
         put.extend(rows)
@@ -1557,8 +1573,8 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def keep(rows: Any) -> None:
         return None
 
-    async def none_open(*_: Any, **__: Any) -> list[domain.Group]:
-        return []
+    async def none_open(*_: Any, **__: Any) -> store.Window:
+        return _window()
 
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
     monkeypatch.setattr(store, "open_changes", none_open)
@@ -1623,7 +1639,7 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
 async def test_a_read_of_open_changes_runs_under_a_memory_ceiling() -> None:
     """Fails when a statement of a read of the open changes, the queue's or the one a
     decision names, runs with no memory ceiling: its cut of the namespace, the judging of
-    each slice, the read of the changes kept. A statement that held more than its slice
+    each range, the read of the changes kept. A statement that held more than its range
     would take the replica's memory instead of failing one request."""
     ceilings: list[Any] = []
 
@@ -1631,12 +1647,11 @@ async def test_a_read_of_open_changes_runs_under_a_memory_ceiling() -> None:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             ceilings.append(core_ch._ceilings_var.get())
             if " AS cuts" in sql:
-                return [{"cuts": [_MID]}]
-            if "groupArrayIf" in sql:
+                return [{"cuts": [(_MID, "f" * 16)]}]
+            if "WITH argMaxIf" in sql:
                 return []
-            return [
-                {"memory_id": _MID, "fingerprint": "f" * 64, "last_asked": datetime(2026, 1, 1)}
-            ]
+            at = datetime(2026, 1, 1)
+            return [{"memory_id": _MID, "fingerprint": "f" * 64, "last_asked": at, "keys": 1}]
 
     await store.open_changes("o", "n", label=LabelScope(("n",)), ch=Recording())
     await store.open_change("o", "n", _MID, "f" * 64, ch=Recording())

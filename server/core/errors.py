@@ -3058,9 +3058,9 @@ class BackendUnavailableError(LoomServerError):
     `configuration` category, which no SDK resends, as `memory.change_requests` and
     `memory.change_request_decide` do, when a statement of a read of the namespace's open
     changes needs more memory than one statement may hold: the read groups the
-    namespace's change rows a range of memory ids at a time, each far below it, so that is
-    a fault, or a memory with more change rows than fit under it. Nothing was filed or
-    decided.
+    namespace's change rows a range of memories and changes at a time, and reads the
+    changes it keeps a batch of their rows at a time, each far below it, so only a fault
+    reaches it. Nothing was filed or decided.
     `namespace.worklist` lists its change requests as unavailable then.
 
     A write filed under a person's login handle (docs/architecture/labels.md) answers it

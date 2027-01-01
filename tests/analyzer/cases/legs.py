@@ -1941,15 +1941,16 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     found = await change_requests.open_changes(ORG, NS, label=label, ch=ch)
     if c["scoped"]:
         await change_requests.open_changes(ORG, NS, read=own_user, label=label, ch=ch)
+        below = found.changes[-1].place
         await change_requests.open_changes(
-            ORG, NS, memory_ids=[_REF_MID], read=own_user, label=label, below=found[-1], ch=ch
+            ORG, NS, memory_ids=[_REF_MID], read=own_user, label=label, below=below, ch=ch
         )
         await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
         await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], read=own_user, ch=ch)
         await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, read=own_user, ch=ch)
     else:
         await change_requests.open_changes(
-            ORG, NS, read=own_session, label=_REMOVED_OUT, below=found[-1], ch=ch
+            ORG, NS, read=own_session, label=_REMOVED_OUT, below=found.changes[-1].place, ch=ch
         )
         await change_requests.open_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
         await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
@@ -1959,9 +1960,10 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
-# One open change, so the page below it renders: one cut, so each bound of a range renders;
-# the change waiting in each range; and its whole read, whose decision read carries the
-# waiting read inside it.
+# One open change, so the page below it renders: two cuts, so a range bound below, one
+# bound on both sides and one bound above render; the change waiting in each range; its
+# whole read, whose decision read carries the waiting read inside it; and what one change
+# holds, which one row answers.
 _CHANGE_ROWS = rows_by_substring(
     {
         " AS agents": [
@@ -1985,10 +1987,16 @@ _CHANGE_ROWS = rows_by_substring(
                 "labels": [],
             }
         ],
-        " AS cuts": [{"cuts": [_REF_MID]}],
+        " AS cuts": [{"cuts": [(_REF_MID, "1" * 16), (_REF_MID, "8" * 16)]}],
         "HAVING asked > 0": [
-            {"memory_id": _REF_MID, "fingerprint": "a" * 64, "last_asked": datetime(2026, 1, 1)}
+            {
+                "memory_id": _REF_MID,
+                "fingerprint": "a" * 64,
+                "last_asked": datetime(2026, 1, 1),
+                "keys": 1,
+            }
         ],
+        " AS stored": [{"labels": [], "stored": 1}],
     }
 )
 

@@ -42,6 +42,11 @@ CARD_SUGGESTIONS: Final = 20
 LISTED_MAX: Final = 1_000
 # not a setting: the hex digits that tell one asker and session from another
 _REQUESTER_HEX: Final = 32
+# not a setting: the asks of one change a caller's read scope holds, past which a new
+# session's or run's ask is filed as its principal's ask that names neither (`requester`),
+# which replaces that one: a change's rows are bounded by the principals that ask it, and
+# not by the calls they make.
+MAX_ASKS: Final = 1_000
 # The `requester` of the decision row.
 DECISION: Final = ""
 # The refusal of an accept of an ask a build that records no label filed.
@@ -89,10 +94,11 @@ def _normalized(value: Any) -> str:
     return _WHITESPACE.sub(" ", unicodedata.normalize("NFC", text)).strip()
 
 
-def requester(actor: str, session_id: str, run_id: str, request_id: str) -> str:
-    """Who asks and in which session or run, hashed: a session that asks again replaces its
-    own row. A call that names neither is an asker of its own."""
-    within = named(session_id) or named(run_id) or request_id
+def requester(actor: str, session_id: str = "", run_id: str = "") -> str:
+    """Who asks and in which session or run, hashed: a session or run that asks again
+    replaces its own row, and so does a principal's ask that names neither, which is one
+    asker, the principal's own."""
+    within = named(session_id) or named(run_id) or ""
     return sha256_text(f"{actor}\0{within}")[:_REQUESTER_HEX]
 
 
@@ -211,6 +217,15 @@ class Asked(NamedTuple):
 NOT_ASKED: Final = Asked("", "", AskLabel(recorded=False))
 
 
+class Place(NamedTuple):
+    """Where the read that judged a change placed it in the order of the open ones, the
+    last asked first, which a read of the next ones reads below."""
+
+    last_asked: datetime
+    memory_id: str
+    fingerprint: str
+
+
 @dataclass(frozen=True)
 class Group:
     """One asked change of one memory, every ask of it counted: a row of the open page. It
@@ -233,6 +248,9 @@ class Group:
     agents: int
     last_asked: datetime
     last_version: int
+    # Its place when it was judged open, which a change asked again after that statement
+    # keeps, so a read of the next ones below it reads none of this read's again.
+    place: Place
     # The label of each ask that names a namespace, a removal or an item, once each: a
     # reader is shown the change only when it is served every one.
     labels: tuple[AskLabel, ...] = ()

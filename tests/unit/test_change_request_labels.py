@@ -263,10 +263,12 @@ async def _asks(
     prefix: str,
     at: int = 0,
     labelled: bool = False,
+    change: str = "",
 ) -> list[str]:
     """`n` open changes of the memory at `key`, one ask of `REWRITTEN` each, asked `at`
     seconds and on past a fixed moment, one a second; with `labelled`, each asker read a
-    row of `ASKED_SET`. Their fingerprints, the oldest first."""
+    row of `ASKED_SET`; with `change`, `n` asks of that one change, each by a session of its
+    own. Their fingerprints, the oldest first."""
     (head,) = _live(store, key).values()
     await table.execute(
         """
@@ -276,7 +278,8 @@ async def _asks(
           decided_by, decided_at, version, input_namespaces, label_set_id, reach_removed,
           label_recorded)
         SELECT {org:String}, {ns:String}, {mid:UUID},
-          lower(hex(SHA256(concat({prefix:String}, toString(number))))),
+          if({change:String} != '', {change:String},
+            lower(hex(SHA256(concat({prefix:String}, toString(number)))))),
           concat({prefix:String}, toString(number)), {key:String}, 'a', {user:String}, '-',
           'text', {value:String}, '', {version:UInt64}, '', 'process:sa:helper', 'bot', '',
           toDateTime64('2026-12-01 09:00:00', 3) + toIntervalSecond({at:UInt32} + number),
@@ -286,8 +289,11 @@ async def _asks(
         """,
         {"org": ORG, "ns": NS, "mid": memory_id, "key": key, "user": head["user_id"],
          "value": json.dumps(REWRITTEN), "version": int(head["version"]), "prefix": prefix,
-         "at": at, "labelled": labelled, "read": READ_S, "set": ASKED_SET, "n": n},
+         "at": at, "labelled": labelled, "read": READ_S, "set": ASKED_SET, "n": n,
+         "change": change},
     )  # fmt: skip
+    if change:
+        return [change] * n
     return [hashlib.sha256(f"{prefix}{i}".encode()).hexdigest() for i in range(n)]
 
 
@@ -298,9 +304,11 @@ def _bot_reads(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
     monkeypatch.setattr(invocation, "call_transport", lambda: "mcp")
 
 
-async def _suggest(memory_id: str, value: str = REWRITTEN) -> Any:
+async def _suggest(memory_id: str, value: str = REWRITTEN, **sent: Any) -> Any:
     return await app.suggest(
-        SuggestChangeInput(org=ORG, namespace=NS, memory_id=memory_id, action="text", value=value)
+        SuggestChangeInput(
+            org=ORG, namespace=NS, memory_id=memory_id, action="text", value=value, **sent
+        )
     )
 
 
@@ -612,9 +620,9 @@ async def test_a_change_the_caller_is_not_shown_takes_no_place_in_a_read_of_the_
     windows: list[int] = []
     open_changes = change_store.open_changes
 
-    async def counted(*args: Any, **kwargs: Any) -> list[domain.Group]:
+    async def counted(*args: Any, **kwargs: Any) -> change_store.Window:
         found = await open_changes(*args, **kwargs)
-        windows.append(len(found))
+        windows.append(len(found.changes))
         return found
 
     monkeypatch.setattr(change_store, "open_changes", counted)
@@ -713,6 +721,191 @@ async def test_each_row_of_a_change_is_read_at_its_newest_version(
         "SELECT version FROM loom.memory_change_requests WHERE requester != '' ORDER BY version"
     )
     assert [r["version"] for r in await table.query_all(stored)] == [1, 2]
+
+
+async def test_the_changes_of_one_memory_are_judged_in_ranges_and_read_in_batches(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of the open changes cuts the rows by memory alone, so one memory's
+    changes fall in one range however many they are, or reads the changes it keeps whole
+    in one statement however many rows they hold: that statement would hold whatever the
+    memory's asks hold. One memory's 4 changes of 2 asks, beside 4 hidden ones, are judged
+    in ranges of 3 rows and read whole 2 rows a statement, and every list page, its
+    cursor, the count the limit reads and the worklist's entries are those of one range
+    and one statement."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
+    memory_id = await _pinned(store)
+    changes = [hashlib.sha256(f"change-{i}".encode()).hexdigest() for i in range(4)]
+    for i, change in enumerate(changes):
+        await _asks(table, store, memory_id, n=2, prefix=f"c{i}-", at=2 * i, change=change)
+    await _asks(table, store, memory_id, n=4, prefix="hidden-", at=10, labelled=True)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    statements: dict[str, int] = {}
+    cut, batched = change_store._slices, change_store._batched
+
+    def ranges(memory: str, cuts: Sequence[Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+        statements["ranges"] = max(statements.get("ranges", 0), len(cuts) + 1)
+        return cut(memory, cuts)
+
+    def batches(kept: Sequence[tuple[Any, ...]]) -> Iterator[list[tuple[str, str]]]:
+        made = list(batched(kept))
+        statements["batches"] = max(statements.get("batches", 0), len(made))
+        return iter(made)
+
+    monkeypatch.setattr(change_store, "_slices", ranges)
+    monkeypatch.setattr(change_store, "_batched", batches)
+
+    async def read(rows: int, batch: int) -> tuple[list[dict[str, Any]], int, list[Any]]:
+        monkeypatch.setattr(change_store, "OPEN_READ_SLICE", rows)
+        monkeypatch.setattr(change_store, "OPEN_READ_BATCH", batch)
+        statements.clear()
+        pages, cursor = [], ""
+        while True:
+            asked = ChangeRequestsInput(org=ORG, namespace=NS, limit=1, cursor=cursor)
+            page = await app.list_cards(asked)
+            pages.append(page.model_dump())
+            if not (cursor := page.next_cursor):
+                break
+        _, _, entries = await app.waiting_for_worklist(ORG, NS, 10, None)  # type: ignore[arg-type]
+        return pages, await app._shown_total(ORG, NS), entries
+
+    whole = await read(1_000, 1_000)
+    (card,) = whole[0][0]["cards"]
+    assert [s["fingerprint"] for s in card["suggestions"]] == changes[::-1]
+    assert [s["asked"] for s in card["suggestions"]] == [2] * 4
+    assert (whole[1], statements) == (4, {"ranges": 1, "batches": 1})
+    assert await read(3, 2) == whole
+    assert statements["ranges"] > 2 and statements["batches"] > 1
+
+
+@pytest.mark.parametrize("meanwhile", ["asked", "erased"])
+async def test_a_change_asked_or_erased_while_a_read_judges_it_is_listed_once_or_not_at_all(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    """Fails when the next read of the open changes goes below the last one the read
+    before found whole, or when a change found whole with no ask is listed: between the
+    statement that judged a read of two and the one that reads them whole, the last of
+    them is asked again, so a read below it as found would take the changes above it
+    again, or its only ask is erased, which leaves the decision it was asked after, so the
+    list would name a change of no action. The next read goes below the place the judging
+    statement gave it, and a change with no ask left is not read: the list holds each
+    change once, and none erased."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 2)
+    memory_id = await _pinned(store)
+    changes = await _asks(table, store, memory_id, n=4, prefix="c", at=1)
+    closed = {**_asked_by_an_older_build(memory_id, _version(store)), "fingerprint": changes[2],
+              "requester": "", "state": "closed", "decided_at": datetime(2026, 12, 1, 9)}  # fmt: skip
+    await table.insert("loom.memory_change_requests", [closed])
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    read, armed = table.query_all, [meanwhile]
+
+    async def judged_then_read(sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if armed and "WITH argMaxIf" in sql:
+            if armed.pop() == "asked":
+                await _asks(table, store, memory_id, n=1, prefix="late", at=60, change=changes[2])
+            else:
+                await table.execute(
+                    "DELETE FROM loom.memory_change_requests"
+                    " WHERE fingerprint = {fp:String} AND requester != ''",
+                    {"fp": changes[2]},
+                )
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(table, "query_all", judged_then_read)
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    (card,) = listed.cards
+    shown = [s.fingerprint for s in card.suggestions]
+    if meanwhile == "asked":
+        assert shown == [changes[2], changes[3], changes[1], changes[0]]
+    else:
+        assert shown == [changes[3], changes[1], changes[0]]
+
+
+async def test_a_list_past_its_cap_reads_the_older_changes_below_where_it_judged_the_last(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list that stops past `LISTED_MAX` reads the older changes of the memory
+    it lists below the last change of its stop as found whole: that change is asked again
+    between the statement that judged it and the one that reads it whole, so a read below
+    it as found would take the listed memory's newer change of the same read again. The
+    read goes below the place the judging statement gave it, and the card holds each
+    change once."""
+    monkeypatch.setattr(change_store, "OPEN_READ_MAX", 3)
+    monkeypatch.setattr(app, "LISTED_MAX", 1)
+    first = await _pinned(store)
+    second = await _pinned(store, key="builds")
+    older = await _asks(table, store, first, n=2, prefix="older", at=1)
+    (stop,) = await _asks(table, store, first, n=1, prefix="stop", at=4)
+    await _asks(table, store, second, key="builds", n=1, prefix="second", at=5)
+    (newest,) = await _asks(table, store, first, n=1, prefix="newest", at=6)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    read, armed = table.query_all, [True]
+
+    async def judged_then_read(sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if armed and "WITH argMaxIf" in sql:
+            armed.pop()
+            await _asks(table, store, first, n=1, prefix="late", at=60, change=stop)
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(table, "query_all", judged_then_read)
+    listed = await app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS))
+    (card,) = listed.cards
+    assert (card.memory_id, listed.truncated) == (first, True)
+    assert [s.fingerprint for s in card.suggestions] == [stop, newest, older[1], older[0]]
+
+
+async def test_the_asks_of_a_change_add_no_row_past_the_sessions_that_ask_it(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a change stores a row a call, with no bound on the rows every read of it
+    groups: a principal's asks that name no session or run would each add one, as would a
+    new session each call. A principal's asks that name neither are one asker, whose row
+    the next replaces; past `MAX_ASKS` asks of the change in the caller's read scope a new
+    session's ask is filed as that one, with the session it came from for its erasure, and
+    a session that asked already keeps its own row. The answer counts the askers of the
+    rows it is served."""
+    monkeypatch.setattr(app, "MAX_ASKS", 3)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    alone = [await _suggest(memory_id) for _ in range(2)]
+    assert [(a.recorded, a.asked, a.agents) for a in alone] == [(True, 1, 1)] * 2
+    assert (await _suggest(memory_id, session_id="s-1")).asked == 2
+    await _asks(table, store, memory_id, n=1, prefix="other", change=ASKED_FP)
+    past = [await _suggest(memory_id, session_id=s) for s in ("s-2", "s-3", "s-1")]
+    assert [a.asked for a in past] == [3, 3, 3]
+    rows = await _rows(table, "requester", "asked_session")
+    principal = domain.requester(app.writer_actor())
+    assert [(r["requester"] == principal, r["asked_session"]) for r in rows] == [
+        (False, ""),
+        (True, "s-3"),
+        (False, "s-1"),
+    ]
+
+
+async def test_an_ask_past_the_bound_answers_a_caller_as_one_below_it(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what an ask answers turns on asks of the change its caller is not
+    served: 3 asks it is not served put the change past `MAX_ASKS`, so its ask is filed as
+    its principal's, and it still answers as the change's one asker, as below them."""
+    monkeypatch.setattr(app, "MAX_ASKS", 3)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    await _asks(table, store, memory_id, n=1, prefix="h", change=ASKED_FP, labelled=True)
+    below = await _suggest(memory_id, session_id="s-1")
+    await _asks(table, store, memory_id, n=2, prefix="i", at=5, change=ASKED_FP, labelled=True)
+    past = [await _suggest(memory_id, session_id=s) for s in ("s-2", "s-3")]
+    answered = {(a.recorded, a.asked, a.agents, a.rejected_on) for a in (below, *past)}
+    assert answered == {(True, 1, 1, None)}
+    principal = domain.requester(app.writer_actor())
+    rows = await _rows(table, "requester", "asked_session")
+    assert [r["asked_session"] for r in rows if r["requester"] == principal] == ["s-3"]
+    assert len(rows) == 5
 
 
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "unlabelled"])
@@ -917,7 +1110,7 @@ async def test_the_open_read_holds_the_changes_of_the_callers_read_scope(
     await table.insert("loom.memory_change_requests", rows)
     found = await change_store.open_changes(ORG, NS, label=_EVERY_LABEL, read=read)
     names = {mid: name for name, mid in ids.items()}
-    assert sorted(names[g.memory_id] for g in found) == shown
+    assert sorted(names[g.memory_id] for g in found.changes) == shown
 
 
 async def test_a_change_asked_by_a_build_that_records_no_label_is_not_accepted(

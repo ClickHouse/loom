@@ -4959,7 +4959,7 @@ person's own call, writes the memory from it.
   namespace (`change_requests._served`); a decision on any other answers as one on a
   change nobody asked for, and each decision notes the asks' labels on its audit rows. The
   read of the open changes judges those labels in its statement too
-  (`store.change_requests._served_sql`, by `label_scope.namespaces_sql`), so a change the
+  (`store.change_requests._unserved_sql`, by `label_scope.namespaces_sql`), so a change the
   reader is not served takes no place in it. A reader kept to one user or session is
   shown and counted a change by its asks there and every decision on it, the labels of
   every ask judged, so a change asked only of another copy of the memory, as a restore
@@ -4977,9 +4977,15 @@ person's own call, writes the memory from it.
   filed while the copy ran, right after it (`decision_moves._carry_ask_labels`).
 - **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
   action and the text with its spacing normalized) and the asker (`requester`: a hash of the
-  actor and the session, run or request). Two agents that ask at once insert two rows, so no
-  count is read and written back. The decision is a row of the same change with no
-  requester.
+  actor and the session or run, or of the actor alone for an ask that names neither, so the
+  actor's next such ask replaces it). Two agents that ask at once insert two rows, so no
+  count is read and written back. Past `MAX_ASKS` (1,000) asks of a change in the caller's
+  read scope, a new session's or run's ask is filed under the actor's own key
+  (`change_requests._filed_as`): a change holds at most 1,000 asks of a read scope and one
+  an actor past them, however many calls ask it. The count behind that choice is never
+  answered, and the answer counts the change's askers only for a caller served every ask
+  of it, the caller alone otherwise, so the key turns on nothing hidden from it. The
+  decision is a row of the same change with no requester.
 - **Open or settled.** A change is open when its last ask is later than its decision, and a
   rejected one never is. A read compares each open change with the memory's head and leaves
   out one the memory already shows (`is_settled`), then closes it after the response with a

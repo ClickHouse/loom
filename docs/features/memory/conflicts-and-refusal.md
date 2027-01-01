@@ -641,17 +641,18 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   changes reads its whole slice on each request. A read groups the namespace's change rows
   whoever calls, so the changes the caller is not shown add to what it reads and to
   nothing it answers, and the answer leaves out its store figures. It cuts those rows by
-  memory id into ranges of about 200,000 rows and groups each in a statement of its own,
-  then reads whole the 5,000 changes it keeps, so the number of its statements grows with
-  the namespace's rows too. A statement holds what its range holds, at most 69 MiB from
-  20,000 to 1,000,000 open changes and over 1 to 900 parts of the table, where one
-  statement grouping the whole namespace held up to 847 MiB, and 233 MiB even with its
-  groups spilled to disk. Past 256 MiB a statement is refused, 503
-  `open_changes_past_ceiling`, `retryable` false and of the `configuration` category: that
-  is a fault, or a memory with more change rows than fit under it, since no cut splits one
-  memory's rows. A change of a memory the caller may not read is left out once its head is
-  read, so one whose memory was labelled after its asks were filed still takes a place in
-  a read.
+  memory and change into ranges of about 200,000 rows, so one memory's changes can fall in
+  several, groups each in a statement of its own, then reads whole the 5,000 changes it
+  keeps, 50,000 of their rows a statement, so the number of its statements grows with the
+  namespace's rows too. A change stores a bounded number of asks (below), so no statement
+  holds more than its share: from 50,000 to 1,000,000 change rows, of changes asked once
+  or 1,000 times, over 300 to 900 parts of the table, the largest held 69 MiB, where one
+  statement grouping the whole namespace held up to 847 MiB. Past 256 MiB a statement is
+  refused, 503 `open_changes_past_ceiling`, `retryable` false and of the `configuration`
+  category, which only a fault reaches, or one change of more than about a million rows,
+  which the bound on asks keeps a change from reaching. A change of a memory the caller
+  may not read is left out once its head is read, so one whose memory was labelled after
+  its asks were filed still takes a place in a read.
 - **What the agent read.** A request records the
   [label](../../architecture/labels.md#revisions) the agent's own `memory.update_by_id` of
   the memory would take from what its run read, and is refused as that write is: 422
@@ -668,8 +669,11 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   false, since the same request is refused again: ask from a run that read fewer labelled
   items.
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
-  are one change with `asked` (sessions) and `agents`. A session that asks twice counts
-  once.
+  are one change with `asked` (sessions) and `agents`. A session or run that asks twice
+  counts once, and so do the asks of one caller (its token's subject) that name neither.
+  A change stores up to 1,000 asks in the caller's read scope; past them, a new session's
+  or run's ask is stored as that caller's ask that names neither, in its place: the change
+  waits from it, and `asked` counts it once.
 - **A rejected change stays rejected.** The next refusal of the same change carries
   `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
 - **A change that already happened leaves the list**: the memory holds the text, lost its

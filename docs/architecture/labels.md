@@ -4404,16 +4404,20 @@ not served takes no place in it; each change it reads is judged again
 (`label_scope.admits`), and one the read let in and the scope does not admit is left out.
 What a read reads still grows with the changes it groups, those the caller is not shown
 among them, and so does the number of its statements: it cuts the namespace's change rows
-by memory id into ranges of about 200,000 rows (`store.change_requests.OPEN_READ_SLICE`),
-groups each in a statement of its own with no FINAL, each row at its newest version by
-`argMax` of the version, and reads whole only the changes it keeps
+by (memory id, fingerprint) into ranges of about 200,000 rows
+(`store.change_requests.OPEN_READ_SLICE`), so a change's rows fall in one range and a
+memory's changes in several, groups each in a statement of its own with no FINAL, each
+row at its newest version by `argMax` of the version, and reads whole only the changes it
+keeps, 50,000 of their rows a statement, each row's key at its newest version read first
 (`store.change_requests._open_sql`). The answer leaves out the store figures of all of
-them. A statement holds what its range holds, at most 69 MiB from 20,000 to 1,000,000 open
-changes over 1 to 900 parts, where a FINAL statement, which holds a block of each part it
-merges, held up to 847 MiB, and one grouping of the whole namespace with its groups
-spilled to disk 233 MiB, each file it spilled holding a buffer while they merged. So the
-256 MiB ceiling past which a statement is refused (`open_changes_past_ceiling`) catches a
-fault, or a memory with more change rows than fit under it, whose rows no cut splits. The
+them. A change stores at most 1,000 asks of a read scope and one a principal past them
+(`change_requests.MAX_ASKS`), so a statement holds a bounded share of rows: at most 69 MiB
+over 50,000 to 1,000,000 change rows, of changes asked once or 1,000 times, in 300 to 900
+parts, where a FINAL statement of the whole namespace, which holds a block of each part
+it merges, held 85 MiB over 25 parts and up to 847 MiB over 310, and one statement reading
+1,000 changes of 1,000 asks whole 419 MiB. So the 256 MiB ceiling past which a statement
+is refused (`open_changes_past_ceiling`) catches a fault, or one change of more than
+about a million rows, which the bound on asks keeps a change from reaching. The
 list, the limit and a decision judge every ask's label, one under another copy of the
 memory than the caller's read scope keeps too, and count, date and show a change by its
 asks in that scope, so a change asked only of another copy answers as one nobody asked
