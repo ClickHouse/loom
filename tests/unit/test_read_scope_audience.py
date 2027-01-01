@@ -129,6 +129,7 @@ def test_each_op_refused_under_an_audience_answers_content_and_is_served_to_a_pi
     """The gate reads an audience only for an op whose answer holds content, so an entry
     that answers none would refuse nothing; an op refused to a pinned token as well
     belongs to `NARROW_REFUSED_OPS`."""
+    assert AUDIENCE_REFUSED_OPS == frozenset(SOURCE_PROBES)
     for name in AUDIENCE_REFUSED_OPS:
         assert name in OPERATIONS_BY_NAME, name
         assert returns_content(OPERATIONS_BY_NAME[name]), name
