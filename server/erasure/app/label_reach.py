@@ -366,7 +366,8 @@ async def _kept(
     memory that stays still cites: one whose live link names it, which a key the step
     takes holds, and one a link held for retry names (`held`): one of the target's own
     rows (None), whose retry links whatever row each of its keys then holds, and one of
-    rows stored apart that names a memory of the shadow that stays, which its retry links.
+    rows stored apart whose retry links a memory of the shadow that stays to that turn
+    (`projection_failures.held_link_turns`).
     A memory stays while the authority holds it, a tombstoned one too, and the step does
     not take it; one the authority no longer holds is gone, and its retry gives it up.
     Under the Postgres authority, whose heads are the memories, that is a head left after
