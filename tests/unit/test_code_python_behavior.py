@@ -196,6 +196,9 @@ async def test_only_an_unambiguous_behavior_question_can_move_a_check(query: str
         _CHECK.replace("resolve", "different"),
         "def resolve(value):\n    match value:\n        case {'new': NO_VALUE}:\n            return value is NO_VALUE\n",
         "def resolve(value):\n    async def NO_VALUE(): ...\n    return value is NO_VALUE\n",
+        "def resolve[NO_VALUE](value):\n    return value is NO_VALUE\n",
+        "def resolve[*NO_VALUE](value):\n    return value is NO_VALUE\n",
+        "def resolve[**NO_VALUE](value):\n    return value is NO_VALUE\n",
         "def resolve(items):\n    return [x is NO_VALUE for NO_VALUE in items]\n",
     ],
 )
@@ -376,6 +379,18 @@ async def test_a_named_match_cannot_change_a_promotion_on_cursor_retry(
     assert later == await _window(_state(), rows, query, top_k=6, allow=False)
     assert first[:3] + later[3:] == later
     assert sorted(u.unit_id for u in later) == sorted(u.unit_id for u in rows)
+
+
+@pytest.mark.parametrize("query", [_MARKER, _METHOD])
+async def test_two_implementations_of_the_public_function_in_one_package_keep_the_order(
+    query: str,
+) -> None:
+    rows = _pool() if query == _MARKER else _method_pool()
+    rows[2] = _unit(
+        "field", 3, "src/record/legacy.py", 'def field():\n    """Generate __format__."""\n'
+    )
+    rows[2].unit_id = "second-definition"
+    assert await _window(_state(), rows, query) == await _window(_state(), rows, query, allow=False)
 
 
 @pytest.mark.parametrize("query", [_MARKER, _METHOD])

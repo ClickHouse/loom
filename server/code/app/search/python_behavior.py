@@ -76,7 +76,7 @@ def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit
         and u.symbol.partition("::")[2] in public
         and (not method or name in u.body[:MAX_BODY_CHARS])
     ]
-    if len({u.path.rpartition("/")[0] for u in candidates}) != 1:
+    if len({u.path for u in candidates}) != 1:
         return None
     return name, method, owner, candidates[0]
 
@@ -90,6 +90,8 @@ def _bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str]:
                 counts[bound] += 1
             case ast.arg(arg=arg):
                 counts[arg] += 1
+            case ast.TypeVar() | ast.ParamSpec() | ast.TypeVarTuple():
+                counts[node.name] += 1
             case ast.alias():
                 counts[node.asname or node.name.partition(".")[0]] += 1
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
