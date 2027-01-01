@@ -224,9 +224,13 @@ async def test_the_in_use_reads_see_a_live_grant_and_an_org_of_grants_alone(dsn:
     assert not await steps_pg.pg_holds_org(unique_org("grants-none"))
 
 
-async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) -> None:
+async def test_the_index_reads_a_live_grant_stored_under_an_address(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """What keeps an address's invited row in the router's index: a live grant of the org
-    under any spelling of the address, never a revoked, ended or pending one."""
+    under any spelling of the address that holds an ASCII '@', as the invited rows' writers
+    require, never a revoked, ended or pending one. A subject past ASCII with no '@' is
+    never read back."""
     ended = datetime.now(UTC) - timedelta(minutes=1)
     await pg_grants.write(
         [
@@ -236,13 +240,27 @@ async def test_the_index_reads_a_live_grant_stored_under_an_address(dsn: str) ->
             _grant(subject="asked@example.com", status="pending"),
             # A spelling only NFKC folds, which the router keys as wide@example.com.
             _grant(namespace="wide", subject="\uff37IDE@example.com"),
+            # Keyed as kim@example.com too, but its '@' is the fullwidth one.
+            _grant(namespace="fullwidth", subject="kim\uff20example.com"),
+            _grant(namespace="handle", subject="jos\u00e9"),
         ]
     )
+    read: list[str] = []
+    subjects = pg_grants.subjects
+
+    async def noted(where: str, *args: Any) -> list[str]:
+        found = await subjects(where, *args)
+        read.extend(found)
+        return found
+
+    monkeypatch.setattr(pg_grants, "subjects", noted)
     assert await identity_index.granted(ORG, " ann@EXAMPLE.com ")
     assert await identity_index.granted(ORG, "wide@example.com")
+    assert not await identity_index.granted(ORG, "kim@example.com")
     assert not await identity_index.granted(unique_org("grants-none"), "ann@example.com")
     for subject in ("gone@example.com", "ended@example.com", "asked@example.com"):
         assert not await identity_index.granted(ORG, subject)
+    assert set(read) == {"Ann@Example.com", "\uff37IDE@example.com"}
 
 
 async def test_the_index_read_of_a_grant_takes_the_address_and_wide_subject_indexes(

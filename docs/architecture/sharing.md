@@ -1387,7 +1387,8 @@ path, and of whose an address is, do too:
   it off (`identity_index.named` and `identity_index.granted`), for a claim release, a
   namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. They
   run only on a cell, under the Postgres authority: the account read takes in other active
-  accounts of the org, and the grant read the org's grants whose subject is past ASCII;
+  accounts of the org, and the grant read the org's grants whose subject is past ASCII and
+  holds an ASCII '@';
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the

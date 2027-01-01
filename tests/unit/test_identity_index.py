@@ -29,6 +29,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
+from server.router import identity as router_identity
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
@@ -301,6 +302,13 @@ async def test_the_holders_reads_count_no_work_on_the_request(
     assert router == [("remove", removed)]
 
 
+def test_the_router_graces_follow_the_add_to_write_bound() -> None:
+    """A settled remove spares a row for twice the bound an account writer lands its write
+    within after its add, and a reconcile pass's `t0` lies ten times that bound back."""
+    assert router_identity.SETTLED_GRACE_S == 2 * self_signup.CLAIM_TTL_S
+    assert router_identity.RECONCILE_GRACE_S == 10 * self_signup.CLAIM_TTL_S
+
+
 @pytest.mark.parametrize(
     ("email", "match"),
     # An ASCII address and one past it, each with a subject that keys as it.
@@ -310,8 +318,9 @@ async def test_a_grant_is_found_as_the_router_keys_its_subject(
     monkeypatch: pytest.MonkeyPatch, email: str, match: str
 ) -> None:
     """The org's live grants under the key's lower case, and those whose subject is past
-    ASCII, are read back, and each is compared as the router keys it: a spelling only NFKC
-    folds matches, and a subject that holds the key inside it does not."""
+    ASCII and holds an ASCII '@', are read back, and each is compared as the router keys
+    it: a spelling only NFKC folds matches, and a subject that holds the key inside it does
+    not."""
     asked: list[tuple[str, tuple[Any, ...]]] = []
     stored = ["\uff4a\uff4f\uff41\uff4e\uff4e@x.com"]  # joann@x.com once NFKC'd
 
@@ -326,7 +335,7 @@ async def test_a_grant_is_found_as_the_router_keys_its_subject(
     where, args = asked[0]
     assert where.startswith("org = $1 AND ")
     assert LIVE_GRANT in where
-    assert pg_registry.folded_or_wide("subject", "$2") in where
+    assert where.endswith(f"AND {identity_index._GRANTED_SUBJECT}")
     assert args == ("acme", email)
 
 

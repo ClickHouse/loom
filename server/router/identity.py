@@ -45,11 +45,12 @@ EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
 # writer runs its add and its write within (`self_signup.CLAIM_TTL_S`), so a write that
 # lands after the pass read its page keeps the row its add made.
 RECONCILE_GRACE_S = 600  # not a setting: a correctness margin, not a capacity
-# How long a settled remove spares a row an add refreshed: twice that bound. Its caller read
-# that no account names the address, another writer's add may land after that read, and that
-# writer's account write lands within the bound; the caller's reads and post take seconds
-# (statement timeouts, `cell_router_timeout_s`). A reconcile's adds refresh every row they
-# write, so for this long after an org's pass a settled remove deletes nothing.
+# How long a settled remove spares a row an add refreshed: twice `self_signup.CLAIM_TTL_S`,
+# the same add-to-write bound. Its caller read that no account names the address, another
+# writer's add may land after that read, and that writer's account write lands within the
+# bound; the caller's reads and post take seconds (statement timeouts,
+# `cell_router_timeout_s`). A reconcile's adds refresh every row they write, so for this
+# long after an org's pass a settled remove deletes nothing.
 SETTLED_GRACE_S = 120  # not a setting: a correctness margin, not a capacity
 # How long the owner row of a personal org that never got an account outlives the org's
 # creation: its owner's first sign-in finishes within minutes, or comes back later. Past
