@@ -415,7 +415,8 @@ self-signup leaves the session without a token, and the primer says how to get o
 ## Next
 
 - [Why not just inline comments or regression tests?](overview.md#why-not-just-inline-comments-or-regression-tests):
-  which clients inject a linked memory, and where a comment or a test still belongs.
+  which clients add a file's memories on their own, which leave that call to the agent,
+  and where a comment or a test still belongs.
 - [Switch coding agents with shared project memory](../use-cases/agent-memory.md#switch-coding-agents-with-shared-project-memory).
 - [Your first agent](first-agent.md): the same memory from your own code with the SDK.
 - [Agent integration](../guides/agent-integration.md): what to save, when to search, and
