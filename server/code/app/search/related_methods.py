@@ -10,6 +10,7 @@ from server.code.app.search.factory_member import VerifyFactory, select_decorato
 from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
+from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.priors import query_names_file
 from server.code.app.search.receiver_methods import select_receiver
@@ -141,6 +142,13 @@ async def place_related(
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", *_SCRIPT)):
         return ranked
+    if (
+        ranked[0].path.endswith(".go")
+        and _eligible(st, ranked, query, fixed=3)
+        and (path := select_go_path(ranked, query, duplicates))
+        and _eligible(st, ranked, query, fixed=path.fixed)
+    ):
+        return _place(st, ranked, path.query, duplicates, path.selected, fixed=path.fixed)
     # The outline and its constructor can have separate definition hits.
     # Keep the leading slots and use at most two for the Java methods.
     java = ranked[0].path.endswith(".java")
