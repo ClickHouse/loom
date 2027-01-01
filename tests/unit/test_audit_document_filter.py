@@ -308,6 +308,7 @@ async def test_the_answer_names_the_hashes_it_matched(
         "document_hmacs": None,
         "document_sha256s": None,
         "document_sha256_of": None,
+        "documents_withheld": None,
     }
 
 

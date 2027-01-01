@@ -2798,6 +2798,26 @@ trail outlives the document without keeping what was removed. A sync's retiremen
 document outside a mirror is the exception: its `knowledge.delete` row names the address
 in `source_uri`, as a person's delete does.
 
+A removal, deferral, purge or rewrite row (`knowledge.document.removed`, `.deferred`,
+`.purged`, `.rewritten`), and the row of a waiting erasure finished once its legal hold was
+released (`erasure.hold_wait.finished`), carries no label, though its document can be one
+a reader's labels leave out: a source's copy is stored in its namespace under its upload's
+label, which can carry a removal. So these rows go only to a reader whose label scope
+leaves no row of the namespace out. For any other reader, `audit.list` and its pages across
+the org, the audit tail of `namespace.snapshot` and the audit section of `erasure.export`
+leave them out, a check by `document` matches none of them, and a check by
+`document_source` and `document_day` reads none. An `audit.list` of one namespace whose
+filters admit such a row says when it left them out with `documents_withheld: true`, and
+`audit.mirror_purges` says so when it left out a mirror's, each decided from the caller's
+scope before any row is read. The dashboard and `loom audit document` then say that some
+of the namespace's deletion rows are not shown rather than that no deletion was recorded
+(the CLI exits 2). While the server cannot read the org's label removals, because the org
+holds more than `label_removals_max` of them or for a poll interval after a failed read,
+every scope leaves rows out: every reader of every namespace, platform admins and
+`audit.mirror_purges` included, is then served none of these rows, and every check
+answers `documents_withheld`. The compliance pack's size estimate counts none of them for
+any caller.
+
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
 `knowledge.document.purged` row. The document check reads such a row as "Older versions of
@@ -2835,10 +2855,12 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 on an empty value or when the server refused the call. A server a
-release behind ignores the field, names it in `ignored_args` and answers every row: the
-Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
-"This server can't check documents yet." and print no sentence.
+this document."), and 2 on an empty value, when the server refused the call, or when it
+found none and the answer left the namespace's rows of one document out
+(`documents_withheld`, above). A server a release behind ignores the field, names it in
+`ignored_args` and answers every row: the Python and TypeScript SDKs raise
+`NotAppliedError` on that page, and both clients say "This server can't check documents
+yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting
 instance's API address, which no share or join link holds, and the log keeps no meeting

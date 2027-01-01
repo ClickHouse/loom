@@ -15,6 +15,7 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import CUT_EVENTS
 from server.insights.domain.compliance import Window
+from server.insights.store.audit import PER_DOCUMENT_EVENTS
 
 TABLE: Final = "loom.compliance_exports"
 _COLUMNS: Final = (
@@ -119,12 +120,13 @@ async def audit_estimate(
     window in the caller's scope that carry no labels, each `row_bytes` plus the mean
     length of the subjects among them that every reader is served as stored. A row whose
     subject names labels (`audit_label.FIELD`, the test `audit_label.served` makes) can be
-    one the caller is not served, so the estimate counts none of them; a row of `CUT_EVENTS`
-    is served, but its subject can be cut for the caller (an erasure's counts, a copy's
-    source), so it counts and its stored length adds nothing. The estimate thus depends on
-    no row and no part of a subject a caller can be refused; a section of labelled rows the
-    caller reads, or of cut subjects longer than the mean, is larger, and the stream's size
-    cap stops it."""
+    one the caller is not served, and so can a row of one document (`PER_DOCUMENT_EVENTS`,
+    `audit_label.whole_namespaces`), so the estimate counts none of them; a row of
+    `CUT_EVENTS` is served, but its subject can be cut for the caller (an erasure's counts,
+    a copy's source), so it counts and its stored length adds nothing. The estimate thus
+    depends on no row and no part of a subject a caller can be refused; a section of rows
+    the caller reads that it leaves out, or of cut subjects longer than the mean, is larger,
+    and the stream's size cap stops it."""
     ch = ch or _default_client()
     found = await ch.query_one(
         "SELECT count() AS n,"
@@ -134,7 +136,8 @@ async def audit_estimate(
         " WHERE org = {org:String}"
         f"{scope_where}"
         " AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}"
-        " AND position(subject, {label_field:String}) = 0",
+        " AND position(subject, {label_field:String}) = 0"
+        " AND event_type NOT IN {per_document_events:Array(String)}",
         params={
             **scope_params,
             "org": org,
@@ -142,6 +145,7 @@ async def audit_estimate(
             "until": window.until,
             "label_field": audit_label.FIELD,
             "cut": sorted(CUT_EVENTS),
+            "per_document_events": list(PER_DOCUMENT_EVENTS),
         },
     )
     found = found or {}
