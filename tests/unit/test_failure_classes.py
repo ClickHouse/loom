@@ -151,6 +151,11 @@ def _object_store_error() -> BaseException:
         (extractors.ExtractorBusy("busy", 5.0), "write_failed:ExtractorBusy"),
         (extractors.FormatUnavailable("none declares it"), "write_failed:FormatUnavailable"),
         (errors.OverloadedError("the pool is full"), "write_failed:OverloadedError"),
+        # Build N-1 has no class of this name, so the wait records the ancestor it reads.
+        (
+            _provider.TokenEncoderUnavailable("the cl100k encoding did not load"),
+            "write_failed:ProviderUnavailableError",
+        ),
     ],
 )
 def test_a_failure_s_reason_names_the_class_its_dependency_is_read_back_from(
