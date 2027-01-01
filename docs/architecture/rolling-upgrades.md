@@ -38854,8 +38854,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       files, `profile_changed`, `copies_expired_at` and `last_full_at` in `sync` (and
       `knowledge.source.list_org`'s `last_full_at`), the turn's access counts, a listing's
       unread counts (every reason in `uncounted`), the progress counts and rate (and the
-      catalogue's admitted figure), the last good passes, inspect's `retirements` and the
-      mining counts, spend and `discovering`, and marks the source's entry
+      catalogue's admitted figure) and the last good passes, and marks the source's entry
       `counts_withheld`; the list's `expired_sources_week` counts only the sources whose
       `copies_expired_at` it shows. Of a mirrored assignment, N shows no reader, its
       registrant and admins included, `profile_changed`, `copies_expired_at` or
