@@ -399,8 +399,8 @@ async def copy_one(
         h for h in (head, None if beside else other) if h is not None and h.tombstoned_at is None
     ]
     # A lock or a pin on a copy the write would replace or supersede decides the outcome, as
-    # the copy's state does, served or not, as either refuses `memory.set`: the write is
-    # `held`, beside that row.
+    # the copy's state does, served or not, as either refuses `memory.copy_to`
+    # (`_refuse_held`): the write is `held`, beside that row.
     held = next((h for h in live if lock.refuses(h, "value") or h.pinned), None)
     if held is not None:
         return Proposed(Outcome("refused", "held", str(held.memory_id)), held.model_dump())

@@ -1213,8 +1213,8 @@ async def test_a_lock_or_a_pin_on_a_copy_the_owner_is_not_served_still_refuses_i
 ) -> None:
     """A lock or a pin on the hidden copy the proposal would write over, at the identity
     the run lands on, or supersede under the other name, refuses it, `held` beside that
-    copy, which the run answers as a collision, as either refuses `memory.set`. Fails when
-    a lock or a pin the owner cannot see is written over or superseded."""
+    copy, which the run answers as a collision, as either refuses `memory.copy_to`. Fails
+    when a lock or a pin the owner cannot see is written over or superseded."""
     from server.core import label_scope
 
     gone: list[Any] = []

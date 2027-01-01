@@ -490,16 +490,19 @@ async def _serves_team_set_7(org: str, targets: Any) -> label_scope.LabelScope:
 
 
 @needs_clickhouse
-async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
-    preview: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("person", [True, False], ids=["person", "service_account"])
+async def test_a_hidden_copy_is_none_to_a_persons_preview_and_a_collision_to_a_service_account(
+    preview: Any, monkeypatch: pytest.MonkeyPatch, person: bool
 ) -> None:
-    """The destination's shadow holds copies of label set 8, which the caller, a person,
-    does not read, and one of set 7, which they read. A copy of set 8 is no copy for their
-    preview: each of its candidates is `would_apply` with no id, as beside no copy, so no
-    reason or count says what the hidden copy is. The copy of set 7 decides its candidate.
-    The audit row keeps that answer and carries the label of set 7 alone. Fails when the
-    answer or the audit row names a hidden copy's id or state, in a row, a reason, a count
-    or a label."""
+    """The destination's shadow holds copies of label set 8, which the caller does not
+    read, and one of set 7, which it reads. A copy of set 8 is no copy for a person's
+    preview: each of its candidates is `would_apply` with no id, as beside no copy. A
+    service account's preview judges every copy, as its run does: an outcome a hidden copy
+    decided is a collision with no id, and a write over a hidden copy names no id. Either
+    way no reason or count says what the hidden copy is, and the copy of set 7 decides its
+    candidate. The audit row keeps that answer and carries the label of set 7 alone. Fails
+    when the answer or the audit row names a hidden copy's id or state, in a row, a reason,
+    a count or a label, or when a person is judged by a copy they do not read."""
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 
     hidden = {
@@ -520,18 +523,25 @@ async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
         _labelled_copy("f/served-pending", 7, status="proposed"),
     )
     monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
-    out = await run(PERSON)
-    new = ("would_apply", "", "")
+    out = await run(PERSON if person else WRITER)
+    new, collision = ("would_apply", "", ""), ("refused", "collision", "")
+    # A service account is answered what every copy decided, a hidden one's outcome as a
+    # collision; over the removed copy of an earlier text its run writes, naming no id.
+    writes = "g/edited-over-removed"
+    told = {key: new if person or key == writes else collision for key in hidden}
+    counts, reasons = (7, 6, 1, 0, 0), {"pending": 1}
+    if not person:
+        counts, reasons = (7, 1, 1, 5, 0), {"collision": 5, "pending": 1}
     assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
-        **dict.fromkeys(hidden, new),
+        **told,
         "f/served-pending": (
             "noop",
             "pending",
             str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/f/served-pending")),
         ),
     }
-    counts = (out.matched, out.would_apply, out.noop, out.refused, out.already_copied)
-    assert (counts, out.reasons) == ((7, 6, 1, 0, 0), {"pending": 1})
+    answered = (out.matched, out.would_apply, out.noop, out.refused, out.already_copied)
+    assert (answered, out.reasons) == (counts, reasons)
     text = out.model_dump_json()
     for key in hidden:
         assert str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}")) not in text
@@ -542,14 +552,7 @@ async def test_a_copy_the_caller_does_not_read_is_no_copy_for_its_preview(
         out.model_dump(mode="json"),
     )
     kept = ("matched", "would_apply", "noop", "refused", "already_copied", "reasons")
-    assert {name: subject[name] for name in kept} == {
-        "matched": 7,
-        "would_apply": 6,
-        "noop": 1,
-        "refused": 0,
-        "already_copied": 0,
-        "reasons": {"pending": 1},
-    }
+    assert tuple(subject[name] for name in kept) == (*counts, reasons)
     shadow = {"namespace": naming.shadow_of(TEAM), "input_namespaces": [], "reach_removed": []}
     assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": 7}]
 
@@ -653,8 +656,14 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
         *_others("s/free", True, True, True),
     )
     keys = ["p/copied", "q/removed", "r/taken", "s/free"]
+    # With the rows' names and whether a scope admits them, as the evaluation reads them.
     held = await copy_rules.memory_repo.rows_at_keys(
-        ORG, TEAM, keys, label=label_scope.every_row(TEAM), ch=LocalCH(*setup)
+        ORG,
+        TEAM,
+        keys,
+        label=label_scope.every_row(TEAM),
+        served=label_scope.every_row(TEAM),
+        ch=LocalCH(*setup),
     )
     at_key: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
     for row in held:

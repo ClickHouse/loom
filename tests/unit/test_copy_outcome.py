@@ -53,6 +53,7 @@ def held(**over: Any) -> dict[str, Any]:
     active, with the source's hash."""
     fields: dict[str, Any] = {
         "memory_id": COPY_ID,
+        "namespace": DEST_NS,
         "agent": "-",
         "user_id": "-",
         "session_id": "-",

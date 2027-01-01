@@ -111,7 +111,7 @@ def deciding_copy(
     copies = [r for r in rows_at_key if _is_copy_of(source, r)]
     live = [r for r in copies if r["tombstoned_at"] is None]
     if live:
-        return min(live, key=lambda r: (not holds_fact(r), str(r.get("namespace") or "")))
+        return min(live, key=lambda r: (not holds_fact(r), str(r["namespace"])))
     return max(copies, key=lambda r: r["tombstoned_at"], default=None)
 
 
