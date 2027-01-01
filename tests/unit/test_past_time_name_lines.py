@@ -1255,8 +1255,29 @@ def _aware(at: datetime | None) -> datetime | None:
             ((V3 + HALF_HOUR, "A"), (V5 + HALF_HOUR, "C")),
             version_time(V5 + HALF_HOUR),
         ),
+        # A retirement of the other name the reader reads, counting from V4, above which a
+        # version the reader may not read counts first, then a revision at V5 and the other
+        # name's head the reader reads.
+        (
+            (
+                SHARED,
+                _row(SHADOW, V2, "B", label=LABELLED, invalid_s=V4 // 1_000_000_000),
+                _row(SHADOW, V3, "X", label=OTHER),
+                _row(NS, V5, "C"),
+                _row(SHADOW, V5 + HALF_HOUR, "D", label=LABELLED),
+            ),
+            READER,
+            ((V1, "A"), (V5, "C")),
+            version_time(V4),
+        ),
     ],
-    ids=["two names", "a duplicate between", "one name", "an overtaken retirement between"],
+    ids=[
+        "two names",
+        "a duplicate between",
+        "one name",
+        "an overtaken retirement between",
+        "a hidden version above a retirement between",
+    ],
 )
 async def test_a_run_revision_below_another_is_superseded_by_the_versions_between(
     history: tuple[str, ...],
@@ -1269,8 +1290,9 @@ async def test_a_run_revision_below_another_is_superseded_by_the_versions_betwee
     one: the lower one's revision is superseded when a read by key of that version says.
     Fails when the bounds read at the higher version alone date it, which find no change
     above that version, when a judged retirement between dates it by its stamp rather
-    than from when it took effect, or when a retirement of the other name that a newer
-    version of its name overtook before it took effect dates it then."""
+    than from when it took effect, when a retirement of the other name that a newer
+    version of its name overtook before it took effect dates it then, or when a version
+    of that name the reader may not read overtakes one it reads."""
     lower = seen[0][0]
     by_key = _served(await _get_version(_store(history), label, served_by, lower))
     assert by_key[2] == superseded

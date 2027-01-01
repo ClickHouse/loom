@@ -1736,8 +1736,8 @@ Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no l
 `memory.list`, `memory.history`, `memory.proposals` (including counts),
 `memory.definitions.disputes`, `profile.structured` (in a namespace with a schema), a
 `memory.get` or `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at
-the barrier for the lanes, at most a lane pass and an insert after the write. Each but
-`profile.structured` waits for the revisions the caller's label scope admits
+the barrier for the lanes, at most a lane pass and an insert after the write. Each waits
+for the revisions the caller's label scope admits
 ([waiting for publication](labels.md#waiting-for-publication)).
 A proposal list or count must also see a rejection or deletion that the lanes stopped
 trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery of a revision

@@ -5650,9 +5650,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "metered totals, and for a dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints, its search "
-        "service's replica bounds and the ClickHouse Cloud service that backs it up; no "
-        "tenant data."
+        "a content warehouse's writer and search service endpoints, its writer "
+        "service's replicas, its search service's replica bounds and the ClickHouse Cloud "
+        "service that backs it up; no tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.content_restores": (

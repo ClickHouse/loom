@@ -18,7 +18,12 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
-from server.code.app.search.python_bindings import binding_counts, identity_check
+from server.code.app.search.python_bindings import (
+    binding_counts,
+    identity_check,
+    namespace_access,
+    writes_attribute,
+)
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
@@ -60,38 +65,6 @@ def _import_scope(bindings: list[ast.AST]) -> list[ast.AST]:
     return scope + targets
 
 
-def _namespace_access(node: ast.AST) -> bool:
-    # A later write through a dictionary alias leaves no binding to check.
-    match node:
-        # Storing an unbound instance setter is different from calling it.
-        case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
-            return name in {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
-        # Replacing an entry in the module table replaces every export.
-        case ast.Attribute(attr="modules") | ast.alias(name="modules"):
-            return True
-        case (
-            ast.Name(id=name, ctx=ast.Load())
-            | ast.Attribute(attr=name, ctx=ast.Load())
-            | ast.alias(name=name)
-        ):
-            return name in {
-                "globals",
-                "locals",
-                "vars",
-                "exec",
-                "eval",
-                "__dict__",
-                "__globals__",
-                "__builtins__",
-                "f_globals",
-                "f_locals",
-                "getattr",
-                "setattr",
-                "delattr",
-            }
-    return False
-
-
 def _changes_export(
     tree: ast.Module,
     names: set[str],
@@ -102,32 +75,14 @@ def _changes_export(
     scope = _import_scope(
         bindings if bindings is not None else py_member_reads._binding_nodes(tree)
     )
-    if any(map(_namespace_access, scope)):
+    if any(map(namespace_access, scope)):
         return True
     # An initializer can call a function that replaces a helper or marker.
     # Check explicit writes through any alias, but a dynamic setter in an
     # unrelated function need not change the module.
-    for node in ast.walk(tree) if bindings is None or related else scope:
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            and node.attr in names
-        ):
-            return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, (ast.Name, ast.Attribute))
-            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
-            in ("setattr", "delattr")
-            and len(node.args) >= 2
-            and (
-                node.args[1].value in names
-                if isinstance(node.args[1], ast.Constant)
-                else not related
-            )
-        ):
-            return True
-    return False
+    return writes_attribute(
+        ast.walk(tree) if bindings is None or related else scope, names, dynamic=not related
+    )
 
 
 def _explicit_module(path: str, source: str, name: str, names: set[str]) -> str | None:
@@ -148,7 +103,9 @@ def _explicit_module(path: str, source: str, name: str, names: set[str]) -> str 
     return spec if len(direct) == 1 else None
 
 
-def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) -> list[ast.stmt]:
+def _class_body(
+    tree: ast.Module, module: SymbolTable, owner: str, methods: set[str]
+) -> list[ast.stmt]:
     """The class must declare the method itself and keep that binding."""
     classes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner]
     scopes = module.lookup(owner).get_namespaces()
@@ -167,9 +124,9 @@ def _class_body(tree: ast.Module, module: SymbolTable, owner: str, method: str) 
     )
     if (
         any(isinstance(n, ast.Return) for n in statements)
-        or method not in definitions
-        or scope.lookup(method).is_declared_global()
-        or _changes_export(tree, {owner, method})
+        or not methods <= definitions
+        or any(scope.lookup(method).is_declared_global() for method in methods)
+        or _changes_export(tree, {owner, *methods})
     ):
         return []
     return cls.body
@@ -221,6 +178,74 @@ class _Related:
         return False
 
 
+def _module(text: str, path: str) -> tuple[ast.Module, SymbolTable, list[ast.AST]] | None:
+    # The defining module can be much larger than the package initializer. Check
+    # the extent and bindings on one tree without resolving its outgoing calls.
+    try:
+        tree = ast.parse(text)
+        module = symtable(text, path, "exec")
+        statements = py_member_reads._binding_nodes(tree)
+    except (SyntaxError, RecursionError, ValueError):
+        return None
+    # Both parsers accept a return outside a function. A wildcard can hide
+    # the declaration even when the symbol table lists no competing import.
+    if any(isinstance(n, ast.Return) for n in statements) or "*" in py_member_reads._from_imports(
+        statements
+    ):
+        return None
+    return tree, module, statements
+
+
+def _changes_receiver(node: ast.AST) -> bool:
+    # A constructor can install a handler through a saved setter or dictionary.
+    match node:
+        case ast.FunctionDef(name="__getattribute__" | "__setattr__"):
+            return True
+        case ast.Name(id=name) | ast.alias(name=name):
+            return name in {"setattr", "delattr", "vars", "exec"}
+        case ast.Attribute(attr=name):
+            return name in {
+                "__dict__",
+                "__class__",
+                "__setattr__",
+                "__delattr__",
+                "setattr",
+                "delattr",
+            }
+    return False
+
+
+def callback_methods(text: str, chain: list[CodeUnit]) -> bool:
+    """Check the enclosing class, including writes outside the callback's method."""
+    parts = chain[0].symbol.split("::")
+    if len(parts) != 3 or not (parsed := _module(text, chain[0].path)):
+        return False
+    tree, module, statements = parsed
+    owner = parts[1]
+    if owner not in py_member_reads._definitions(
+        statements, module, py_member_reads._child_scopes(module)
+    ):
+        return False
+    methods = {unit.symbol.rpartition("::")[2]: unit for unit in chain}
+    body = _class_body(tree, module, owner, set(methods))
+    if not body or any(_changes_receiver(n) for stmt in body for n in ast.walk(stmt)):
+        return False
+    for node in body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not (unit := methods.pop(node.name, None)):
+            continue
+        if any(
+            not isinstance(d, ast.Name) or d.id in {"staticmethod", "classmethod", "property"}
+            for d in node.decorator_list
+        ):
+            return False
+        start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+        if start != unit.start_line or node.end_lineno != unit.end_line:
+            return False
+    return not methods
+
+
 def _definition(
     row: CodeUnit,
     text: str,
@@ -230,20 +255,9 @@ def _definition(
     companions: tuple[CodeUnit, ...] = (),
     related: _Related | None = None,
 ) -> bool:
-    # The defining module can be much larger than the package initializer. Check
-    # the extent and bindings on one tree without resolving its outgoing calls.
-    try:
-        tree = ast.parse(text)
-        module = symtable(text, row.path, "exec")
-        statements = py_member_reads._binding_nodes(tree)
-    except (SyntaxError, RecursionError):
+    if not (parsed := _module(text, row.path)):
         return False
-    # Both parsers accept a return outside a function. A wildcard can hide
-    # the declaration even when the symbol table lists no competing import.
-    if any(isinstance(n, ast.Return) for n in statements) or "*" in py_member_reads._from_imports(
-        statements
-    ):
-        return False
+    tree, module, statements = parsed
     children = py_member_reads._child_scopes(module)
     if related and not related.marker_bound(row, tree, statements, children):
         return False
@@ -255,7 +269,7 @@ def _definition(
         tree, names, bindings=statements, related=related is not None
     ):
         return False
-    body = _class_body(tree, module, name, method) if method else tree.body
+    body = _class_body(tree, module, name, {method}) if method else tree.body
     for unit in (row, *companions):
         target = name if unit is row else unit.symbol.partition("::")[2]
         if target not in definitions:

@@ -1064,14 +1064,17 @@ def principal_loader(principals: Sequence[AuthorizationClaims]) -> label_scope.L
 def unattended_loader() -> label_scope.Loader | None:
     """The loader a write that runs in no request binds (`label_scope.judged_as`): the
     queue's replay of a deferred `memory.set_from_messages`, the observe worker's
-    distillation of a session, its facts, events, hint and procedure, the curator's dry run
-    of a drafted answer, `reflection_distill`'s contrast reflection and an instance
-    transfer's `memory.bulk_set` calls. It is the scope of no
-    principal (`principal_loader`), whoever asked for the write: the rows every reader of
-    the namespace reads, so such a write is judged beside, and supersedes, no row whose
-    removal lapsed, and while the removals are unread no row that carries one. No stored
-    identity decides it, so none can widen it. None with auth off, where every caller
-    reads every row."""
+    distillation of a session, its facts, events, hint and procedure, the curator's dry
+    run of a drafted answer, `reflection_distill`'s contrast reflection and an instance
+    transfer's `memory.bulk_set` calls; and, for the reads of their peers alone
+    (`label_scope.peers_judged_as`), the writes that rewrite a row they read held to its
+    hash: the decision extractor, the decision cascade, re-derivation, a narrowed
+    source's split, the code link worker's revisions and the close of a correction the
+    curator prepared. It is the scope of no principal (`principal_loader`), whoever
+    asked for the write: the rows every reader of the namespace reads, so such a write
+    is judged beside, and supersedes, no row whose removal lapsed, and while the
+    removals are unread no row that carries one. No stored identity decides it, so none
+    can widen it. None with auth off, where every caller reads every row."""
     if not settings.auth_actually_required():
         return None
     return principal_loader(())
