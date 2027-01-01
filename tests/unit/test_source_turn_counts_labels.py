@@ -3,20 +3,21 @@ namespace access follows the caller's labels. Such a copy is stored in the names
 its upload's label, which can carry a removal entry: once the entry's rule lapses, a
 reader of the namespace who does not hold it is not served the copy. So the counts a turn
 recorded once for every copy (the sync block's turn counts and held puts, the listing
-progress and last good passes) go only to a caller whose label scope keeps every row of
-the namespace (`served_counts.counts_whole`), failing closed while the removals or the
-scope cannot be read, and every count Loom can make
-again for the caller counts only the copies it is served (`copies` of a pause, a switch
-preview's `copies`, an acknowledgement's count). A namespace admin is no exception, for
-the turn's access counts too. A removal answers such a caller `retiring` and no count
-(`served_counts.counts_whole`), since which copies its bounded retirement reaches depends
-on the hidden ones.
+progress and last good passes), and the times the age pass writes only where the source
+holds a copy, go only to a caller whose label scope keeps every row of the namespace
+(`served_counts.counts_whole`), failing closed while the removals or the scope cannot be
+read, and every count Loom can make again for the caller counts only the copies it is
+served (a pause's `copies`, a switch preview's `copies`, an acknowledgement's count). A
+namespace admin is no exception, for the turn's access counts too. A removal answers such
+a caller `retiring` and no count (`served_counts.counts_whole`), since which copies its
+bounded retirement reaches depends on the hidden ones.
 
 Each case runs two worlds: one where no copy carries a removal, and one where a copy
 carries a removal entry the caller does not hold. The cases under a fixed scope compare a
 world with that copy to one without it. A defect these fail on: a turn count, a held put,
-a progress or pass count, a revocation count, a `copies` word or count or a pending count
-that tells a world with the hidden copy from a world without it.
+a progress or pass count, an expiry or full-listing time, a revocation count, a `copies`
+word or count or a pending count that tells a world with the hidden copy from a world
+without it.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import asyncio
 import dataclasses
 import json
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -76,10 +77,15 @@ VIEWER = principal("viewer", subject="sa:reader", namespaces=(HOME,))
 OP = "knowledge.source.list"
 # A turn that listed 9 documents, uploaded 4, refused 2 for size and retired 3, held 5
 # absent ones against 40 copies, and whose put of one document a required suite holds.
+# The age pass retired the source's copies an hour ago, and the turn completed a full
+# listing after it.
 HELD_URI = "held-page"
+EXPIRED_AT = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
 DETAIL: dict[str, Any] = {
     "status": "ok",
     "turn_ended_at": "2026-03-01T12:00:00+00:00",
+    "copies_expired_at": EXPIRED_AT,
+    "last_full_at": "2026-03-01T12:00:00+00:00",
     "turn_done": True,
     "counts": {"listed": 9, "uploaded": 4, "too_large": 2},
     "retired": 3,
@@ -206,10 +212,15 @@ def test_a_turns_counts_go_only_to_a_reader_whose_labels_hide_no_document(
             sync.checks_held_total,
             [h.source_uri for h in sync.checks_held],
             sync.profile_changed,
+            (sync.copies_expired_at, sync.last_full_at),
             (progress.scope, progress.documents_done, progress.documents_total_estimate),
         )
         if hidden:
-            assert counted == (0, 0, 0, 0, {}, {}, 0, 0, 0, [], False, ("admitted", None, None))
+            assert counted == (
+                *(0, 0, 0, 0, {}, {}, 0, 0, 0, [], False),
+                ("", ""),
+                ("admitted", None, None),
+            )
         else:
             assert counted == (
                 9,
@@ -223,12 +234,41 @@ def test_a_turns_counts_go_only_to_a_reader_whose_labels_hide_no_document(
                 1,
                 [HELD_URI],
                 True,
+                (EXPIRED_AT, DETAIL["last_full_at"]),
                 ("all", 9, 12),
             )
         # The zeros are marked as no count.
         assert bool(entry.counts_withheld) is hidden
         # What no copy decides is every reader's in both worlds.
         assert (sync.status, sync.last_synced_at) == ("ok", DETAIL["turn_ended_at"])
+    # The list counts the source's expiry only where it shows it.
+    assert asyncio.run(_listed(VIEWER)).copy_counts.expired_sources_week == int(not hidden)
+
+
+def test_a_mirrored_assignments_turn_marks_and_times_go_to_no_reader(
+    registry: _Registry, worlds: _Worlds
+) -> None:
+    """Fails when a reader of a mirrored assignment, its registrant and the namespace's
+    admin included, is shown `profile_changed`, when its copies were last retired for
+    their age, or when its last full listing completed, or the list counts its expiry: the
+    share guard's hold over every copy keeps the mark set, and the age pass stamps the one
+    and clears the other only where the source holds a copy in the mirror, which only the
+    readers its list admits may know of."""
+    _with_turn(registry)
+    registry.rows["notes"] = dataclasses.replace(
+        registry.rows["notes"], access=domain.MIRRORED_ACCESS
+    )
+    host = principal("admin", subject=HOST, namespaces=(HOME,))
+    for caller in (VIEWER, ADMIN, host):
+        for entry in _shown(registry, caller):
+            sync = entry.sync
+            assert (sync.profile_changed, sync.copies_expired_at, sync.last_full_at) == (
+                False,
+                "",
+                "",
+            )
+            assert (sync.status, sync.last_synced_at) == ("ok", DETAIL["turn_ended_at"])
+        assert asyncio.run(_listed(caller)).copy_counts.expired_sources_week == 0
 
 
 def test_an_unread_label_scope_withholds_the_counts_and_is_noted(
@@ -627,6 +667,35 @@ def test_a_pause_whose_label_scope_cannot_be_read_is_stored_and_answers_no_count
         assert config.paused is True
 
 
+def test_a_pause_whose_count_cannot_load_its_scope_refuses_with_nothing_stored(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pause the counts decision answers true for is stored before it counts
+    the copies its caller is served: where that count's own scope load then fails, the
+    pause refuses with nothing written, so the pause a retry makes is its first."""
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1")
+    decided: list[bool] = []
+    decide = served_counts.counts_whole
+
+    async def deciding(org: str, namespace: str, *, op: str) -> bool:
+        decided.append(await decide(org, namespace, op=op))
+        return decided[-1]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if decided:
+            raise RuntimeError("the label state did not answer")
+        return dataclasses.replace(EVERY, targets=targets)
+
+    monkeypatch.setattr(served_counts, "counts_whole", deciding)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with pytest.raises(RuntimeError, match="the label state did not answer"):
+        _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
+    assert decided == [True]
+    config, _items = decode_assigned_source(registry.rows["notes"])
+    assert config.paused is False
+
+
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
 def test_a_switch_preview_counts_the_copies_its_caller_is_served(
     registry: _Registry, world: _World, worlds: _Worlds, hidden: bool
@@ -750,11 +819,15 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
     # want of an access list, and the purge deferred it under a legal hold.
     counts = {**DETAIL["counts"], "access_missing": int(hidden), "withheld_n1": int(hidden)}
     # And its full listing found it too large to read again.
+    # And the age pass, which finds a copy only in its world, retired the copies there:
+    # it stamped when and cleared the last full listing's time.
     detail = {
         **DETAIL,
         "counts": counts,
         "copies": DETAIL["copies"] + hidden,
         "absent_held": 5 + hidden,
+        "copies_expired_at": EXPIRED_AT if hidden else "",
+        "last_full_at": "" if hidden else DETAIL["last_full_at"],
         **_unread(registry, too_large=2 + hidden),
     }
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
@@ -781,16 +854,24 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
                     (entry.progress.scope, entry.progress.documents_done),
                     (entry.unread.counts, entry.unread.uncounted) if entry.unread else None,
                     entry.counts_withheld,
+                    (sync.copies_expired_at, sync.last_full_at),
                 )
             )
+        answers.append(asyncio.run(_listed(caller)).copy_counts.expired_sources_week)
 
     async def exposed() -> Any:
         with acting_as(ADMIN):
             return await collection_wide_ack.exposure_of(registry.rows["notes"], adding=False)
 
     shown = (0, 0, 0, 0, (None, None, None), None, (None, None, None), ("admitted", None))
-    # The admin alone is answered the listing, with no count of it.
-    assert answers == [(*shown, None, True)] * 2 + [(*shown, ({}, list(REASONS)), True)] * 2
+    # The admin alone is answered the listing, with no count of it. The list counts no
+    # expiry it does not show.
+    assert answers == [
+        *[(*shown, None, True, ("", ""))] * 2,
+        0,
+        *[(*shown, ({}, list(REASONS)), True, ("", ""))] * 2,
+        0,
+    ]
     assert asyncio.run(exposed()).counted == 1
     paused = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
     assert (paused.copies, paused.counts_withheld) == ("expiring", True)

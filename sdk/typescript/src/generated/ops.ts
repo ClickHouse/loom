@@ -15371,9 +15371,9 @@ export interface KnowledgeSourceSync {
   status?: string;
   reason?: string;
   verified_at?: string;
-  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
+  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never, and where the last turn's… */
   copies_expired_at?: string;
-  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and for a source assigned to a worker subject while such a… */
+  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, for a source assigned to a worker subject while such a… */
   last_full_at?: string;
   /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
   first_full_at?: string;
@@ -16619,7 +16619,7 @@ export interface KnowledgeSourcePresentable {
 }
 
 export interface KnowledgeSourceCopyCounts {
-  /** Assigned sources whose copies were retired for their age (`sync.copies_expired_at`) within the last seven days. */
+  /** Assigned sources whose copies were retired for their age within the last seven days, counted over those whose `sync.copies_expired_at` you are shown. */
   expired_sources_week?: number;
   /** Assigned sources for which `sync.silent` holds. */
   silent_sources?: number;
@@ -16704,7 +16704,7 @@ export interface OrgSourceRow {
   last_success_age_s?: number | null;
   /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose… */
   first_full_at?: string;
-  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose… */
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, for a source whose… */
   last_full_at?: string;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;

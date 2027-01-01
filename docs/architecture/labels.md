@@ -1937,21 +1937,25 @@ What a turn counted, it counted once for every copy, and no statement can count 
 for one caller: the sync block's turn counts and held puts and its `profile_changed`, which
 a retirement the share guard holds keeps set, the listing progress, write rate and last
 good passes (`source_passes.counts_shown_to`), the turn's access counts and the unread
-counts of its last full listing (`source_unread.answers`). These go only to a caller
-`counted` by the one decision of every count over every document of the namespace
-(`served_counts.counts_whole`, through `source_passes.counts_decided` and
-`source_passes.counts_shown_to`): its label scope keeps every row of the namespace and of
-its derived shadow, so it holds every removal entry a copy can carry. Anyone else, a
-namespace admin too, is answered zeros, empty lists, no held puts, `profile_changed` false,
-no access counts, an `unread` with no count, line or sampled row and every reason in
-`uncounted`, which a client shows as not known rather than as nothing unread, and
-`progress.scope` `admitted` with no figure; every caller is answered so while the removals
-cannot be read, and while its scope cannot be read, which is noted `label_scope_unread` in
-`degraded` and fails no op. List and inspect mark such an entry `counts_withheld`, so its
-zeros are not read as counts: the dashboard shows `Counts withheld` in place of the
-`Synced` badge and no counts line for it, as for a mirrored assignment, whose turn counts
-no reader is shown, and the registrant and org admins are still offered to accept the loss
-of a held retirement, which the server authorizes. A namespace admin's role holds no
+counts of its last full listing (`source_unread.answers`). The age pass stamps
+`copies_expired_at` and clears `last_full_at` only where the source holds a copy, so those
+two times go with the counts, and the list's `expired_sources_week` counts only the sources
+whose `copies_expired_at` it shows. These go only to a caller `counted` by the one decision
+of every count over every document of the namespace (`served_counts.counts_whole`, through
+`source_passes.counts_decided` and `source_passes.counts_shown_to`): its label scope keeps
+every row of the namespace and of its derived shadow, so it holds every removal entry a copy
+can carry. Anyone else, a namespace admin too, is answered zeros, empty lists, no held puts,
+`profile_changed` false, both times empty, no access counts, an `unread` with no count,
+line or sampled row and every reason in `uncounted`, which a client shows as not known
+rather than as nothing unread, and `progress.scope` `admitted` with no figure; every caller
+is answered so while the removals cannot be read, and while its scope cannot be read, which
+is noted `label_scope_unread` in `degraded`. The decision itself fails no op; list's and
+inspect's count of withheld copies loads the scope on its own, and a load that fails there
+fails the op. List and inspect mark such an entry `counts_withheld`, so its zeros are not
+read as counts: the dashboard shows `Counts withheld` in place of the `Synced` badge, no
+counts line and no held files for it, as for a mirrored assignment, whose turn counts, held
+puts, `profile_changed` and two times no reader is shown, and the registrant and org admins
+are still offered to accept the loss of a held retirement, which the server authorizes. A namespace admin's role holds no
 removal entry, so it is no exception. The decision is made before any read, from the label
 state, and reads no copy; a request makes it once for each namespace it answers that holds
 such a source (`knowledge.source.list_org` once for each namespace on its page), and list

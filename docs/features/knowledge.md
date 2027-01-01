@@ -981,18 +981,20 @@ it ended and when a refresh was requested; a `live` registration takes no turn, 
 row says nothing of one while none is recorded. Any other reader sees "Sync state is not
 shown for worker sources".
 
-Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
-the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
-with "They are not served while it is paused."), "Its copies are withheld after … and
-deleted on … unless it is resumed and verified." with the answer's two times, "Its stored
-copies will be removed." or "No copy you can read is stored for this source." Retire of an
-assigned source that held copies says how many are still being removed, or that they are
-removed, from the answer's `documents_pending`. An answer without the word says nothing of
-the copies after a pause, a resume or a sync request; Retire then keeps the sentence the
-source's access gives. The pause of an assigned source shows the two times of its list
-entry before the person confirms. Retire offers no choice for a worker source, whose
-copies always go: a registration's are read only by its owner, and an assigned source's by
-every reader of the namespace.
+Pause, Resume, Sync now and Retire each ask first, then say what the server answered of the
+stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause, with
+"They are not served while it is paused."), "Its copies are withheld after … and deleted on
+… unless it is resumed and verified." with the answer's two times, "Its stored copies will
+be removed." or "No copy you can read is stored for this source." Retire of a source
+assigned with namespace access says how many copies are still being removed, or that they
+are removed, from the answer's `documents_pending`, and that its copies are being removed
+where the answer withholds that count; Retire of a mirrored assignment, whose copies are
+only queued for the mirror, says "Its stored copies will be removed." An answer without the
+word says nothing of the copies after a pause, a resume or a sync request; Retire then
+keeps the sentence the source's access gives. The pause of an assigned source shows the two
+times of its list entry before the person confirms. Retire offers no choice for a worker
+source, whose copies always go: a registration's are read only by its owner, and an
+assigned source's by every reader of the namespace.
 
 On the Documents page, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
@@ -2430,8 +2432,11 @@ default and never under one hour. Past it the retirement worker
 (`knowledge_source_retire`) retires the copies the source wrote, and only those: a
 document a member of the namespace wrote is never retired, whatever its address or tags.
 The source stays in the namespace with its name and status, and `sync.copies_expired_at`
-says when its copies went. The dashboard's row says "Copies removed" with how long the
-connection went unchecked, until a turn ends after it.
+says when its copies went, to a reader shown the source's turn counts: the pass runs only
+where the source holds a copy, so a mirrored assignment's, and a namespace assignment's to
+a reader whose labels may hide a document of the namespace, is empty. The dashboard's row
+says "Copies removed" with how long the connection went unchecked, until a turn ends after
+it.
 
 Loom stops serving the copies earlier, and deletes nothing: after
 `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at the
@@ -2536,7 +2541,8 @@ and `knowledge.source.inspect` is true while an assigned source is not paused, i
 turn ended `ok` or `importing`, and nobody verified it for more than a day: its copies
 are still served. The list's `copy_counts` holds `silent_sources`, how many of the
 namespace's assigned sources are silent, and `expired_sources_week`, how many lost their
-copies to the bound within the last seven days.
+copies to the bound within the last seven days, of those whose `sync.copies_expired_at` it
+shows.
 
 #### Removing an assigned source
 
@@ -6768,9 +6774,12 @@ it counted ([counts over every document](../architecture/labels.md#counts-over-e
 
 Of a source assigned to a worker subject whose copies live in the namespace, a caller whose
 labels may hide a document of the namespace, or could not be read, is shown none of the
-turn's counts, no held file and no `profile_changed`, as for a mirrored source, and its
-entry says `counts_withheld`: a turn counts every copy once, for every reader
-([labels](../architecture/labels.md#reading-labelled-rows)).
+turn's counts, no held file, no `profile_changed` and neither `copies_expired_at` nor
+`last_full_at`, as for a mirrored assignment, and its entry says `counts_withheld`: a turn
+counts every copy once, for every reader, and the age pass writes those two times only
+where the source holds a copy ([labels](../architecture/labels.md#reading-labelled-rows)).
+The source's Content section then says its held files are not shown, as it does for a
+mirrored assignment.
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on

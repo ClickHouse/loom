@@ -97,10 +97,12 @@ def counts_shown_to(src: KnowledgeSource, *, counted: bool) -> bool:
 
 @dataclass(slots=True)
 class Coverage:
-    """One source's `progress` and `last_good_pass`, as one caller is shown them."""
+    """One source's `progress` and `last_good_pass`, as one caller is shown them, and
+    whether that caller is shown what the source's turns counted (`counts_shown_to`)."""
 
     progress: KnowledgeSourceProgress
     last_good_pass: list[KnowledgeSourcePass] = field(default_factory=list)
+    counts_shown: bool = True
 
 
 def _good(row: Mapping[str, Any], shown: bool) -> KnowledgeSourcePass:
@@ -235,5 +237,6 @@ async def coverage(
         out[src.name] = Coverage(
             progress=KnowledgeSourceProgress(**asdict(view)),
             last_good_pass=sorted(good.get(src.name, []), key=lambda p: p.engine),
+            counts_shown=shown[src.name],
         )
     return out
