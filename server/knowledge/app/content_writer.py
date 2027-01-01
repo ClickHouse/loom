@@ -66,7 +66,6 @@ from collections.abc import (
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any, Final, NamedTuple, NoReturn
 
 from server.core import (
@@ -846,7 +845,7 @@ async def close_batch(
     `last` is older than `own`, the bucket's epoch before `b`'s, the closing row of `own`
     (`_end_epoch`)."""
     close_at = cb.head_version(b.epoch, 0)
-    heads = cb.rows_of(last.payload).get("heads", [])
+    heads = (await _off_loop(cb.rows_of, last.payload)).get("heads", [])
     outcome = await _outcome(b, shard, heads, last.head_version, close_at)
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
@@ -1476,9 +1475,11 @@ async def _off_loop[T](build: Callable[..., T], *args: Any) -> T:
     """`build(*args)` on the build thread, awaited: one step of a batch's build, a
     document's rows, the log's payload or the grouping of its inserts. Pure Python there
     hands the GIL back to the loop within the interpreter's switch interval, and no step
-    makes a long call that holds it (`cb.payload` encodes its rows in slices). Nothing else
-    touches the rows a step builds until it is awaited."""
-    return await asyncio.get_running_loop().run_in_executor(_BUILDS, partial(build, *args))
+    makes a long call that holds it (`cb.payload` encodes its rows in slices). Nothing on
+    the loop touches the rows a step builds until it is awaited. A cancelled awaiter
+    leaves its step running on the thread; the rows it builds belong to the cancelled batch,
+    which nothing reads again."""
+    return await asyncio.get_running_loop().run_in_executor(_BUILDS, build, *args)
 
 
 @dataclass
@@ -1722,9 +1723,30 @@ async def _new_version(
     wrap_key, _ = content_seal.subkeys(source)
     ident = {**b.ids(), "doc_key": e.doc_key, "content_version": cv}
     who = {**b.names(), **_who(e)}
-    doc, chunks, enc = await _off_loop(
-        _version_rows, b, built, e, ident, who, indexes[e.group.id], version
-    )
+    group, index = e.group, indexes[e.group.id]
+
+    def version_rows() -> tuple[content_seal.DocumentKey, list[content_vectors.NewChunk], str]:
+        # Run on the build thread. Adds to `built` the rows of the new version that no read
+        # changes: its segments sealed under a new document key, its postings, pairs,
+        # `chunk_terms` rows and counts, and the rows it carries. Returns the key, the
+        # chunks the vector reuse reads and the head's sealed metadata.
+        doc = content_seal.new_document_key()
+        sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
+        built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
+        _index(b, built, e, cv, group, index, f"write:{version}")
+        chunks = [
+            content_vectors.NewChunk(
+                s.chunk,
+                embedding_text(e.contexts[i], segments.window_text(e.segments, i)),
+                bool(s.hidden),
+                s.hidden_passage,
+            )
+            for i, s in enumerate(e.segments)
+        ]
+        _carry(b, built, e, cv, doc)
+        return doc, chunks, _sealed_head(b, e, doc, cv)
+
+    doc, chunks, enc = await _off_loop(version_rows)
     live = _live(own)
     live_key = None if live is None else _document_key(b, live, keys)
     reused_by_model = await asyncio.gather(
@@ -1778,39 +1800,6 @@ async def _new_version(
         built.rows["heads"].append(_moved(b, live, version, "superseded"))
         built.recount = True
     return built
-
-
-def _version_rows(
-    b: Bucket,
-    built: _Built,
-    e: Entry,
-    ident: Mapping[str, Any],
-    who: Mapping[str, Any],
-    index: int,
-    version: int,
-) -> tuple[content_seal.DocumentKey, list[content_vectors.NewChunk], str]:
-    """A write's rows of its new version, of the ids `ident`, that no read changes, into
-    `built`, on the build thread: its segments sealed under a new document key, its
-    postings, pairs, `chunk_terms` rows and counts under its group's `index`, and the rows
-    it carries. The key, the chunks the vector reuse reads and the head's sealed
-    metadata."""
-    assert e.group is not None
-    org_id, ns_id, cv = b.entry.org_id, b.entry.ns_id, int(ident["content_version"])
-    doc = content_seal.new_document_key()
-    sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
-    built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
-    _index(b, built, e, cv, e.group, index, f"write:{version}")
-    chunks = [
-        content_vectors.NewChunk(
-            s.chunk,
-            embedding_text(e.contexts[i], segments.window_text(e.segments, i)),
-            bool(s.hidden),
-            s.hidden_passage,
-        )
-        for i, s in enumerate(e.segments)
-    ]
-    _carry(b, built, e, cv, doc)
-    return doc, chunks, _sealed_head(b, e, doc, cv)
 
 
 def _embeds(b: Bucket, e: Entry) -> bool:
@@ -1974,26 +1963,23 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:
     """Send `built`'s rows that go before its heads, every one at once, and raise the first
     failure once all have answered. Run under the lease (`_sending`)."""
-    groups, deltas = await _off_loop(_before_heads, built)
-    sends = [shard_writes.insert(shard, table, rows, token) for table, rows, token in groups]
-    sends += [shard_writes.insert(shard, "term_df", rows, token) for token, rows in deltas]
+    inserts = await _off_loop(_before_heads, built)
+    sends = [shard_writes.insert(shard, table, rows, token) for table, rows, token in inserts]
     _raise_first(await asyncio.gather(*sends, return_exceptions=True))
 
 
-def _before_heads(
-    built: _Built,
-) -> tuple[list[tuple[str, list[Mapping[str, Any]], str]], list[tuple[str, list[dict[str, Any]]]]]:
-    """`built`'s inserts that go before its heads, as the build thread groups them: each
-    table's rows in groups that share their columns, each with its table and deduplication
-    token, and each version's `term_df` delta under its own token."""
-    groups = [
+def _before_heads(built: _Built) -> list[tuple[str, Sequence[Mapping[str, Any]], str]]:
+    """The inserts that go before `built`'s heads, each a table, its rows and their
+    deduplication token: each table's rows in groups that share their columns, then each
+    version's `term_df` delta under its own token. Run on the build thread."""
+    inserts: list[tuple[str, Sequence[Mapping[str, Any]], str]] = [
         (table, group, _token(built, table, i))
         for table in cb.BEFORE_HEADS
         if table != "term_df"
         for i, group in enumerate(cb.same_columns(built.rows.get(table, [])))
     ]
-    deltas = [(token, counts) for token, counts in built.counts.items() if counts]
-    return groups, deltas
+    inserts += [("term_df", rows, token) for token, rows in built.counts.items() if rows]
+    return inserts
 
 
 def _token(built: _Built, table: str, group: int) -> str:

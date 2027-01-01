@@ -15,8 +15,10 @@ import functools
 import gc
 import hashlib
 import itertools
+import json
 import logging
 import os
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
@@ -918,8 +920,14 @@ class _Noon(datetime):
         return datetime(2026, 1, 1, 12, tzinfo=tz)
 
 
-def _digest(value: object) -> str:
-    return hashlib.sha256(repr(value).encode()).hexdigest()[:16]
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _canonical(rows: object) -> str:
+    """`rows` as JSON with sorted keys, a value JSON does not hold as its repr: a text no
+    reorder of a row's keys changes, as no stored byte depends on that order."""
+    return json.dumps(rows, sort_keys=True, default=repr)
 
 
 async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
@@ -928,7 +936,8 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
     """Fails when the rows a batch inserts, the values it seals or its log's payload change
     by a byte, with the clock and the random draws held: a retry resends a logged batch's
     bytes, and a replay of a log an older build wrote inserts what it holds. The digests are
-    of the rows and the payload a build that ran the batch on the event loop wrote."""
+    of the payload text and of each insert's rows a build that ran the batch on the event
+    loop wrote, so a failure names the inserts that changed."""
     monkeypatch.setattr(os, "urandom", lambda n: b"\x07" * n)
     monkeypatch.setattr(cb.time, "time_ns", lambda: 1_767_225_600_000_000_000)
     monkeypatch.setattr(cw, "datetime", _Noon)
@@ -937,7 +946,25 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
     assert await cw.run(_bucket(), _mixed_writes()) == [None] * 4
     [log] = _logs(fakes)
     inserted = [(name, rows) for name, rows in fakes.calls if name in cb.INSERT_ORDER]
-    assert (_digest(log.payload), _digest(inserted)) == ("4a932ba257e99bdb", "072370d8d0dbbd69")
+    assert _digest(log.payload) == "ee26065b90f9e74f"
+    assert [(name, _digest(_canonical(rows))) for name, rows in inserted] == [
+        ("segments", "8455f39369e0b549"),
+        ("chunk_terms", "f20e8bd247e10f75"),
+        ("postings", "f045e78499bff268"),
+        ("pair_postings", "0faa95c414d41843"),
+        ("document_parses", "c29b36345e9a0e2a"),
+        ("document_mark_events", "71ba1aa71c0d6eef"),
+        ("item_derivations", "5aa939ff010d7d52"),
+        ("embed_queue", "f57351312b533653"),
+        ("access_groups", "75e63195375ffb13"),
+        ("access_principal_groups", "4adb258418e74860"),
+        ("document_blobs", "757ca0413864bc0f"),
+        ("metering", "8c415d379bce1ba3"),
+        ("term_df", "80367462f7a5d19b"),
+        ("term_df", "76cab11b893b6bbd"),
+        ("term_df", "1b180d4a0a61b7c5"),
+        ("heads", "a2484a45ed64192b"),
+    ]
 
 
 _PHRASE = "quarterly numbers went up across every region again".split()
@@ -962,14 +989,83 @@ def _long_document() -> tuple[Segment, ...]:
     )
 
 
+def _threads_of(monkeypatch: pytest.MonkeyPatch, *steps: tuple[Any, str]) -> dict[str, set[str]]:
+    """The names of the threads each of `steps`, a module and a function of it, runs on."""
+    ran: dict[str, set[str]] = {name: set() for _, name in steps}
+
+    def recording(name: str, step: Callable[..., Any]) -> Callable[..., Any]:
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            ran[name].add(threading.current_thread().name)
+            return step(*args, **kwargs)
+
+        return recorded
+
+    for module, name in steps:
+        monkeypatch.setattr(module, name, recording(name, getattr(module, name)))
+    return ran
+
+
+async def test_each_cpu_step_of_a_batch_runs_on_the_build_thread(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a step of a batch's build runs on the event loop: a write's sealed
+    segments, index, carried rows and sealed head, a carry's rows, a restore's index, the
+    log's payload and the grouping of the inserts. A step of a hundred long documents held
+    the loop for up to a second."""
+    ran = _threads_of(
+        monkeypatch,
+        (cw.segments, "seal"),
+        (cw, "_index"),
+        (cw, "_carry"),
+        (cw, "_sealed_head"),
+        (cb, "payload"),
+        (cw, "_before_heads"),
+    )
+    fakes.heads = [
+        _head(100, cb.head_version(1, 1), "deleted"),
+        _head(100, cb.head_version(1, 1), uri="doc://c"),
+    ]
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry("doc://c", Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [_write("doc://w"), carry, restore]) == [None] * 3
+    assert ran == dict.fromkeys(ran, {"loom-content-build_0"})
+
+
+async def test_a_take_decodes_the_batch_it_closes_on_the_build_thread(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a take decodes the log of the batch a previous holder left open on the
+    event loop: a batch of 100 long documents logs about 50 MB, near a second to decode."""
+    ran = _threads_of(monkeypatch, (cb, "rows_of"))
+    _epochs(monkeypatch, own=4, top=4)
+    at = cb.head_version(3, 7)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    fakes.newest = batch_logs.Log(
+        7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC)
+    )
+    fakes.held = {(KEY, 200): at}
+    await cw._open_epoch(_bucket(), "shard")  # type: ignore[arg-type]
+    assert ran == {"rows_of": {"loom-content-build_0"}}
+
+
 async def test_eight_batches_of_long_documents_leave_the_loop_free_while_they_build(
     fakes: _Fakes,
 ) -> None:
-    """Fails when a batch builds its rows, seals its text or encodes its log on the event
-    loop: 8 batches of 100 documents of about 2,800 tokens held it for seconds, and every
-    request, lease renewal and worker of the process waited, a Postgres statement past its
-    client timeout among them. A timer task on the loop is never late by 100 ms while they
-    build."""
+    """The loop stays free while 8 batches of 100 documents of about 2,800 tokens build: a
+    timer task on it is never late by 100 ms. Built on the loop, they held it for seconds,
+    and every request, lease renewal and worker of the process waited, a Postgres statement
+    past its client timeout among them. A smoke test with fake stores: each step's thread is
+    pinned by `test_each_cpu_step_of_a_batch_runs_on_the_build_thread`, and the bound with a
+    real ClickHouse and driver is a measurement."""
     segments = _long_document()
     many = Directory(
         **{**DIRECTORY.__dict__, "shards": (ShardRange(0, 7, 1),), "writer_buckets": 8}

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch, ch_params
 from server.core.ch_writes import mirrored_insert_settings
@@ -196,7 +196,10 @@ async def insert(
     settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}
     if token:
         settings["insert_deduplication_token"] = token
-    # The client changes no row of a shard table, so a row that is a dict goes as it stands:
-    # a batch's hundred thousand postings are not copied on the event loop.
-    sent = [r if type(r) is dict else dict(r) for r in rows]
+    # The client changes no row of a shard table, nor the list it is handed, so a list of
+    # dicts goes as it stands: a batch's hundred thousand postings are not copied.
+    if isinstance(rows, list) and all(type(r) is dict for r in rows):
+        sent = cast(list[dict[str, Any]], rows)
+    else:
+        sent = [dict(r) for r in rows]
     await c.insert(table, sent, settings=settings or None)

@@ -1,9 +1,9 @@
 """A batched insert (server/core/ch_writes.py, `batched_insert_settings`) is read back
 as soon as it returns, concurrent ones share a part, and a batch sent twice with one
-deduplication token lands once. An insert's own token lands each of its attempts once
-and each insert, and each part of a batch the client sends apart (by org, or carried
-and fresh rows), on its own. Runs on a
-private table with the deduplication window Loom's tables carry. On the coded
+deduplication token lands once. An insert's attempts share the token it drew, so an insert
+lands once however often it is sent. Two inserts of equal content both land, and so does
+each part of a batch the client sends apart, by org or as carried and fresh rows. Runs on
+a private table with the deduplication window Loom's tables carry. On the coded
 conversation_embeddings table, a vector of another width in a shared flush fails only its
 own insert."""
 
@@ -154,11 +154,11 @@ async def test_a_batched_insert_sent_under_a_lease_lands_once_per_token() -> Non
 async def test_an_inserts_token_lands_each_attempt_once_and_each_insert_and_part_apart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An insert's token reads none of its values: a nonce of its own names the insert. The
-    attempt sent again after a lost answer carries it, so it lands nothing; two inserts of
-    equal content both land; and the two parts of one batch the client sends
-    apart, of equal row counts, both land, with a caller's token and without, while the
-    batch sent again under its token adds nothing."""
+    """An insert's token is drawn for it and reads none of its values. The attempt sent
+    again after a lost answer carries it, so it lands nothing, and two inserts of equal
+    content both land. The two parts of one batch the client sends apart, of equal row
+    counts, both land, with a caller's token and without, and the batch sent again under
+    its token adds nothing."""
     table = f"loom.insert_tokens_{uuid.uuid4().hex[:12]}"
     c = CHClient()
     await c.connect()

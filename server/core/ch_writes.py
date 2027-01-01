@@ -17,8 +17,8 @@ the literal dict is the same.
 
 from __future__ import annotations
 
-import hashlib
 import re
+import uuid
 from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -237,19 +237,12 @@ def unawaited_insert_settings() -> dict[str, Any]:
     return {**async_insert_settings(), "wait_for_async_insert": 0}
 
 
-def insert_dedup_token(table: str, columns: list[str], count: int, nonce: str) -> str:
-    """`insert_deduplication_token` for one insert of `count` rows: a sha1 of the table,
-    the column list, the row count and a nonce the caller draws once per insert. Every
-    attempt at the insert — loom's retry and the driver's own retry after a peer close —
-    sends the same token, so ClickHouse keeps exactly one copy. Two inserts draw
-    different nonces, so two of identical content both land, and so do two parts of
-    one batch. No value is read: the nonce alone tells inserts apart."""
-    h = hashlib.sha1()
-    h.update(table.encode())
-    h.update(",".join(columns).encode())
-    h.update(str(count).encode())
-    h.update(nonce.encode())
-    return h.hexdigest()
+def insert_dedup_token() -> str:
+    """A new `insert_deduplication_token` for one insert, drawn once for it: every attempt
+    at the insert, loom's retry and the driver's own retry after a peer close, sends it, so
+    ClickHouse keeps one copy. Two inserts draw two tokens, so two of equal content both
+    land, and so do two parts of one batch. It reads none of the insert's values."""
+    return uuid.uuid4().hex
 
 
 def dedup_settings(token: str, base: dict[str, Any] | None) -> dict[str, Any]:

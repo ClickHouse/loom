@@ -32,6 +32,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
+from operator import itemgetter
 from types import FrameType
 from typing import Any, BinaryIO, Final, Protocol, cast
 
@@ -1966,20 +1967,29 @@ def _fenced_statement(table: str, columns: list[str], type_names: list[str], con
 
 def _insert_data(
     rows: list[dict[str, Any]], columns: list[str], type_names: list[str] | None
-) -> list[list[Any]]:
-    """The rows as value lists, with naive datetimes (UTC by Loom's convention)
+) -> list[tuple[Any, ...]]:
+    """The rows as value tuples, with naive datetimes (UTC by Loom's convention)
     marked UTC: the driver inserts a naive one as the host's local time. Only
     columns whose type names a DateTime (also inside an Array, Tuple or Map) are
-    walked, or every cell when the types are unknown."""
-    data = [[r[c] for c in columns] for r in rows]
+    walked, or every cell when the types are unknown. Tuples, not lists: the garbage
+    collector stops tracking a tuple of plain values at its first pass, so the rows of a
+    large insert in flight add nothing to every full collection's walk."""
+    if len(columns) > 1:
+        get = itemgetter(*columns)
+        data = [get(r) for r in rows]
+    else:
+        data = [tuple(r[c] for c in columns) for r in rows]
     if type_names is None:
         timed = list(range(len(columns)))
     else:
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
+    if not timed:
+        return data
+    lists = [list(values) for values in data]
     for i in timed:
-        for values in data:
+        for values in lists:
             values[i] = as_utc_instant(values[i])
-    return data
+    return [tuple(values) for values in lists]
 
 
 # Not a setting: the rows `_value_lists` checks and converts between two turns of the event
@@ -1989,13 +1999,13 @@ _ROWS_A_TURN: Final = 1024
 
 async def _value_lists(
     table: str, rows: list[dict[str, Any]], columns: list[str], type_names: list[str] | None
-) -> list[list[Any]]:
+) -> list[tuple[Any, ...]]:
     """`_insert_data` of `rows`, each checked to hold row 0's keys, `_ROWS_A_TURN` rows at a
     time with the loop free between them, so a batch of many rows does not hold it. Row 0's
     keys name the columns: a row missing one would raise a bare KeyError deep in the driver
     and a row with an extra one would lose it, so the row and the keys are named instead."""
     want = rows[0].keys()
-    data: list[list[Any]] = []
+    data: list[tuple[Any, ...]] = []
     for start in range(0, len(rows), _ROWS_A_TURN):
         if start:
             await asyncio.sleep(0)
@@ -2922,7 +2932,7 @@ class CHClient:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
         if inserts and dedup:
-            token = insert_dedup_token("sql", [sql], 1, uuid.uuid4().hex)
+            token = insert_dedup_token()
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
@@ -3147,7 +3157,7 @@ class CHClient:
     async def _fenced_insert(
         self,
         table: str,
-        data: list[list[Any]],
+        data: list[tuple[Any, ...]],
         columns: list[str],
         type_names: list[str] | None,
         stored: frozenset[str] | None,
@@ -3232,9 +3242,7 @@ class CHClient:
         # driver's own retry after a peer close — names the same batch
         # and ClickHouse keeps one copy. A caller's token names the row's
         # identity instead, so two writers of one row land it once.
-        token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
-            table, list(rows[0].keys()), len(rows), uuid.uuid4().hex
-        )
+        token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token()
         from server.core import rmt_carry
 
         send_clock = None

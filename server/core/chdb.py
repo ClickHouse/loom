@@ -531,7 +531,7 @@ class AsyncChdbClient:
     async def fenced_insert(
         self,
         table: str,
-        data: list[list[Any]],
+        data: list[tuple[Any, ...]],
         *,
         column_names: list[str],
         column_type_names: list[str],
@@ -567,7 +567,7 @@ class AsyncChdbClient:
         self,
         statement: _Statement,
         table: str,
-        data: list[list[Any]],
+        data: list[tuple[Any, ...]],
         column_names: list[str],
         column_type_names: list[str],
         condition: str,

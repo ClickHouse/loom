@@ -12,9 +12,11 @@ and best-effort work never waits for a slot.
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -326,15 +328,11 @@ def test_a_token_the_caller_set_is_kept() -> None:
     assert out["insert_deduplication_token"] == "replay:t" and out["insert_deduplicate"] == 1
 
 
-def test_token_is_stable_for_an_insert_and_distinct_across_nonces() -> None:
-    token = ch_writes.insert_dedup_token
-    t1 = token("loom.t", ["a", "v"], 2, "n1")
-    assert t1 == token("loom.t", ["a", "v"], 2, "n1")
-    assert t1 != token("loom.t", ["a", "v"], 2, "n2")
-    assert t1 != token("loom.u", ["a", "v"], 2, "n1")
-    assert t1 != token("loom.t", ["a"], 2, "n1")
-    assert t1 != token("loom.t", ["a", "v"], 1, "n1")
-    assert len(t1) == 40
+def test_each_insert_draws_a_token_of_its_own() -> None:
+    """Two inserts never share a token, so two of equal content both land; every attempt at
+    one resends the token it drew (`test_insert_retries_a_dropped_socket_under_one_token`)."""
+    first = ch_writes.insert_dedup_token()
+    assert first != ch_writes.insert_dedup_token() and len(first) == 32
 
 
 class _Unread:
@@ -347,14 +345,14 @@ class _Unread:
 async def test_an_inserts_token_reads_none_of_its_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the token reads a row's values: each insert draws a nonce of its own,
+    """Fails when the token reads a row's values: each insert draws a token of its own,
     which already names it, and reading every cell of a large batch on the event loop cost
     a write about as much CPU as the driver's serialization of its rows."""
     fake = _FakeAsync()
     c = _client(monkeypatch, fake)
     await c.insert("loom.t", [{"a": 1, "b": _Unread()}, {"a": 2, "b": _Unread()}])
     [sent] = [s for k, _t, s in fake.calls if k == "insert"]
-    assert len(sent["insert_deduplication_token"]) == 40
+    assert len(sent["insert_deduplication_token"]) == 32
 
 
 async def test_each_part_of_a_carried_batch_takes_a_token_of_its_own(
@@ -393,7 +391,7 @@ async def test_a_big_inserts_value_lists_leave_the_loop_free_between_slices(
     ticks, seen = 0, []
     convert = ch_mod._insert_data
 
-    def counted(some: Any, columns: Any, types: Any) -> list[list[Any]]:
+    def counted(some: Any, columns: Any, types: Any) -> list[tuple[Any, ...]]:
         seen.append((len(some), ticks))
         return convert(some, columns, types)
 
@@ -408,9 +406,29 @@ async def test_a_big_inserts_value_lists_leave_the_loop_free_between_slices(
     await asyncio.sleep(0)
     data = await ch_mod._value_lists("loom.t", rows, ["a", "b"], ["Int64", "String"])
     ticker.cancel()
-    assert data == [[r["a"], r["b"]] for r in rows]
+    with suppress(asyncio.CancelledError):
+        await ticker
+    assert data == [(r["a"], r["b"]) for r in rows]
     assert [n for n, _ in seen] == [ch_mod._ROWS_A_TURN, ch_mod._ROWS_A_TURN, 1]
     assert seen[0][1] < seen[1][1] < seen[2][1]
+
+
+@pytest.mark.parametrize(
+    ("columns", "types"),
+    [(["a", "b", "t"], ["Int64", "String", "DateTime"]), (["a"], ["Int64"]), (["a", "t"], None)],
+)
+def test_an_inserts_value_rows_drop_out_of_the_collectors_walk(
+    columns: list[str], types: list[str] | None
+) -> None:
+    """Fails when an insert's rows go to the driver as lists: the collector tracks a list for
+    good, so every full collection walked each row of every large insert in flight, and while
+    eight content batches sent their rows those walks were the loop's longest holds. A tuple
+    of plain values is dropped from the collector's lists at its first pass."""
+    rows = [{"a": i, "b": str(i), "t": datetime(2026, 1, 1)} for i in range(3)]
+    data = ch_mod._insert_data(rows, columns, types)
+    assert [len(values) for values in data] == [len(columns)] * 3
+    gc.collect()
+    assert [gc.is_tracked(values) for values in data] == [False] * 3
 
 
 async def test_an_insert_row_of_other_keys_is_named_and_no_insert_is_sent(

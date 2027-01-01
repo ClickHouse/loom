@@ -294,12 +294,15 @@ columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
 
 A batch's CPU work runs off the event loop, on the process's one build thread
 (`content_writer._BUILDS`), which every bucket's batches share a step at a time: a new
-version's segments, postings, pairs, sealed rows and head (`_version_rows`), a carry's and a
-restore's rows, the batch log's payload (`content_batch.payload`) and the rows' grouping
-into inserts. The loop keeps the statements, and the client turns an insert's rows into
-value lists a slice at a time (`ch._value_lists`), so a hundred thousand postings leave the
-loop free between slices. The thread shares the interpreter lock: it adds no CPU, and keeps
-any one step from holding the loop for the length of a batch.
+version's segments, postings, pairs, sealed rows and head, a carry's and a restore's rows,
+the batch log's payload (`content_batch.payload`), the rows' grouping into inserts, and a
+take's decoding of the batch it closes. The loop keeps the statements, and the client turns
+an insert's rows into value tuples a slice at a time (`ch._value_lists`), so a hundred
+thousand postings leave the loop free between slices. The thread shares the interpreter
+lock, so it adds no parallelism; it keeps any one step from holding the loop for the length
+of a batch. A full collection of the garbage collector holds the lock too, and walks every
+list a batch in flight keeps: the client sends the rows as tuples, which the collector stops
+tracking, and a table's list of rows reaches it without a copy.
 
 ## Knowledge writes
 

@@ -797,7 +797,8 @@ _JSON: Final = frozenset({str, int, float, bool, type(None)})
 _TAGGED: Final = frozenset({bytes, UUID, datetime, date})
 # A row whose values are all of these is encoded as it stands (`_encoded`).
 _FLAT: Final = _JSON | _TAGGED
-# The rows of one encode (`_encoded`), which holds the GIL from its start to its end.
+# Not a setting: the rows of one encode (`_encoded`), which holds the GIL from its start to
+# its end. It bounds only that hold, a few milliseconds; no operator has a reason to tune it.
 _ENCODE_ROWS: Final = 1000
 
 
@@ -887,8 +888,13 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     }
 
 
-def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """`rows` in groups that share their columns, in order: one insert's rows do."""
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[Sequence[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do. When every
+    row has row 0's columns, the one group is `rows` itself, not a copy."""
+    if rows:
+        first = rows[0].keys()
+        if all(r.keys() == first for r in rows):
+            return [rows]
     groups: dict[frozenset[str], list[Mapping[str, Any]]] = {}
     for r in rows:
         groups.setdefault(frozenset(r), []).append(r)
