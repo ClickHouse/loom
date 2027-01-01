@@ -827,7 +827,12 @@ class ScopeTooLargeError(ValidationError):
     `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow."""
+    which its `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose
+    window's audit rows in one org make more than 50,000 groups of an event type and a
+    label list (`field` `since_seconds`, with `ceiling`): a shorter window, an org or a
+    namespace. An evidence pack whose org's audit rows make more than 50,000 groups of an
+    actor and a label list, read for the last activity of its `grants` file (`field`
+    `org`, with `ceiling`)."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

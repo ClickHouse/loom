@@ -7130,14 +7130,28 @@ uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): th
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
-records the `below_precision` gap of a document read or search at a past time counts. The
-statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
-none for a subject without `row_labels`, and the server judges each distinct label once,
-as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
-that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
-read is counted for no caller, and so is one that holds a per-item item entry, which
-`audit.list` judges by the decision the row's own key names. The retirements that gap
+decisions of `curator.status` (its `proposals` counts and `overridden_30d`), the restore
+records the `below_precision` gap of a document read or search at a past time counts, the
+rows `/v1/admin/audit.summary` counts for each event type with their first and last
+times, and the last activity `admin.users` and an evidence pack's `grants` file answer
+for each account, with the evidence of a person that a `human:` row gives
+(`admin_users._activity`). The statement reads each row's labels as the server judges them
+(`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
+each distinct label once, as it judges a row that carries it for `audit.list`
+(`audit_label.served`), as private work that adds nothing to `Server-Timing`
+(`audit_label.served_labels`). A label that cannot be read is counted for no caller, and
+so is one that holds a per-item item entry, which `audit.list` judges by the decision the
+row's own key names. A statement that groups its rows by their labels reads every label
+that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads of
+per-item decisions, whose labels each name their own item, make one group and not one
+each. The admin summary takes at most 50,000 groups of an event type and a label list
+from one org's rows of its window, and the last activity 50,000 groups of an actor and a
+label list from the org's rows, each counting every list, served or not, so whether a read
+passes its bound is the same for every caller. Past it the summary answers 422
+`SCOPE_TOO_LARGE`, `admin.users` answers no last activity and names
+`identity: last_active_unread` in `degraded`, and the evidence pack stops with the 422. A
+label state that cannot be read answers the summary's 503, withholds the listing's last
+activity under the same note, and stops the pack. The retirements that gap
 counts beside the restore records (`loom.chunk_supersessions`, which holds no label
 column) are read under the names the request reads, its target and the shadows it may
 read, and count the same way: one counts only when the first chunk of the ingestion it

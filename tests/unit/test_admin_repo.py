@@ -52,8 +52,9 @@ async def test_audit_summary_optional_filters() -> None:
     ch.query_all_returns.append([])
     await admin_repo.audit_summary(3600, ch=ch)
     sql, _ = ch.query_all_calls[0]
-    # By org too: the handler sums each event type over the orgs its caller may read.
-    assert "GROUP BY org, event_type" in sql
+    # By org and labels too: the handler keeps the label lists its caller is served and
+    # sums each event type over the orgs its caller may read.
+    assert "GROUP BY org, event_type, labels" in sql
     # No org/namespace filter when not supplied.
     assert "org = {p_org:String}" not in sql
 

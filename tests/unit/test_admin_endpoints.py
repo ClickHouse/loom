@@ -201,6 +201,7 @@ def test_audit_summary_default_window(
             {
                 "org": org,
                 "event_type": "memory.set",
+                "labels": "",
                 "cnt": cnt,
                 "first_ts": datetime(2026, 5, 17, 12, first, tzinfo=UTC),
                 "last_ts": datetime(2026, 5, 17, 12, last, tzinfo=UTC),

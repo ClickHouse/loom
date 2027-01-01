@@ -7,9 +7,9 @@ dicts; the handler builds the wire Pydantic shape on top.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Final
 
-from server.core import pg, pg_registry
+from server.core import audit_label, pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.ch_params import none_of, one_of
 from server.core.event_source import ALL_EVENTS, not_egress_sql
@@ -67,6 +67,13 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 # ----------------------------------------------------------------------
 
 
+# not a setting: bounds one org's rows of a summary; the docs state it. Each org answers a
+# row for each event type and label list its rows of the window carry, and at most one more
+# than this, which tells that the bound was passed. The count takes every list, served or
+# not: whether an org passes it is the same for every caller.
+SUMMARY_GROUPS_MAX: Final = 50_000
+
+
 async def audit_summary(
     since_seconds: int,
     *,
@@ -74,14 +81,16 @@ async def audit_summary(
     namespace: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregate audit_log by org and event_type over a window; the caller sums each
+    """Aggregate audit_log by org, event_type and the labels the rows carry
+    (`audit_label.COUNTED_LABELS_SQL`) over a window, at most `SUMMARY_GROUPS_MAX` and one
+    more rows of an org; the caller keeps the rows whose labels it is served and sums each
     event type over the orgs it may read."""
     ch = ch or _default_client()
     where = [
         "ts >= toDateTime64(now() - INTERVAL {since:UInt32} SECOND, 3, 'UTC')",
         not_reserved_sql(),
     ]
-    params: dict[str, Any] = {"since": int(since_seconds)}
+    params: dict[str, Any] = {"since": int(since_seconds), "groups": SUMMARY_GROUPS_MAX + 1}
     if org:
         where.append("org = {p_org:String}")
         params["p_org"] = org
@@ -92,12 +101,17 @@ async def audit_summary(
         f"""
         SELECT org,
                event_type,
+               labels,
                count() AS cnt,
                min(ts) AS first_ts,
                max(ts) AS last_ts
-        FROM loom.audit_log
-        WHERE {" AND ".join(where)}
-        GROUP BY org, event_type
+        FROM (
+            SELECT org, event_type, ts, {audit_label.COUNTED_LABELS_SQL} AS labels
+            FROM loom.audit_log
+            WHERE {" AND ".join(where)}
+        )
+        GROUP BY org, event_type, labels
+        LIMIT {{groups:UInt32}} BY org
         """,
         params=params,
     )

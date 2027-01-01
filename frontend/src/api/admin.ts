@@ -976,7 +976,9 @@ export interface AdminUsersResult {
   ignored_args?: string[];
   /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
    *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
-   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+   *  `total` 0, no cursor). `identity: last_active_unread`: Loom could not judge which audit
+   *  rows the caller may read, so every `last_active` is null. Any other note: part of the
+   *  listing is left out. */
   degraded?: string[];
 }
 

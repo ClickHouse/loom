@@ -31,6 +31,7 @@ from server.core.errors import (
     LoomServerError,
     NamespaceNotFoundError,
     PreconditionFailedError,
+    ScopeTooLargeError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
@@ -459,7 +460,14 @@ async def admin_audit_summary(
     included, and asks for no restricted set. A call that names a namespace counts none
     of an org's rows of it where it is restricted and the caller may not read it, as for
     a namespace with no audit rows, and answers 503 when the restricted set of an org it
-    counts cannot be read."""
+    counts cannot be read.
+
+    A row counts, and moves its event type's first and last time, only where `audit.list`
+    would serve it to the caller: its labels are judged by the caller's label scope, one
+    judgement for each label list an org's rows carry (`_served_rows`). It answers 503
+    when the label state of an org it counts cannot be read, and 422 `SCOPE_TOO_LARGE`
+    when an org's rows of the window make more than `admin.SUMMARY_GROUPS_MAX` groups of
+    an event type and a label list, served or not."""
     _refuse_unserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of", platform=True)
@@ -476,6 +484,7 @@ async def admin_audit_summary(
         # namespace's own, and a caller the restricted gate refuses there counts none.
         hidden = set(await hidden_namespaces(auth, (r["org"] for r in rows)))
         rows = [r for r in rows if (r["org"], input.namespace) not in hidden]
+    rows = await _served_rows(auth, rows)
     by_type: dict[str, dict[str, Any]] = {}
     for r in rows:
         t = by_type.setdefault(
@@ -505,6 +514,34 @@ async def admin_audit_summary(
             "since_seconds": input.since_seconds,
         }
     )
+
+
+async def _served_rows(auth: AuthInfo | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The summary's `rows` whose labels the caller is served (`audit_label.served_labels`,
+    under its label scope in each org). Where an org's rows passed `SUMMARY_GROUPS_MAX` it
+    raises a 422 first, judging nothing: a count of the groups a cut kept would leave out
+    rows the caller is served. A label state that cannot be read raises, as its loader
+    does (503 `label_state_unavailable`), and no count is answered."""
+    from server.auth.context import set_current_auth
+    from server.core import audit_label
+
+    by_org: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_org.setdefault(str(r["org"]), []).append(r)
+    if any(len(kept) > admin_repo.SUMMARY_GROUPS_MAX for kept in by_org.values()):
+        raise ScopeTooLargeError(
+            "The audit rows of one org in this window make more groups of an event type and"
+            f" a label list than one summary judges ({admin_repo.SUMMARY_GROUPS_MAX:,}). Send"
+            " a shorter since_seconds, or name an org or a namespace.",
+            field="since_seconds",
+            ceiling=admin_repo.SUMMARY_GROUPS_MAX,
+        )
+    set_current_auth(auth)  # the rows are judged by the caller's label scope
+    out: list[dict[str, Any]] = []
+    for org, kept in sorted(by_org.items()):
+        shown = await audit_label.served_labels(org, (str(r["labels"]) for r in kept))
+        out += [r for r in kept if str(r["labels"]) in shown]
+    return out
 
 
 @admin_router.post("/v1/admin/events.tail")

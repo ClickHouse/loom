@@ -704,6 +704,10 @@ collection: it is listed only to a caller the decision's own check admits, on it
 under no audience, as the decision is read, while the decision governs from the item the
 row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
+The aggregates over the trail count only the rows `audit.list` would list to their caller:
+`/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
+last activity `admin.users` and an evidence pack's `grants` file answer for each account
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

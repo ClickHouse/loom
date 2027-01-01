@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.auth import alias_rows
 from server.auth.context import current_auth, listing_hidden_from
 from server.auth.login import platform_roles
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
-from server.core import org_admins, pg, pg_grants, pg_mirrors
+from server.core import audit_label, org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client, uncounted_in_request
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
+from server.core.errors import ScopeTooLargeError
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
 from server.core.principals import (
     EVERYONE,
@@ -248,29 +249,67 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         return await ch.query_all(sql, params=params)
 
 
+# not a setting: bounds one read of the last activity; the docs state it. The read answers a
+# row for each actor and label list the actor's rows carry, and at most one more than this,
+# which tells that the bound was passed. The count takes every list, served or not: whether
+# a read passes it is the same for every caller.
+ACTIVITY_GROUPS_MAX: Final = 50_000
+
+
 async def _activity(
     ch: CHClient, org: str, actors: list[str] | None = None
-) -> list[dict[str, Any]]:
-    """Each actor's last audit event in `org`, of `actors` alone when given, from
-    audit_log.actor (the JWT principal), not agent_events.user_id (the end user the agent
-    acts for, not the subject). An event records the bare subject or, as a memory write
-    does, its `human:` or `process:` actor."""
+) -> list[dict[str, Any]] | None:
+    """Each actor's last audit event in `org` for each label list the actor's rows carry
+    (`audit_label.COUNTED_LABELS_SQL`), of `actors` alone when given, from audit_log.actor
+    (the JWT principal), not agent_events.user_id (the end user the agent acts for, not the
+    subject). An event records the bare subject or, as a memory write does, its `human:`
+    or `process:` actor. None when the rows make more than `ACTIVITY_GROUPS_MAX` groups,
+    served or not, where a last event taken over the groups a cut kept could be one the
+    caller is not served or miss one it is. The caller keeps the groups it is served
+    (`_served`)."""
     named = "" if actors is None else " AND actor IN {actors:Array(String)}"
-    return await ch.query_all(
-        "SELECT actor, max(ts) AS last_active FROM loom.audit_log"
-        " WHERE org = {org:String}" + named + " GROUP BY actor",
-        params={"org": org} if actors is None else {"org": org, "actors": actors},
+    params: dict[str, Any] = {"org": org, "groups": ACTIVITY_GROUPS_MAX + 1}
+    if actors is not None:
+        params["actors"] = actors
+    rows = await ch.query_all(
+        "SELECT actor, labels, max(ts) AS last_active FROM ("
+        f" SELECT actor, ts, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+        " WHERE org = {org:String}" + named + ")"
+        " GROUP BY actor, labels LIMIT {groups:UInt32}",
+        params=params,
     )
+    return None if len(rows) > ACTIVITY_GROUPS_MAX else rows
+
+
+async def _served(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The groups of `rows` (`_activity`) whose label list the current request is served,
+    each list judged once, as `audit.list` judges the rows that carry it
+    (`audit_label.served_labels`): a row the caller is not served, and the read of a
+    per-item decision, moves no actor's last event. A label state that cannot be read
+    raises."""
+    shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
+    return [r for r in rows if str(r["labels"]) in shown]
 
 
 async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str, Any], set[str]]:
-    """Each subject's last audit event (`_activity`) under either form its actor takes.
-    Also the subjects with a `human:` row: a person's token made it."""
+    """Each subject's last audit event the caller is served (`_activity`, `_served`) under
+    either form its actor takes. Also the subjects with a served `human:` row: a person's
+    token made it. Both are withheld, none answered, where the rows cannot be judged: past
+    `ACTIVITY_GROUPS_MAX`, or with a label state that cannot be read, noted as
+    `identity: last_active_unread`."""
     actors = [
         *subjects,
         *(actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
     rows = await _activity(ch, org, actors)
+    if rows is None:
+        degradations.partial("identity", "last_active_unread", "past_bound")
+        return {}, set()
+    try:
+        rows = await _served(org, rows)
+    except Exception as e:  # noqa: BLE001 — an unjudged last activity is withheld, not the listing
+        degradations.partial("identity", "last_active_unread", e)
+        return {}, set()
     known = set(subjects)
     last: dict[str, Any] = {}
     people: set[str] = set()
@@ -288,9 +327,19 @@ async def last_active_by_subject(org: str) -> dict[str, datetime]:
     """Every subject's last audit event in `org`, the `last_active` `admin.users` lists for
     the subjects of a page (`_last_active`), in one statement over the org's audit rows
     (`_activity` of every actor), whatever number of people a reader then looks up. A
-    subject with none is left out."""
+    subject with none is left out. Where the listing withholds it, this raises, so an
+    evidence file holds no gap that reads as no activity: 422 `SCOPE_TOO_LARGE` past
+    `ACTIVITY_GROUPS_MAX`, and the label state's error where it cannot be read."""
+    found = await _activity(get_client(), org)
+    if found is None:
+        raise ScopeTooLargeError(
+            "The org's audit rows make more groups of an actor and a label list than one read"
+            f" of the last activity judges ({ACTIVITY_GROUPS_MAX:,}).",
+            field="org",
+            ceiling=ACTIVITY_GROUPS_MAX,
+        )
     last: dict[str, datetime] = {}
-    for r in await _activity(get_client(), org):
+    for r in await _served(org, found):
         # The subject of a `human:` or `process:` actor, else the bare subject some events
         # write (a pipeline's own actor, which names no subject, is kept as it is).
         subj = trust.subject_of(str(r["actor"])) or str(r["actor"])
@@ -321,6 +370,10 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     read is listed or counted, and a call that names one is answered as a call that
     names a namespace with no members. With the restricted set unread, no user is listed
     and `degraded` names `identity: restricted_unread`.
+
+    A user's `last_active`, and the evidence of a person a `human:` row gives, come only
+    from the audit rows the caller is served (`_last_active`). Where those cannot be
+    judged, no user has either, and `degraded` names `identity: last_active_unread`.
     """
     from server.settings import settings as _settings
 

@@ -39213,6 +39213,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_for_file_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1454. **`/v1/admin/audit.summary`, the last activity of `admin.users` and the `grants` file
+      of an evidence pack count only the audit rows their caller would be served** (no
+      migration, no setting, no stored form, no wire field;
+      `admin_repo.audit_summary`, `admin_routes._served_rows`, `admin_users._activity`,
+      `admin_users._served`, `audit_label.COUNTED_LABELS_SQL`). N's statements group each
+      org's rows, or each actor's, by the labels they carry as well, and N keeps only the
+      groups whose labels the caller's label scope admits (`audit_label.served_labels`),
+      so a row that names a labelled row the caller may not read, and the read of a
+      per-item decision, count for no event type, move no first, last or last-active time
+      and mark no account a person's. N-1 counts every row. Where such rows exist the
+      builds answer differently: N's counts can be lower, its times earlier, a
+      `last_active` null and an `is_service_account` null where N-1's is false. N
+      answers the summary 503 where the label state of an org it counts cannot be read,
+      and 422 `SCOPE_TOO_LARGE` past 50,000 groups of an event type and a label list in
+      one org, where N-1 answers the counts; `admin.users` answers no last activity and
+      names `identity: last_active_unread` in `degraded` where N-1 answers it, and an
+      evidence pack stops where N-1 writes it. N's statements read the `subject` column
+      N-1's do not: on 1,200,000 audit rows the summary read 121 MB where N-1 read 13 MB,
+      in 46 to 81 ms where N-1 took 18 to 24 ms, and one org's last activity read 7 MB
+      where N-1 read 2 MB. A dashboard of either build renders either answer. Neither
+      build stores anything the other does not, so an upgrade and a rollback need no step.
+      `tests/unit/test_admin_audit_aggregates_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

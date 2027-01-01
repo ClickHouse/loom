@@ -2031,7 +2031,11 @@ exist:
   include its rows, while `audit.summary` naming it counts none of them. When the
   restricted set of an org they read cannot be read, the reads that leave rows out, and
   `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
-  `audit.summary` naming no namespace do not ask for it.
+  `audit.summary` naming no namespace do not ask for it. Whole as to namespaces,
+  `audit.summary` still counts a row only where `audit.list` would serve it to the
+  caller: a row that names a labelled row the caller's label scope does not admit counts
+  for no event type and moves no first or last time
+  ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace

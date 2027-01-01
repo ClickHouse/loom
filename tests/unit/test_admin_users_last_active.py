@@ -13,12 +13,13 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.operations.base import Role
 
+# Each actor's last event for the one label list its rows carry: none.
 _AUDIT = [
-    {"actor": "ann", "last_active": datetime(2026, 9, 1)},
-    {"actor": "human:ann", "last_active": datetime(2026, 9, 3)},
-    {"actor": "process:sa:ci-bot", "last_active": datetime(2026, 9, 2)},
+    {"actor": "ann", "labels": "", "last_active": datetime(2026, 9, 1)},
+    {"actor": "human:ann", "labels": "", "last_active": datetime(2026, 9, 3)},
+    {"actor": "process:sa:ci-bot", "labels": "", "last_active": datetime(2026, 9, 2)},
     # A pipeline's own actor names no principal.
-    {"actor": "process:curator", "last_active": datetime(2026, 9, 4)},
+    {"actor": "process:curator", "labels": "", "last_active": datetime(2026, 9, 4)},
 ]
 
 

@@ -425,6 +425,19 @@ describe("Users, what the list holds", () => {
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
+    expect(within(bodyRows()[0]).getByText("never")).toBeInTheDocument();
+  });
+
+  it("draws a last activity the answer withholds as unknown, not never, under the notice", async () => {
+    adminListUsers.mockResolvedValue({
+      ...result([user(1)]),
+      degraded: ["identity: last_active_unread (past_bound)"],
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(within(bodyRows()[0]).getByText("unknown")).toBeInTheDocument();
+    expect(within(bodyRows()[0]).queryByText("never")).toBeNull();
+    expect(notice()).toHaveTextContent("identity: last_active_unread (past_bound)");
   });
 });
 
