@@ -1502,12 +1502,13 @@ def _named_for_a_person(left: Mapping[str, str]) -> str:
 
 async def _previewed(request: _Request) -> _Plan:
     """`_planned` with no lease held: an assignment can make the source between the read
-    that found none and the check that its name is free, so a taken name is planned again
-    against what is stored now. A name another kind of source holds is refused again."""
+    that found none and the checks that its name is free and the namespace has room, so a
+    call either check refuses is planned again against what is stored now. A name another
+    kind of source holds, or a full namespace, is refused again."""
     try:
         return await _planned(request)
     except ValidationError as e:
-        if e.to_detail()["code"] != "SOURCE_EXISTS":
+        if e.to_detail()["code"] not in ("SOURCE_EXISTS", "SOURCE_QUOTA"):
             raise
     return await _planned(request)
 
