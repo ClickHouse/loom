@@ -67702,7 +67702,7 @@
             },
             {
              "dest": "remove",
-             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live, or is null with documents_withheld where your labels may hide a document of the namespace. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
              "metavar": "remove"
             },
             {

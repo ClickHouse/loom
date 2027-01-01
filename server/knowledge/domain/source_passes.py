@@ -517,11 +517,21 @@ def copies_in_mirror(src: KnowledgeSource) -> bool:
     return listing_in_mirror(src) or (is_assigned(src) and src.access == MIRRORED_ACCESS)
 
 
+def copies_labelled(src: KnowledgeSource) -> bool:
+    """Whether `src` stores its copies in its namespace under their uploads' labels: a
+    source assigned to a worker subject with namespace access. Such a label names no
+    namespace but can carry a removal entry, so once the entry's rule lapses a reader of
+    the namespace who does not hold it is not served the copy."""
+    return is_assigned(src) and src.access == NAMESPACE_ACCESS
+
+
 def counts_shown(src: KnowledgeSource) -> bool:
     """Whether every reader of `src`'s namespace may see what its passes counted: a source
     this build serves, or one assigned to a worker subject whose copies live in the
-    namespace. Any other source's counts describe copies only some readers may read."""
-    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
+    namespace. Any other source's counts describe copies only some readers may read. The
+    latter's go only to a reader its scope serves every copy (`copies_labelled`;
+    `app.source_passes.counts_shown_to`)."""
+    return served(src) or copies_labelled(src)
 
 
 @dataclass(frozen=True, slots=True)

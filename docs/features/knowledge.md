@@ -1936,7 +1936,10 @@ switch does, and a widening is saved with Confirm.
 ### Access counts
 
 To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
-assigned source. Every other caller gets none of the three keys:
+assigned source, but for one whose copies live in the namespace where the admin's labels
+may hide one of them: the turn counted every document once
+([labels](../architecture/labels.md#reading-labelled-rows)). Every other caller gets none
+of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
@@ -1978,11 +1981,11 @@ notes: paused. Its copies are withheld after 2030-01-02T00:00:00+00:00 and delet
 ```
 
 Nothing verifies a paused source, so its copies stop being served at the first time and
-are deleted at the second; a source that holds no copy answers "Nothing is stored for
-this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
-the namespace, as assigning the source does, where a pause needs writer. A paused source
-refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
+are deleted at the second; a source that holds no copy you can read answers "Nothing is
+stored for this source." `--resume` answers "Stored copies are kept."; it needs the admin
+role on the namespace, as assigning the source does, where a pause needs writer. A paused
+source refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command
+that resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
 `retry_after_s` 30) while a live server runs a build that does not store the
 assignment's worker subject, or no heartbeat has been read
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
@@ -2542,7 +2545,10 @@ loom knowledge source remove --namespace fleet-scout --name notes --confirm note
 `--confirm` is the source's name typed again; without it nothing is sent. The call
 stops the source, then retires its copies for up to 20 seconds and answers
 `{name, documents_pending}`, where `documents_pending` is the number of copies still
-live. What is removed, and when:
+live. Where your labels may hide a document of the namespace, it is null with
+`documents_withheld`
+([counts over every document](../architecture/labels.md#counts-over-every-document)). What
+is removed, and when:
 
 - The copies the source wrote, and only those: a document a member of the namespace
   wrote is never retired, whatever its address or tags. They always go: restorably
@@ -5937,7 +5943,7 @@ not end `ok` leaves the listing as it was. `knowledge.source.list` and
 | Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, a shared connection's only to a caller whose labels may hide no row of the namespace; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                  |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, unless your labels may hide one of its documents; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                                                      |
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -5954,7 +5960,8 @@ as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the fi
 source's `knowledge.source.list` entry answers the caller ([every source's
 health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
 `fields` names `progress`, with the card's own `engine` word, and for a mirrored source
-the documents the caller may read.
+the documents the caller may read; for an assigned source whose copies the caller's labels
+may hide, it answers no figure.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
@@ -6739,6 +6746,11 @@ it counted ([counts over every document](../architecture/labels.md#counts-over-e
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+Of a source assigned to a worker subject whose copies live in the namespace, a caller whose
+labels may hide one of its copies is shown none of the turn's counts and no held file, as
+for a mirrored source: a turn counts every copy once, for every reader
+([labels](../architecture/labels.md#reading-labelled-rows)).
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on

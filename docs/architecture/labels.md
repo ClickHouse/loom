@@ -1876,10 +1876,46 @@ out, as every other read of the source answers it missing, and while the removal
 read so is every copy that carries one the caller does not hold. The count still reads the
 source's key range whole, so the request holds its figures back by that scope before the
 first count statement, and by the org check where the scope leaves nothing out. A count
-with no scope decides what happens to the copies, a retirement, a worker turn's room or a
-switch's preview, and counts every copy; it holds by the org check. A mirror's copies carry
-no label column (`source_worker_turns.upload_label`), and `count_stale_lists` runs as
-private work inside a request, which counts none of its statements.
+with no scope decides what happens to the copies, a retirement or a worker turn's room, and
+counts every copy; it holds by the org check. A mirror's copies carry no label column
+(`source_worker_turns.upload_label`), and `count_stale_lists` runs as private work inside a
+request, which counts none of its statements.
+
+The other answers about such a source's copies follow the caller's scope too. `copies` of a
+pause in `knowledge.source.update`, the `copies` of a switch preview and the copies an
+acknowledgement's dry run counts (`collection_wide_ack.exposure_of`) count the copies the
+caller is served (`sources.served_copies`), so a pause whose every copy is hidden from its
+caller answers `none` and its copies still expire. A removal answers `copies: retiring` to
+a caller whose labels may hide a document of the namespace, or could not be read, with no
+count read ([counts over every document](#counts-over-every-document)). The
+acknowledgement's counts are shown and kept in the summary it stores but not hashed
+(`Exposure.hash_parts`), so a confirmation by an admin of another scope still matches the
+preview.
+
+What a turn counted, it counted once for every copy, and no statement can count it again
+for one caller: the sync block's turn counts and held puts, the listing progress, write
+rate and last good passes (`source_passes.counts_shown_to`), the turn's access counts and
+the unread counts of its last full listing (`source_unread.answers`). These go only to a
+caller `counted` by the one decision of every count over every document of the namespace
+(`served_counts.counts_whole`, through `source_passes.counts_decided` and
+`source_passes.counts_shown_to`): its label scope keeps every row of the namespace and of
+its derived shadow, so it holds every removal entry a copy can carry. Anyone else, a
+namespace admin too, is answered zeros, empty lists, no held puts, no access counts and an
+`unread` with no count, line or sampled row, and `progress.scope` `admitted` with no
+figure; every caller is answered so while the removals cannot be read, and while its scope
+cannot be read, which is noted `label_scope_unread` in `degraded` and fails no op. List and
+inspect mark such an entry `counts_withheld`, so its zeros are not read as counts: the
+dashboard shows no `Synced` badge for it, and the registrant and org admins are still
+offered to accept the loss of a held retirement, which the server authorizes. A namespace
+admin's role holds no removal entry, so it is no exception. The decision is made before any
+read, from the label state, and reads no copy; a request makes it once for each namespace
+it answers that holds such a source (`knowledge.source.list_org` once for each namespace on
+its page), and list and inspect make it once with their governance counts. The catalogue's
+card counts every copy, so its progress passes no admitted figure for such a source to such
+a caller. A removal's counts go as
+[counts over every document](#counts-over-every-document) says, and a revocation purge's
+counts and holds only to a request with no principal whose read is not narrowed
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
@@ -6998,23 +7034,23 @@ caller counts every row. Where the caller's label scope cannot be read,
 - A shared namespace source (`domain.served`) records what its turns count over every
   document it lists, a document under a removal entry included, and the mining worker
   keeps its counts over every copy of it. List and inspect answer such a caller none of
-  them, by the same decision (`sources._uncounted`, `sources._withhold_shared_turns`):
-  its `sync` block reads as of a source that counted nothing (every count 0 or null,
-  `error` `''`, no held file, block issue or container), and its `progress` counts,
-  `last_good_pass` counts, extractor and re-derivation counts, overlaps, each team's
-  `documents`, each channel's `oldest_seen` and `beyond_api_window`, inspect's
-  `retirements`, its mining counts and its mining view's spend and `discovering` are
-  left out. The mining of a source whose copies live in a mirror is read as before: its
-  own access decides it. The shared source's `status`, `health`, pause, revocation and
-  the times it was asked for and synced go to every reader of the namespace: they tell
-  whether a turn failed, not what it counted. `knowledge.catalog` and
-  `knowledge.source.list_org` read the label scope once for each namespace with such a
-  source (`source_passes.counted_for`, `served_counts.rows_whole`, which keeps no label
-  state for an audit row), answer such a caller no progress or pass counts for it, and
-  `list_org` no `detail`, `failed_counts` or `lagging_container`. A retry by
+  them, by the decision an assigned source's counts take (`source_passes.counts_decided`,
+  `sources._uncounted`, `sources._withhold_unserved`), and mark its entry
+  `counts_withheld`: its `sync` block reads as of a source that counted nothing (every
+  count 0 or null, `error` `''`, no held file, block issue or container), and its
+  `progress` counts, `last_good_pass` counts, extractor and re-derivation counts,
+  overlaps, each team's `documents`, each channel's `oldest_seen` and
+  `beyond_api_window`, inspect's `retirements`, its mining counts and its mining view's
+  spend and `discovering` are left out. The mining of a source whose copies live in a
+  mirror is read as before: its own access decides it. The shared source's `status`,
+  `health`, pause, revocation and the times it was asked for and synced go to every
+  reader of the namespace: they tell whether a turn failed, not what it counted.
+  `knowledge.catalog` and `knowledge.source.list_org` read the label scope once for each
+  namespace with such a source and answer such a caller no progress or pass counts for
+  it, and `list_org` no `detail`, `failed_counts` or `lagging_container`. A retry by
   `knowledge.source.sync_now` answers such a caller no `requeued`, and an update answers
-  its admin no channel's `oldest_seen` or `beyond_api_window`. Each request that withholds
-  holds its store figures back.
+  its admin no channel's `oldest_seen` or `beyond_api_window`. Each request that
+  withholds holds its store figures back.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose

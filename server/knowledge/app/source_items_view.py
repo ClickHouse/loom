@@ -52,7 +52,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceProbe,
     KnowledgeSourceTeam,
 )
-from server.knowledge.app import served_counts, source_access
+from server.knowledge.app import source_access, source_passes
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
 from server.knowledge.domain.catalog_card import (
@@ -118,7 +118,7 @@ class Seen:
     channels a propose item offered (`proposals`), each mirrored tracker source's own
     sync state in the mirror, which holds its teams (`team_states`, by source id, absent
     while there is none or when it could not be read), and whether the read counts over
-    every document of the namespace (`counted`, `served_counts.counts_whole`): where it
+    every document of the namespace (`counted`, `source_passes.counts_decided`): where it
     does not, a shared namespace source shows no figure its turns counted of a channel or
     team, since a document they counted can carry a removal entry the caller does not
     hold."""
@@ -242,7 +242,7 @@ async def update_view(
     that can be marked. An update narrowed to an audience is shown the channels as a
     reader who is no admin is; a mirrored source's still marks its request. A shared
     source's walk figures go to that admin only where its label scope keeps every row of
-    the namespace (`served_counts.rows_whole`), as list and inspect decide."""
+    the namespace (`source_passes.counts_decided`), as list and inspect decide."""
     narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
@@ -256,7 +256,9 @@ async def update_view(
         return not narrowed  # the update itself asked for the namespace's admin grant
 
     op = "knowledge.source.update"
-    counted = not served(src) or await served_counts.rows_whole(src.org, src.namespace, op=op)
+    counted = not served(src) or await source_passes.counts_decided(
+        src.org, src.namespace, [src], op=op
+    )
     seen = await read(
         src.org, src.namespace, [src], admin=admin, admin_role=admin_role, counted=counted, op=op
     )

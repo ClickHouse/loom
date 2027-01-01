@@ -16335,7 +16335,7 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retention, store… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
@@ -16369,11 +16369,11 @@ export interface KnowledgeSourceInspectOutput {
   unread?: KnowledgeSourceUnread | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins… */
   archive_imports?: KnowledgeSourceArchiveImport[];
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a… */
   profile?: SourceProfile | null;
@@ -16513,7 +16513,7 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retention, store… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
@@ -16543,11 +16543,11 @@ export interface KnowledgeSourceEntry {
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose… */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the… */
   extractors?: SourceExtractor[];
@@ -17016,7 +17016,7 @@ export interface KnowledgeSourceRemoveOutput {
   name: string;
   documents_pending?: number | null;
   documents_on_hold?: number | null;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   documents_withheld?: boolean;
   change_id?: string;
@@ -17255,7 +17255,7 @@ export interface KnowledgeSourceSyncNowOutput {
   enabled?: boolean;
   /** The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is… */
   starts_after?: string;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   /** With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. A class asked for while a retry request for… */
   requeued?: Record<string, number> | null;
@@ -17648,7 +17648,7 @@ export interface KnowledgeSourceUpdateOutput {
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
   author_tag_types?: string[] | null;
   probe?: KnowledgeSourceProbe;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   /** With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_withheld_at?: string;
@@ -18689,7 +18689,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   permission_lag_bound_default_s?: number;
   /** How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is… */
   switch?: "" | "narrow" | "widen";
-  /** With a switch: the source's live copies now, where they live now. */
+  /** With a switch: the source's live copies now, where they live now; in the namespace, those the caller's labels let it read. */
   copies?: number;
   /** With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. */
   access_stale?: number;

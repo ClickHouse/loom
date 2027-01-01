@@ -13,11 +13,11 @@ listing a retirement decision recorded), and the mining worker keeps its counts 
 every document it mines (pending, mined, failed, queued, the day's spend and whether it
 still backfills). None of them can be counted again for one caller, so
 `knowledge.source.list` and `knowledge.source.inspect` show them only to a caller whose
-scope keeps every row of the namespace and of its shadow (`served_counts.counts_whole`),
+scope keeps every row of the namespace and of its shadow (`source_passes.counts_decided`),
 decided before any of them is read, and say they were not made (`counts_withheld`);
 `knowledge.catalog`, `knowledge.source.list_org`, `knowledge.source.sync_now`'s `requeued`
-and an update's channels decide the same (`served_counts.rows_whole`). Such a caller still
-reads when the source was asked for and synced, its status and what holds it.
+and an update's channels decide the same. Such a caller still reads when the source was
+asked for and synced, its status and what holds it.
 
 Each two-worlds case runs two worlds that differ only in a document carrying a removal
 entry the caller does not hold, which the turn and the mining counted. A defect these fail
@@ -262,14 +262,14 @@ def _scope_down(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _asked_whole(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The namespaces a read asks `served_counts.rows_whole` of, each answered False."""
+    """The namespaces a read asks `served_counts.counts_whole` of, each answered False."""
     asked: list[str] = []
 
-    async def rows_whole(org: str, namespace: str, *, op: str) -> bool:
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
         asked.append(namespace)
         return False
 
-    monkeypatch.setattr(served_counts, "rows_whole", rows_whole)
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
     return asked
 
 
@@ -387,14 +387,15 @@ def test_a_retry_answers_what_it_requeued_only_where_the_caller_reads_every_row(
 
 
 @pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
-def test_coverage_decides_a_shared_source_s_counts_by_the_caller_s_scope(
+def test_the_catalogue_decides_a_shared_source_s_counts_by_the_caller_s_scope(
     world: _World, fake: _Store, monkeypatch: pytest.MonkeyPatch, partial: bool
 ) -> None:
-    """The catalogue and the org's source list read a source's progress and passes with no
-    decision of their own (`source_passes.coverage`). Fails when a caller whose labels may
-    hide a document of the namespace is shown a shared source's listing, pass counts or
-    rate, or the catalogue's count of every document in their place, or has the store
-    figures kept; or when one served every row is not shown them."""
+    """The catalogue and the org's source list decide once for a namespace and read its
+    sources' progress and passes under that decision (`source_passes.counts_decided`,
+    `source_passes.coverage`). Fails when a caller whose labels may hide a document of the
+    namespace is shown a shared source's listing, pass counts or rate, or the catalogue's
+    count of every document in their place, or has the store figures kept; or when one
+    served every row is not shown them."""
     _install(monkeypatch, partial=partial)
     world.enter(True)
     src = fake.rows[(ORG, NS, NAME)]
@@ -402,6 +403,7 @@ def test_coverage_decides_a_shared_source_s_counts_by_the_caller_s_scope(
 
     async def read() -> Any:
         with request_work.bind(work):
+            counted = await source_passes.counts_decided(ORG, NS, [src], op="knowledge.catalog")
             return await source_passes.coverage(
                 ORG,
                 NS,
@@ -409,6 +411,7 @@ def test_coverage_decides_a_shared_source_s_counts_by_the_caller_s_scope(
                 {NAME: _detail(2, True)},
                 op="knowledge.catalog",
                 sync_block_shown={NAME},
+                counted=counted,
                 admitted={NAME: 2},
             )
 
@@ -421,19 +424,26 @@ def test_coverage_decides_a_shared_source_s_counts_by_the_caller_s_scope(
     assert work.store_parts_withheld == partial
 
 
-def test_coverage_withholds_a_shared_source_s_counts_where_the_scope_is_unread(
+def test_the_catalogue_withholds_a_shared_source_s_counts_where_the_scope_is_unread(
     world: _World, fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when coverage shows a shared source's counts where the caller's label scope
-    cannot be read, or fails the read instead of withholding them and naming the unread
-    scope."""
+    """Fails when the catalogue's coverage shows a shared source's counts where the
+    caller's label scope cannot be read, or fails the read instead of withholding them and
+    naming the unread scope."""
     _scope_down(monkeypatch)
     src = fake.rows[(ORG, NS, NAME)]
 
     async def read() -> tuple[Any, list[str]]:
         degradations.begin()
+        counted = await source_passes.counts_decided(ORG, NS, [src], op="knowledge.catalog")
         covered = await source_passes.coverage(
-            ORG, NS, [src], {NAME: _detail(2, True)}, op="knowledge.catalog", sync_block_shown=()
+            ORG,
+            NS,
+            [src],
+            {NAME: _detail(2, True)},
+            op="knowledge.catalog",
+            sync_block_shown=(),
+            counted=counted,
         )
         return covered, list(degradations.current())
 
@@ -639,7 +649,7 @@ def test_a_mirrored_source_s_mining_is_read_beside_a_withheld_shared_one(
             {"private": raw},
             shown,
             counts,
-            frozenset(),
+            None,
             windows={},
             uncounted=app._uncounted(found, False),
             op="knowledge.source.list",

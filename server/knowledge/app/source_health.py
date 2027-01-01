@@ -315,16 +315,17 @@ async def _coverage(
     """Each row's `progress` and last good passes by id, from the sync-state `details` by
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
-    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once. And,
-    by namespace, whether the counts a shared namespace source's turns made over every
-    document go to the caller there (`source_passes.counted_for`), which its coverage
-    takes too."""
+    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once, each
+    after the namespace's counts decision (`source_passes.counts_decided`, which reads the
+    caller's label scope only for a namespace with a source whose counts every reader may
+    see). And that decision by namespace, which the rows' error, failed items and lagging
+    container follow too."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
 
     async def one(namespace: str, srcs: list[domain.KnowledgeSource]) -> _Covered:
-        counted = await source_passes.counted_for(org, namespace, srcs, op=_OP)
+        counted = await source_passes.counts_decided(org, namespace, srcs, op=_OP)
         covered = await source_passes.coverage(
             org,
             namespace,

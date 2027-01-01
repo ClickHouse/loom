@@ -460,7 +460,9 @@ _COUNTS_WITHHELD = (
     "connection, the sync block keeps only its times, status, holds and health, progress "
     "has no figure, each last good pass counts 0, the extractors', re-derivation's, teams' "
     "and channels' counts read 0, null or empty, inspect answers no retirements, and the "
-    "mining view answers 0 and false."
+    "mining view answers 0 and false. Of a source assigned to a worker subject whose copies "
+    "live in the namespace, its sync block's turn counts and held files read 0 or empty, "
+    "its access counts and unread counts are left out and its progress names no figure."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -482,16 +484,19 @@ _DISCLOSURE = (
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
 _ACCESS_MISSING = (
     "Documents the source's last turn could not store for want of a usable access list "
-    "(mirrored sources); namespace admins only."
+    "(mirrored sources); namespace admins only, and none of a source whose copies in the "
+    "namespace the caller's labels may hide."
 )
 _ACCESS_STALE = (
     "Copies whose access list is past the source's bound now, so no reader is shown them "
-    "(mirrored sources; 0 for a namespace source); namespace admins only, and left out when "
-    "the count could not be read."
+    "(mirrored sources; 0 for a namespace source); namespace admins only, left out when "
+    "the count could not be read and for a source whose copies in the namespace the "
+    "caller's labels may hide."
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists or took no files; namespace admins only."
+    "lists or took no files; namespace admins only, and none of a source whose copies in "
+    "the namespace the caller's labels may hide."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
@@ -2044,8 +2049,10 @@ class KnowledgeSourceSync(BaseModel):
     pass over the source did. Of a source with a shared connection, a caller whose labels
     may hide a document of the namespace is shown only when it was asked for and synced,
     its status and why, what holds, pauses or disables it, its token's revocation clock,
-    when it began rolling, a recording walk's days and users, and its health: the turn and
-    the mining worker counted every document (`counts_withheld`)."""
+    when it began rolling, a recording walk's days and users, and its health; of a source
+    assigned to a worker subject whose copies live in the namespace, none of the last
+    turn's counts and no held file: the turns and the mining worker counted every document
+    (`counts_withheld`)."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -3007,8 +3014,11 @@ class KnowledgeSourceTableContract(BaseModel):
 # call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
-    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
-    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
+    "judged by those the caller's labels let it read (a removal answers `retiring`, with no "
+    "count read, where they may hide a document of the namespace or could not be read); "
+    "`withheld_after_acl_bound` for the pause of a mirrored source "
+    "Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
     "`purging` for the removal of a rolling source, whose copies the removal queued for "
     "deletion for good; '' for any other call."
@@ -6631,7 +6641,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         "reader of the namespace then reads the copies); '' for no switch.",
     )
     copies: int = Field(
-        0, description="With a switch: the source's live copies now, where they live now."
+        0,
+        description="With a switch: the source's live copies now, where they live now; in the "
+        "namespace, those the caller's labels let it read.",
     )
     access_stale: int = Field(
         0,

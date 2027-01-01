@@ -79,7 +79,6 @@ import {
   rateLimitLine,
   retentionLine,
   retentionSummary,
-  takesControls,
   takesRetention,
   takesTermsAttestation,
   termsAttested,
@@ -115,6 +114,8 @@ import {
   type SourceForm,
   type SourceSwitches,
   type SyncTone,
+  syncCountsWithheld,
+  turnCountsWithheld,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -346,7 +347,10 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, {
+    tierCheck: s.tier_check,
+    countsWithheld: syncCountsWithheld(s),
+  });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
@@ -372,9 +376,9 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  // A shared source's turns count every document of the namespace: to a caller whose labels
-  // may hide one the server withholds their counts, and its zeros are not counts.
-  const turnsWithheld = takesControls(s) && s.counts_withheld === true;
+  // Its turns count every document they read: to a caller whose labels may hide one the
+  // server withholds their counts, and its zeros are not counts.
+  const turnsWithheld = turnCountsWithheld(s);
   const counts = turnsWithheld ? "" : syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   // A recording source read by scope: where its listing stands, in days and users.

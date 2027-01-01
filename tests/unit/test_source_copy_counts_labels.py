@@ -110,7 +110,7 @@ def _listed() -> int | None:
     entry = KnowledgeSourceEntry(
         name=SRC.name, kind="mcp", sync=KnowledgeSourceSync(copies_withheld=0)
     )
-    asyncio.run(source_ops._count_withheld(ORG, HOME, [SRC], [entry]))
+    asyncio.run(source_ops._count_withheld(ORG, HOME, [SRC], [entry], counted=True))
     return entry.sync.copies_withheld
 
 

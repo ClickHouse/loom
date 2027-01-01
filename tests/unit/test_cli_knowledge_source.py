@@ -962,6 +962,28 @@ def test_list_names_each_held_retirement_on_stderr(
     assert capsys.readouterr().err.splitlines() == [cut]
 
 
+def test_list_names_an_assigned_source_whose_counts_are_withheld_and_no_held_figure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source assigned with namespace access whose counts the server withheld
+    prints no line, prints its 0 as a HELD figure, or loses the command that accepts the
+    loss; or when a withheld entry of another source gets the line."""
+    zeros = {"status": "ok", "absent_held": 0, "copies": 0}
+    assigned = {"managed_by": "sa:host-control", "access": "namespace", "counts_withheld": True}
+    withheld = {"name": "wiki notes", "sync": zeros, **assigned}
+    mirrored = {"name": "decks", "sync": zeros, **assigned, "access": "mirrored"}
+    native = {"name": "slack", "sync": zeros, "access": "namespace", "counts_withheld": True}
+    answer = {"sources": [withheld, mirrored, native]}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "COUNTS WITHHELD wiki notes: your labels may hide some of its documents, so its sync "
+        "counts are not shown, nor whether it holds a retirement. If it does, accept the "
+        "loss: loom knowledge source sync-now --namespace 'team docs' --name 'wiki notes' "
+        "--accept-absent --server-url http://x --org acme"
+    ]
+
+
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

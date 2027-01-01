@@ -38037,23 +38037,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1424. **What a shared source's turns and the mining worker counted goes only to a caller
+1424. **A namespace assignment's turn counts go only to a caller its labels serve every
+      copy, and its copy counts count the copies the caller reads** (no migration, no
+      setting, no stored form, no wire field; `source_passes.counts_decided`,
+      `source_passes.counts_shown_to`, `sources.served_copies`). Of a source assigned to a
+      worker subject whose copies live in the namespace, N withholds from a caller whose
+      label scope may hide a row of the namespace or of its derived shadow
+      (`served_counts.counts_whole`), or could not be read, which it notes
+      `label_scope_unread`, a namespace admin included, the last turn's counts and held
+      files in `sync`, the turn's access counts, a listing's unread counts, the progress
+      counts and rate (and the catalogue's admitted figure) and the last good passes, and
+      marks the source's entry `counts_withheld`. It judges the `copies` of a pause, and
+      counts a switch preview's `copies` and an acknowledgement's `counted` and `other`,
+      over the copies the caller's labels let it read. N-1 shows every count to every
+      reader, and the turn's access counts and unread counts to every namespace admin,
+      marks no such entry and counts every live copy. While both builds serve, the same
+      source can show a caller its counts from N-1 and withhold them from N, a pause can
+      answer `expiring` from N-1 where N answers `none`, and an acknowledgement stored by
+      N-1 keeps every copy's count in its summary; the dashboard shows whichever build
+      answered, the counts from N-1 and `Counts withheld` in their place from N. Both
+      builds hash an acknowledgement the same way and do the same to the copies. A
+      rollback needs no step. `tests/unit/test_source_turn_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1425. **What a shared source's turns and the mining worker counted goes only to a caller
       whose labels keep every row of the namespace** (no migration, no setting, no stored
-      form, no wire field). To a caller whose label scope may leave out a row of the
-      namespace or of its shadow, or cannot be read, N answers in `knowledge.source.list`
-      and `knowledge.source.inspect` a shared namespace source's `sync` block with its
-      counts, error, held files, block issues and containers at their defaults, its
-      `progress`, `last_good_pass`, extractor, re-derivation, overlap, team and channel
-      walk counts and inspect's `retirements` left out, and reads no mining counts, spend
-      or discovery for it (`sources._uncounted`, `served_counts.counts_whole`).
-      `knowledge.catalog` and `knowledge.source.list_org` decide the same once for each
-      namespace with such a source (`source_passes.counted_for`), as do
-      `knowledge.source.sync_now`'s `requeued` and an update's channels
-      (`served_counts.rows_whole`), and each holds back the request's statement count,
-      rows and bytes read there; N-1 answers every reader those figures and reports its
-      store figures. While both builds serve, the same caller can be answered a source's
-      counts by N-1 and none by N; the dashboard and the CLI show whichever build
-      answered. A rollback needs no step. `tests/unit/test_shared_turn_counts_labels.py`,
+      form, no wire field; `source_passes.counts_decided`, `sources._uncounted`). To a
+      caller whose label scope may leave out a row of the namespace or of its shadow, or
+      cannot be read, N answers in `knowledge.source.list` and `knowledge.source.inspect`
+      a shared namespace source's `sync` block with its counts, error, held files, block
+      issues and containers at their defaults, marks its entry `counts_withheld`, leaves
+      out its `progress`, `last_good_pass`, extractor, re-derivation, overlap, team and
+      channel walk counts and inspect's `retirements`, and reads no mining counts, spend
+      or discovery for it. `knowledge.catalog`, `knowledge.source.list_org`,
+      `knowledge.source.sync_now`'s `requeued` and an update's channels decide the same,
+      and each holds back the request's statement count, rows and bytes read there. N-1
+      answers every reader those figures and reports its store figures. While both builds
+      serve, the same caller can be answered a source's counts by N-1 and none by N; the
+      dashboard shows whichever build answered, the counts from N-1 and a note in their
+      place from N. A rollback needs no step. `tests/unit/test_shared_turn_counts_labels.py`,
       `tests/unit/test_source_duplicates.py` and `tests/unit/test_catalog_cards.py` check
       N's side; the mixed-version gate does not check this rule.
 

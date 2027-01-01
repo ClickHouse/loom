@@ -2350,10 +2350,64 @@ def test_the_catalogue_asks_the_label_scope_only_of_a_namespace_with_a_shared_so
     _World({NS: sources}, _stats()).install(monkeypatch)
     seen: list[str] = []
 
-    async def rows_whole(org: str, namespace: str, *, op: str) -> bool:
+    async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
         seen.append(namespace)
         return True
 
-    monkeypatch.setattr(served_counts, "rows_whole", rows_whole)
+    monkeypatch.setattr(served_counts, "counts_whole", counts_whole)
     _ask(fields=["progress"])
     assert seen == asked
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_an_assigned_source_s_card_counts_its_listing_only_where_every_copy_is_served(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a caller whose labels may hide a copy of a source assigned with
+    namespace access, whose copies carry their uploads' labels, is answered on its card
+    the listing's documents, which count every copy, as knowledge.source.list withholds
+    them; or a caller they hide none of is not."""
+    from server.core import instances, label_scope
+    from server.core.label_scope import LabelScope
+    from server.knowledge.domain import source_passes as passes
+
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="docs-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    worker = encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        source_id="22222222-2222-4333-8444-555555555555",
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+    world.sources[NS] = [SHARED, worker]
+    listing = passes.ListingProgress((NOW - timedelta(hours=1)).isoformat(), "", None, 40, 120)
+    world.states[(NS, "docs")] = {passes.LISTING: listing.stored()}
+    unheld = {NS: ("ops#1:everyone",)} if hidden else {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=unheld)
+
+    async def fleet_at(migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    progress = _card(_ask(fields=["progress"]), "docs").progress
+    assert progress is not None
+    assert (progress.scope, progress.documents_done) == (
+        ("admitted", None) if hidden else ("all", 40)
+    )

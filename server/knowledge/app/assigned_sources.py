@@ -1593,8 +1593,9 @@ async def _switch_preview(
     plan: _Plan, mail: Mapping[str, Any], readers: _Readers
 ) -> dict[str, Any]:
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
-    copies the source holds where they live now and, of a mirrored source's, those whose
-    list is past its bound, the decisions mined from them that move or retire
+    copies the source holds where they live now (in the namespace, those the caller is
+    served: `sources.served_copies`) and, of a mirrored source's, those whose list is past
+    its bound, the decisions mined from them that move or retire
     (`decision_moves.dry_run`, of a narrowing `decision_narrowing.preview`) and the kept
     decisions a narrowing splits that have a version that moves or is stated again, and
     who reads them (`_switch_readers`, the namespace's `readers` the preview reads once).
@@ -1617,7 +1618,8 @@ async def _switch_preview(
         return {"switch": switch.way, **(await _switch_readers(switch, plan.row, readers))}
     with sequential_reads(), private_answer(mirrored):
         home = await mirrors.assigned_home(held)
-        copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
+        # In the namespace, those the caller is served; a mirror's, read privately, whole.
+        copies = await source_ops.served_copies(held, home) if home else 0
         kept = decision_moves.MoveCounts()
         affected: list[decision_narrowing.Affected] = []
         if home and switch.way == "narrow":
@@ -1708,7 +1710,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     a re-sent assignment needs; a pause needs the writer role alone. A pause answers what
     becomes of the copies: nothing verifies a paused source, so the copies it holds are
     withheld and then deleted at the two times its list entry shows (`expiring`), and
-    `none` when it holds no copy. A resume keeps them."""
+    `none` when it holds no copy the caller is served (`sources.served_copies`). A resume
+    keeps them."""
     registrant = caller_in(src.org)
     trust = _trust_of(src.namespace, src.worker_subject)
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -1755,9 +1758,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             return KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
         with sequential_reads():
             home = await mirrors.assigned_home(held)
-            copies = (
-                await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
-            )
+            copies = await source_ops.served_copies(held, home) if home else 0
         state = await source_ops._read_state(held) if copies else {}
     if not copies:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
