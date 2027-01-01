@@ -3696,8 +3696,11 @@ shows the same namespace.
   reason. Guardrails, Health, Holds and erasures, the Audit log, Settings and Usage keep
   what they show of the org and say why their namespace's parts are empty: Holds and
   erasures opens, and only its Legal holds tab says so. For an org admin, Health's projection
-  failures and Usage's breakdown by namespace then cover the org's namespaces they can
-  read, with each row's namespace named, and Retry says it reaches across the org.
+  failures then cover the org's namespaces they can read, with each row's namespace named,
+  and Retry says it reaches across the org. For an org admin of the org on its own token or
+  a flat `*` claim, the Audit log lists the org's events and Usage's breakdown by namespace
+  covers the org's namespaces; anyone else's Audit log events and Usage **Spend** tab read
+  nothing and say so.
 - **When the membership read fails**, a link to the saved pick still opens, since the server
   answers its reads, and any other link opens a page that says its access could not be
   checked, with Retry and a way to continue in the default namespace. A URL without

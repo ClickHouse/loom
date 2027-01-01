@@ -11,13 +11,16 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  * - `hasAdminClaim`: the flat roles the server counts reach ADMIN, the flat role a
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
- * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
- *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
+ * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. Beside the org
+ *   match (`administersOrgOf`), the claim alone is what the org-wide ops need:
+ *   `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
  *   claim counts for nothing there), as does `org_admin_router` in
- *   `server/insights/app/admin_routes.py`. An ADMIN claim does not reach it. An `audit.list`
- *   or `cost.summary` that names no namespace reads the org whole only where
+ *   `server/insights/app/admin_routes.py`. An ADMIN claim does not reach it. An
+ *   `audit.list` or `cost.summary` that names no namespace reads the org whole only where
  *   `context.reads_every_namespace` admits the token: `readsOrgWhole`. org.owner.set and
  *   grants.create of a platform grant need more: `holdsOrgAdmin`.
+ * - `administersOrgOf`: `hasOrgAdminClaim` on a token of the page's org
+ *   (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no namespace.
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
