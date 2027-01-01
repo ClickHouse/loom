@@ -48,7 +48,7 @@ from server.code.store.index.symbols import UNMOVED_APPLY, LastRow
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client, sequential_reads_active
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.core.versions import next_version
 from server.settings import settings
 from tests.integration._resources import own_scip_batches, unique_org
@@ -2758,8 +2758,9 @@ async def test_a_native_pass_moves_no_watermark_past_a_batch_that_waits_for_its_
             await _apply_uploads(org, monkeypatch, None)
     if batch == "retry":
         result = scip_apply.CodeScipApplyResult()
+        timed_out = BackendTimeoutError("the statement ran out of time")
         with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
-            patch.setattr(CodeRepo, "scip_parts", AsyncMock(side_effect=down))
+            patch.setattr(CodeRepo, "scip_parts", AsyncMock(side_effect=timed_out))
             await scip_apply._run(result)
         assert result.batches_failed == 1
         assert (await repo.get_scip_batch(org, ns, late) or {}).get("status") == "pending"

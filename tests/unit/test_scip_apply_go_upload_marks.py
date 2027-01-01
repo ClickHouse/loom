@@ -30,7 +30,7 @@ from server.code.domain.index.compiler_tiers import (
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import LateSendError, sequential_reads_active
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
 
@@ -1549,8 +1549,9 @@ async def test_a_native_pass_builds_nothing_past_a_batch_whose_apply_began_and_m
         result = await _run(monkeypatch, repo)
         assert result.batches_failed == (batch in ("failed", "unmarked", "early", "landed"))
     if batch in ("retry", "unread"):  # held, then the next pass's read of its parts fails
+        late = BackendTimeoutError("the statement ran out of time")
         with monkeypatch.context() as patch:
-            patch.setattr(repo, "scip_parts", AsyncMock(side_effect=down))
+            patch.setattr(repo, "scip_parts", AsyncMock(side_effect=late))
             if batch == "unread":  # and so does the read of the key that names it
                 patch.setattr(repo, "get_state", AsyncMock(side_effect=down))
             assert (await _run(monkeypatch, repo)).batches_failed == 1
