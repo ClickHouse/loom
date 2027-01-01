@@ -1213,6 +1213,27 @@ token when the endpoint reads it only from the path. Add an endpoint live
 older one does not adopt the override and refuses the name
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
 
+## The self-signup org
+
+`LOOM_SELF_SIGNUP_ORG` (or the settings file's `self_signup_org`) set to `*` or `-`, spaces
+around it included, stops the server, `loom migrate` and the CLI at settings load with
+`LOOM_SELF_SIGNUP_ORG: name an org; '-' and '*' name none`, since neither names an org
+anyone can administer. Before upgrading, set it to a real org name, or leave it blank or
+unset to take the default, `dev`.
+
+On a cell with `LOOM_SELF_SIGNUP=open`, the self-signup org is one of the cell's
+configured orgs, so the configuration fingerprint changes when a blank value, which now
+names `dev`, is kept (a value of spaces always, an empty one only where no other setting
+names `dev`), or when `*` or `-` with spaces around it is replaced: no fingerprint a cell
+serves names either one bare. Before the rollout, reserve the new configuration with the
+new release's `loom cell update --config`, and run its `--finish` once every replica runs
+the new release ([update a cell's configuration](cell-update.md)): a replica whose
+fingerprint matches neither of the cell's values answers 503 to every request but its
+health probes. An org another cell holds refuses the reservation, and a serving later cell
+adds only an org placed on it: where `dev` is held elsewhere or the cell is a later one,
+name an org the cell already holds. An attaching later cell takes no change to its
+configured orgs, so finish its attach first.
+
 ## Credentials in a repository remote
 
 An entry of `LOOM_CODE_REPOS_JSON` whose `git_remote` holds a user name under

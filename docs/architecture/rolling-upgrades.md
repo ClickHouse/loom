@@ -37441,6 +37441,71 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1404. **A legal hold's document target at an address a labelled write moved into the
+      derived shadow holds nothing for an admin who does not read the moved row's set**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `legal_holds._Counted.judged`, `documents.deleted_heads_and`). In an org that may
+      hold a labelled row, N judges each document value of a placement, an added or
+      removed target and get's `if_removed` by its rows under the namespace and its
+      shadow (`documents.label_hidden` with `deleted_heads`) for an admin whose labels
+      leave no row of the namespace out, and resolves a link the same way, so for an
+      admin who does not read the set it refuses a value at the address
+      `unknown_document` and takes a link at its next form; another person's kept version
+      the admin does not read changes nothing there. N-1 judges such an admin's value by
+      the tombstone alone: it holds the address, titled, and takes a link to a moved
+      thread as the thread. For an admin whose scope cannot tell which shadow rows they
+      read (`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked` or
+      `items_past_bound`; or a capped shadow with no `admit`), N takes each document
+      value as every form, no document read, where N-1 takes it as the one address it
+      resolves to and refuses a value that names no document with `unknown_document`:
+      such a placement holds more on N, and a mistyped address is held rather than
+      refused. Where the builds take a link apart and the hold names both addresses, a
+      removal of it dry-run on one build and confirmed on the other answers
+      `preview_stale` (for the moved thread, N-1 removes the thread and N the
+      channel-day), and the admin sends the dry run again. Where the hold names only the
+      moved thread, N refuses a removal of the link, its dry run and its confirmation
+      alike, `unknown_target` (the channel-day is not a target of the hold), and the
+      admin removes the thread's address as typed. A request with no caller is answered
+      the same on both builds. N also titles a document target of a hold whose counts it
+      withholds only where the admin is served it, and leaves the tombstone out of
+      `get`'s documents and of `documents_on_hold`, where N-1 titles, lists and counts
+      it. Each such request on N sends the label read under both names, the shadow's
+      uncounted in it, and the page and the counts read the shadow in their one
+      statement. A hold N-1 placed on such an address stays stored, and N answers it with
+      the target's title `null`; a removal of the address as typed still names that
+      target on both builds. An admin whose scope vouches for the shadow is answered the
+      same on both builds about an address whose moved row's set they read and about
+      every address no labelled write moved, and an org that holds no labelled row sends
+      the same statements on both. Both write the same hold rows, so a rollback needs no
+      step. `tests/unit/test_legal_hold_ops.py` and
+      `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1405. **`run.list` by a `served_key` lists runs only for an item its caller is served**
+      (no migration, no setting, no stored form, no wire field; `run._runs_served`). N
+      judges the item first, as `run.reliance` judges the items its receipts name
+      (`run._keys_served`): a memory key after the request's wait for Postgres, none for a
+      caller whose labels may hide a row of the namespace, otherwise while a row is stored
+      at it, or a live shared copy the caller reads, and the caller reads every row
+      stored there; a document after the same wait, and a skill with none, by the rule a
+      read of each takes. An item not served lists no run and no `cut`; one whose
+      judgment could not run lists none either, with `stored_keys_unread` in `degraded`
+      and an `access_unchecked` gap in `coverage`, a gap reason N-1 never lists. N reads
+      the receipts only for an item served, and judges the item, as private work, so its
+      `Server-Timing` and its ledger row carry no statement count, rows or bytes of those
+      reads. N-1 reads the receipts on the request for every item and lists the runs they
+      name, so while both builds serve, a caller can be listed on N-1 the runs that read
+      an item N leaves out, until N-1 stops serving, and N-1 sends the receipts read in
+      `Server-Timing`. N lists no run for a memory key no row or shared copy holds any
+      more, or a document or a skill no longer stored, where N-1 lists their runs. In
+      every judgment of a key by its name (a trace's hit that names no row, a receipt, a
+      run's stored key), N serves a key that holds no memory row but a live shared copy
+      the caller reads, such as one promoted under another key, which N-1 leaves out.
+      Both builds read the same rows and write nothing, so a rollback needs no step, and
+      the upgrade needs no operator step. `tests/unit/test_run_stored_keys.py` and
+      `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

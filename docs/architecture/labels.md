@@ -5778,17 +5778,20 @@ out when either judgement hides it (`documents.label_hidden` with `deleted_heads
 (`sources.document_addresses_in`), `knowledge.source.locate`'s heads, the addresses a
 report's targets and a worklist know (`documents.known_uris`), the facts a decision's
 other documents are counted by (`document_state.admitted_head_facts`), a held item's
-release or purge, a links read's replacers and the email thread parts an exclusion
-retires. For such a reader a form whose document was moved holds nothing, as a form that
-never held one, and a link moves on to its next form. A reader of the set still finds
-the tombstone. A person's kept version the reader does not read decides nothing, as a
-restore judges it: a shared document deleted beside another person's kept version is
-still a deleted document to that reader, as when no one kept a version. Each of those
-reads sends the label read under the namespace and under its shadow whatever the
-addresses hold, the shadow's uncounted in the request. In an org that holds no labelled
-row no shadow row can outrank a tombstone: such a read sends neither while the scope
-leaves no row of the namespace out, and the namespace's alone while it leaves rows out.
-A read of live heads alone needs none of this: the tombstone serves it nothing.
+release or purge, a links read's replacers, the email thread parts an exclusion
+retires, a legal hold's document targets (`legal_holds._hidden_targets`,
+`sources.judged_document_addresses`) and a hold's page of documents and its counts per
+source (`documents.deleted_heads_and`, in the statement). For such a reader a form whose
+document was moved holds nothing, as a form that never held one, and a link moves on to
+its next form. A reader of the set still finds the tombstone. A person's kept version the
+reader does not read decides nothing, as a restore judges it: a shared document deleted
+beside another person's kept version is still a deleted document to that reader, as when
+no one kept a version. Each of those reads sends the label read under the namespace and
+under its shadow whatever the addresses hold, the shadow's uncounted in the request. In
+an org that holds no labelled row no shadow row can outrank a tombstone: such a read
+sends neither while the scope leaves no row of the namespace out, and the namespace's
+alone while it leaves rows out. A read of live heads alone needs none of this: the
+tombstone serves it nothing.
 
 Three more reads judge a deleted head across both names the same way, each by its own
 path. `knowledge.get` with `include_superseded`, at a past time too
@@ -5808,9 +5811,9 @@ cursor and counts under no folder prefix. The request holds its store figures ba
 scope and the org first. In an org that holds no labelled row the statement carries no
 such term. A decision sample's item check (`documents.admitted_at`) judges each address as
 `documents.known_uris` does, so an item whose document was moved out of the caller's reach
-is counted in `hidden_items`. Other reads that answer from a deleted head still answer the
-tombstone as a deleted document to a reader who does not read the set: a legal hold's
-document target, and the stale list's page, whose addresses come from open marks.
+is counted in `hidden_items`. Another read that answers from a deleted head still answers
+the tombstone as a deleted document to a reader who does not read the set: the stale
+list's page, whose addresses come from open marks.
 
 The writes and deletes of an address judge such a tombstone the same way. Where the caller
 is served no live document at the address, `knowledge.delete`, `knowledge.bulk_delete`,
@@ -5857,9 +5860,21 @@ held; a value the hold names adds the forms it lacks. A removed value, or one in
 forms the hold names that no kept target's forms give, read the same way. Such a
 caller's hold answers carry no count ([legal hold counts](#legal-hold-counts)), and a
 document target's title is read as the caller is served its head, so a hidden copy
-answers as an address that holds nothing. A caller whose scope leaves no row of the
-namespace out has a link taken as the one address it resolves to and is refused a value
-that names no document with `unknown_document` ([who sees a
+answers as an address that holds nothing. Only a caller whose scope leaves no row of the
+namespace out and vouches for its shadow has a link taken as the one address it resolves
+to, and is refused a value that names no document with `unknown_document`. An address
+whose document a labelled write moved into the derived shadow under a set that caller
+does not read holds nothing for them, though the move left a tombstone under the
+namespace: the value is refused as one at an empty address and a link moves on to its
+next form, in a placement, an added or removed target and get's `if_removed`. A document
+target of a hold whose counts the caller is not answered is judged the same way for its
+title. Each of those reads sends the label read under the namespace and its shadow
+whatever the addresses hold; a caller who reads every row of the namespace and its
+shadow, a request with no caller and an org that holds no labelled row send neither. A
+caller whose scope cannot tell which rows of the shadow it reads
+(`label_scope.sets_unvouched`: `shadows_unread`, `items_unchecked` or `items_past_bound`;
+or a capped shadow with no `admit`) has a document target taken as every address it may
+name, as a caller whose scope leaves rows of the namespace out does ([who sees a
 hold](legal-holds.md#who-sees-a-hold)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
@@ -6045,8 +6060,13 @@ and `memory.outcome_run` share:
   reads run. To a request whose scope hides none, such a hit is served while the scope
   reads every row its key could mean, live or deleted, under the namespace the trace names
   for it, else under the namespace and its shadow:
-  - a memory key, or the key `observation:<key>` quotes: a row is stored at the key, and
-    the scope reads each (`reads.hidden_keys`, its `whole`);
+  - a memory key, or the key `observation:<key>` quotes: a row is stored at the key, or
+    the namespace holds a live shared copy there that the request's read scope reads (a
+    copy promoted under another key holds no `loom.memory` row at its own;
+    `key_holders._shared_copies`), and the scope reads each row stored there
+    (`reads.hidden_keys`, its `whole`). A copy carries no label and lies under no user or
+    session, so every read scope of the namespace reads it but one narrowed to a user or
+    a session;
   - `summary:<session>`: the scope reads every row stored at the key, and is served the
     session's latest digest (`link_ends.withheld_digests`) or a live row holds the key;
   - `entity_summary:<entity>`: a summary of the entity is stored, and the scope reads each
@@ -6060,18 +6080,18 @@ and `memory.outcome_run` share:
   - a computed hit's key, figured from several rows: the scope reads every row stored at
     the key, if any.
 
-  With nothing hidden, these reads tell only whether a memory key's, a chunk's or an
-  entity summary's rows are still stored; a digest's and a computed hit's key need none.
-  The scope judges the shadow's sets by the copy this replica cached, which may predate a
-  set another replica stored since, whose rows the scope reads as hidden. So after those
-  reads the shadow's live sets are read again, past the copy and sequentially consistent
-  (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read
-  then hold the set of every live set's row the reads found, and when the scope does not
-  read each of them, or the shadow holds more sets than one read lists, no such hit is
-  served. That read runs whenever a hit is judged by its name, which follows the hits the
-  row lists and the request's scope alone, never the rows stored. A row can also carry a
-  set no longer stored: a user erasure takes the sets that hold the user's person entry
-  and leaves the rows that carry them ([the request
+  With nothing hidden, these reads tell only whether a memory key's rows or shared copy, a
+  chunk's or an entity summary's rows are still stored; a digest's and a computed hit's
+  key need none. The scope judges the shadow's sets by the copy this replica cached, which
+  may predate a set another replica stored since, whose rows the scope reads as hidden. So
+  after those reads the shadow's live sets are read again, past the copy and sequentially
+  consistent (`namespace_labels.live_set_ids`): a set is stored before its rows, so the
+  sets read then hold the set of every live set's row the reads found, and when the scope
+  does not read each of them, or the shadow holds more sets than one read lists, no such
+  hit is served. That read runs whenever a hit is judged by its name, which follows the
+  hits the row lists and the request's scope alone, never the rows stored. A row can also
+  carry a set no longer stored: a user erasure takes the sets that hold the user's person
+  entry and leaves the rows that carry them ([the request
   ledger](#the-request-ledger-of-labelled-rows)), and no request reads such a row. So when
   the scope reads every live set, one more statement asks whether the shadow holds a row
   of any other set, in the tables the hits are judged by: `loom.memory` for a key, a
@@ -6310,6 +6330,22 @@ pairs, to its memory: no 422 follows them, but a failure past the bound can. Wit
 `include_content` the read of the listed documents' passages, which takes their receipts
 alone, stays under the caller-shaped ceilings, and each listed revision's text is read
 through its history's own label check.
+
+`run.list` with a `served_key` lists the runs whose receipts name the item only while the
+caller is served it, in the judgment `run.reliance` gives the items its receipts name
+(`run._keys_served`), made before the receipts are read (`run._runs_served`): a receipt is
+filed under the namespace its read named, and what is stored there may be labelled at the
+read or since. A memory key is judged only where the caller's scope hides no row of the
+namespace; a document and a skill by the rule a read of each takes. An item the caller is
+not served lists no run and no `cut`, so the runs, `total`, `coverage` and `degraded` are
+those of one no run read. The judgment of a memory key or a document follows the request's
+one wait for Postgres, which it takes whatever the fields; a skill's rows are ClickHouse's
+alone, so its judgment waits for none. Every judgment runs within what is left of the
+judged budget. A failed wait, a judgment past its time or a key read past its ceiling lists
+no run, names `stored_keys_unread` and lists an `access_unchecked` gap in `coverage`, as a
+memory key does while the caller's labels may hide a row. The judgment and the receipt read,
+which runs only for an item served, are private work, so whether they run and what they
+read reach neither `Server-Timing`, the request's statement count nor its ledger row.
 
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
