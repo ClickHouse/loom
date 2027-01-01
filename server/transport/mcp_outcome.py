@@ -51,12 +51,13 @@ from server.transport.next_render import (
     render_next,
     render_nexts,
 )
-from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
+from server.transport.reply_budget import CLIP_MARKER, Floor, Measure, fit_answer
 from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
     from server.memory.api.models_loom_search import MemoryFilter
+    from server.operations.base import Operation
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -180,9 +181,11 @@ _UNRENDERED: Final = object()
 
 
 class _SentText:
-    """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
-    content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
-    from the payload and that content). The reply sent reuses what the last measure
+    """The blocks of an MCP reply, made once per payload a fit measures: the structured
+    content a payload is sent as (`shape`, `reply_shaping.shaped`), that content's floor
+    (`floor`) and its text (`render`, from the payload and that content), each kept for
+    the payload the reply shaped last, by that object's identity, so a floor and the
+    measure after it shape the payload once. The reply sent reuses what the last measure
     rendered where that measure was of the fitted payload, and is rendered once more where
     the fit settled on a payload it measured earlier. `lead` is the length of the text
     blocks the reply sends before the text, `seed` a payload and the text already rendered
@@ -201,29 +204,78 @@ class _SentText:
         self._render, self._shape, self._lead = render, shape, lead
         self.fenced = fenced
         self._payload: Any = _UNRENDERED
-        self._text: str = ""
         self._sent: Any = _UNRENDERED
+        self._text: str | None = None
+        self._floor: Floor | None = None
         if seed is not None:
             self._payload, self._text = seed
 
-    def blocks(self, payload: Any) -> tuple[str, Any]:
-        """The text of `payload` and the structured content it is sent as."""
+    def _content(self, payload: Any) -> Any:
+        """The structured content `payload` is sent as. A payload other than the one
+        shaped last takes its place, with no text and no floor yet."""
         if payload is not self._payload:
-            sent = self._shape(payload)
-            self._payload, self._text, self._sent = payload, self._render(payload, sent), sent
+            self._payload, self._sent = payload, self._shape(payload)
+            self._text = self._floor = None
         elif self._sent is _UNRENDERED:  # the seed, whose text came with it
             self._sent = self._shape(payload)
-        return self._text, self._sent
+        return self._sent
+
+    def blocks(self, payload: Any) -> tuple[str, Any]:
+        """The text of `payload` and the structured content it is sent as."""
+        sent = self._content(payload)
+        if self._text is None:
+            self._text = self._render(payload, sent)
+        return self._text, sent
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`): as it is shaped, then
-        fenced as `lean_results.fence_structured` sends it when `fenced`. A fence lengthens
-        each string it wraps, by as much under any nonce."""
+        structured content as the client counts it (`reply_chars`): as it is shaped, which
+        its floor counted, or fenced as `lean_results.fence_structured` sends it when
+        `fenced`. A fence lengthens each string it wraps, by as much under any nonce."""
         text, sent = self.blocks(payload)
         if self.fenced:
             sent, _ = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
-        return max(self._lead + len(text), reply_chars(sent))
+            return max(self._lead + len(text), reply_chars(sent))
+        return max(self._lead + len(text), self.floor(payload).chars)
+
+    def floor(self, payload: Any) -> Floor:
+        """The floor of the reply of `payload` (`Measure.floor`): its structured content
+        as it is shaped, counted as written (`reply_chars`), which renders no text and
+        calls no fence. `measure` gives a client that is sent the content as written no
+        less, whatever it holds, and a client that is sent it fenced no less while it
+        holds no text a fence writes shorter (`prompt_fence.keeps_text`)."""
+        sent = self._content(payload)
+        if self._floor is None:
+            written = json.dumps(sent, default=str)
+            holds = not self.fenced or prompt_fence.keeps_text(written)
+            self._floor = Floor(len(written), holds)
+        return self._floor
+
+
+def _op_reply(op: Operation, input_obj: Any, *, fenced: bool) -> tuple[_SentText, Measure]:
+    """The blocks of the MCP reply of `op` to a call with `input_obj`, whose text is the
+    structured content as sent, and the measure a fit takes of that reply, for a client
+    that is sent the structured content fenced (`fenced`) or as written. The text block
+    is the structured content fenced (`tool_text`), for every client, so an item is
+    measured fenced whatever `fenced` says of that content. Sent unfenced, the content
+    is the longer block where its escapes outgrow the fence's markers: an item is then
+    measured as the longer of the two. The fit takes the measure of a reply over its
+    floor in a worker thread and awaits it: the blocks are one call's own, and their
+    text a pure render of the content."""
+    sent = _SentText(
+        lambda _, structured: tool_text(op.output_model, structured),
+        lambda payload: shaped(payload, op.name, input_obj),
+        fenced=fenced,
+    )
+    measure = Measure(
+        whole=sent.measure,
+        ascii=True,
+        form=list_form(op.name, input_obj),
+        fenced=True,
+        also_unfenced=not fenced,
+        floor=sent.floor,
+    )
+    return sent, measure
 
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -283,7 +335,9 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         fenced=call.fenced_structured,
     )
     # The text summary prints each hit from the hit whole, whatever `fields` and `format`
-    # ask of the structured content: each hit is measured whole (`list_form`).
+    # ask of the structured content: each hit is measured whole (`list_form`). The measure
+    # names no floor: the summary is rendered from what this call holds (`shown`), where
+    # the fit stands, and a search's hits are capped.
     fitted = await fit_answer(
         call.op,
         result,
@@ -543,12 +597,7 @@ async def _success_response(
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     lean_dict = _with_request_notes(lean_dict, call)
-    # The text is the structured content as sent.
-    sent = _SentText(
-        lambda _, structured: tool_text(op.output_model, structured),
-        lambda payload: shaped(payload, op.name, input_obj),
-        fenced=call.fenced_structured,
-    )
+    sent, measure = _op_reply(op, input_obj, fenced=call.fenced_structured)
     lean_dict = fit_for_assistant(op.name, lean_dict, sent.measure)
     # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
     # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
@@ -563,17 +612,7 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        # The text block is the structured content fenced (`tool_text`), for every client,
-        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
-        # unfenced, the content is the longer block where its escapes outgrow the fence's
-        # markers: an item is then measured as the longer of the two.
-        measure=Measure(
-            whole=sent.measure,
-            ascii=True,
-            form=list_form(op.name, input_obj),
-            fenced=True,
-            also_unfenced=not sent.fenced,
-        ),
+        measure=measure,
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,
     )

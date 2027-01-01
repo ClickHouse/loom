@@ -1313,6 +1313,9 @@ export interface ErasureHoldFields {
   /** The scope reaches namespaces whose holds the caller may not read, so both fields
    *  count only the namespaces it can read. */
   holds_partial?: boolean;
+  /** The organization may hold documents some reader's labels hide, so neither count is
+   *  answered: they would count documents the caller may not read. */
+  hold_counts_withheld?: boolean;
 }
 
 /** What `listErasures` throws when a replica a release behind answered a `personEmail`
