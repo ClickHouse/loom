@@ -82,6 +82,7 @@ STEPS = (
     "chunk_ivf.recentre",
     "chunk_vectors.drop",
     "documents.tombstone",
+    "document_label_heads.delete",
 )
 
 Written = dict[str, tuple[str, np.ndarray]]
@@ -269,6 +270,7 @@ async def _erase(org: str) -> None:
     await saga_steps._step_delete_chunk_ivf_by_user(org, ERASED, sleep=_no_wait)
     await saga_steps._step_drop_chunk_vectors_by_user(org, ERASED, sleep=_no_wait)
     await saga_steps._step_delete_documents_by_user(org, ERASED)
+    await memory_steps.delete_label_heads_by_user(org, ERASED)
 
 
 async def test_a_user_erasure_leaves_no_row_and_no_centroid_of_the_user_in_any_method(
