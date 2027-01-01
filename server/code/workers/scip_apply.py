@@ -221,11 +221,17 @@ async def _read_batch(
 ) -> tuple[PendingScipBatch, ScipDelta, str] | None:
     """The batch as its record stands after its parts were read (`_as_recorded`), their
     delta and their digest. None, the batch left pending, where an upload sent the parts
-    again after the poll or sends them now, or the record was not read: a later poll reads
-    the two together."""
+    again after the poll or sends them now, or the store did not answer for the parts or
+    the record: a later poll reads the two together."""
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
-    with own_write_reads():  # the parts of an upload the poll saw the record of
-        parts = await repo.scip_parts(org, ns, batch_id, int(batch["total_parts"]))
+    try:
+        with own_write_reads():  # the parts of an upload the poll saw the record of
+            parts = await repo.scip_parts(org, ns, batch_id, int(batch["total_parts"]))
+    except BackendUnavailableError as e:  # not a timeout: parts too large to read fail
+        logger.warning(
+            "code_scip_apply: batch %s waits: its parts were not read: %s", batch_id, caller_text(e)
+        )
+        return None
     digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
     current = await _as_recorded(repo, batch, digest)
     if current is None:

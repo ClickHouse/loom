@@ -2338,7 +2338,8 @@ async def _apply_round(
     newer than every row its paths hold, and than `newest`, which the caller takes from the
     namespace's symbols before the first round (`scip_newest_symbol`) and from each round
     for the next: a symbol moved between files of two rounds has one key and a row of each,
-    whose writer's clock may run ahead of this one's. Returns the last version it took."""
+    whose writer's clock may run ahead of this one's. Returns a version past every one it
+    took."""
     with own_write_reads():
         reads = await _round_reads(repo, org, ns, files)
     newest = max([newest, *(r["last"].version for r in reads.values() if r["last"])])

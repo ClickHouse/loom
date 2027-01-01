@@ -110,6 +110,30 @@ async def test_a_batch_whose_parts_are_not_read_again_after_its_apply_waits(
 
 
 @pytest.mark.asyncio
+async def test_a_batch_whose_parts_the_store_does_not_answer_for_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is recorded for one read of the parts that got no answer, and the next pass
+    applies the batch."""
+    repo = _VersionedRepo([pending_batch("code-x", "b1")], {"b1": _payload("old")})
+    parts, answers = repo.scip_parts, [False]
+
+    async def read(*args: Any) -> Any:
+        if answers:
+            answers.pop()
+            raise BackendUnavailableError("no answer")
+        return await parts(*args)
+
+    async def apply(*_args: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    monkeypatch.setattr(repo, "scip_parts", read)
+    result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_held, result.batches_failed, repo.past) == (1, 0, [])
+    assert (await _pass(monkeypatch, repo, apply)).batches_applied == 1
+
+
+@pytest.mark.asyncio
 async def test_a_failed_record_is_past_the_one_the_worker_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

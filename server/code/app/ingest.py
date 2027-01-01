@@ -378,37 +378,26 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     if pg.enabled():
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
     with own_write_reads():  # a record another replica wrote a moment ago counts
-        existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    created = False
-    if existing is None:
-        existing = await _reserve_batch(repo, org, ns, input)
-        created = existing is None
-    held = str(existing.get("producer") or "") if existing else input.producer
+        batch = await repo.get_scip_batch(org, ns, input.batch_id)
+    if batch is None:
+        batch = await _reserve_batch(repo, org, ns, input)
+    held = str(batch.get("producer") or "") if batch else input.producer
     if watermark_key_for(held) != watermark_key_for(input.producer):
         raise _other_tier(input, held)
-    copy = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
-    # What the apply read of the batch, or reads now, may not be what the upload sends: the
-    # batch is pending again even where it was settled. Any stored copy of other bytes says
-    # so, not the newest alone: a part that landed though its insert got no answer is sent
-    # again, and the batch may have been settled on the copy before it. A part whose every
-    # copy holds its bytes, as a request sent again leaves, or one with no copy, as once the
-    # batch's parts expired, leaves a settled batch so: applied again it would take the
-    # tier's watermark back to its commit.
-    replaces = existing is not None and (
-        _sent_as(existing) != (input.commit_sha, input.total_parts)
-        or bool(copy.hashes - {payload_hash})
-    )
-    await repo.insert_scip_part(
-        org, ns, input.batch_id, input.seq, input.payload, payload_hash, copy=copy
-    )
-    if not created:
-        # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again
-        # after the part, as the apply may have settled the batch meanwhile. The record a
-        # first upload reserved names this part's fields already.
-        with own_write_reads():
-            existing = await repo.get_scip_batch(org, ns, input.batch_id)
-        if replaces or _is_pending(existing):
-            await _record_batch(repo, org, ns, input, existing)
+    await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
+    # The batch is pending again, as this upload's, where what an apply has read of it, or
+    # reads now, may not be what the upload sends: its record is another upload's, or a
+    # stored copy of the part holds other bytes, the newest or not. A part whose insert got
+    # no answer is sent again, and the batch may have been settled on the copy before it.
+    # Any other part writes no record: one written for a part sent again, or while the batch
+    # applies, would have it applied twice, which takes its tier's watermark back to its
+    # commit. Both are read once the part is stored, as an apply may have settled the batch
+    # meanwhile, or another upload stored a part of its own.
+    with own_write_reads():
+        batch = await repo.get_scip_batch(org, ns, input.batch_id)
+    copies = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
+    if copies.hashes - {payload_hash} or _names_another_upload(batch, input):
+        await _record_batch(repo, org, ns, input, batch)
     with own_write_reads():
         received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
     return CodeScipIngestOutput(
@@ -419,13 +408,18 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     )
 
 
-def _is_pending(batch: ScipBatch | None) -> bool:
-    return batch is None or str(batch.get("status")) == "pending"
-
-
-def _sent_as(batch: ScipBatch) -> tuple[str, int]:
-    """The commit and the part count of the upload the batch's record names."""
-    return sha_text(batch["commit_sha"]), int(batch["total_parts"])
+def _names_another_upload(batch: ScipBatch | None, input: CodeScipIngestInput) -> bool:
+    """Whether the batch's record, or none, is another upload's than the part's: of another
+    commit or part count, or, while the batch is pending, naming another base or producer."""
+    if batch is None:
+        return True
+    if (sha_text(batch["commit_sha"]), int(batch["total_parts"])) != (
+        input.commit_sha,
+        input.total_parts,
+    ):
+        return True
+    described = (sha_text(batch.get("base_sha")), str(batch.get("producer") or ""))
+    return batch["status"] == "pending" and described != (input.base_sha, input.producer)
 
 
 # not a setting: with `settle_writes` the block ends `rmt_carry.send_bound_s()` before the

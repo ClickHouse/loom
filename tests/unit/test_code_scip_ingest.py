@@ -1,8 +1,9 @@
 """code.scip_ingest: one part of a chunked SCIP delta upload. Size, count and
-sequence bounds refuse before any write; a part lands with its sha256; the
-batch row is created pending, refreshed by a re-upload, and once applied or
-failed reset only by a part that replaces one stored, or is of another commit or part
-count; completion counts distinct parts received. Where MCP serves the upload ops, a part is accepted only for a namespace with a repository entry."""
+sequence bounds refuse before any write; a part lands with its sha256; the batch
+row is created pending, and written again only for a part that replaces one
+stored or is another upload's, once applied or failed too; completion counts
+distinct parts received. Where MCP serves the upload ops, a part is accepted
+only for a namespace with a repository entry."""
 
 from __future__ import annotations
 
@@ -41,8 +42,6 @@ class _Repo:
         seq: int,
         payload: str,
         payload_hash: str,
-        *,
-        copy: StoredPart,
     ) -> None:
         self.parts[seq] = (payload, payload_hash)
         self.copies[seq] = self.copies.get(seq, frozenset()) | {payload_hash}
@@ -94,14 +93,33 @@ def test_parts_land_with_their_hash_and_the_batch_completes_on_the_last(repo: _R
 
     last = _ingest(seq=1, payload='{"part": 1}')
     assert (last.parts_received, last.complete) == (2, True)
-    # the refresh of a pending batch keeps its creation time
-    assert repo.upserts[-1]["created_at"] == "t0"
+    # a part that changes nothing of a pending batch writes no record
+    assert repo.upserts == [created]
 
 
 def test_a_re_uploaded_part_counts_once(repo: _Repo) -> None:
     _ingest(seq=0)
     again = _ingest(seq=0)
     assert again.parts_received == 1 and again.complete is False
+    assert len(repo.upserts) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"total_parts": 3}, {"commit_sha": "b" * 40}, {"base_sha": "b" * 40}, {"payload": "{}"}],
+    ids=["count", "commit", "base", "bytes"],
+)
+def test_a_pending_batch_follows_the_upload_that_sends_it_again(
+    repo: _Repo, other: dict[str, Any]
+) -> None:
+    """The batch keeps the time it was created at, and its record is the newest again, so an
+    apply that read it before settles nothing."""
+    _ingest(seq=0)
+    _ingest(seq=0, **other)
+    created, again = repo.upserts
+    assert (again["status"], again["created_at"]) == ("pending", "t0")
+    fields = {k: v for k, v in other.items() if k != "payload"}
+    assert again == {**created, **fields, "created_at": "t0"}
 
 
 @pytest.mark.parametrize("status", ["applied", "failed"])
@@ -200,6 +218,28 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
     }
     _ingest(producer="scip-typescript")
     assert repo.upserts[-1]["producer"] == "scip-typescript"
+
+
+def test_a_part_that_lands_after_another_s_was_applied_makes_the_batch_pending(
+    repo: _Repo,
+) -> None:
+    """Two first uploads of one batch of one part, of different bytes. Neither finds a part
+    stored before its own, and the first's is applied before the second's lands."""
+    insert = repo.insert_scip_part
+
+    async def lands(*args: Any, **kw: Any) -> None:
+        repo.insert_scip_part = insert  # type: ignore[method-assign]
+        first = {"batch_id": BATCH, "total_parts": 1, "commit_sha": SHA}
+        await h.handle_code_scip_ingest(
+            CodeScipIngestInput(org="o", namespace="n", seq=0, payload='{"first": 1}', **first)
+        )
+        assert repo.batch is not None
+        repo.batch["status"] = "applied"
+        await insert(*args, **kw)
+
+    repo.insert_scip_part = lands  # type: ignore[method-assign]
+    assert _ingest(total_parts=1, payload='{"second": 1}').complete is True
+    assert repo.batch is not None and repo.batch["status"] == "pending"
 
 
 def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(repo: _Repo) -> None:

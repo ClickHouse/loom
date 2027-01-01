@@ -86,14 +86,11 @@ class ScipStagingMixin(CodeRepoBase):
         seq: int,
         payload: str,
         payload_hash: str,
-        *,
-        copy: StoredPart | None = None,
     ) -> None:
-        """Store one part, stamped past `copy`, its newest copy stored, read here unless the
-        caller read it: the stamp is in whole seconds of the writer's clock, and a part sent
-        again is the newest (`scip_parts`) in the second of the one it replaces, and from a
-        host whose clock is behind."""
-        copy = copy or await self.stored_scip_part(org, ns, batch_id, seq)
+        """Store one part, stamped past every copy of it stored: the stamp is in whole
+        seconds of the writer's clock, and a part sent again is the newest (`scip_parts`)
+        in the second of the one it replaces, and from a host whose clock is behind."""
+        newest = (await self.stored_scip_part(org, ns, batch_id, seq)).stored_at
         await self._ch.insert(
             "loom.code_scip_parts",
             [
@@ -104,7 +101,7 @@ class ScipStagingMixin(CodeRepoBase):
                     "seq": seq,
                     "payload": payload,
                     "payload_hash": payload_hash,
-                    "created_at": max(_now(), copy.stored_at + timedelta(seconds=1)),
+                    "created_at": max(_now(), newest + timedelta(seconds=1)),
                 }
             ],
         )

@@ -1586,10 +1586,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   a later delta that applies a file ends its mark; under the ClickHouse authority a batch
   the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
   read then, stays pending instead, and the next pass applies it again. So does a batch an
-  upload sends again with other parts, while it applies or after. One whose parts read as no delta of
-  its commit waits until two minutes after its newest part, as the rest of such an upload
-  may follow, and then fails, named by the key or not: the tier's next batch or native pass
-  marks the files an earlier attempt of it wrote. Under the Postgres
+  upload sends again with other parts, while it applies or after. One whose parts read as
+  no delta of its commit waits until two minutes after its newest part, as the rest of
+  such an upload may follow, and then fails, named by the key or not: the tier's next
+  batch or native pass marks the files an earlier attempt of it wrote. Under the Postgres
   authority an apply that Postgres or ClickHouse did not answer runs again after 2
   minutes times its run's number, ahead of the namespace's later batches, and a third apply
   a store does not answer fails with the store's answer. A batch whose apply stopped three
@@ -3767,12 +3767,13 @@ with its parts: the claim marks stale, at the batch's commit, which the key hold
 its ID with the time of its upload, each file of the tier with a compiler row written or
 removed, or a mark of the tier ended, since that upload (from a minute before, the
 servers' clock margin), as it does for a batch the key names that was recorded failed
-before its move, as one whose parts no apply takes is, then clears the watermark and the key, and the pass logs a warning and
-notes `cleared: an uploaded batch's parts or record expired before its move; the next
-pass indexes in full` in its skipped list; the next pass indexes in full. A pass that
-finds its tier current at the watermark's commit, and so builds nothing, takes the claim
-too when the key names such a batch, or a native pass's apply whose move did not follow
-(below), and leaves a batch pending with every part in to its own move. A native pass
+before its move, as one whose parts no apply takes is, then clears the watermark and the
+key, and the pass logs a warning and notes `cleared: an uploaded batch's parts or record
+expired before its move; the next pass indexes in full` in its skipped list; the next
+pass indexes in full. A pass that finds its tier current at the watermark's commit, and
+so builds nothing, takes the claim too when the key names such a batch, or a native
+pass's apply whose move did not follow (below), and leaves a batch pending with every
+part in to its own move. A native pass
 names its own apply under the key too, before its first row (`pass:` and its commit),
 but for an apply of the commit its watermark holds, and its move gives the key up. The
 move names the apply beside its commit in the watermark's row, as a batch's move names

@@ -36771,10 +36771,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version past the record it read, so a record an upload wrote meanwhile stays the newest,
       where N-1's, at its host's clock, hides it. An N part that replaces one stored of an
       applied or failed batch, or is one of another commit or part count, makes the batch
-      pending again, where N-1 stores it and leaves the batch as it is. An N
-      `code.scip_ingest` refuses a part of another tier than its batch's, where N-1 takes it:
-      while N-1 ingest pods serve, such a part whose record has not landed when the N apply
-      reads it again is applied as the polled tier.
+      pending again, where N-1 stores it and leaves the batch as it is. An N part that
+      changes nothing of a pending batch writes no record, where N-1 writes the pending one
+      again after each part: one an N-1 pod writes while an N worker applies the batch has it
+      applied twice, and the watermark is back at its commit until the tier's next build. An
+      N `code.scip_ingest` refuses a part of another tier than its batch's, where N-1 takes
+      it: while N-1 ingest pods serve, such a part whose record has not landed when the N
+      apply reads it again is applied as the polled tier.
       An N first part writes its batch's record before the part, under a claim on the ID,
       which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store its
       part under the record of another tier's first upload to an N pod.

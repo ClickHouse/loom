@@ -6277,6 +6277,58 @@ async def test_a_batch_applied_before_a_later_one_is_not_applied_again_over_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["again", "last"])
+async def test_a_part_that_ends_while_its_batch_applies_has_it_applied_once(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sent: str
+) -> None:
+    """A pass applies the batch of `a`, then the one of `b`, while an upload of `a`'s is
+    under way: its one part sent again with the same bytes, or the last of its two, which
+    the pass polls between its landing and its answer. The upload changes nothing the apply
+    read, so `a`'s batch is recorded applied, and the next pass leaves the watermark at
+    `b`."""
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
+    org, ns = unique_org("scip-ts-under-way"), "code-ts-under-way"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    batch, later = str(uuid.uuid4()), str(uuid.uuid4())
+    whole = ScipDelta(commit=c["a"], files=[_symbol_file(TS, "a.f")]).model_dump_json()
+    parts = [whole] if sent == "again" else [whole[:30], whole[30:]]
+    newer = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(TS, "b.f")]).model_dump_json()
+    with monkeypatch.context() as patch:  # in this order in the poll
+        patch.setattr(scip_staging, "_now", lambda: _ago(150))
+        await _send(org, ns, batch, c["a"], parts, 0)
+    await _send(org, ns, later, c["b"], [newer], 0)
+    insert, apply = CodeRepo.insert_scip_part, scip_delta.apply_delta
+    applying, uploaded = asyncio.Event(), asyncio.Event()
+    passes: list[asyncio.Task[Any]] = []
+
+    async def lands(self: CodeRepo, *args: Any) -> None:
+        await insert(self, *args)
+        passes.append(asyncio.create_task(_apply_uploads(org, monkeypatch, None)))
+        await applying.wait()
+
+    async def applies(*args: Any, **kw: Any) -> Any:
+        applying.set()
+        await uploaded.wait()
+        return await apply(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "insert_scip_part", lands)
+        patch.setattr(scip_delta, "apply_delta", applies)
+        assert (await _send(org, ns, batch, c["a"], parts, len(parts) - 1)).complete
+        uploaded.set()
+        await passes[0]
+    for _ in range(2):  # and the next pass applies neither again
+        assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+        assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+        assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+        await _apply_uploads(org, monkeypatch, None)
+    assert await _names(repo, org, ns, TS) == {"b.f"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("half", ["reads", "does-not-read"])
 async def test_an_upload_a_pass_read_half_of_is_applied_once_it_is_whole(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, half: str
