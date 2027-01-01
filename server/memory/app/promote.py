@@ -67,15 +67,10 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-async def handle_memory_promote(
-    input: MemoryPromoteInput, *, reviewed_candidate_id: str | None = None
-) -> MemoryPromoteOutput:
-    # Lazy imports break the import cycle with memory/app/handlers.py.
+async def _promotion_source(input: MemoryPromoteInput) -> MemoryRow:
+    # Importing the store at module scope closes a cycle through the handlers.
     import server.memory.store as memory_repo
-    from server.memory.domain.excerpt import build_excerpt
 
-    # Before the source is read: both writes of a shared row are behind it.
-    await refuse_non_person(input.org, input.namespace)
     src = await memory_repo.get_by_key(
         memory_repo.Identity(
             org=input.org,
@@ -96,6 +91,17 @@ async def handle_memory_promote(
                 "message": f"source memory not found: {input.memory_key!r}",
             },
         )
+    return src
+
+
+async def handle_memory_promote(
+    input: MemoryPromoteInput, *, reviewed_candidate_id: str | None = None
+) -> MemoryPromoteOutput:
+    from server.memory.domain.excerpt import build_excerpt
+
+    # Before the source is read: both writes of a shared row are behind it.
+    await refuse_non_person(input.org, input.namespace)
+    src = await _promotion_source(input)
 
     _refuse_unshareable(src)
     target_key = input.target_key or input.memory_key
