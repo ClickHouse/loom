@@ -9,13 +9,14 @@ module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _T
 dict by its values). A module-level string built by a `replace` of a string literal, on a
 module string assigned before, a literal or an f-string (`ONE = _ALL.replace("<of>", "")`),
 alone, in a concatenation or as an element of a tuple, list or dict, is that text with the
-module strings it is built of written out and the replacement made across all of it, as
-Python makes it, and reads what that text reads alone. One built any other way
+module strings it and the replacement are built of (a name, a side of `+`, an f-string's
+field that is a name) written out and the replacement made across all of it, as Python
+makes it, and reads what that text reads alone. One built any other way
 (`_ALL.format(p="")`, `textwrap.dedent(_ALL)`, `_sql(_ALL)`, `_ALL.replace(...).strip()`,
-a `replace` in an f-string's field) reads what each name its value uses reads, but a
-dict's keys, which a lookup does not read. A name assigned a value built of itself
-(`_ALL = _ALL.strip()`) reads what it read before. A call adds the strings and names
-handed to it, never the statement the called function builds
+a `replace` in an f-string's field, or in a tuple, dict or `+` beside a call) reads what
+each name its value uses reads, but a dict's keys, which a lookup does not read. A name
+assigned a value built of itself (`_ALL = _ALL.strip()`) reads what it read before. A call
+adds the strings and names handed to it, never the statement the called function builds
 (`_EVIDENCE = _recorded(...)`), which the census judges by that function's own reads.
 Whether a constant names a table (`TABLE = "loom.documents"`) is read from its own text,
 before the names its value uses; one assigned a value with no text of its own built of
@@ -172,8 +173,8 @@ def _part(node: ast.AST, constants: Mapping[str, str] | None = None) -> str | No
 def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
     """`X.replace(old, new)` of a string `old`, on a text or on a name of `constants`, as
     that text with its fields of `constants` expanded (`_expanded`) and `old` replaced by
-    the text of `new` across all of it, as Python replaces it in the whole string; None
-    for any other node."""
+    the text of `new`, its fields expanded too, across all of it, as Python replaces it
+    in the whole string; None for any other node."""
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -192,7 +193,7 @@ def _replaced(node: ast.AST, constants: Mapping[str, str]) -> str | None:
     given = _part(new, constants)
     if held is None or given is None:
         return None
-    return _expanded(held, constants).replace(old.value, given)
+    return _expanded(held, constants).replace(old.value, _expanded(given, constants))
 
 
 def _expanded(text: str, constants: Mapping[str, str], seen: frozenset[str] = frozenset()) -> str:
@@ -218,16 +219,16 @@ def _with_names(text: str | None, used: Iterable[str]) -> str | None:
     return " ".join([text, *fields]) if text is not None else " ".join(fields) or None
 
 
-def _names(node: ast.AST, constants: Mapping[str, str], folded: bool) -> Iterator[str]:
+def _names(node: ast.AST, constants: Mapping[str, str], folded: bool) -> Iterator[ast.Name]:
     """Each name under `node`, but those of a dict's keys, which a read through the dict
-    never reads, and the name a `replace` is made on where the value's text holds its
-    result (`folded`: `node` stands in that text as `_text` or `_listed` made it, through
-    `+`, a tuple, list or dict, and a `replace`'s receiver and replacement), since that
-    result stands in its place."""
+    never reads, and those a `replace` writes out (`_written`) where the value's text
+    holds its result (`folded`: `node` stands in that text as `_text` or `_listed` made
+    it, through `+`, a tuple, list or dict), since their text stands in their place."""
     if isinstance(node, ast.Name):
-        yield node.id
+        yield node
     inner: Iterable[ast.AST] = ast.iter_child_nodes(node)
     kept = False
+    written: Collection[int] = ()
     if isinstance(node, ast.Dict):
         inner, kept = node.values, folded
     elif isinstance(node, ast.Tuple | ast.List):
@@ -235,11 +236,33 @@ def _names(node: ast.AST, constants: Mapping[str, str], folded: bool) -> Iterato
     elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         kept = folded
     elif folded and isinstance(node, ast.Call) and _replaced(node, constants) is not None:
-        receiver = getattr(node.func, "value", None)
-        inner = node.args if isinstance(receiver, ast.Name) else [receiver, *node.args]
-        kept = True
+        written = {id(name) for name in _written(node, constants)}
     for child in inner:
-        yield from _names(child, constants, kept)
+        yield from (name for name in _names(child, constants, kept) if id(name) not in written)
+
+
+def _written(node: ast.AST, constants: Mapping[str, str]) -> Iterator[ast.Name]:
+    """The names of `constants` whose text `_replaced` writes out where `node` stands in a
+    `replace` it makes: `node` as a name, each side of a concatenation, an f-string's
+    field that is a name, and a `replace`'s receiver and replacement. A name in a field
+    of another expression (`{X.strip()}`) is not written out."""
+    if isinstance(node, ast.Name):
+        if node.id in constants:
+            yield node
+    elif isinstance(node, ast.JoinedStr):
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name):
+                yield from _written(part.value, constants)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        yield from _written(node.left, constants)
+        yield from _written(node.right, constants)
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and _replaced(node, constants) is not None
+    ):
+        yield from _written(node.func.value, constants)
+        yield from _written(node.args[1], constants)
 
 
 def _in_place(text: str | None, name: str, constants: Mapping[str, str]) -> str | None:
@@ -318,7 +341,7 @@ def parse(name: str, path: str, source: str) -> Module:
             folded = text is not None
             if text is None:
                 text = " ".join([*_strings(value), *_named_tables(value)]) or None
-            used = list(_names(value, module.constants, folded))
+            used = [found.id for found in _names(value, module.constants, folded)]
             built = _with_names(text, used)
             for target in (t.id for t in targets if isinstance(t, ast.Name)):
                 whole = _in_place(built, target, module.constants)

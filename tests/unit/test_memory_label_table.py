@@ -267,32 +267,24 @@ def _renders(fn: Function, module: Module, renders: frozenset[str] = RENDERS) ->
     return calls
 
 
-def _named_table(call: ast.Call, module: Module, index: dict[str, Module]) -> str:
-    """The table `call` passes as `table` (`loom.<t>`): a string, or a module constant of
-    `module` or one it imports. An empty table, a computed one and keywords it does not
-    spell out (`**kw`) name none ('')."""
+def _named_table(call: ast.Call, module: Module) -> str:
+    """The table `call` passes as `table`, without `loom.`: a string, or a constant that
+    names one as `label_reads.analyse` finds it (`Module.named`), of `module` or one it
+    imports. An empty table, a computed one and keywords it does not spell out (`**kw`)
+    name none ('')."""
     for k in call.keywords:
         if k.arg != "table":
             continue
-        if isinstance(k.value, ast.Constant) and isinstance(k.value.value, str):
-            text: str | None = k.value.value
-        elif isinstance(k.value, ast.Name) and k.value.id in module.constants:
-            text = module.constants[k.value.id]
-        elif isinstance(k.value, ast.Name) and k.value.id in module.imported:
-            source, original = module.imported[k.value.id]
-            text = index[source].constants.get(original) if source in index else None
-        else:
-            text = None
-        return text if text is not None and text.startswith("loom.") else ""
+        value = k.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return value.value.removeprefix("loom.") if value.value.startswith("loom.") else ""
+        return module.named.get(value.id, "") if isinstance(value, ast.Name) else ""
     return ""
 
 
-def _names_table(
-    call: ast.Call, module: Module, index: dict[str, Module], reads: Collection[str]
-) -> bool:
+def _names_table(call: ast.Call, module: Module, reads: Collection[str]) -> bool:
     """Whether `call` passes `table` as one of `reads` (`_named_table`)."""
-    table = _named_table(call, module, index)
-    return bool(table) and table[5:] in reads
+    return _named_table(call, module) in reads
 
 
 def census(
@@ -323,7 +315,7 @@ def census(
                 # The Postgres heads render for the table they hold the heads of, which
                 # names the writer column (`OWN_ACTOR_COLUMNS`).
                 reads = (reads - {"memory_current"}) | {"memory"}
-            apart = beside.get(fn.key, "")
+            apart = beside.get(fn.key, "").removeprefix("loom.")
             todo, seen = [fn], set[int]()
             while todo:
                 g = todo.pop()
@@ -333,10 +325,10 @@ def census(
                 at = held[id(g)]
                 key = g.key if g is fn else f"{g.key} for {fn.key}"
                 for call in _renders(g, at):
-                    table = _named_table(call, at, index)
-                    if table[5:] in reads:
+                    table = _named_table(call, at)
+                    if table in reads:
                         named = "table"
-                    elif table and table == apart and table[5:] in fn.tables:
+                    elif table and table == apart and table in fn.tables:
                         named = "beside"
                     else:
                         named = ""
@@ -357,7 +349,7 @@ def handed(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
                 continue
             table = HANDED[fn.key].removeprefix("loom.")
             out[fn.key] = sorted(
-                (f"{m.path}:{call.lineno}", _names_table(call, m, index, {table}))
+                (f"{m.path}:{call.lineno}", _names_table(call, m, {table}))
                 for call in _renders(fn, m, RENDERS | {"admits"})
             )
     return out
@@ -408,8 +400,9 @@ def test_a_read_that_names_no_table_it_reads_fails_the_census() -> None:
     condition with no table; a read beside the memory table that names the record table
     there, unlisted or listed with another table; and a caller of a builder that renders
     with no table. The reads that name their table, spelled out, as a module constant of
-    their own or an imported one, are not, nor is the listed caller, the read listed with
-    the record table it names, nor the caller of a builder that names it."""
+    their own or an imported one, or one built by a call or renamed through a call on
+    itself, are not, nor is the listed caller, the read listed with the record table it
+    names, nor the caller of a builder that names it."""
     tables = label_reads.parse(
         "server.memory.domain.example_tables", "tables.py", 'MEMORY = "loom.memory"\n'
     )
@@ -509,6 +502,19 @@ def beside_listed_otherwise(label, params):
     names = label_scope.key_sql(label, params, table="loom.memory")
     sql = _BESIDE.replace("/*writers*/", names)
     return label_scope.fill(sql, label, params, table="loom.memory_records")
+
+def _qualified(table):
+    return table
+
+_CALLED = _qualified("loom.memory")
+_RENAMED = "loom.memory"
+_RENAMED = _qualified(_RENAMED)
+
+async def by_a_called_constant(org, ns, params):
+    return await label_scope.filled(_SQL, params, org=org, targets=[ns], table=_CALLED)
+
+async def by_a_renamed_constant(org, ns, params):
+    return await label_scope.filled(_SQL, params, org=org, targets=[ns], table=_RENAMED)
 """
     module = label_reads.parse("server.memory.store.example", "example.py", source)
     ex = "server.memory.store.example"

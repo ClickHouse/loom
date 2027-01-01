@@ -3173,8 +3173,8 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
 `LabelScope` by hand. A function reads the tables of each module string it uses, and of
 each string of its module that one is built of: joined with `+`, changed by `replace`
-(made across the whole string, the strings it is built of included) or another method,
-or handed to a call. It does not follow a string imported from another
+(made across the whole string, the strings it and its replacement are built of included)
+or another method, or handed to a call. It does not follow a string imported from another
 module past the tables that string names itself, the statement a called function builds,
 or the keys of a dict.
 
