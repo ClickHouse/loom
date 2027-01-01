@@ -330,6 +330,8 @@ async def _orphan_and_reconcile(ch: Any, ns: str, key: str, monkeypatch: Any) ->
         ch=ch,
     )
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
+    # A pass takes keys in org order: other tests' orphans must not fill it before this one.
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_max_keys_per_pass", 100_000)
     await asyncio.sleep(1.1)  # the scan takes vectors created before now()
     res = await orphan_vector_reconcile.run_pass(ch=ch)
     assert res.errors == [] and res.embeddings_healed >= 1
@@ -895,10 +897,12 @@ async def test_chunks_finishing_after_a_newer_high_write_are_not_served(
     entered, gate = asyncio.Event(), asyncio.Event()
     real_embed_chunks = set_chunks._embed_chunks
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         entered.set()
         await gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     monkeypatch.setattr(set_chunks, "_embed_chunks", paused_embed_chunks)
 
@@ -1080,10 +1084,12 @@ async def test_chunks_landing_between_the_sweeps_fence_and_its_relabel_are_retir
     real_embed_chunks = set_chunks._embed_chunks
     real_insert = memory_repo.insert_versions_over_heads
 
-    async def paused_embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+    async def paused_embed_chunks(
+        embedder: Any, chunks: list[str], stored: Any
+    ) -> list[list[float]]:
         c_entered.set()
         await c_gate.wait()
-        return await real_embed_chunks(embedder, chunks)
+        return await real_embed_chunks(embedder, chunks, stored)
 
     async def paused_insert(*a: Any, **kw: Any) -> int:
         s_entered.set()

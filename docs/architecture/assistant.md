@@ -1896,7 +1896,10 @@ Select named columns or `*` for the public columns. Use `DISTINCT`, `count()`,
 `countDistinct`, `uniqExact`, `sum`, `avg`, `min` or `max`. For dates use `toDate`,
 `toStartOfHour`, `toStartOfDay`, `toStartOfWeek`, `toStartOfMonth` or `toYYYYMM`.
 Other functions are `isNull`, `length`, `toString`, `arraySort` and, on a document
-set, `groupArray`. To count by tag add `ARRAY JOIN tags AS tag` after the source.
+set, `groupArray`. To count by tag add `ARRAY JOIN tags AS tag` after the source. A
+report reads no memory value, so `tags` and `tag` hold a `high` memory's tags without
+its `decision:owner:<key>` and `decision:maker:<key>` tags
+([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
 
 Filter with `WHERE` comparisons joined by `AND`, using a column and a number or a
 single-quoted string. Double a quote inside a string. `LIKE`, `IN` with a list of
@@ -1927,6 +1930,16 @@ counted under a later label, so give each tested set the filters of the set afte
 `FROM`; its cap is then spent on that set's documents. Loom binds each label as a
 parameter and tests a set through a subquery on that set's generated table (`_field`
 in `server/insights/store/report.py`).
+
+A report's rows are stored rows of every class, and its result names no class of
+them. Over MCP, in the text block and in the `structuredContent` sent to a client
+whose model reads it, and in the tool result the assistant's model reads, each
+column's name and every non-blank string of `rows` are fenced as data, whatever the
+column is named. A column's other fields, numbers, booleans and nulls are served as
+written, and an HTTP reply holds no fence
+([copied text](../features/provenance.md#copied-text-reaching-a-model)). A date, a
+time, an id and a decimal, which the result writes as text, are string cells, fenced
+as any other.
 
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst
@@ -2018,9 +2031,22 @@ live-row predicate. It binds filter values and limits, generates output names an
 document-set table names, and restores display labels in the response. A caller's
 alias cannot change which column a scope check reads. No report text is executed.
 
+A report reads under the caller's labels as every other read does
+([labels](labels.md#reading-labelled-rows)). On `memory` and `documents`, whose rows carry
+the label columns, the namespace condition is the caller's label scope over the
+namespace's own rows, so a row a removal hides from the caller counts and names nothing,
+and a key whose newest version it hides is absent. `memory_usage_totals` and
+`memory_record_conflicts` hold rows judged by rows of other tables, which a report cannot
+test, so a caller whose labels leave out rows of the namespace gets 422
+`VALIDATION_FAILED` with `detail.reason` `labels_leave_rows_out` for a report over either,
+decided before any statement runs. A report over one of these four tables holds back the
+`ch` part of `Server-Timing` and the ledger row's statement figures where they could follow
+a hidden row. The catalog notes of the two refused tables say so.
+
 A second check runs in ClickHouse. The `loom_analyst` user has column grants for the
-catalog plus the removal timestamps needed by the live-row predicates and a canary
-used by the probe. Reports cannot select these extra fields. Its profile enforces
+catalog plus the removal timestamps needed by the live-row predicates, `reach_removed`
+of `memory` and `documents` for the label condition, and a canary used by the probe.
+Reports cannot select these extra fields. Its profile enforces
 `FINAL`, read-only execution and resource caps. The event views mask protected
 fields and the physical tables enforce signed row policies.
 
@@ -2795,10 +2821,10 @@ with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
 `loom.config.changed_at_seconds` is the later of this build's first start among the live
 processes and the newest live-settings override; a process with no live read of the
-heartbeat rows, such as the workers child, reports nothing, so its own start is never read
-as a change. A restart that removes the build's oldest live process while every other
-process of the build started within the day does read as one: a node drain, the oldest
-replica's eviction while the others are new, or any restart of a single replica.
+heartbeat rows reports nothing, so its own start is never read as a change. A restart that
+removes the build's oldest live process while every other process of the build started
+within the day does read as one: a node drain, the oldest replica's eviction while the
+others are new, or any restart of a single replica.
 `LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
 share of answers that are unsupported or have a citation or name that failed its check
 rises above the chart's `answerTrailShiftRatio` (1.5) times its share over the 7 days

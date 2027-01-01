@@ -207,7 +207,8 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     "credentials.uses": frozenset({"kind", "namespace", "name", "role"}),
     # Sources and live registrations with their upstream host, the tracker sources, and
     # the legal holds; `tier` and `tier_check` as `knowledge.source.list` and
-    # `live.source.list` serve them.
+    # `live.source.list` serve them. A source's `counts_withheld` says its 0 and {} counts
+    # were not made for the caller (a hold's is dropped: a hold row keeps no count).
     "governance": frozenset(
         {
             "namespace",
@@ -225,6 +226,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
             "backfill_days",
             "retention_pending",
             "retention_unreadable",
+            "counts_withheld",
             "on_hold",
             "hold_ids",
             "rule_counts",
@@ -712,6 +714,12 @@ def _source_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
     return {**source, "namespace": namespace, "upstream_host": host_of(origin)}
 
 
+def _hold_row(hold: Mapping[str, Any]) -> dict[str, Any]:
+    """A `knowledge.legal_hold.list` row less its `counts_withheld`, which speaks of the
+    hold's counts, and the governance file keeps none."""
+    return {k: v for k, v in hold.items() if k != "counts_withheld"}
+
+
 def _live_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
     """A `live.source.list` row with its namespace and, where the listing shows its host
     (to namespace admins), its upstream host; a host withheld stays absent."""
@@ -773,7 +781,7 @@ class _Governance(_Listing):
                 page += [project("governance", _live_row(ns, s)) for s in live["sources"]]
             holds = _paged("knowledge.legal_hold.list", org, ns, "holds", include_released=True)
             async with aclosing(holds) as pages:
-                held = [[project("governance", h) for h in p] async for p in pages]
+                held = [[project("governance", _hold_row(h)) for h in p] async for p in pages]
             return [[*page, *trackers.get(ns, [])], *held]
 
         async for read in _by_namespace(namespaces, listed):

@@ -7,12 +7,25 @@ import { cachePathFor } from "../lib/repo-scope.mjs";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
-/** Remove `dir`, which a detached child of a hook may still have as its working
- *  directory: Windows refuses that (EBUSY) until the child exits, so the removal
- *  is tried again for 20 s. It never blocks the event loop, where a test's server
- *  answers that child. */
-export const removeDir = (dir) =>
-  fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+// What a directory answers while a process still works or writes in it.
+const IN_USE = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
+
+/** Remove `dir`, which a detached child of a hook may still use. Windows refuses to
+ *  remove its working directory until the child exits, and the child may write a file
+ *  while the removal runs, which the retries of Node 22's `fs.rmSync` never see. So the
+ *  whole removal starts again, for 20 s. It does not block the event loop, where a
+ *  test's server answers that child. */
+export async function removeDir(dir) {
+  const deadline = performance.now() + 20_000;
+  for (;;) {
+    try {
+      return await fs.promises.rm(dir, { recursive: true, force: true });
+    } catch (e) {
+      if (!IN_USE.has(e.code) || performance.now() >= deadline) throw e;
+      await delay(100);
+    }
+  }
+}
 
 export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
   const deadline = performance.now() + timeoutMs;

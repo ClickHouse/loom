@@ -22,7 +22,12 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, embed_controls, org_quota, pg
-from server.knowledge.app import content_metering, content_quotas, content_recount
+from server.knowledge.app import (
+    content_capacity,
+    content_metering,
+    content_quotas,
+    content_recount,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.access_groups import namespace_group
@@ -254,6 +259,39 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
         "",
     }
     assert cpu == {k: n for k, n in want.items() if n > 0}
+    # Each namespace's chunks, one a document here, and the org's sum of them.
+    assert {
+        (int(r["org_id"]), int(r["ns_id"])): int(r["n"]) for r in rows if r["metric"] == cm.CHUNKS
+    } == {(a.org_id, a.ns_id): 6, (a.org_id, a2.ns_id): 2, (b.org_id, b.ns_id): 3}
+    assert await store.namespace_chunks(c) == {
+        (a.org, a.namespace): 6,
+        (a.org, a2.namespace): 2,
+        (b.org, b.namespace): 3,
+    }
+    # The shard's totals on its row: every table's bytes, the namespaces' among them, each
+    # rounded; the text written in the hour before; the hour's search CPU.
+    load = (await content_directory.loads())[shard]
+    assert sum(stored.values()) <= load.stored_bytes <= 1.01 * parts
+    written = sum(len(f"text number {i} ".encode()) * 20 for n in (6, 2, 3) for i in range(n))
+    assert (load.written_bytes, load.search_cpu_us) == (written, sum(cpu.values()))
+    # An org past a tenth of a shard's chunks on a pooled shard is due dedicated shards;
+    # every shard is far under its target.
+    monkeypatch.setattr(settings, "content_shard_chunks", 50)
+    found = await content_capacity.status()
+    assert (
+        found.dedicated_chunks,
+        found.due,
+        found.spread,
+        found.pooled_full,
+        found.full,
+        found.stale,
+        found.unread,
+    ) == (5, [content_capacity.OrgChunks(a.org, 8, 8)], [], False, [], [], [])
+    assert {s.shard: s.load for s in found.shards}[shard] == load
+    # A namespace with more chunks on one shard than a shard holds spreads over shards.
+    monkeypatch.setattr(settings, "content_shard_chunks", 5)
+    found = await content_capacity.status()
+    assert found.spread == [content_capacity.NamespaceChunks(a.org, a.namespace, shard, 6)]
     # A second pass in the same hour meters nothing again.
     again = await content_metering.meter([shard])
     assert (again.stored_hours, again.search_hours) == (0, 0)

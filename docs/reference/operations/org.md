@@ -138,6 +138,7 @@ Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which
 | `immediate` | `bool` | `False` | A platform admin's alone (422 for an org admin): start the deletion now, with no grace (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default); needs a `reason`. |
 | `reason` | `str` | `''` | Why the org is deleted, kept in the directory row and the audit rows; needed with `immediate`. |
 | `reissue_receipt` | `bool` | `False` | Replace the receipt of the org's deletion (scheduled, under way or ended) with a new one, which the answer carries, and change nothing else: the earlier receipt stops answering. |
+| `version` | `int \| None` | `None` | The version org.get or org.list answered: a call that would change a row at another version answers 409 `PRECONDITION_FAILED`, reason `version`; one that changes nothing answers the row as it is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -230,6 +231,40 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `domain` | `str` | The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. |
 | `verified_at` | `str` | When the org's claim of the domain was recorded. |
+
+## `org.embedding_endpoint`
+
+The org's route: its URL, whether a key is set, its verified spaces and state; never the key.
+
+`POST /v1/org.embedding_endpoint` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `role` | `Literal['served', 'content']` | `'served'` | Which route: "served" or "content", as `org.set_embedding_endpoint` takes it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `role` | `Literal['served', 'content']` |  |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
+| `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
+| `fallback_to_deployment` | `bool` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
+| `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
+| `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
+| `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |
+| `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
+| `admitted_private` | `bool` |  |
+| `note` | `str` | What the route moves: embedding calls only. |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
+| `updated_at` | `datetime \| None` |  |
 
 ## `org.export_ontology`
 
@@ -656,6 +691,45 @@ The org's default retention; 0 when it was never set.
 | --- | --- | --- |
 | `revoked` | `int` | How many live tokens this call revoked. |
 
+## `org.set_embedding_endpoint`
+
+Set, replace or clear (an empty `base_url`) the org's route.
+
+`POST /v1/org.set_embedding_endpoint` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `role` | `Literal['served', 'content']` | `'served'` | Which route: "served" embeds for the deployment's embedding model, "content" for the content embedding model under the Postgres authority. |
+| `base_url` | `str` | `''` | The endpoint's API root (https, one host, no credentials, query or fragment), whose `/embeddings` answers the OpenAI embeddings request; "" clears the route. |
+| `api_key` | `str \| None` | `None` | The endpoint's key, sent as a bearer token; sealed at rest and never returned. |
+| `fallback_to_deployment` | `bool` | `False` | True lets a call the route does not serve go to the deployment's embedding provider; false (the default) holds it instead, so the org's stored text never goes there. |
+| `concurrency` | `int` | `4` | Calls at once one Loom process sends the endpoint, 1 to the deployment's embedding_route_max_concurrency. |
+| `expected_generation` | `int \| None` | `None` | The route's `generation` as `org.embedding_endpoint` read it: the save answers 409 PRECONDITION_FAILED with nothing stored when the route changed since. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `role` | `Literal['served', 'content']` |  |
+| `base_url` | `str` | The path can carry text the org admin chose, beyond the admitted host. |
+| `has_key` | `bool` | Whether a key is stored; the key itself is never returned. |
+| `fallback_to_deployment` | `bool` |  |
+| `concurrency` | `int` | Calls at once one Loom process sends the endpoint: the saved number, or the deployment's embedding_route_max_concurrency when that is lower. |
+| `model` | `str` | The model name the endpoint is sent and must answer as, for the deployment's current embedding space; "" while the deployment's embedder takes no route. |
+| `dims` | `int` | The width of the vectors the endpoint must return; 0 while no route can be set. |
+| `spaces` | `list[VerifiedSpace]` | The embedding spaces the endpoint passed verification for. |
+| `state` | `Literal['none', 'verified', 'not_verified', 'failing', 'held', 'gateway_required']` |  |
+| `last_error` | `str` | The last failure in Loom's own words (a status, a kind, a canary's cosine), never the endpoint's text; "" when none. |
+| `admitted_host` | `str` | The host a platform admin admitted for this org's route, "" for none; whether it is a private host reached only inside its admitted address ranges. |
+| `admitted_private` | `bool` |  |
+| `note` | `str` | What the route moves: embedding calls only. |
+| `generation` | `int` | Moves when the route's URL, key or verified spaces change, when it is cleared and when a recheck stores a new failure: a save sends it back as `expected_generation`. |
+| `updated_by` | `str` | The org admin who last set or cleared the route, and when; a call's failure, a recheck and a platform admin's change move neither. |
+| `updated_at` | `datetime \| None` |  |
+
 ## `org.set_identity_source`
 
 Designate the org's identity source, or clear the designation with `clear`.
@@ -784,7 +858,7 @@ Set the org's default retention.
 
 ## `org.sso.delete`
 
-Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it.
+Remove one of the org's OIDC sign-in connections; an org admin on a token of their own may call it.
 
 `POST /v1/org.sso.delete` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 

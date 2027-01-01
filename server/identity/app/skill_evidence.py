@@ -3,8 +3,10 @@
 An entry is a kind, a namespace and an id: no text, title or author of the row it names
 is read or copied. A save checks that its caller can read every entry
 (`unreadable_positions`); a publish checks that every entry still exists (`available`),
-with the server's own reach. A read that asks for a revision's evidence answers the
-entries its caller may read (`shown`).
+with no grant on the entry's namespace, under the reviewer's label scope less the
+versions an open publication request lets in. A read that asks for a revision's evidence
+answers the entries its caller may read (`shown`), each with its current state
+(`states`).
 """
 
 from __future__ import annotations
@@ -16,13 +18,23 @@ from uuid import UUID
 from server.core.ch import sequential_reads
 from server.identity.api.models_skills import SkillEvidence, SkillEvidenceEntry, SkillNote
 from server.identity.domain.skill_decide import Entry
-from server.memory.app import id_liveness
+from server.memory.app import evidence_states, id_liveness
 from server.operations.base import Role
 from server.tasks.app import run as runs
 
 RUN = "run"
 MEMORY = "memory"
 UNREADABLE = "evidence_unreadable"
+
+# Per-entry evidence states.
+AVAILABLE = evidence_states.AVAILABLE
+SUPERSEDED = evidence_states.SUPERSEDED
+EXPIRED = evidence_states.EXPIRED
+SET_ASIDE = evidence_states.SET_ASIDE
+CONTRADICTED = evidence_states.CONTRADICTED
+UPSTREAM_CHANGED = evidence_states.UPSTREAM_CHANGED
+OUT_OF_DATE = evidence_states.OUT_OF_DATE
+GONE = evidence_states.GONE
 
 
 def _entry(sent: SkillEvidence) -> Entry | None:
@@ -70,22 +82,53 @@ async def available(org: str, entries: Sequence[Entry], *, strong: bool) -> dict
     }
 
 
+async def memory_states(
+    org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
+) -> dict[tuple[str, str], str]:
+    """Per-memory evidence state for each `(namespace, memory_id)`."""
+    return await evidence_states.memory_states(org, pairs, strong=strong)
+
+
+async def states(org: str, entries: Sequence[Entry], *, strong: bool) -> dict[Entry, str]:
+    """For each entry, its current state (`available`, `superseded`, `expired`,
+    `set_aside`, `contradicted`, `upstream_changed`, `out_of_date`, or `gone`)."""
+    run_pairs = {(namespace, id) for kind, namespace, id in entries if kind == RUN}
+    memory_pairs = sorted({(namespace, id) for kind, namespace, id in entries if kind == MEMORY})
+    with sequential_reads() if strong else nullcontext():
+        held = await runs.existing_run_ids(org, run_pairs) if run_pairs else set()
+        mem = await memory_states(org, memory_pairs, strong=strong) if memory_pairs else {}
+    return {
+        (kind, namespace, id): (
+            (AVAILABLE if (namespace, id) in held else GONE)
+            if kind == RUN
+            else mem[(namespace, id)]
+        )
+        for kind, namespace, id in entries
+    }
+
+
 async def shown(
     org: str, entries: Sequence[Entry], readable: Collection[str]
 ) -> list[SkillEvidenceEntry]:
     """The entries of a revision's stored list that are in the namespaces `readable`,
-    each with its place in that list, counted from 1, and whether its row exists.
+    each with its place in that list, counted from 1, whether its row exists
+    (`available`), and its current per-entry `state`.
 
-    `readable` is its caller's answer on who may read which namespace. Existence is
-    read of the kept entries alone, with sequential consistency, as a publish reads it;
-    a list that keeps none reads nothing. A failed read raises."""
+    `readable` is its caller's answer on who may read which namespace. State is read of
+    the kept entries alone, with sequential consistency, as a publish reads it; a list
+    that keeps none reads nothing. A failed read raises."""
     kept = [(at, entry) for at, entry in enumerate(entries, 1) if entry[1] in readable]
     if not kept:
         return []
-    exists = await available(org, [entry for _, entry in kept], strong=True)
+    entry_states = await states(org, [entry for _, entry in kept], strong=True)
     return [
         SkillEvidenceEntry(
-            position=at, kind=entry[0], namespace=entry[1], id=entry[2], available=exists[entry]
+            position=at,
+            kind=entry[0],
+            namespace=entry[1],
+            id=entry[2],
+            available=entry_states[entry] != GONE,
+            state=entry_states[entry],
         )
         for at, entry in kept
     ]

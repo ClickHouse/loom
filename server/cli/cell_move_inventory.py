@@ -40,6 +40,7 @@ NEVER = frozenset(
         "derived",
         "empty",
         "refused",
+        "attached",
     }
 )
 CLASSES = COPIED | NEVER
@@ -148,7 +149,11 @@ POSTGRES: Mapping[str, Table] = {
     "record_fields": Table("fenced", parent="records"),
     "shared_sources": Table("fenced", parent="shared_current"),
     # Values sealed under the cell's root, which the target opens only once re-sealed.
-    **_all("fenced", "code_repos knowledge_sources knowledge_source_push", rule="reseal"),
+    **_all(
+        "fenced",
+        "code_repos knowledge_sources knowledge_source_push org_embedding_endpoints",
+        rule="reseal",
+    ),
     **_all("fenced", "content_keys content_key_retirements", rule="reseal"),
     "content_key_wraps": Table("fenced", rule="reseal", parent="content_key_retirements"),
     # Rows naming objects in the cell's bucket, whose locations the copy rewrites. An
@@ -197,16 +202,22 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory, its shard keys, its shards' restores and its mirrored sources'
-    # permission feeds: an org whose documents live in content shards, which a move does not
-    # carry.
+    # The org's content directory rows, its namespace moves between shards, which a restore
+    # of a shard reads, its shard and hold keys, its shards' restores and its mirrored
+    # sources' permission feeds. The directory, the moves and the restores name shards by
+    # id, which C2 holds under the same ids (`cell_move_content.blockers`).
     **_all(
-        "refused",
-        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
-        "content_restores content_shards content_source_keys content_speaker_keys "
+        "fenced",
+        "content_hold_keys content_hold_source_keys content_moves content_namespaces "
+        "content_orgs content_restores content_source_keys content_speaker_keys "
         "permission_feeds",
     ),
-    "content_warehouses": Table("cell", finder=_CELL),
+    # The org's dedicated shards and their warehouses, which the operator registers at C2
+    # before `plan` and removal takes from C1 (`cell_move_content`).
+    "content_shards": Table("attached"),
+    "content_warehouses": Table(
+        "attached", finder="the warehouses X's dedicated content_shards rows name"
+    ),
 }
 
 # ---- ClickHouse --------------------------------------------------------------------------
@@ -291,7 +302,6 @@ _CH_FENCED = (
     "document_parses",
     "document_removals",
     "document_rules",
-    "documents",
     "entities_hnsw",
     "entities_vector_state",
     "entity_canonical_map",
@@ -365,6 +375,7 @@ _CH_FENCED = (
     "memory_embeddings",
     "memory_event_refs",
     "memory_extraction_queue",
+    "memory_folds",
     "memory_instruction_refs",
     "memory_ivf",
     "memory_projection_failures",
@@ -473,8 +484,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("fenced", rule="staged")
         for n in (
             "address_aliases chunks code_chunks code_symbols conversations document_facets "
-            "document_links memory_evidence item_links memory memory_records session_briefs "
-            "shared"
+            "document_links documents memory_evidence item_links memory memory_records "
+            "session_briefs shared"
         ).split()
     },
     **{
@@ -486,7 +497,8 @@ CLICKHOUSE: Mapping[str, Table] = {
         for n in (
             "address_alias_owners chunk_term_freq chunk_terms code_doc_stats code_symbol_ids "
             "code_symbol_names code_term_freq session_term_freq document_facet_items "
-            "document_link_targets entity_degree item_link_ends memory_code_link_queue "
+            "document_label_heads document_link_targets entity_degree item_link_ends "
+            "memory_code_link_queue "
             "memory_record_versions memory_usage_totals memory_versions "
             "session_brief_revisions shared_versions"
         ).split()
@@ -512,7 +524,12 @@ CLICKHOUSE: Mapping[str, Table] = {
     },
     **{
         f"loom.{n}": Table("fenced", rule="reseal")
-        for n in ("connected_accounts", "query_history_sources", "qa_sources")
+        for n in (
+            "connected_accounts",
+            "query_history_sources",
+            "qa_sources",
+            "org_embedding_endpoints",
+        )
     },
     **{f"loom.{n}": Table("fenced", rule="objects") for n in ("blob_uploads", "document_blobs")},
     **{
@@ -557,11 +574,12 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("refused", finder="the transfers X's instance_transfer_orgs rows name")
         for n in ("instance_transfer_parts", "instance_transfers")
     },
-    # The content writers' batch logs, the content slices' term statistics and the org's
-    # IVF lists: an org whose documents live in content shards, which Postgres content_orgs
-    # refuses.
+    # The content writers' batch logs, which a restore on C2 replays, the content slices'
+    # term statistics and the org's IVF lists, which name shards by the ids C2 holds them
+    # under too. A batch log row C1 wrote before its upgrade to this build names no org and
+    # stops the move (`cell_move_content.blockers`).
     **{
-        f"loom.{n}": Table("refused", finder="the org id X's content_orgs row holds")
+        f"loom.{n}": Table("fenced")
         for n in ("content_batch_logs", "content_term_stats", "content_org_lists")
     },
     **{f"loom.{n}": Table("cell") for n in ("oauth_state", "org_directory")},

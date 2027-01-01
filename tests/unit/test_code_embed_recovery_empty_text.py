@@ -11,6 +11,7 @@ import pytest
 
 from server.code.workers import embed_recovery as w
 from server.embedding.outage import Outage
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 
 
 class _Embedder:
@@ -28,7 +29,7 @@ class _Embedder:
 async def test_empty_texts_are_not_sent_and_the_rest_embed_in_one_call() -> None:
     emb = _Embedder()
     vectors, failures = await w._vectors_for(
-        emb, ["def f(): pass", "", "   ", "class A: ..."], Outage()
+        emb, ["def f(): pass", "", "   ", "class A: ..."], Outage(), DEPLOYMENT_TEXT
     )
     assert emb.batches == [["def f(): pass", "class A: ..."]]
     assert vectors == {0: [13.0], 3: [12.0]}
@@ -38,7 +39,7 @@ async def test_empty_texts_are_not_sent_and_the_rest_embed_in_one_call() -> None
 @pytest.mark.asyncio
 async def test_a_batch_of_only_empty_texts_calls_nothing() -> None:
     emb = _Embedder()
-    vectors, failures = await w._vectors_for(emb, ["", " "], Outage())
+    vectors, failures = await w._vectors_for(emb, ["", " "], Outage(), DEPLOYMENT_TEXT)
     assert emb.batches == [] and vectors == {}
     assert set(failures) == {0, 1}
 

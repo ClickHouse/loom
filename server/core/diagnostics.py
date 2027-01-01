@@ -7,16 +7,20 @@ import logging
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 _codes_only: ContextVar[bool] = ContextVar("loom_codes_only_diagnostics", default=False)
-# Inside `private_work(logs_after=True)`, outside any private work nested in it: the records
-# `public_log` dropped there, logged once that block ends.
+# Inside `private_work(logs_after=True)` or `private_work(logs_apart=True)`, outside any
+# private work nested in it: the records `public_log` dropped there, logged once that block
+# ends (with `logs_apart`, from an empty context).
 _held: ContextVar[list[logging.LogRecord] | None] = ContextVar(
     "loom_logs_after_private_work", default=None
 )
+# Inside `private_work(logs_apart=True)` entered where the diagnostics allowed lines, outside
+# any private work nested in it: the block logs its own lines apart once it ends.
+_apart: ContextVar[bool] = ContextVar("loom_logs_apart_private_work", default=False)
 
 
 def codes_only() -> bool:
@@ -25,34 +29,72 @@ def codes_only() -> bool:
 
 def public_diagnostics() -> bool:
     """Allow a sink only while both the logical scope and HTTP owner are ordinary."""
+    return not codes_only() and _owner_unmarked()
+
+
+def _owner_unmarked() -> bool:
     try:
         from server.core.request_work import http_mirror_marked
 
-        return not codes_only() and not http_mirror_marked()
+        return not http_mirror_marked()
     except Exception:  # noqa: BLE001 — an unavailable privacy decision drops diagnostics
         return False
 
 
 @contextmanager
-def private_work(*, logs_after: bool = False) -> Iterator[None]:
+def private_work(*, logs_after: bool = False, logs_apart: bool = False) -> Iterator[None]:
     """Inside the block, a log record, a metric or a span is dropped, and the request's bag
     is hidden (`request_work.current`). With `logs_after`, for work run private for what it
     would leave on the request rather than for what it reads (an audit page's reads past
     the rows it leaves out), the records logged inside are logged once the block ends, where
-    the diagnostics around it allow: those of private work nested in it stay dropped."""
+    the diagnostics around it allow: those of private work nested in it stay dropped. With
+    `logs_apart`, for work the request's caller may not learn of (the removal of rows it is
+    not served), they are logged once the block ends from an empty context: lines of the
+    process, with no request id, for the operator. That holds only where the diagnostics
+    allowed lines on entry (`public_diagnostics`) and the request is still unmarked when
+    the block ends. Inside other private work or a marked request they stay dropped, as the
+    diagnostics around the block drop them, since an empty context would let them through.
+    A failure line sent through `log_apart` is not held, and is logged in full only where
+    the block's own lines would be."""
     for handler in (*logging.getLogger().handlers, logging.lastResort):
         if handler is not None and public_log not in handler.filters:
             handler.addFilter(public_log)
-    held: list[logging.LogRecord] | None = [] if logs_after else None
-    token, held_token = _codes_only.set(True), _held.set(held)
+    apart = logs_apart and public_diagnostics()
+    held: list[logging.LogRecord] | None = [] if logs_after or apart else None
+    token, held_token, apart_token = _codes_only.set(True), _held.set(held), _apart.set(apart)
     try:
         with suppress_instrumentation():
             yield
     finally:
+        _apart.reset(apart_token)
         _held.reset(held_token)
         _codes_only.reset(token)
+        # A mark set since entry withholds them: the empty context would drop nothing.
+        if apart and not _owner_unmarked():
+            held = None
         for record in held or ():
-            logging.getLogger(record.name).handle(record)
+            handle = logging.getLogger(record.name).handle
+            if apart:
+                Context().run(handle, record)
+            else:
+                handle(record)
+
+
+def log_apart(logger: logging.Logger, level: int, withheld: str, msg: str, *args: object) -> None:
+    """Log `msg` from an empty context (`Context`), as a line of the process and of no
+    request: it carries no request id and no trace id, whatever request logs it. For an
+    operator's line about work a request's caller may not learn of, such as a failed
+    removal of a row it is not served. The empty context drops nothing, so `msg` goes out
+    only where the diagnostics around the call allow lines (`public_diagnostics`), or inside
+    private work that logs its own lines apart, entered where they allowed them
+    (`private_work` with `logs_apart`), while the request is unmarked. Elsewhere, inside
+    other private work or in a request a mirror leg marked, it logs `withheld` alone, from
+    an empty context too: a fixed text of the caller's that says what failed, with nothing
+    of `msg`, `args` or the error, whose type can tell what the rows are."""
+    if (not codes_only() or _apart.get()) and _owner_unmarked():
+        Context().run(logger.log, level, msg, *args)
+        return
+    Context().run(logger.log, level, withheld)
 
 
 def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:
@@ -68,8 +110,8 @@ def public_only[**P](function: Callable[P, None]) -> Callable[P, None]:
 
 def public_log(record: logging.LogRecord) -> bool:
     """Handler filter: descendants propagate to handlers without root logger filters. A
-    record dropped inside `private_work(logs_after=True)` is held for that block to log
-    when it ends, once however many handlers drop it."""
+    record dropped inside `private_work(logs_after=True)` or `private_work(logs_apart=True)`
+    is held for that block to log when it ends, once however many handlers drop it."""
     try:
         from server.core.request_errors import marked_error
 

@@ -79,6 +79,11 @@ NO_OWN_THREADS_TEXT: Final = (
     "No thread of yours in this file holds a message Loom keeps: each one is automated mail"
 )
 CANCELLED_TEXT: Final = "cancelled before its next thread; the threads written before it stay"
+# An own upload whose uploader's login handle the directory's read did not answer
+# (`aliases.TooManySpellings`).
+HANDLE_UNREAD_TEXT: Final = (
+    "The uploader's login handle could not be read from the directory, so no thread was written."
+)
 
 
 def members_unknown_text(mailbox: str) -> str:

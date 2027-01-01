@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import textwrap
 import uuid
 from datetime import datetime
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.hashing import sha256_value_json
 from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
@@ -25,7 +26,7 @@ from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
 from server.operations import toolsets
 from server.transport import mcp_descriptions
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
 
 pytestmark = pytest.mark.usefixtures("stub_model_command")
 
@@ -152,13 +153,24 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace (a read of the memory tables by the request's
-    # label condition) and binds the caller's values, never interpolates them
-    assert all(
-        "{org:String}" in s and ("{ns:String}" in s or "(namespace = {ls_t0:String})" in s)
-        for s in ch.sqls
-    )
-    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # every read is scoped to the namespace and binds the caller's values, never
+    # interpolates them: the call ledger and the scan ceiling's count by the plain filter,
+    # each memory table by the label condition under that table's parameter names (the
+    # rows and their history `ls_`, the vectors `lv_`). How each table's condition renders
+    # where the two differ is the own-only case on clickhouse-local below.
+    rows, vectors = "(namespace = {ls_t0:String})", "(namespace = {lv_t0:String})"
+    scope_of = {
+        "loom.agent_events": "namespace = {ns:String}",
+        "loom.memory": rows,
+        "loom.memory_versions": rows,
+        "loom.memory_embeddings": vectors,
+    }
+    for sql, p in zip(ch.sqls, ch.params, strict=True):
+        read = [t for t in scope_of if re.search(rf"\bFROM {re.escape(t)}\b", sql)]
+        scopes = ["namespace = {ns:String}"] if M_SCAN in sql else [scope_of[t] for t in read]
+        assert "{org:String}" in sql and read and all(s in sql for s in scopes), sql
+        assert p["org"] == "o" and p["ns"] == "ns"
+        assert M_SCAN in sql or p["ls_t0"] == p["lv_t0"] == "ns"
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
     assert all(p["win"] == 7 * 86400 for p in own)
@@ -1823,6 +1835,169 @@ async def test_a_backlog_row_is_paired_with_the_vector_of_its_own_namespace(
     ]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_set_read_on_the_callers_own_rows_reads_each_table_by_its_own_writer_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 8 of the derived shadow on its own rows alone
+    (`LabelScope.own_only`). The rows' condition finds the writer in `actor`; the vectors'
+    table names no writer, so its condition finds it on the memory row of the vector's key.
+    The caller's row with no vector is a backlog and its given-up vector is unembedded; the
+    other writer's are neither. Fails when the audit renders one table's condition for the
+    other: the vectors' reads then name a column their table lacks."""
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, org="o", own_only={shadow: frozenset({8})}, own_actor="me"
+        )
+
+    def row(key: str, actor: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id, actor) VALUES "
+            f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            f"now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, 8, '{actor}')"
+        )
+
+    def given_up(key: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
+            "embed_last_error, embed_failed_at, status, version, label_set_id) SELECT 'o', "
+            f"'{shadow}', 'bot', '-', '-', '{key}', 'm', 0, v, v, 'ValueError: too long', "
+            "now(), 'active', 1, 8 FROM (SELECT arrayWithConstant(3072, toBFloat16(0)) AS v)"
+        )
+
+    rows = [
+        row("mine/pending", "me"),
+        row("mine/failed", "me"),
+        given_up("mine/failed"),
+        row("theirs/pending", "other"),
+        row("theirs/failed", "other"),
+        given_up("theirs/failed"),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory", "memory_embeddings"], rows))
+    await audit.summary_live()
+    await audit.summary_embeddings()
+    await audit.index_backlog()
+    await audit.unembedded_rows()
+    assert (audit.summary.live_rows, audit.summary.unembedded_rows) == (2, 1)
+    assert [s["memory_key"] for s in _finding(audit, "index_backlog").samples] == ["mine/pending"]
+    unembedded = _finding(audit, "unembedded_rows")
+    assert [s["memory_key"] for s in unembedded.samples] == ["mine/failed"]
+
+
+class _CountedCH(_LocalCH):
+    """A `_LocalCH` that keeps each statement with its parameters and folds the bytes
+    clickhouse-local read to answer it into the request's work, as the client folds a
+    statement's response summary (`request_work.note_ch_summary`). The time is left out:
+    it differs between any two runs."""
+
+    def __init__(self, tables: list[str], rows: list[str]) -> None:
+        super().__init__(tables, rows)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append((sql, dict(params or {})))
+        request_work.note_ch_summary({"read_bytes": bytes_read(self.setup, sql, params)})
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_version_churn_on_a_set_read_on_the_callers_own_rows_counts_its_versions_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads set 8 of the derived shadow on its own rows alone
+    (`LabelScope.own_only`), so the history is judged version by version by the writer each
+    version names (`actor`). The caller heads `shared/key` over versions another writer
+    wrote before it, and wrote the first version of `their/key`, which the other writer
+    heads now. `version_churn` counts the caller's five versions and none of the other
+    writer's. Its finding, its statements, their count, `Server-Timing` and the ledger
+    row's statement figures are the same with and without the other writer's versions.
+    Fails when the history's condition is rendered for the vectors' table
+    (`table="loom.memory_embeddings"`), which finds the writer on the head of the version's
+    key: it counts every version of a key the caller heads now, whoever wrote it, and
+    none of a key it does not. Fails too when the request's store figures count the
+    versions the condition leaves out."""
+    from server.core.naming import shadow_of
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    shadow = shadow_of("ns")
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, org="o", own_only={shadow: frozenset({8})}, own_actor="me"
+        )
+
+    def head(key: str, actor: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, value, version, created_at, updated_at, label_set_id, actor) VALUES "
+            f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, "
+            f"now() - INTERVAL 30 MINUTE, now() - INTERVAL 30 MINUTE, 8, '{actor}')"
+        )
+
+    def versions(key: str, actor: str, numbers: range) -> str:
+        # Each version rewrites the value, so each counts.
+        return (
+            "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, version, content_sha256, label_set_id, actor) VALUES "
+            + ", ".join(
+                f"('o', '{shadow}', 'bot', '-', '-', '{key}', 'v', {n}, '{n:064x}', 8, '{actor}')"
+                for n in numbers
+            )
+        )
+
+    heads = [head("mine/key", "me"), head("shared/key", "me"), head("their/key", "other")]
+    mine = [
+        versions("mine/key", "me", range(1, 4)),
+        versions("shared/key", "me", range(21, 22)),
+        versions("their/key", "me", range(1, 2)),
+    ]
+    # Enough of them that the bytes they add show in `Server-Timing`'s kilobytes.
+    theirs = [
+        versions("shared/key", "other", range(1, 21)),
+        versions("their/key", "other", range(2, 22)),
+    ]
+    monkeypatch.setattr(label_scope, "_loader", load)
+    runs = []
+    for stored in (mine, [*mine, *theirs]):
+        ch = _CountedCH(["memory", "memory_versions"], [*heads, *stored])
+        work = request_work.begin()
+        try:
+            audit = await na.new_audit(_inp(), ch=ch)
+            await na.run_checks(audit, ["version_churn"], summary_steps=["summary_live"])
+            header = server_timing_header(5, narrowed=False)
+            runs.append(
+                (
+                    _finding(audit, "version_churn"),
+                    ch.sent,
+                    work.ch_statements,
+                    header,
+                    request_work_columns(work),
+                )
+            )
+        finally:
+            request_work._current.set(None)
+    alone, beside = runs
+    assert (alone[0].count, beside[0].count) == (5, 5)
+    assert {s["memory_key"]: s["versions"] for s in alone[0].samples} == {
+        "mine/key": 3,
+        "shared/key": 1,
+        "their/key": 1,
+    }
+    # The summary read and the version read, each counted on the request's work.
+    assert alone[2] == 2
+    assert beside == alone
+
+
 def test_the_backlog_grace_is_validates_default() -> None:
     from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 
@@ -2013,7 +2188,7 @@ async def test_an_audit_waits_for_publication_in_the_shadows_it_reads(
     async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
 
-    async def published(_org: str, names: list[str]) -> bool:
+    async def published(_org: str, names: list[str], **_: object) -> bool:
         seen.extend(names)
         return True
 
@@ -2064,7 +2239,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    async def published(*_: object) -> bool:
+    async def published(*_: object, **__: object) -> bool:
         return False
 
     async def down(*_: object, **__: object) -> dict[Any, Any]:
@@ -2260,7 +2435,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 
-    async def _published(*_: object) -> bool:
+    async def _published(*_: object, **__: object) -> bool:
         return False
 
     async def _uncited(*_: object, **__: object) -> None:

@@ -67,7 +67,7 @@ import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useMedia } from "../lib/useMedia";
-import { useOpReason } from "../lib/useOpReason";
+import { RetryNamespaceAccess } from "../components/RetryNamespaceAccess";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
@@ -487,6 +487,7 @@ function SkillList() {
   return (
     <PageContainer>
       {header(true)}
+      <RetryNamespaceAccess key={identity.namespace} read={roleRead} namespace={identity.namespace} />
       <p className="mb-3 text-sm text-text-muted wrap-anywhere">
         Publishing makes a skill available to sessions. It does not install files on a device or schedule a job.
       </p>
@@ -786,8 +787,10 @@ function SkillPage({ address }: { address: string }) {
   const [refused, setRefused] = useState<unknown>(null);
   // Move focus when the reviewer jumps to Decision or its controls change.
   const [toDecision, setToDecision] = useState(false);
-  const saveReason = useOpReason("skill.save", namespace);
-  const forkAgainReason = useOpReason("skill.fork", namespace);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const whoami = useStore((s) => s.whoami);
+  const saveReason = callReason("skill.save", roleRead, whoami, namespace);
+  const forkAgainReason = callReason("skill.fork", roleRead, whoami, namespace);
   // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
   // has no recorded history.
   const [time, setTime] = usePastTime();
@@ -980,6 +983,7 @@ function SkillPage({ address }: { address: string }) {
         )}
         <StaleBadges codes={staleCodes} />
       </PageHeader>
+      {detail && team && <RetryNamespaceAccess key={namespace} read={roleRead} namespace={namespace} />}
       <StaleMeanings codes={staleCodes} className="mb-3" />
       {forkAgain && (
         <div className="mb-3">
@@ -1134,7 +1138,7 @@ function SkillPage({ address }: { address: string }) {
                 <MetaRow label="Last decision">
                   <span className="flex flex-wrap items-center gap-x-2">
                     <span>
-                      {actLabel(decision.act)}
+                      {decision.act === "publish" && decision.restored ? "Restored" : actLabel(decision.act)}
                       {decision.actor && ` by ${authorName(decision.actor)}`}
                     </span>
                     <ListTime time={decision.at} quiet className="text-xs text-text-muted" />
@@ -1221,6 +1225,7 @@ function SkillPage({ address }: { address: string }) {
                     setCompared(n);
                     selectTab("changes");
                   }}
+                  onOpen={openRevision}
                 />
               </Tabs.Content>
             )}

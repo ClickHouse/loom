@@ -175,10 +175,9 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
-// the module's own constant, and nothing else of it.
+// The Curator and Proposals tabs' read: the module's own exports, with `curator.status` stubbed.
 vi.mock("../../api/curator", async (importOriginal) => ({
-  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(async () => ({})),
 }));
 const confirmAction = vi.hoisted(() => vi.fn(async (_options: { signal?: AbortSignal }) => true));
@@ -612,6 +611,20 @@ describe("ReviewQueue", () => {
     ).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(3);
     expect(listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
+  // Rows the entity pass re-emits share a version. Fails when the next page is asked with
+  // the version alone, which starts below it and never lists the rest of that version.
+  it("asks the next page within a version with the row cursor the page answered", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30, next_row_cursor: "after-b" })
+      .mockResolvedValue({ rows: pairOf("c", "d", 30), next_before_version: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(listConflicts).mock.calls[1][1]).toMatchObject({ before_version: 30, row_cursor: "after-b" });
   });
 
   it("retries the failed history read without adding another page of conflicts", async () => {
@@ -8885,6 +8898,25 @@ describe("ReviewQueue", () => {
     expect(screen.getAllByText("Restored")).toHaveLength(1);
   });
 
+  it("offers Undo for a row retired behind a memory the reader may not read", async () => {
+    // memory.statuses names no successor the reader may not read, so nothing says the row
+    // moved: the guarded restore checks the memory it is retired behind.
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("hidden", { current: { status: "superseded", superseded_by: "" } }),
+        retired("failed", { current: { status: "superseded", superseded_by: "" } }),
+      ]),
+    );
+    vi.mocked(listUnsuperseded).mockResolvedValue(new Map([["id-failed", "2026-10-02T10:00:00Z"]]));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    expect(await screen.findByRole("button", { name: "Undo retirement of hidden" }, WAIT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo retirement of failed" })).toBeTruthy();
+    expect(screen.queryByText("Restored")).toBeNull();
+  });
+
   it("offers Undo for a row whose state could not be read, whatever its records say", async () => {
     // A repeat Undo of a restored row answers restored, so offering it is harmless.
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -9473,6 +9505,199 @@ describe("ReviewQueue", () => {
     expect(listAutoResolved).not.toHaveBeenCalled();
   });
 
+  describe("a failed membership check", () => {
+    async function open(whoami = person) {
+      const { listMine } = await import("../../api");
+      const mine = vi.mocked(listMine);
+      mine.mockClear().mockRejectedValueOnce(new Error("down"));
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+      window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+      act(() => {
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami,
+          myNamespaces: null,
+        });
+      });
+      render(<ReviewQueue />);
+      await screen.findByText("Couldn't check your access to ns-a.", {}, WAIT);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveTextContent(/^Duplicates$/);
+      return { mine, retry: screen.getByRole("button", { name: "Retry access check" }) };
+    }
+
+    it.each(["admin", "writer", "viewer"] as const)("reopens only the lists for the %s role", async (role) => {
+      const { mine, retry } = await open();
+      mine.mockResolvedValueOnce([member("ns-a", role)]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+      selected(/Duplicates/);
+      expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+      expect(mine).toHaveBeenCalledTimes(2);
+      if (role === "admin") {
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(listDocumentDuplicates).toHaveBeenCalled();
+      } else {
+        if (role === "writer") {
+          expect(await screen.findByText("Near-duplicates to merge", {}, WAIT)).toBeVisible();
+        } else {
+          expect(await screen.findByText(/^Needs writer on ns-a\./, {}, WAIT)).toBeVisible();
+          expect(listMemoryAgents).not.toHaveBeenCalled();
+        }
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      }
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, undefined])(
+      "rechecks a refused link after the last role expired and its replacement failed (%s)",
+      async (read) => {
+        const { listMine } = await import("../../api");
+        const { recoverMemberships } = await import("../../lib/recoverMemberships");
+        const mine = vi.mocked(listMine).mockClear();
+        const whoami = { ...person, roles: ["ORG_ADMIN"], namespaces: ["ns-a"], reads_org: true };
+        const tokenRow = (token_role: "admin" | "viewer") =>
+          Object.assign([{ ...member("ns-a", "viewer"), role: "jwt" as const, token_role }], {
+            token_roles_read: true,
+          });
+        window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+        vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+        useStore.setState({
+          identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+          whoami,
+          myNamespaces: null,
+        });
+        mine.mockResolvedValueOnce(tokenRow("viewer"));
+        await recoverMemberships(ORG);
+        useStore.getState().setMyNamespaces(null);
+        mine.mockRejectedValueOnce(new Error("unavailable"));
+        render(<ReviewQueue />);
+        await waitFor(() => expect(mine).toHaveBeenCalledTimes(2), WAIT);
+        const retry = await screen.findByRole("button", { name: "Retry access check" }, WAIT);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(Object.assign([], read === undefined ? {} : { token_roles_read: read }));
+        await userEvent.click(retry);
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(tokenRow("admin"));
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
+
+    it("keeps focus when checking the replacement sign-in fails again", async () => {
+      const { retry, mine } = await open();
+      mine.mockRejectedValueOnce(new Error("Verification still pending"));
+      const signIn = await import("../../lib/tokenElsewhere");
+      let finish!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const check = vi.spyOn(signIn, "retrySignInCheck").mockReturnValueOnce(waiting);
+      onTestFinished(() => {
+        check.mockRestore();
+      });
+      await userEvent.click(retry);
+      expect(retry).toHaveFocus();
+      await act(async () => {
+        useStore.setState({ whoami: { authenticated: true, subject: person.subject, org: ORG } });
+      });
+      await act(async () => {
+        finish();
+      });
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Retry access check" })).toHaveFocus();
+    });
+
+    it.each([false, undefined])(
+      "asks again after a delegated token gets an active row without a role answer (%s)",
+      async (read) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: null }], read === undefined ? {} : { token_roles_read: read }),
+        );
+        await userEvent.click(retry);
+        expect(retry).toBeInTheDocument();
+        expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(listMemoryAgents).not.toHaveBeenCalled();
+        mine.mockResolvedValueOnce(
+          Object.assign([{ ...row, token_role: "admin" as const }], { token_roles_read: true }),
+        );
+        await userEvent.click(retry);
+        await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(3);
+        expect(retry).not.toBeInTheDocument();
+      },
+    );
+
+    it.each(["pending", "missing", "none", "added"] as const)(
+      "does not retry a %s grant on a delegated token",
+      async (kind) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        if (kind === "pending") row.status = "pending";
+        if (kind === "added") row.added = true;
+        const rows = kind === "missing" ? [] : [row];
+        mine.mockResolvedValueOnce(Object.assign(rows, { token_roles_read: kind === "none" }));
+        await userEvent.click(retry);
+        await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(2);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the retry after another failure and leaves access closed", async () => {
+      const { mine, retry } = await open();
+      mine.mockRejectedValueOnce(new Error("down"));
+      await userEvent.click(retry);
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(mine).toHaveBeenCalledTimes(2);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      mine.mockResolvedValueOnce([member("ns-a", "admin")]);
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    it.each(["person", "namespace", "newer roles", "invalidation"])(
+      "drops a late admin answer after a change of %s",
+      async (change) => {
+        const { mine, retry } = await open();
+        let release!: (rows: MyNamespaceEntry[]) => void;
+        const pending = new Promise<MyNamespaceEntry[]>((resolve) => {
+          release = resolve;
+        });
+        mine.mockReturnValueOnce(pending);
+        await userEvent.click(retry);
+        await userEvent.click(retry);
+        expect(mine).toHaveBeenCalledTimes(2);
+        act(() => {
+          if (change === "newer roles") useStore.getState().setMyNamespaces([member("ns-a", "viewer")]);
+          if (change === "person") useStore.setState({ whoami: { ...person, subject: "another" } });
+          if (change === "namespace")
+            useStore.setState({ identity: { org: ORG, namespace: "ns-b", agent: "loom-ui" } });
+          if (change === "invalidation") resetNamespaceRoleCache();
+        });
+        await act(async () => {
+          release([member("ns-a", "admin"), member("ns-b", "admin")]);
+          await pending;
+        });
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+        expect(useStore.getState().myNamespaces?.some((row) => row.role === "admin")).not.toBe(true);
+      },
+    );
+  });
+
   it("says on the Auto-resolved tab a link opens that the role could not be read, and reads nothing", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     const api = await import("../../api");
@@ -10031,6 +10256,10 @@ describe("ReviewQueue", () => {
   });
 
   it("counts the queue under its heading and shows each conflict's time as a list time", async () => {
+    // A list time names the year of a date outside this one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
     vi.mocked(countReview).mockResolvedValue({ total: 4 });
     vi.mocked(listConflicts).mockResolvedValue({
       rows: [conflict("k/one"), conflict("k/two")],

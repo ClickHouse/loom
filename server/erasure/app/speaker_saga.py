@@ -1859,28 +1859,33 @@ async def _kept_pages(run: SpeakerRun) -> AsyncIterator[_KeptPage]:
 
 
 async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None:
-    """One kept decision changed by `actor`: its records rewritten once (the scrubbed
-    versions emptied, the person's keys out of every record holding them), then its
-    scrubbed versions' edges and memory versions, its proposals with their edges, and its
-    row's people tags. A record rewrite that leaves a record raises before the rest, and a
-    scrub that leaves an edge or a memory version (the row's live head) raises after the
-    others: the next run builds them again from storage."""
+    """One kept decision changed by `actor`, or a purged one's people clear, under the
+    review leases of every writer's row at its memory key, which the decision cascade (the
+    extractor's) and another erasure's step take for their writes there
+    (`speaker_decisions.rewrite_lease`): its records rewritten once (the scrubbed versions
+    emptied, the person's keys out of every record holding them), then its scrubbed
+    versions' edges and memory versions, its proposals with their edges, and its row's
+    people tags. A record rewrite that leaves a record raises before the rest, and a scrub
+    that leaves an edge or a memory version (the row's live head) raises after the others:
+    the next run builds them again from storage."""
     k = kept.key
     matched = pkeys if kept.clear else frozenset()
-    if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
-        raise SpeakerPurgeIncomplete(
-            f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
-        )
-    if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
-        raise SpeakerPurgeIncomplete(
-            f"a quote or memory version of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if await speaker_decisions.delete_proposals(org, k, kept.proposals):
-        raise SpeakerPurgeIncomplete(
-            f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if kept.clear:
-        await decision_purge.clear_people(org, k, pkeys)
+    async with speaker_decisions.rewrite_lease(org, k):
+        if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
+            raise SpeakerPurgeIncomplete(
+                f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
+            )
+        if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
+            raise SpeakerPurgeIncomplete(
+                f"a quote or memory version of decision {k[4]} in {k[0]} is left;"
+                " the erasure retries"
+            )
+        if await speaker_decisions.delete_proposals(org, k, kept.proposals):
+            raise SpeakerPurgeIncomplete(
+                f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
+            )
+        if kept.clear:
+            await decision_purge.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:
@@ -3266,8 +3271,10 @@ def _titled(d: LoadedDoc, p: Plan) -> bool:
 
 async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
     """The census, once every write that read the entries before `speaker.suppress`, and
-    every extraction that read a page before its rewrite, has landed."""
-    from server.erasure.app.saga_steps import ErasureResidueError  # it imports this module
+    every extraction that read a page before its rewrite, has landed, and every replica
+    has finished each mutation the saga sent (`saga_steps.every_replica_done`)."""
+    # saga_steps imports this module
+    from server.erasure.app.saga_steps import ErasureResidueError, every_replica_done
 
     suppressed = _parse_iso(run.detail.get("suppressed_at"))
     if suppressed is not None:
@@ -3275,6 +3282,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         if left > 0:
             await asyncio.sleep(left)
     await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
+    await every_replica_done()
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())

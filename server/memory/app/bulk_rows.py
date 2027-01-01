@@ -15,11 +15,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.embedding.documents import fit_inputs
+from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -1114,11 +1116,11 @@ _VERDICT_OUTCOMES: dict[str, str] = {
 
 def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
     """The `loom.memory.writes` outcome of each entry, in order, read from its result once
-    the verdicts are settled: what memory.set counts for the same refusal or verdict
-    (`set_commit.count_write`). An entry that wrote no row and met neither is
-    `deduplicated`, a new key folded into another row of its bytes, or `unchanged`, a
-    restatement of what its key holds. `lost`: the commit's answer was lost, so an entry
-    whose row it held is an `error`, as memory.set counts one."""
+    the verdicts are settled: what a memory.set that waits for its verdict counts for the
+    same refusal or verdict (`set_commit.count_write`). An entry that wrote no row and met
+    neither is `deduplicated`, a new key folded into another row of its bytes, or
+    `unchanged`, a restatement of what its key holds. `lost`: the commit's answer was
+    lost, so an entry whose row it held is an `error`, as memory.set counts one."""
     outcomes: list[str] = []
     written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
     for res in state.results:
@@ -1160,8 +1162,8 @@ def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) ->
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:
     """A repeat of a merged or rejected row answers that row's verdict, as the same
-    memory.set again would, and is listed under it in the `plan`; a merge's repeat
-    reinforces the merge target."""
+    memory.set again would, and is listed under it in the `plan` as that row is
+    (`BulkVerdictPlan.file`); a merge's repeat reinforces the merge target."""
     # only `_settle_repeat` gives a step COPY, so it repeats one
     repeated = cast(_Step, step.repeats)
     src, res = repeated.result, step.result
@@ -1169,11 +1171,12 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.peers = list(src.peers)
     res.next = src.next
     res.pinned_blocker_id = src.pinned_blocker_id
+    apart = id(repeated.row) in plan.decided_apart
     if src.conflict_verdict == "merge":
-        plan.merged.append(res.memory_key)
+        plan.file("merge", res.memory_key, apart=apart)
         _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
-        plan.rejected_pinned.append(res.memory_key)
+        plan.file("rejected", res.memory_key, apart=apart)
 
 
 def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:
@@ -1464,6 +1467,55 @@ async def _bulk_contextualize(
     return pending
 
 
+async def _embed_by_store(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    embedder: Any,
+    entity_texts: list[str],
+    retired: Sequence[tuple[str, str]],
+) -> list[list[float]]:
+    """The vectors of the pending value and key texts, `entity_texts` and the `retired`
+    texts, in that order, in one embed request per namespace their rows land in, each under
+    its own `embedding_route.storing`: the target, under its entries' label removals, and
+    its derived shadow for labelled entries. A replaced text is stored where the entry
+    revising it is, an entity text in the target."""
+    values: list[tuple[str, bool]] = []  # (text, stored in the shadow)
+    keys: list[tuple[str, bool]] = []
+    removals: list[str] = []
+    in_shadow: dict[str, bool] = {}  # memory key -> its row is stored in the shadow
+    for idx, embed_text, _, key_text in state.pending:
+        label = state.entry_metas[idx][0]._label
+        shadow = label is not None and label.stored_apart
+        if label is not None and not shadow:
+            removals += label.reach_removed
+        in_shadow[str(state.memory_rows[idx]["memory_key"])] = shadow
+        values.append((embed_text, shadow))
+        if key_text:
+            keys.append((key_text, shadow))
+    texts = [
+        *values,
+        *keys,
+        *((text, False) for text in entity_texts),
+        *((text, in_shadow.get(key, False)) for key, text in retired),
+    ]
+    vectors: list[list[float]] = [[] for _ in texts]
+    calls = (
+        (False, Stored(input.org, input.namespace, tuple(dict.fromkeys(removals)))),
+        (True, Stored(input.org, naming.shadow_of(input.namespace))),
+    )
+    for side, stored in calls:
+        at = [i for i, (_, shadow) in enumerate(texts) if shadow is side]
+        if not at:
+            continue
+        with embedding_route.storing(*stored):
+            got = await embedder.embed_many(
+                await fit_inputs(embedder, [texts[i][0] for i in at], path="memory")
+            )
+        for i, vector in zip(at, got, strict=True):
+            vectors[i] = list(vector)
+    return vectors
+
+
 async def _bulk_embed_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
@@ -1473,7 +1525,8 @@ async def _bulk_embed_rows(
     retired: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[int], list[list[float]], dict[str, list[float]]]:
     """Phase 6: ONE embed call for the value, key, entity and retired texts (`retired`:
-    (memory key, the replaced value's text), into `state.retired_vectors`); one
+    (memory key, the replaced value's text), into `state.retired_vectors`), one more when
+    some rows land in the derived shadow and others in the target; one
     full-column embedding row per pending item appended to
     `state.embedding_rows`. Returns (memory-row index of each embedding row,
     the value vectors, entity -> vector)."""
@@ -1490,19 +1543,15 @@ async def _bulk_embed_rows(
     entity_embeddings: dict[str, list[float]] = {}
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)
     if state.pending:
-        # ONE batched embed call: value texts first, key texts appended.
+        # One batched embed call a namespace the rows land in: value texts first, key
+        # texts appended.
         # Search ranks on min(value_distance, key_distance), and embeddings is
         # RMT(version), so a row missing its key vector both loses that axis and
         # (on overwrite) replaces a prior real key vector with the default [].
         value_texts = [embed_text for _, embed_text, _, _ in state.pending]
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
-        retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        batch_vectors = await embedder.embed_many(
-            await fit_inputs(
-                embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
-            )
-        )
+        batch_vectors = await _embed_by_store(input, state, embedder, entity_texts, retired)
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)

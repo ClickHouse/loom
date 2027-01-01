@@ -1,8 +1,8 @@
 """A run's record of the namespaces it read against a real ClickHouse
 (`server.memory.store.run_reads`): a record reads back through its chain, a run of
-another org is no run, rows past their expiry are not read, and each erasure step's
-statement is pruned by its skip index and leaves none of its scope's rows, and a read
-recorded after an erasure was asked for is not its residue. Over HTTP, in
+another org is no run, rows past their expiry are not read, a read under each erasure
+step's filter is pruned by its skip index, each step leaves none of its scope's rows,
+and a read recorded after an erasure was asked for is not its residue. Over HTTP, in
 `label_world`: a bot's read under its run goes under the run and its token, and so does
 its read as a person, whose erasure leaves the bot's own; a header naming a run another
 family or another org began adds nothing to it; and of the world's callers reading under
@@ -22,7 +22,8 @@ from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError
 from server.erasure.store import census, steps_ledgers
-from server.erasure.store.mutations import recorded_scope
+from server.erasure.store.mutations import ns_list_predicate, recorded_scope
+from server.erasure.store.predicates import NS_EQ, RUN_READ_READER, table_session_pred
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.settings import settings
@@ -212,21 +213,45 @@ async def test_a_parent_past_its_retention_is_no_run(
     assert refused.value.message == NO_RUN
 
 
+@pytest.mark.oldest_clickhouse
 @pytest.mark.parametrize(
-    ("where", "index"),
+    ("where", "params", "index"),
     [
-        ("namespace = 'r1'", "ns_bloom"),
-        ("hasAny(subjects, ['p1@example.com'])", "user_bloom"),
-        ("session_id = 's1'", "session_bloom"),
+        pytest.param(NS_EQ, {"ns": "r1"}, "ns_bloom", id="namespace"),
+        pytest.param(
+            ns_list_predicate(NS_EQ), {"ns": ["r1", "r2"]}, "ns_bloom", id="namespace-list"
+        ),
+        pytest.param(RUN_READ_READER, {"spellings": ["p1@example.com"]}, "user_bloom", id="user"),
+        pytest.param(
+            table_session_pred(steps_ledgers.RUN_READS_TABLE),
+            {"ns": "r1", "sid": "s1"},
+            "session_bloom",
+            id="session",
+        ),
+        pytest.param(
+            steps_ledgers.SPEAKER_READS[steps_ledgers.RUN_READS_TABLE],
+            {"ns": ["r1"], "sp": ["p1@example.com"]},
+            "user_bloom",
+            id="person",
+        ),
     ],
 )
-async def test_each_step_statement_is_pruned_by_its_skip_index(
-    raw: Any, where: str, index: str
+async def test_a_read_under_each_step_filter_is_pruned_by_its_skip_index(
+    client: Any, raw: Any, where: str, params: dict[str, Any], index: str
 ) -> None:
+    """The filter is the step's own, for each step of `steps_ledgers` that deletes run
+    reads: a namespace's, a list of namespaces', a user's, a session's and a person's. The
+    plan is read over a row of the case's own org, for a statement that reads a column: a
+    table with no part answers a plan that reads nothing, and a count the primary key
+    answers alone reads no part, so neither plan names an index."""
+    org = unique_org("runreads")
+    await _seed(client, [_read(org, "run:x0", "r1", BOT)])
     plan = "\n".join(
         str(r[0])
         for r in raw.query(
-            f"EXPLAIN indexes = 1 SELECT count() FROM loom.run_reads WHERE org = 'o' AND {where}"
+            "EXPLAIN indexes = 1 SELECT run_key FROM loom.run_reads"
+            f" WHERE org = {{org:String}} AND {where}",
+            parameters={"org": org, **params},
         ).result_rows
     )
     assert index in plan

@@ -1885,6 +1885,7 @@
               "actor": "x",
               "written_at": "2001-02-03T04:05:06Z"
             },
+            "note": "x",
             "refused": {
               "code": "x",
               "reason": "x",

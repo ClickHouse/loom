@@ -11,7 +11,7 @@ import logging
 import math
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from typing import Any
 
@@ -91,7 +91,7 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # drop.
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
-_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|benches|__tests__|__mocks__)(?:/|$)")
 # Test runners can use any source extension. Also protect mirrored test modules.
 _TEST_SUPPORT = re.compile(
     r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
@@ -120,17 +120,26 @@ def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) 
     )
 
 
+# A tour is about the repository, not its license, its locale tables or its scripts.
+_ORIENT_PERIPHERAL_RE = re.compile(
+    r"(?:^|/)(?:LICENSE|COPYING|NOTICE|AUTHORS)(?:\.[^/]+)?$"
+    r"|(?:^|/)(?:locales?|i18n|scripts)(?:/|$)",
+    re.I,
+)
 _LOCKFILE_RE = re.compile(
-    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
-    r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|"
+    r"(?:yarn|Cargo|poetry|uv|pdm|Pipfile|composer|Gemfile|deno|flake|mix|pubspec)\.lock|"
+    r"Package\.resolved|packages\.lock\.json|gradle\.lockfile)$"
 )
 _LOCK_PENALTY = 0.1
 _AUX_PENALTY = 0.25
 _ORIENT_AUX = 0.1
 _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
-_BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
-_LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+_BENCH_INTENT = frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"})
+_LOCK_INTENT = frozenset({"lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+# Read from the text: `code_tokens` drops "a" and repeated words, so "lock a file" would match.
+_LOCK_FILE_PHRASE_RE = re.compile(r"\block[\s_-]+files?\b", re.IGNORECASE)
 _PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
     rf"(?:please )?(?:(?:can|could) you )?(?:"
@@ -340,34 +349,73 @@ def _is_long(tokens: list[str]) -> bool:
     return 0 < cap < len(tokens)
 
 
-def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _intent_head(tokens: list[str]) -> frozenset[str]:
     """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    if _is_long(tokens):
-        tokens = tokens[:_INTENT_HEAD_LEXEMES]
-    return frozenset(tokens)
+    return frozenset(tokens[:_INTENT_HEAD_LEXEMES] if _is_long(tokens) else tokens)
+
+
+def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+    if "ci" in tokens and not _is_long(tokens) and (report := _CI_REPORT.match(query)):
+        # Only the matched occurrence names the setting. A second CI reference,
+        # even inside an identifier, can still ask for the job itself.
+        end = report.end()
+        rest = code_tokens(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            return frozenset(tokens) - {"ci"}
+    return _intent_head(tokens)
 
 
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _TEST_INTENT_TOKENS)
 
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
+
+
+def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
+    """True for a lockfile. "lock" alone is a mutex, and "file lock" is a lock on a file."""
+    if intent & _LOCK_INTENT:
+        return True
+    joined, phrases = _LOCK_FILE_PHRASE_RE.subn("lockfile", query)
+    return phrases > 0 and bool(_intent_lexemes(joined, code_tokens(joined)) & _LOCK_INTENT)
+
+
+def _asks_for_auxiliary(query: str, intent: frozenset[str]) -> bool:
+    if intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT):
+        return True
+    return _asks_for_lockfile(query, intent)
 
 
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
     """Explicit requests for a file or auxiliary code keep their order."""
     if intent is None:
-        intent = _intent_lexemes(code_tokens(query))
-    return not (
-        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
-        or query_names_file(query)
-    )
+        intent = _intent_lexemes(query, code_tokens(query))
+    return not _asks_for_auxiliary(query, intent) and not query_names_file(query)
+
+
+def package_lookup_allowed(query: str) -> bool:
+    """A CI observation can change the order without paying for manifest reads."""
+    return asks_for_implementation(query, _intent_head(code_tokens(query)))
 
 
 def is_orientation_query(query: str) -> bool:
@@ -381,6 +429,8 @@ def _implementation_factor(
     """Lift an entry file or a named definition once, even when both match."""
     if _LOCKFILE_RE.search(unit.path):
         return _LOCK_PENALTY
+    if orient and _ORIENT_PERIPHERAL_RE.search(unit.path):
+        return _ORIENT_AUX
     if is_ci_or_docs_path(unit.path):
         return _ORIENT_AUX if orient else _AUX_PENALTY
     if unit.symbol and unit.symbol.rsplit("::", 1)[-1].lstrip("_~").lower() in keywords:
@@ -408,14 +458,18 @@ def _apply_fusion_signals(
     unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
-    tokens = code_tokens(query)  # read once, for the keywords and for both intents
-    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(query, tokens)
     test_intent = bool(intent & _TEST_INTENT_TOKENS)
     if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
-    implementation = prose and asks_for_implementation(query, intent)
+    eligible = prose and not _asks_for_auxiliary(query, intent)
+    mentions = tuple(_file_mentions(query)) if eligible else ()
+    implementation = eligible and not mentions
+    # A traceback can name both the source and the test that called it.
+    penalize_test_files = implementation or any(_source_mention(name) for name in mentions)
     orient = implementation and _project_question(query)
     # A preview chooses files before declarations. A common word matching one
     # symbol can otherwise displace a better match for the whole question.
@@ -429,7 +483,7 @@ def _apply_fusion_signals(
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
+        noisy = _noise_path(u.path, prose=penalize_test_files, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
@@ -573,15 +627,28 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
     return _KIND_PRIOR_TABLES[name]
 
 
+def _file_mentions(query: str) -> Iterator[str]:
+    """Qualified paths with any extension and bare names with a known extension."""
+    for match in _FILE_MENTION_RE.finditer(query):
+        name = match[1]
+        if (
+            "/" in name
+            or lang_for_path(name)
+            or detect_by_extension(name)
+            or name.lower().endswith((".lock", ".lockb", ".sum"))
+            or _LOCKFILE_RE.search(name)
+        ):
+            yield name
+
+
 def query_names_file(query: str) -> bool:
-    """A qualified path with any extension, or a file name with a known extension
-    ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
-    return any(
-        "/" in name
-        or lang_for_path(name)
-        or detect_by_extension(name)
-        or name.lower().endswith((".lock", ".lockb", ".sum"))
-        for name in _FILE_MENTION_RE.findall(query)
+    return any(_file_mentions(query))
+
+
+def _source_mention(path: str) -> bool:
+    lang = lang_for_path(path) or detect_by_extension(path)
+    return lang not in {"", "config", "doc"} and not (
+        _noise_path(path, prose=True) or is_test_unit_path(path) or is_ci_or_docs_path(path)
     )
 
 
@@ -664,7 +731,8 @@ def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
 def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
     """Caller counts cannot undo the report's function order or rank tests by usage."""
     tokens = code_tokens(query)
-    intent = _intent_lexemes(tokens)
+    # Like package entries, caller counts require a separate lookup.
+    intent = _intent_head(tokens)
     if intent & _TEST_INTENT_TOKENS:
         return False
     return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
@@ -682,8 +750,8 @@ def _apply_kind_prior(
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
-    tokens = code_tokens(query)  # read once: the length, both intents and the kind word
-    intent = _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    intent = _intent_lexemes(query, tokens)
     report = not reranked and _function_report(table, tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):

@@ -35,13 +35,65 @@ curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_K
 ```
 
 Database counts are available to a request that can read the whole namespace and is not
-[marked](../architecture/live-broker.md#marked-requests). Loom omits the database details
-if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
-outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
-report a missing ID. Loom also omits them for `audit.list` when the filters allow
-`memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
-key moved on after the caller's read or its recovery reads the key's head.
-A missing run in a named namespace can still show counts.
+[marked](../architecture/live-broker.md#marked-requests). Loom omits the database details if
+the request finds a live mirror for [per-item
+decisions](../architecture/decision-lineage.md#per-item-decisions) outside a private check
+or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
+Loom also omits them for `audit.list` when the filters allow `memory.sensitive_read`, even
+if the page is empty, always for `memory.change_requests`, `memory.change_request_decide`,
+`memory.suggest_change` and `namespace.worklist` when it counts the `change_request` kind,
+which read asks the caller may not be shown, for `memory.list` with `instruction_state` and for
+`memory.instructions_sync`, whose statements depend on instruction-file refs of memories the
+caller is not served, for `memory.instructions_plan`, whose statements depend on rules the
+caller is not served, for `memory.delete_version` when the key moved on after the caller's
+read, its recovery reads the key's head or the key holds no head the caller is served, for a
+delete of one version of a key of a searchable type (`memory.delete_version`, and the
+deletes `memory.apply` and `memory.set_from_messages` make at the version they read), whose
+put-back of the chunks that version shares reads rows the caller may not be served, for a
+blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
+matches its caller cannot read, for a request whose read scope is narrowed to a user or a
+session, by an audience, or does not resolve, whatever it reads, the MCP primer of a token
+narrowed to a user or a session included, since the granules it reads hold other users'
+rows beside its own ([the request
+ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and for
+`cost.summary` with `compute` among its `measures`,
+as a second guard behind the private work its compute read runs as, should a statement of
+that read count on the request: what it leaves out is the figures of the summary's ledger
+reads in the caller's scope, and its row makes a later compute read leave the summary out.
+They are omitted too for a read by key, id or working-memory block, at a past time too, and
+for the read of the document `knowledge.get` serves at an address (in `knowledge.get`,
+`knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
+`knowledge.citations.check`, among others) or of documents or their heads at addresses whose
+labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
+`knowledge.schema_checks.run`, `knowledge.source.held`, `knowledge.dataset_get`,
+`knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
+under a label scope that can leave a row there out, for a list, a count, a search, a
+namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired`,
+`memory.reindex`, and an `insights.query` report over `memory`, `documents`,
+`memory_usage_totals` or `memory_record_conflicts`) under a label scope that can leave a
+row out, and, in an org that may hold
+a labelled row, for every such read and scan, a write's read of a key's head or versions or
+of the documents it cites, a change request's settling, a dictionary facet's read of live
+versions, a links read's head read and a native withhold's check of an address included, a
+knowledge write by address or `governance.declassify`'s selection: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). So are they for
+a conversation read, whether or not it finds a turn, under a label scope that reads a label
+set and, in an org that may hold a labelled row, under any scope: `conversation.get`,
+`conversation.list`, `conversation.threads`, `conversation.compact`, `conversation.update`
+under ClickHouse, the saved-message reads, a session search (`conversation.search`, and a
+search or a context pack with a conversation leg), the checks of a thread or a turn that
+`memory.evidence`, `memory.provenance` and a proposal's sources make, and a write that looks
+a turn up by its msg_id (`conversation.append`, `conversation.import`,
+`conversation.save_message`, `conversation.unsave_message`) ([conversation
+turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). So are
+they for the writers of a session that `conversation.delete` and the `deletable` flags read,
+a page of session digests, a list of stewardship items and a write's conflict check, under a
+label scope that can leave a row out and, in an org that may hold a labelled row, under any
+scope. In an org that may hold a labelled row they are omitted for `memory.clear` too, and
+for a read keyed by what an earlier read found whatever the caller is served, such as a
+removal preview's decisions. A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
@@ -53,26 +105,47 @@ much larger than `handler` points at the time before the handler: a busy event l
 calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
 which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
-write waiting for its source's lock. A call over MCP gets no header, and a request that
-reads below the whole namespace (a token pinned to a user, or an `own_user` or `own_session`
+write waiting for its source's lock. A large `handler` with a small `ch` can also be the
+request's private work, such as the measure, source-name and grouped `idp_group` reads of
+`cost.summary`, or a read that fills a process cache of state past the caller's scope, such
+as an org's vector index state, when the request finds it expired. Private work counts in no
+`ch` or `pg` part and no `out_ch_*` or `out_pg_*` figure ([query
+attribution](../architecture/clickhouse.md#query-attribution)). A call over MCP gets no
+header, and a request that reads below the whole namespace (a token pinned to a user, or
+an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
-ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
-request and of a marked one carries the same figures as `out_provider_wait_ms`,
-`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+ledger row of a request that reads the whole namespace, over HTTP or MCP, and of a marked
+one carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements`,
+`out_pg_elapsed_ms` and `out_pg_wait_ms`. A narrowed op request is a held one (below); a
+narrowed `/v1/me/*` request only drops the two parts, and its row keeps the figures.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list` or `memory.delete_version` (above) is a held request, over HTTP and
-MCP alike. Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
-`out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
-`out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and
-each connection checkout adds to the last two, so they grow with the statements. An admin
-of the namespace reads that row through `erasure.export`, and its bytes read would count
-rows its caller may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage
-timings (`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator
-finds a held request's statements in `system.query_log` by its request id
-([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded, never
-as 0.
+namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
+a blacklist sweep, a narrowed read scope, a compute summary, a label scope, a page of
+deleted documents (`knowledge.list` `deleted_only`), or a read, a scan (of a
+namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
+start a document read at a past time reports), a knowledge write by address or a
+conversation read in an org that may hold a labelled row (above), or an
+`erasure.request`, `collection.delete`, `person.remove` or `conversation.delete`
+whose erasure's counts are withheld from its caller ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)) is a held
+request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+`out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
+refused statement and each connection checkout adds to the last two, so they grow with
+the statements. An admin of the namespace reads that row through `erasure.export`, and
+its bytes read would count rows its caller may not be admitted to. `latency_ms`,
+`out_provider_wait_ms`, the stage timings (`out_stage_ms`), `out_ch_share_wait_ms` and
+`out_ch_share_peak` stay. The row's `args` hold `store_parts_withheld = "true"`, even
+when the request ran no statement, and `cost.summary` counts the request's compute only
+for an org admin
+([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
+An operator finds a held request's statements in `system.query_log` by its request id
+([below](#2-join-the-request-across-systems)). A compute summary's measure reads are
+private work, so their statements carry `cost.summary` in `log_comment` and no request id
+or call tag: an operator finds them by that comment within the request's time window. An
+absent entry reads as not recorded, never as 0.
 
 ## 2. Join the request across systems
 
@@ -96,7 +169,11 @@ WHERE SpanAttributes['loom.request_id'] = 'dbg-0001'
 ORDER BY Timestamp;
 ```
 
-The `log_comment` tags are listed in
+A caller can send one `X-Request-Id` on several calls. The word after the id in each
+statement's `log_comment` is the call tag the server minted for that call, the `call_tag`
+of its ledger row as 32 hex digits, so
+`toUUIDOrZero(splitByChar(' ', log_comment)[3]) = '<call_tag>'` keeps one call's
+statements. The `log_comment` tags are listed in
 [query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
 `LIKE` above misses the request's private work, which carries no request id
 ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what

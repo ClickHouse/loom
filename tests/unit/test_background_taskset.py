@@ -42,6 +42,31 @@ async def test_detached_spawn_does_not_inherit_the_callers_context() -> None:
     assert await ts.spawn(_read(), name="detached", detached=True) == ""
 
 
+@pytest.mark.asyncio
+async def test_a_spawn_that_keeps_keys_keeps_the_callers_two_keys_alone() -> None:
+    """`keep_keys` detaches the task, keeping the two keys alone, taken when it is spawned:
+    a key the caller takes after does not reach it."""
+    from server.core import tenant_pool
+    from server.core.ch import current_query_tag, quota_key_var, set_query_tag, set_quota_key
+
+    async def _read() -> tuple[str, str, str, str]:
+        await asyncio.sleep(0)
+        return _tag.get(), current_query_tag(), tenant_pool.current_key(), quota_key_var.get()
+
+    async def request() -> list[tuple[str, str, str, str]]:
+        _tag.set("request-1")
+        set_query_tag("memory.set req-1")
+        tenant_pool.set_key("o")
+        set_quota_key("o:alice")
+        ts = TaskSet()
+        kept = ts.spawn(_read(), name="kept", keep_keys=True)
+        bare = ts.spawn(_read(), name="bare", detached=True)
+        tenant_pool.set_key("other")
+        return [await kept, await bare]
+
+    assert await asyncio.create_task(request()) == [("", "", "o", "o:alice"), ("", "", "-", "")]
+
+
 def test_spawn_without_a_loop_raises_and_holds_nothing() -> None:
     ts = TaskSet()
 

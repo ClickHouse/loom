@@ -23,6 +23,7 @@ import pytest
 import server.core.ch as ch_core
 from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
+from server.memory.domain.past_time import LadderVersion
 from server.memory.domain.read_receipts import (
     CODE_CATCH_UP,
     DOCUMENT,
@@ -46,7 +47,14 @@ from server.tasks.domain.reliance import (
 )
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
-from tests.unit.test_run_ledger import T0, _FakeCH, _run_row
+from tests.unit.test_run_ledger import (
+    T0,
+    _FakeCH,
+    _items_stored,
+    _none_hidden,
+    _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
+)
 from tests.unit.test_run_reads_statement_sql import (
     SESSION_RUN,
     _opened,
@@ -74,6 +82,12 @@ def _served(
     namespace: str = "n",
 ) -> Served:
     return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
+    """A version the memory ladder lists, in the namespace, readable, live and active, counting
+    from its stamp."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active", version)
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -455,11 +469,11 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
 
         return read
 
-    async def barrier(org: str, namespaces: list[str], *, owed: int) -> None:
+    async def barrier(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> None:
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [_listed(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -499,7 +513,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [_listed(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -552,14 +566,14 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
+    theirs = _listed(("writer-b", "-", "-", "k"), V3, H2)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -583,8 +597,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone names none whole.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -635,12 +649,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -652,17 +666,21 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store,
+        "ladder",
+        statement(({"k": [_listed(holder, V3, H2), _listed(holder, V2, H1)]}, {})),
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
 
@@ -675,8 +693,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
@@ -692,11 +710,11 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    head = Head(V2, None, None, at)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -946,8 +964,19 @@ async def test_a_reliance_read_through_another_party_masks_its_passages(
 # ------------------------------------------------------- the handler and the read
 
 
+@pytest.fixture(autouse=True)
+def _caller_reads_every_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The keys of a run's report and of the memory items its receipts name take run.get's
+    judgment: the caller reads every row at each, unless a case says otherwise. Every
+    document and skill its receipts name is stored and read."""
+    from server.memory import store as memory_repo
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    _items_stored(monkeypatch)
+
+
 @pytest.fixture
-def env():
+def env(monkeypatch: pytest.MonkeyPatch):
     from server.tasks.app import run as h
 
     fake = _FakeCH()
@@ -1039,6 +1068,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "org": "o",
         "ns": "n",
         "nss": ["n"],
+        "memory_in": ["n"],
         "rid": "r1",
         "opened": T0,
         "closed": params["closed"],
@@ -1047,7 +1077,8 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "memory": MEMORY,
         "recalled": [MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP],
         "pairs": runs_store.RECEIPT_PAIRS + 1,
-        "lim": runs_store.DERIVED_LIMIT + 1,
+        # Every item the judgment may take, so one left out holds no place in the cut.
+        "lim": h.STORED_KEYS_JUDGED_MAX + 1,
     }
 
 
@@ -1290,73 +1321,162 @@ def test_a_missing_run_is_not_found_whatever_was_named(env) -> None:
     assert [kind for kind, _, _ in fake.calls] == ["one"]
 
 
-def test_only_the_receipt_read_runs_under_the_caller_shaped_ceilings(env) -> None:
+@pytest.mark.parametrize(
+    ("read_s", "shaped_s", "bound_s"),
+    [
+        (30.0, 30.0, 30),
+        (0.0, 30.0, 30),
+        (10.0, 30.0, 10),
+        (60.0, 30.0, 30),
+        (30.0, 0.5, 0.5),
+        (30.0, 0.0, 30),
+        (0.0, 0.0, None),
+    ],
+    ids=[
+        "equal",
+        "no_read_deadline",
+        "shorter_deadline",
+        "longer_deadline",
+        "fraction",
+        "no_time_ceiling",
+        "neither",
+    ],
+)
+def test_no_read_of_the_items_runs_under_the_caller_shaped_ceilings(
+    env, monkeypatch, read_s: float, shaped_s: float, bound_s: float | None
+) -> None:
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped row or memory ceiling refuses
+    it: whether one did would follow those receipts. Its grouping spills to disk, and
+    its time is bounded by the caller-shaped time ceiling, as set, or by the read
+    deadline where that is shorter: with one of them 0 the other bounds it, and with both
+    0 nothing does, so no time limit is sent. The point read of the run's row and the one
+    keyed row that says receipts were kept are not caller-shaped either."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", shaped_s)
     fake, h = env
     fake.one.append(_run_row())
-    shaped: list[tuple[str, bool]] = []
+    sent: list[tuple[str, bool, dict[str, Any]]] = []
     query_one, query_all = fake.query_one, fake.query_all
 
+    def note(kind: str, sql: str) -> None:
+        sent.append((kind, ch_core.caller_shaped_var.get(), ch_core.statement_settings(sql)))
+
     async def one(sql, params=None):
-        shaped.append(("one", ch_core.caller_shaped_var.get()))
+        note("one", sql)
         return await query_one(sql, params)
 
     async def every(sql, params=None):
-        shaped.append(("all", ch_core.caller_shaped_var.get()))
+        note("all", sql)
         return await query_all(sql, params)
 
     fake.query_one, fake.query_all = one, every
 
     _reliance(h)
 
-    # A run id on a read is client input, so the read grouped by it is the caller's to
-    # shape; the point read of the run's row and the one keyed row that says receipts
-    # were kept are not.
-    assert shaped == [("one", False), ("one", False), ("all", True)]
+    assert [(kind, shaped) for kind, shaped, _ in sent] == [
+        ("one", False),
+        ("one", False),
+        ("all", False),
+    ]
+    read = sent[-1][2]
+    assert "max_rows_to_read" not in read and "max_memory_usage" not in read
+    assert read["max_bytes_before_external_group_by"] == runs_store._RECEIPTS_SPILL_BYTES
+    assert read.get("max_execution_time") == bound_s
+
+
+# A statement ClickHouse stopped at its `max_execution_time`.
+_TIMED_OUT = RuntimeError(
+    "Code: 159. DB::Exception: Timeout exceeded: elapsed 10.000123 seconds, maximum: 10. "
+    "(TIMEOUT_EXCEEDED)"
+)
+
+
+class _Failing:
+    """A client whose every read raises `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def query_all(self, sql: str, params: Any = None) -> Any:
+        raise self.error
 
 
 @pytest.mark.parametrize(
-    ("metadata", "named", "narrow"),
+    ("read_s", "shaped_s", "bound_s"),
+    [(30.0, 10.0, 10.0), (5.0, 30.0, 5.0), (0.0, 0.5, 0.5)],
+    ids=["time_ceiling", "read_deadline", "fraction_alone"],
+)
+def test_a_receipt_read_stopped_at_its_time_bound_answers_504(
+    monkeypatch, read_s: float, shaped_s: float, bound_s: float
+) -> None:
+    """Fails when the receipt read, stopped by ClickHouse at the time bound it was sent,
+    fails the op with 500 instead of the 504 a read past its deadline answers, or names
+    another bound than the one in force: the lower of the read deadline and the
+    caller-shaped time ceiling."""
+    from server.core.errors import BackendTimeoutError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", shaped_s)
+    label = runs_store.run_label("r1", (T0, T0))
+    with pytest.raises(BackendTimeoutError) as stopped:
+        asyncio.run(
+            runs_store.receipted_items(_Failing(_TIMED_OUT), "o", "n", label, [], memory_in=["n"])
+        )
+    assert stopped.value.status_code == 504
+    assert stopped.value.extra == {"statement_class": "read", "timeout_s": bound_s}
+    assert str(stopped.value) == f"ClickHouse read statement exceeded {bound_s:g} s"
+
+
+def test_a_receipt_read_failing_otherwise_fails_with_its_own_error() -> None:
+    """Fails when an error of the receipt read other than its time limit is answered as
+    a timeout."""
+    other = RuntimeError("Code: 210. DB::NetException: Connection refused. (NETWORK_ERROR)")
+    label = runs_store.run_label("r1", (T0, T0))
+    with pytest.raises(RuntimeError) as failed:
+        asyncio.run(runs_store.receipted_items(_Failing(other), "o", "n", label, [], memory_in=[]))
+    assert failed.value is other
+
+
+@pytest.mark.parametrize(
+    ("label", "narrow"),
     [
-        ('{"k": 1}', (), "one run id for each run"),
+        (runs_store.run_label("r1", (T0, T0)), "one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            (),
+            runs_store.run_label("r1", (T0, T0), SESSION_RUN),
             "close the run, and open the next one in a new MCP session",
         ),
-        ('{"k": 1}', ("team",), "fewer namespaces, or one run id for each run"),
         (
-            json.dumps({"session_run": SESSION_RUN}),
-            ("team",),
-            "fewer namespaces, or close the run, and open the next one in a new MCP session",
+            runs_store.request_label("q1", admin=["n"], own_subjects=[]),
+            "one request id for each request",
         ),
-        # Naming the run's own namespace reads no other: the hint names none.
-        ('{"k": 1}', ("n",), "one run id for each run"),
     ],
-    ids=["own_id", "session_run", "named", "named_session_run", "own_namespace_named"],
+    ids=["own_id", "session_run", "request"],
 )
-def test_a_receipt_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
-    env, metadata: str, named: tuple[str, ...], narrow: str
+def test_a_passage_read_past_a_ceiling_is_refused_with_the_way_to_narrow_it(
+    label: runs_store.ReceiptLabel, narrow: str
 ) -> None:
-    """A run opened in an MCP session has an id of its own, and its read grows with the
-    receipts of the session's run: the refusal names what bounds those, not a run id. A
-    read that names other namespaces grows with them too."""
-    fake, h = env
-    fake.one.append(_run_row(memories_used=["k1"], metadata=metadata))
+    """The read of the passages of the documents an answer lists reads their receipts
+    alone, so it stays caller-shaped. A run opened in an MCP session has an id of its own,
+    and its read grows with the receipts of the session's run: the refusal names what
+    bounds those, not a run id."""
     over = RuntimeError(
         "Code: 241. DB::Exception: Query memory limit exceeded: would use 3.74 GiB "
         "(attempt to allocate chunk of 4.00 MiB), maximum: 3.73 GiB: While executing "
         "AggregatingTransform. (MEMORY_LIMIT_EXCEEDED)"
     )
 
-    async def capped(sql, params=None):
-        # As the client does for a statement's own cap inside the scope.
-        ch_core._raise_if_caller_cap(over)
-        raise over
+    class Capped:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            # As the client does for a statement's own cap inside the scope.
+            ch_core._raise_if_caller_cap(over)
+            raise over
 
-    fake.query_all = capped
-
-    with _readable(h, "team", "n"), pytest.raises(ValidationError) as refused:
-        _reliance(h, namespaces=named)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(runs_store.receipted_passages(Capped(), "o", "n", label, ["docs://guide"]))
     assert str(refused.value).endswith(f"narrow it ({narrow})")
 
 
@@ -1487,6 +1607,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "org",
         "ns",
         "nss",
+        "memory_in",
         "rid",
         "opened",
         "closed",
@@ -1631,9 +1752,17 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
     )
     window = (opened, opened + timedelta(seconds=5))
 
-    served, cut = asyncio.run(
-        runs_store.receipted_items(
-            ch, "o", "n", runs_store.run_label("r1", window), [Reported("k")], others=["team"]
+    served, cut = runs_store.cut_receipts(
+        asyncio.run(
+            runs_store.receipted_items(
+                ch,
+                "o",
+                "n",
+                runs_store.run_label("r1", window),
+                [Reported("k")],
+                others=["team"],
+                memory_in=["n", "team"],
+            )
         )
     )
 
@@ -1811,9 +1940,16 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     window = (opened, opened + timedelta(seconds=5))
 
     def read(run_id: str, session_run: str = "") -> dict[str, Served]:
-        served, cut = asyncio.run(
-            runs_store.receipted_items(
-                ch, "o", "n", runs_store.run_label(run_id, window, session_run), []
+        served, cut = runs_store.cut_receipts(
+            asyncio.run(
+                runs_store.receipted_items(
+                    ch,
+                    "o",
+                    "n",
+                    runs_store.run_label(run_id, window, session_run),
+                    [],
+                    memory_in=["n"],
+                )
             )
         )
         assert cut is False

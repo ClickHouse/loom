@@ -24,6 +24,7 @@ from server.identity.domain.skill_state import (
     PUBLISHED,
     REJECT,
     REJECTED,
+    SUPERSEDED,
     WITHDRAWN,
     Revision,
     SkillState,
@@ -32,7 +33,7 @@ from server.identity.domain.skill_state import (
 Decision = Literal["publish", "reject", "archive"]
 
 # The states of the latest revision a publish may leave.
-_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN)
+_PUBLISHABLE = (DRAFT, REJECTED, WITHDRAWN, SUPERSEDED)
 # The keys of a row's `origin` this build knows. A step that stores another key adds it
 # here with the check a publish makes of it, in the same change. A publish makes no
 # check of `forked_from`: it records the skill a fork copied, and
@@ -75,6 +76,28 @@ class Planned:
     revision: int
     content_sha256: str
     target: Revision | None
+    restored: bool = False
+    replaced_revision: int = 0
+
+
+def is_restorable(state: SkillState, target: Revision) -> bool:
+    """Whether publishing `target` restores a previously published revision: any
+    superseded revision, or an earlier withdrawn revision of an archived skill."""
+    return target.state == SUPERSEDED or (
+        target.state == WITHDRAWN and target.revision != state.latest_revision
+    )
+
+
+def was_restored_idempotent(state: SkillState, target: Revision) -> bool:
+    """Whether `target` is already served by a completed restore publish act, so
+    repeating the restore call writes nothing."""
+    return (
+        state.served is not None
+        and state.served.restored
+        and target.state == PUBLISHED
+        and state.served.revision == target.revision
+        and state.served.content_sha256 == target.content_sha256
+    )
 
 
 def target_of(state: SkillState, decision: str, revision: int) -> Revision | None:
@@ -109,13 +132,26 @@ def planned(state: SkillState, decision: str, revision: int) -> Planned | None:
     if decision == ARCHIVE or target is None:
         return _archive(state, target)
     if decision == PUBLISH:
+        if target.state == PUBLISHED and (
+            revision == state.latest_revision or was_restored_idempotent(state, target)
+        ):
+            return None
+        if is_restorable(state, target):
+            replaced = state.served.revision if state.served else 0
+            return Planned(
+                state.next_seq,
+                PUBLISH,
+                revision,
+                target.content_sha256,
+                target,
+                restored=True,
+                replaced_revision=replaced,
+            )
         if revision != state.latest_revision:
             raise Conflict(
                 f"revision {revision} is not the latest revision of this skill, which is "
                 f"{state.latest_revision}; read that revision and publish it"
             )
-        if target.state == PUBLISHED:
-            return None
         if target.state not in _PUBLISHABLE:
             raise Conflict(f"revision {revision} is {target.state} and is not published again")
         return Planned(state.next_seq, PUBLISH, revision, target.content_sha256, target)

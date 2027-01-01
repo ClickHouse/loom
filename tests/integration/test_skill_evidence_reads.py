@@ -102,9 +102,9 @@ async def test_get_marks_a_deleted_entry_gone_and_a_consolidated_one_available(
 
     assert (got["evidence_count"], got["evidence_withheld"]) == (3, False)
     assert got["evidence"] == [
-        {"position": 1, **bench.memory_entry(ids["k1"]), "available": True},
-        {"position": 2, **bench.memory_entry(lone), "available": False},
-        {"position": 3, **bench.run_entry(run_id), "available": True},
+        {"position": 1, **bench.memory_entry(ids["k1"]), "available": True, "state": "available"},
+        {"position": 2, **bench.memory_entry(lone), "available": False, "state": "gone"},
+        {"position": 3, **bench.run_entry(run_id), "available": True, "state": "available"},
     ]
 
     plain = await bench.ok(
@@ -189,6 +189,9 @@ async def test_usage_marks_a_blocked_draft_for_a_writer_and_for_nobody_else(
     report = await _usage(bench, viewer)
     [seen] = report["skills"]
     assert (seen["name"], seen["published_revision"], seen["stale"]) == (bench.name, 1, [])
+    # Check the two public fields before scanning the rest for draft evidence.
+    assert seen.pop("published_evidence_changed_count") == 0
+    assert seen.pop("published_evidence_changed_positions") == []
     assert "evidence" not in json.dumps(report) and "draft" not in json.dumps(report["skills"])
 
 
@@ -204,7 +207,9 @@ async def test_the_capped_report_answers_within_one_second(
         "memory.bulk_set",
         namespace=bench.cited,
         agent=AGENT,
-        entries=[{"memory_key": key, "value": value} for key, value in values.items()],
+        entries=[
+            {"memory_key": key, "value": value, "labels": []} for key, value in values.items()
+        ],
     )
     ids = {w["memory_key"]: w["memory_id"] for w in wrote["written"]}
     assert len(ids) == _CITED and all(ids.values()), wrote

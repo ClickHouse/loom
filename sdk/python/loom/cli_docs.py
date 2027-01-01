@@ -616,6 +616,14 @@ CLI_TEXT: Mapping[str, str] = {
         "protected: a person protected some of these documents against agents' writes; "
         "they were passed over."
     ),
+    "cli.from_code.degraded.row_key_held_skipped": (
+        "held: some of these documents are stored where a version you do not read is held; "
+        "they were passed over."
+    ),
+    "cli.from_code.degraded.labels_past_bound_skipped": (
+        "labels: some of these documents carry more labelled items than one request checks; "
+        "they were passed over."
+    ),
     "cli.from_code.degraded.paths_refused_skipped": (
         "paths: some modules' paths cannot be written as a document's paths entry; they were "
         "passed over."

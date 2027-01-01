@@ -117,7 +117,7 @@ async def write(
     token a batch gives it, then its head. `counted`: the document is namespace-wide with no
     label restriction."""
     key = doc_key(address)
-    rows = postings.postings(
+    rows, _ = postings.posting_rows(
         org_id=ns.org_id,
         ns_id=ns.ns_id,
         doc_key=key,

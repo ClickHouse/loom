@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
@@ -123,18 +122,16 @@ def _linkable(
 
 
 async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[str, CodeStateOut]:
-    stored: dict[str, list[LinkRow]] = defaultdict(list)
     with stops_when_cut():
-        for a in await store.for_memories(org, [h["mid"] for h, _ in linkable]):
-            stored[a["memory_id"]].append(a)
+        stored = store.by_stored(await store.for_memories(org, [h["mid"] for h, _ in linkable]))
     links = {
         h["mid"]: [
             a
-            for a in current(org, h, stored[h["mid"]], cns=cns)
+            for a in current(org, h, stored[store.stored_at(h)], cns=cns)
             if a["state"] in code_change.STATE_RANK
         ]
         for h, cns in linkable
-        if h["mid"] in stored
+        if store.stored_at(h) in stored
     }
     seen = await readable_namespaces(org, {a["code_namespace"] for v in links.values() for a in v})
     states: dict[str, CodeStateOut] = {}

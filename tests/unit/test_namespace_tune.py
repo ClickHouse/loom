@@ -895,7 +895,7 @@ async def test_an_unpublished_projection_is_waited_for_once_and_said(
 
     waits: list[str] = []
 
-    async def behind(org: str, namespaces: Any) -> bool:
+    async def behind(org: str, namespaces: Any, **_: object) -> bool:
         waits.append(org)
         raise ProjectionBehindError()
 

@@ -44,7 +44,7 @@ from tests.integration.test_source_worker_turn_ch import (
 RETIRE = "knowledge_source_retire"
 KEYS = ("expired_silent", "expired_waiting", "silent_over_day")
 # What a pass counts of narrowed sources, none of which these tests make.
-NARROWED = {"narrowed_for_a_person": 0, "narrowed_unasked": 0}
+NARROWED = {"narrowed_for_a_person": 0, "narrowed_unasked": 0, "narrowed_unrecorded": 0}
 # Every status row written here is a pass run outside the supervisor. Any other row would hold
 # later tests' erasures (`server/code/app/index/erasing.py`, `_pass_begun_before`).
 TRIGGER = "manual"
@@ -370,6 +370,7 @@ async def _recorded_pass(entry: Any, label: str) -> dict[str, int]:
                     success=True,
                     partial=ctx,
                     state=supervisor.LoopState(trigger=TRIGGER),
+                    next_wait=60.0,
                 )
     await status_store.drain()
     return dict(ctx.public_counts)
@@ -479,10 +480,13 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     twin = f"counts_fixture_{uuid.uuid4().hex[:12]}"
     stamps = {"instance_label": label, "instance": "", "build_commit": ""}
     rows = []
+    newest = now
     for name in (RETIRE, twin):
         for days, counts in fixture.items():
-            at = now - timedelta(days=days, minutes=1 if days else 0)
-            named = dict(zip(KEYS, counts, strict=True))
+            # The newest row to the millisecond, so it ranks after the pass of a test before.
+            at = now - timedelta(days=days, minutes=1) if days else datetime.now(UTC)
+            newest = max(newest, at) if name == RETIRE else newest
+            named = dict(zip(KEYS, counts, strict=True)) | NARROWED
             detail = status_store.detail_text({"code": "ok", **named})
             rows.append(_ok_row(name, at, stamps=stamps, detail=detail))
         # A row of a build that records no counts, inside the window: no counted pass.
@@ -503,9 +507,11 @@ async def test_the_admin_status_answers_the_newest_counts_and_the_28_day_reading
     assert now - timedelta(days=28) <= first <= now - timedelta(days=27)
     # The newest stored pass is the fixture's of this moment, unless the server's own
     # worker finished one since.
-    assert set(entry["counts"]) == set(KEYS)
+    assert set(entry["counts"]) == {*KEYS, *NARROWED}
     if entry.get("reporting_from") == label:
-        assert entry["counts"] == dict(zip(KEYS, fixture[0], strict=True))
+        assert entry["counts"] == dict(zip(KEYS, fixture[0], strict=True)) | NARROWED
+    else:
+        assert datetime.fromisoformat(entry["last_run_at"]) >= newest.replace(microsecond=0)
     # Over the twin's rows alone the reading is exact: four counted passes, the row
     # without counts and the 29-day row left out.
     exact = await status_store.counts_reading(twin)
@@ -863,10 +869,7 @@ async def test_the_status_store_is_down_during_a_pass(
         counted = await _recorded_pass(entry, label)
     assert counted == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1, **NARROWED}
     assert await queue.pending(entry)
-    line = (
-        f"{RETIRE}: expired_silent=1 expired_waiting=0 silent_over_day=1"
-        " narrowed_for_a_person=0 narrowed_unasked=0"
-    )
+    line = f"{RETIRE}: expired_silent=1 expired_waiting=0 silent_over_day=1 narrowed_unasked=0"
     assert line in [r.getMessage() for r in caplog.records if r.name == cleanup.log.name]
     assert _stored(ch_client, label) == []
     counts = _listed(base, worker, org)["copy_counts"]
