@@ -29,16 +29,19 @@ from server.core import pg
 from server.core.ch_params import FIELD_BYTES
 from server.erasure.app import ledger_reads
 from server.erasure.app.ledger_reads import Erased
+from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS
 from server.erasure.store import ledger, speaker_items
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.memory.app import decision_residue
+from server.memory.app import decision_cascade as dc
+from server.memory.app import decision_lineage, decision_purge, decision_residue
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.store import decision_sources
 from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.test_decision_shadow_residue import (
+    CONTENT_AUTHORS_OF,
     KEPT,
     M1,
     M2,
@@ -51,6 +54,7 @@ from tests.unit.test_decision_shadow_residue import (
     OLD,
     ORG,
     SHADOW,
+    WRITTEN,
     _edge,
     _Pass,
     _version,
@@ -68,10 +72,16 @@ STARTED = REQUESTED + timedelta(minutes=10)
 # A late extraction the saga recorded, and purged, after its decisions step started.
 LATE = STARTED + timedelta(minutes=30)
 COMPLETED = REQUESTED + timedelta(hours=1)
+# a worker's version of a decision, neither the extractor's nor a person's
+WORKER = "worker:consolidate"
 
 
 def _ns(at: datetime) -> int:
     return int(at.replace(tzinfo=UTC).timestamp()) * 10**9
+
+
+# a version under the namespace's name written after the saga's purge
+SINCE = _ns(COMPLETED) + 1
 
 
 EVIDENCE = (
@@ -126,8 +136,9 @@ def _ledger(
     status: str = "completed",
     scope_type: str = "speaker",
     started: str | None = STARTED.isoformat(timespec="milliseconds"),
+    requested: datetime = REQUESTED,
 ) -> str:
-    """ClickHouse's ledger row of an erasure requested at REQUESTED, its `detail` as the
+    """ClickHouse's ledger row of an erasure requested at `requested`, its `detail` as the
     saga saves it, with the decisions step's start (`started`, the store's clock as the
     saga writes it; None: a build before the step recorded it)."""
     at = f"'{COMPLETED:%Y-%m-%d %H:%M:%S}'" if status == "completed" else "NULL"
@@ -135,7 +146,7 @@ def _ledger(
     return (
         "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
         f" status, requested_at, completed_at, detail, version) VALUES ('{erasure_id}',"
-        f" '{ORG}', '{scope_type}', '', '', '{status}', '{REQUESTED:%Y-%m-%d %H:%M:%S}', {at},"
+        f" '{ORG}', '{scope_type}', '', '', '{status}', '{requested:%Y-%m-%d %H:%M:%S}', {at},"
         f" '{detail}', 1)"
     )
 
@@ -526,46 +537,147 @@ async def test_an_item_written_back_from_postgres_is_stamped_at_the_request_wher
     assert int(stored[0]["version"]) >= before and int(stored[1]["version"]) == _ns(REQUESTED)
 
 
+# k2's history in the shadow: a worker's text, then the extractor's, which the move's
+# tombstone carries; every text of it but the row's own under a saga's record, the
+# extractor's alone under the cascade's
+_K2_SHADOW = (
+    _version("decision:k2", M2, version=OLD - 2, actor=WORKER, sha=WRITTEN),
+    _version("decision:k2", M2, version=OLD - 1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+    _version("decision:k2", M2, actor=SYNC_WORKER_ACTOR, sha=MINED),
+)
+
+
 @pytest.mark.parametrize(
-    ("records", "alone"),
+    ("records", "shadow_redacted"),
     [
         pytest.param(
             [*(_item(E1, f"decision:k{i}") for i in "123"), _ledger(E1)],
-            [["decision:k2"]],
+            [OLD - 2, OLD - 1, OLD],
             id="saga",
         ),
-        pytest.param([_cascade_audit(m) for m in (M1, M2, M3)], [], id="cascade"),
+        pytest.param([_cascade_audit(m) for m in (M1, M2, M3)], [OLD - 1, OLD], id="cascade"),
     ],
 )
 async def test_a_move_s_tombstone_is_judged_where_the_memory_lives_on(
-    monkeypatch: pytest.MonkeyPatch, records: list[str], alone: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, records: list[str], shadow_redacted: list[int]
 ) -> None:
     """Keys whose head in the shadow is a move's tombstone, older than the purge of the
     namespace's name alone. That name holds no row of k1's memory: the purge took it there
     after the move, and the tombstone goes with the history under it. It holds a row with
     the memory id of k2, pinned, and of k3, with nothing freezing it, both written after the
     purge, which took every version there. k2 stays, a speaker erasure's record too, and
-    k3 goes with the key's rows under both names. A saga's record asked for every version
-    of k2 in the shadow, where the move's tombstone keeps the decision's text, so those go
-    alone, unaudited. Fails when the pass leaves k1's tombstone (the decision's text stays
-    in the shadow's history), takes k2 whole (a row a person stands behind, written since
-    the erasure), or leaves k2's rows in the shadow a saga's purge asked for."""
+    k3 goes with the key's rows under both names. k2's history loses the extractor's text
+    under both names, in place, and in the shadow, where a saga's record asked for every
+    version, every text but the row's own too. Fails when the pass leaves k1's tombstone
+    (the decision's text stays in the shadow's history), takes k2 whole (a row a person
+    stands behind, written since the erasure), leaves a text of k2 in the shadow a saga's
+    purge asked for, or purges k2's rows there, after which no key leads the pass to k2's
+    row once its pin is removed."""
     world = _world(
         monkeypatch,
-        *(_version(f"decision:k{i}", m) for i, m in (("1", M1), ("2", M2), ("3", M3))),
+        _version("decision:k1", M1),
+        *_K2_SHADOW,
+        _version("decision:k2", M2, namespace=NS, version=SINCE, actor=PERSON, sha=MINED),
+        _version("decision:k3", M3),
         records=records,
     )
     world.head("decision:k1", M1, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
-    since = _ns(COMPLETED) + 1
-    world.moved_here("decision:k2", M2, pinned=True).version = since
-    world.moved_here("decision:k3", M3).version = since
+    world.moved_here(
+        "decision:k2", M2, pinned=True, content_sha256=KEPT, value="Decided pin."
+    ).version = SINCE + 1
+    world.moved_here("decision:k3", M3).version = SINCE
     await world.run()
-    assert world.purged == [["decision:k1"], *alone]
-    assert world.held[1:] == [{"decision:k2": OLD}] * len(alone)
-    assert world.purged_both == [(["decision:k3"], "erasure", {"decision:k3": since})]
+    assert world.purged == [["decision:k1"]]
+    assert world.purged_both == [(["decision:k3"], "erasure", {"decision:k3": SINCE})]
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k2"), shadow_redacted),
+        ((NS, EXTRACTOR_AGENT, "-", "-", "decision:k2"), [SINCE]),
+    ]
     assert world.author_reads == [["decision:k2", "decision:k3"]]
     assert sorted(s["memory_id"] for s in world.audited) == [M1, M3]
     assert set(world.here) == {"decision:k2"} and world.failures == []
+
+
+# A saga's record of k1 and k1's history: in the shadow a person's text, then the
+# extractor's, which the move's tombstone carries; under the namespace's name, since the
+# saga, the move's version, the extractor's next text and a person's pin of it
+_WHOLE_LIVING_ON = (
+    _item(E1, "decision:k1"),
+    _ledger(E1),
+    _version("decision:k1", M1, version=OLD - 2, actor=PERSON, sha=WRITTEN),
+    _version("decision:k1", M1, version=OLD - 1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+    _version("decision:k1", M1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+    _version("decision:k1", M1, namespace=NS, version=SINCE, actor=PERSON, sha=MINED),
+    _version("decision:k1", M1, namespace=NS, version=SINCE + 1, actor=SYNC_WORKER_ACTOR, sha=KEPT),
+    _version("decision:k1", M1, namespace=NS, version=SINCE + 2, actor=PERSON, sha=KEPT),
+)
+
+
+def _whole_living_on(monkeypatch: pytest.MonkeyPatch) -> _Pass:
+    """k1, whose memory lives on under the namespace's name in a pinned row the saga did
+    not purge, its authors read from the history on clickhouse-local."""
+    world = _world(monkeypatch, records=_WHOLE_LIVING_ON)
+    monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
+    world.moved_here(
+        "decision:k1", M1, pinned=True, content_sha256=KEPT, value="Decided pin."
+    ).version = SINCE + 2
+    return world
+
+
+async def test_a_row_living_on_that_a_saga_took_whole_is_judged_again_once_its_pin_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga took k1 whole; a move had stored its memory under the namespace's name, where
+    a person pinned it. The turn keeps that row: the key's history in the shadow loses
+    every text but the row's own, the person's too, and under the namespace's name the
+    extractor's text the move carried, each in place. Then the pin is removed, and the next
+    turn takes the row with the key's rows under both names. Fails when a text the saga
+    asked for stays in either name's history, or when the shadow's rows are purged while
+    the row stays: the shadow's history is what leads the pass to the key, so the row would
+    stay served once nothing keeps it."""
+    world = _whole_living_on(monkeypatch)
+    await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD]),
+        ((NS, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [SINCE]),
+    ]
+    world.here["decision:k1"].pinned = False
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
+    counts = await world.run()
+    assert world.purged_both == [(["decision:k1"], "erasure", {"decision:k1": SINCE + 2})]
+    assert _subjects(world) == [(M1, "deleted", "source_removed:erasure")]
+    assert counts["deleted"] == 1 and world.here == {} and len(world.redacted) == 2
+
+
+async def test_a_redaction_left_under_the_namespace_s_name_is_made_at_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same key, whose redaction under the namespace's name is left at the first turn
+    (a version not in ClickHouse's history yet). Fails when the turn purges the key's rows
+    in the shadow: the extractor's texts the redaction matches live in that history alone,
+    so no later turn finds the version under the namespace's name, which keeps the text
+    for good; or when the next turn does not redact it."""
+    world = _whole_living_on(monkeypatch)
+    redact = decision_purge._redact_versions
+    held_back: list[Any] = []
+
+    async def redact_once_left(org: str, key: Any, versions: Any, **kw: Any) -> Any:
+        if key[0] == NS and not held_back:
+            held_back.append(sorted(versions))
+            return decision_purge._Redacted(0, 0)
+        return await redact(org, key, versions, **kw)
+
+    monkeypatch.setattr(decision_purge, "_redact_versions", redact_once_left)
+    await world.run()
+    assert held_back == [[SINCE]] and world.purged == [] and world.purged_both == []
+    await world.run()
+    assert world.pages == ["", ""]
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD]),
+        ((NS, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [SINCE]),
+    ]
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
 
 
 async def test_a_walk_reads_the_audit_from_a_day_before_the_last_whole_walk_started(
@@ -685,6 +797,21 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     assert late == {}
     people = await decision_sources.written_by_people(ORG, NS, ["decision:k1", "decision:k2"])
     assert people == {"decision:k1"}
+
+
+async def test_a_speaker_erasure_past_the_ledger_s_live_days_is_read_by_neither_ledger_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the real schema: E1 a speaker erasure requested a day ago, E2 one requested past
+    the ledger's live days and before its TTL's 90, so no merge of the TTL drops its row
+    first. Fails when the erasures' read or the step starts' read answers E2: every ledger
+    read but the fences leaves a row past the live days, which the TTL drops part by
+    part."""
+    old = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=LIVE_LEDGER_DAYS, hours=12)
+    local = LocalCH(*EVIDENCE, _ledger(E1), _ledger(E2, requested=old))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: local)
+    assert [r["eid"] for r in await ledger.speaker_erasures(ORG)] == [E1]
+    assert await ledger.decisions_started(ORG, [E1, E2]) == {E1: _ns(STARTED) // 10**6}
 
 
 async def test_under_postgres_both_ledgers_and_both_copies_of_the_items_are_read(
