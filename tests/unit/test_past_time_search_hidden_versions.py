@@ -942,9 +942,10 @@ _KEEPER = replace(READER, kept={SHADOW: frozenset({MINE[0], THEIRS[0]})})
 # A label set of the shadow the reader neither reads nor keeps: a version in it stays
 # among the versions a read at a past time reads, and hides the key where it decides.
 _UNREAD = (3, ("group:harbor",))
-# The first write a restore of an older snapshot can give a version, which the retention
-# window of `_under_both_names` has passed: a read by key and the list's rule drop such a
-# version before they decide, where the statement that names the keys still reads it.
+# The first write a restore of an older snapshot can give a version, which the 3650-day
+# window the both-names tests set has passed: a read by key and the list's rule drop
+# such a version before they decide, where the statement that names the keys still
+# reads it.
 _RESTORED = datetime(2010, 1, 1, tzinfo=UTC)
 
 
@@ -1117,16 +1118,16 @@ async def test_a_key_hidden_under_both_names_counts_as_the_namespace_without_the
 async def test_a_key_hidden_under_both_names_about_a_world_time_before_or_after_its_versions_counts_as_without_them(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch, shape: str, world: datetime, deletes: bool
 ) -> None:
-    """The key of `_under_both_names` about a world time before 1970 and one before its
-    first write, with its hidden versions deletes, which the naming statement then
-    leaves the key out for, and one past 2106: the list ranks the names as the namespace
-    without the hidden versions judges them, where no version holds by the first two and
-    the shadow's `superseded` version is not served by the last, and counts the
-    namespace's head once as `retention_window`, as that namespace and a read by key do,
-    and as the namespace without the other person's kept version alone does, with the
-    same statements. Fails when the list takes the reader's live version as the one that
-    decides where it holds only after the world time: it picks the shadow and counts no
-    gap."""
+    """The key of `_under_both_names` about a world time before 1970 and one before the
+    first write of every version but the restored one, with its hidden versions deletes,
+    which the naming statement then leaves the key out for, and one past 2106: the list
+    ranks the names as the namespace without the hidden versions judges them, where no
+    version holds by the first two and the shadow's `superseded` version is not served by
+    the last, and counts the namespace's head once as `retention_window`, as that
+    namespace and a read by key do, and as the namespace without the other person's kept
+    version alone does, with the same statements. Fails when the list takes the reader's
+    live version as the one that decides where it holds only after the world time: it
+    picks the shadow and counts no gap."""
     monkeypatch.setattr(settings, "retention_memory_days", 3650)
     versions, without = _under_both_names(shape, "namespace", deletes=deletes)
     unkept = tuple(v for v in versions if v.label != THEIRS)

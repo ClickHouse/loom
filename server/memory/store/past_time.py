@@ -1637,8 +1637,8 @@ def scope_reduction(
     Under a scope that reads label columns the statement reads the names alone less the
     kept sets the request does not read (`label_scope.unkept_and`), as a read by key
     reads a key's versions: another person's kept version decides nothing at the bound
-    and labels no key `high`, so a key whose version the reader may read decides below
-    such a version is named as in a namespace without it.
+    and labels no key `high`, so where a version the reader may read decides below such
+    a version, the key is named as in a namespace without it.
 
     The statement leaves out one kind of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
