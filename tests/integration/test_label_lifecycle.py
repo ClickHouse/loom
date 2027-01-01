@@ -327,7 +327,7 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     first = ok(control_plane_url, scoped, "erasure.request", erase)
     assert first["status"] == "completed", first
     status = ok(control_plane_url, scoped, "erasure.status", {"erasure_id": first["erasure_id"]})
-    erasure_counts.withheld(status)
+    erasure_counts.withheld(status, org_admin=False)
     assert erasure_counts.derived_outside(ch_client, first["erasure_id"]) == 2
     assert _stored(ch_client, org, shadow_of(mine), "plan") == 0
     assert _stored(ch_client, org, other, "plan") > 0
@@ -349,7 +349,8 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     second = ok(control_plane_url, admin, "erasure.request", erase)
     assert second["status"] == "completed", second
     status = ok(control_plane_url, admin, "erasure.status", {"erasure_id": second["erasure_id"]})
-    erasure_counts.withheld(status)
+    # the org holds labelled rows, which its admin is told no count beside
+    erasure_counts.withheld(status, org_admin=False)
     assert erasure_counts.derived_outside(ch_client, second["erasure_id"]) == 0
     assert _stored(ch_client, org, other, "plan") == 0
     assert not _found(control_plane_url, admin, org, other, "plan")

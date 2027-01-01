@@ -1401,10 +1401,11 @@ tracker's `skip`, the `memory.auto_supersede` record of what retired, with reaso
 (`refuse_outranked`). Two things differ: the caller names the keys, and the caller's
 authority bounds what retires.
 
-- **The read**: the live decision rows of the keys inside the caller's read scope
-  (`key_supersession.live_rows`), and the rows there already superseded behind the new
-  decision's row. A key outside it, with no live row, or not shaped as a decision key
-  answers `unknown`, worded as one, so the answer never says that a decision the caller
+- **The read**: the live decision rows of the keys inside the caller's read scope and
+  label scope (`key_supersession.live_rows`), and the rows there already superseded behind
+  the new decision's row. A row the caller's labels hide is left out and stays live. A key
+  outside the read scope, whose live rows the labels all hide, with no live row, or not
+  shaped as a decision key answers `unknown`, worded as one, so the answer never says that a decision the caller
   cannot read exists. A key whose rows already left behind the new decision answers as
   superseded, so the same call sent again after it failed partway still closes the key's
   record and names its resting documents. A retirement the re-read could not confirm
@@ -1421,8 +1422,10 @@ authority bounds what retires.
   [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
   do even when another writer's row keeps the key live; the key is then answered
   `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
-  and nothing at a key that holds any other live decision; the suggestion pass suggests
-  no decision at such a key (`shared_keys`). A new decision the namespace's review rule
+  and nothing at a key that holds any other live decision the acceptor reads; a decision
+  the acceptor's labels hide does not hold the key back. The suggestion pass suggests no
+  decision at a key that holds another live decision (`shared_keys`): it runs with no
+  caller bound, so it reads every row of the key, a hidden one included. A new decision the namespace's review rule
   stored as a proposal reads and retires nothing and answers every decision key it names
   other than its own `not_permitted`: no read serves it until a person accepts it, and a
   decision it named would otherwise stop being served with no successor served in its
@@ -1678,9 +1681,14 @@ refused: a field row that holds it is written again as stored, and with no field
 value is written `absent` and null in the record's JSON, so one such value never leaves a
 key's records unwritten. A field the record stores `unknown` or `rejected` is written
 again in that state, with its evidence id, while its value is empty or the stored one; a
-value the change brings to it is written as a value. The JSON a record write or a rewrite
-stores holds an infinity or a NaN as its text, which keeps it text ClickHouse's JSON
-functions read.
+value the change brings to it is written as a value. A field the record stores `absent` is
+written `absent` again, with its evidence id, while its value is empty. Beside a value in
+the written JSON it is written as that value, with no evidence id: a rewrite whose record
+row is written and whose field rows are not leaves an `absent` row beside the value it
+brought, and the next rewrite repairs it. The same failure over a field stored `unknown`
+or `rejected` is not repaired: the next rewrite finds the value in the stored record and
+keeps the field's state. The JSON a record write or a rewrite stores holds an infinity or
+a NaN as its text, which keeps it text ClickHouse's JSON functions read.
 `decision_sources.stamp_versions` empties the quotes that support only some versions (a
 quote naming no version supports its edge's versions, or the key's active record on an edge
 that names none) and, on an edge left with no quote or supporting no other version, the
@@ -1987,13 +1995,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   timeline's before the answer is cut, as a search notes the copies it ranked. A links
   read resolves the decisions that assert its rows before its owner check drops some of
   them, and keeps rows its answer need not serve, so its check notes nothing: its answer
-  notes each decision it serves by the item the decision's row carries
-  (`item_links_read.ServedRow`). A later write of the reader is then attributed to that
-  item (`labels.item_evidence`), so it is kept for its writer or stored for the readers
-  every item's list admits, never for a reader of the namespace that list leaves out. The
-  item alone is noted: noted as a namespace, the mirror would stand in place of the
-  namespaces a `decision.precedents` answer names in the run's record
-  (`run_reads.served_names`).
+  notes each decision whose link it serves or counts by the item the decision's row
+  carries (`item_links_read.ServedRow`, [links](links.md#resolution-and-visibility)). A
+  later write of the reader is then attributed to that item (`labels.item_evidence`), so
+  it is kept for its writer or stored for the readers every item's list admits, never for
+  a reader of the namespace that list leaves out. The item alone is noted: noted as a
+  namespace, the mirror would stand in place of the namespaces a `decision.precedents`
+  answer names in the run's record (`run_reads.served_names`).
 - **Run records.** A run is read by every viewer of the namespace, so its record names no
   per-item decision the namespace does not hold. `run.begin` and `run.complete` leave such
   a key out of the run's row, its report, its reflection and the audit row, whoever the
@@ -2150,11 +2158,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   narrower `since` or `until` reaches it; whether it is served tells a caller admitted
   to it how many refused decisions match ahead of it, up to the read's size, as a
   list's bound does.
-- **Links.** `knowledge.get`'s `decided_in` ends, and the decision ends `memory.chain`
-  reaches, that name a mirror decision are shown under the collection at its address
-  there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
-  walk reads the decision's own links at its stored address. A chain does not walk past
-  such a decision, and serves no outcome of its versions.
+- **Links.** `knowledge.get`'s `decided_in` ends that name a mirror decision are shown
+  under the collection at its address there (`decision:<collection>/<key>`) with
+  `access: per_item`, never the mirror's; a walk reads the decision's own links at its
+  stored address. `memory.chain` reaches such an end under the collection too. Its
+  decision leg reads an end's rows in the namespace its node names, the collection,
+  which holds no row of a decision kept in its mirror unless a widening has moved the
+  decision there, so the handler drops the end and its link; a moved decision is the
+  collection's own row and is shown as one. The walk still gives the end a place, its
+  room or a count on a cut side, so the chain notes the item it governs from as read. A
+  chain does not walk past such a decision.
 - **The request ledger.** A per-item key carries its list origin's digest, and a call's
   row in `loom.agent_events` is read by every reader of the collection it is filed in,
   admitted to the item or not. So the row of a call whose arguments, at any depth, the

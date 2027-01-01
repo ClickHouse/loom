@@ -159,6 +159,12 @@ class ConflictResult:
     # batch's commit sends a gap that changed one back to its verdicts
     # (`pg_admission.batch_gap_check`).
     read_ids: frozenset[str] = frozenset()
+    # For a batch's check, when one of those rows carries a removal entry, which a reader
+    # of the namespace may not be served when the batch's audit row is listed: the
+    # verdict the rows read that carry none reach alone. Where the two differ, the audit
+    # row names a merged or refused entry under neither `merged` nor `rejected_pinned`
+    # (`bulk_verdicts.BulkVerdictPlan.file`). None otherwise.
+    unlabelled: ConflictResult | None = None
 
 
 # The namespace conflict policy under which the gate never reaches a verdict against a
