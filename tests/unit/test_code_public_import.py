@@ -18,13 +18,14 @@ from server.code.app.search import public_import as lookup
 from server.code.app.search.public_import import imported_function
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.deadline import Budget
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import request_work
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import read_receipts
-from server.observability import invocation
+from server.observability import degradations, invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates, mcp_call, mcp_outcome, post_rows
@@ -486,6 +487,10 @@ async def test_require_a_live_import_and_definition_in_scope(
     [
         "match",
         "two_calls",
+        "roomy",
+        "spent",
+        "replaced",
+        "deleted_export",
         "bad_hash",
         "package_conflict",
         "reassigned",
@@ -506,6 +511,10 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     sources, files = _modules(case)
+    if case in ("replaced", "deleted_export"):
+        change = b"_queue.message = replacement" if case == "replaced" else b"del _queue.message"
+        sources[INIT] = b"from . import _queue\n" + change + b"\n" + sources[INIT]
+        files[INIT].update(blob_sha=blob_sha(sources[INIT]), loc=3)
     index = SimpleNamespace(
         get_state=AsyncMock(return_value=HEAD),
         file_rows_for_paths=AsyncMock(
@@ -534,7 +543,9 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
     )
     if case == "reranked":
         st.reranked = frozenset({"top"})
-    if case == "deadline":
+    if case in ("roomy", "deadline"):
+        st.result.budget = Budget(60000 if case == "roomy" else 1)
+    if case == "spent":
         monkeypatch.setattr(request_work, "age_s", lambda: 120.0)
     other, impl, *rest = _page().results
     slot = CodeUnit(
@@ -563,28 +574,38 @@ async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_sa
         "calls_method": "How does Client.message(data) handle failures?",
         "same_name": "Compare client.message(data) with widget.message(data)",
     }.get(case, "What does client.message(data) return on a failed send?")
-    ranked = await _order_window(
-        index,
-        "o",
-        "ns",
-        st,
-        rows,
-        query=query,
-        top_k=5,
-        path_prefix="",
-        sort_by="score",
-        min_fan_in=0,
-        exclude_unit_ids=None,
-        allow_forwarded=case != "filtered",
-    )
+    with degradations.scoped():
+        ranked = await _order_window(
+            index,
+            "o",
+            "ns",
+            st,
+            rows,
+            query=query,
+            top_k=5,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_forwarded=case != "filtered",
+        )
+        if case in ("spent", "deadline"):
+            assert not degradations.keepable() or st.result.partial
     assert [u.path for u in ranked] == [u.path for u in rows]
     assert [u.score for u in ranked] == [u.score for u in rows]
     expected = [str(i) for i in range(len(rows))]
-    if case in ("match", "two_calls"):
+    if case in ("match", "two_calls", "roomy"):
         expected[2], expected[5] = expected[5], expected[2]
         assert ranked[2].symbol == OWNER and ranked[2].body == BODY
         assert st.result.score_explanation_extra == "public_import"
-    elif case not in ("bad_hash", "package_conflict", "reassigned", "differs"):
+    elif case not in (
+        "bad_hash",
+        "package_conflict",
+        "reassigned",
+        "differs",
+        "replaced",
+        "deleted_export",
+    ):
         index.file_rows_for_paths.assert_not_awaited()
     assert [u.unit_id for u in ranked] == expected
     assert [u.unit_id for u in st.result.pool] == expected
