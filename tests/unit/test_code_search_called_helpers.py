@@ -296,6 +296,10 @@ async def test_the_callback_extent_must_agree_with_the_enclosing_source(
         "self.__setattr__('report', other)",
         "object.__setattr__(self, 'report', other)",
         "namespace = self.__dict__; namespace['report'] = other",
+        "setter = self.__setattr__; setter('report', other)",
+        "setter = object.__setattr__; setter(self, 'report', other)",
+        "remove = self.__delattr__; remove('report')",
+        "access = object.__getattribute__; access(self, '__dict__')['report'] = other",
     ],
 )
 async def test_a_reassigned_callback_or_receiver_keeps_the_original_results(bind: str) -> None:

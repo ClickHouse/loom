@@ -88,7 +88,16 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> tuple[_Sites, tuple[int, 
     if len(children) != 1:
         return None
     child = children[0]
-    if any(map(namespace_access, ast.walk(fn))):
+    # A setter stored before scheduling can change the handler through an alias.
+    if any(
+        namespace_access(n)
+        or (
+            isinstance(n, ast.Attribute)
+            and n.attr
+            in {"__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__class__"}
+        )
+        for n in ast.walk(fn)
+    ):
         return None
     bindings = binding_counts(ast.walk(fn))
     if bindings["self"] != 1 or bindings[child.name] != 1 or child.decorator_list:
