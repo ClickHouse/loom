@@ -804,7 +804,7 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     active account is read, yet the owner row goes."""
     from server.identity.app import identity_reindex
 
-    async def no_rows(read: Any, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    async def no_rows(*_: Any) -> AsyncIterator[list[dict[str, Any]]]:
         return
         yield
 
@@ -865,7 +865,7 @@ async def test_a_reconcile_reads_the_registry_heads_alone(
     ]
 
 
-async def test_no_router_reconciles_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_off_a_cell_nothing_is_reconciled(monkeypatch: pytest.MonkeyPatch) -> None:
     """ClickHouse-only and Loom Lite set no cell: the worker, `loom identity reindex` and an
     import's reindex stop before the reconcile."""
     from server.cli import identity as identity_cli

@@ -22,9 +22,7 @@ Postgres authority (`cell.settings_problem`), so the pass reads the heads alone.
 from __future__ import annotations
 
 import json
-import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from functools import partial
+from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
@@ -33,8 +31,6 @@ from server.core.grant_sql import LIVE_GRANT
 
 if TYPE_CHECKING:
     import httpx
-
-log = logging.getLogger(__name__)
 
 PAGE = 500  # not a setting: rows a page reads
 # The JSON one add posts at most: under the router's body limit of 64 KiB
@@ -58,19 +54,11 @@ _PG_INVITED = f"""
 """
 
 
-# One page of rows: those past the key it is given.
-PageRead = Callable[[str], Awaitable[list[dict[str, Any]]]]
-
-
-async def _postgres_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
-    return await pg.fetch_rows(sql, org, after, PAGE)
-
-
-async def _pages(read: PageRead, key: str) -> AsyncIterator[list[dict[str, Any]]]:
-    """Each page `read` reads, keyed on column `key`."""
+async def _pages(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    """Each page of `sql`'s rows for `org`, keyed on column `key`."""
     after = ""
     while True:
-        rows = await read(after)
+        rows = await pg.fetch_rows(sql, org, after, PAGE)
         if rows:
             yield rows
         if len(rows) < PAGE:
@@ -98,7 +86,7 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.admins(org)
-    async for rows in _pages(partial(_postgres_page, _PG_ACCOUNTS, org), "namespace"):
+    async for rows in _pages(_PG_ACCOUNTS, org, "namespace"):
         page = [
             {
                 "email": str(r["contact_email"]),
@@ -110,7 +98,7 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
         ]
         for post in _posts(page):
             await identity_index.add_page(post, t0, org, client)
-    async for rows in _pages(partial(_postgres_page, _PG_INVITED, org), "email"):
+    async for rows in _pages(_PG_INVITED, org, "email"):
         page = [
             {"email": str(r["email"]), "org": org, "role": "invited", "verified": False}
             for r in rows
