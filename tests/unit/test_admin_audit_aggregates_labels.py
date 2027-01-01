@@ -6,10 +6,11 @@ pack's grants file (`admin_users.last_active_by_subject`) answer each account's 
 activity, only from the audit rows whose labels the caller's label scope admits, as
 `audit.list` serves them (`audit_label.served_labels`). A row that names a labelled row the
 caller may not read, or the read of a per-item decision, is not counted, does not move a
-first or last time and gives no evidence of a person. A label state that cannot be read,
-and rows that carry more label lists than one read judges, withhold the aggregate: the
-summary answers 503 or 422, and `admin.users` answers no last activity and says so in
-`degraded`."""
+first or last time and gives no evidence of a person; the reads of per-item decisions fall
+in one group. A label state that cannot be read, and rows that carry more label lists than
+one read judges, withhold the aggregate: the summary answers 503 or 422, `admin.users`
+answers no last activity or active count and says so in `degraded`, and the pack marks each
+grant's last activity withheld."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.auth import context
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
@@ -29,6 +31,7 @@ from server.core import audit_label, label_scope
 from server.core.errors import ScopeTooLargeError, register_exception_handler
 from server.core.label_scope import LabelScope
 from server.insights.app import admin_routes
+from server.insights.app.admin_models import AuditSummaryInput
 from server.insights.store import admin as admin_repo
 from server.observability import degradations
 from server.operations.base import Role
@@ -51,11 +54,15 @@ def _label(set_id: int) -> dict[str, Any]:
 
 READ = {"k": "plan", audit_label.FIELD: [_label(READ_SET)]}
 HIDDEN = {"k": "secret", audit_label.FIELD: [_label(OTHER_SET)]}
-# The read of a per-item decision, whose entry names its item: `served_labels` serves it to
-# no reader.
+# The reads of per-item decisions, each entry naming its own item: `served_labels` serves
+# them to no reader, and a statement that groups by labels puts them in one group.
 PER_ITEM = {
     "memory_key": "decision:plan~0123456789abcdef",
     audit_label.FIELD: [audit_label.item_entry(TARGET, "acl-mirror", "a" * 64)],
+}
+PER_ITEM_OTHER = {
+    "memory_key": "decision:plan~fedcba9876543210",
+    audit_label.FIELD: [audit_label.item_entry(TARGET, "acl-mirror", "b" * 64)],
 }
 # Scopes of the target: one that reads the set `READ` carries, one that reads both sets.
 READS_ONE = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET,)})
@@ -90,24 +97,30 @@ def _scope(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
 
 
 # The newest `memory.set` row is hidden from a reader of `READ_SET` alone, and so is the one
-# `memory.get` row; the per-item read is hidden from every reader.
+# `memory.get` row; the per-item reads are hidden from every reader. Five groups of an event
+# type and a label list, two of them served to a reader of `READ_SET` alone.
 _SUMMARY_ROWS = (
     _row(_ago(30), "memory.set"),
     _row(_ago(20), "memory.set", subject=READ),
     _row(_ago(1), "memory.set", subject=HIDDEN),
     _row(_ago(3), "memory.get", subject=HIDDEN),
     _row(_ago(2), "memory.sensitive_read", subject=PER_ITEM),
+    _row(_ago(4), "memory.sensitive_read", subject=PER_ITEM_OTHER),
 )
 
 
 @pytest.fixture
-def summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
+def summary_ch(tmp_path: Path) -> KeptCH:
+    return KeptCH(tmp_path, ddl("audit_log"), *_SUMMARY_ROWS)
+
+
+@pytest.fixture
+def summary(monkeypatch: pytest.MonkeyPatch, summary_ch: KeptCH) -> TestClient:
     """The admin router with auth off over the audit rows of `_SUMMARY_ROWS`."""
     from server import settings as settings_mod
 
     monkeypatch.setattr(settings_mod.settings, "auth_required", False)
-    ch = KeptCH(tmp_path, ddl("audit_log"), *_SUMMARY_ROWS)
-    monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: summary_ch)
     app = FastAPI()
     app.include_router(admin_routes.admin_router)
     register_exception_handler(app)
@@ -157,12 +170,13 @@ def test_the_summary_answers_503_when_the_label_state_cannot_be_read(
     assert "rows" not in answer.json()
 
 
-def test_an_org_past_the_bound_of_its_label_lists_refuses_the_summary(
+def test_rows_past_the_bound_of_their_groups_refuse_the_summary(
     summary: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whether the bound is passed is the number of groups the org's rows make, served or
-    not, the same for every caller; past it nothing is counted."""
-    _scope(monkeypatch, READS_BOTH)
+    """Whether the bound is passed is the number of groups the rows make, served or not, the
+    same for every caller: five here, two of them served. Past it nothing is counted, and
+    the message names only what the call can still narrow."""
+    _scope(monkeypatch, READS_ONE)
     monkeypatch.setattr(admin_repo, "SUMMARY_GROUPS_MAX", 3)
     answer = summary.post("/v1/admin/audit.summary", json={"since_seconds": 3600})
     assert answer.status_code == 422, answer.text
@@ -172,19 +186,69 @@ def test_an_org_past_the_bound_of_its_label_lists_refuses_the_summary(
         "since_seconds",
         3,
     )
+    assert detail["message"].endswith("Send a shorter since_seconds, or an org, or a namespace.")
+    named = summary.post(
+        "/v1/admin/audit.summary", json={"since_seconds": 3600, "org": ORG, "namespace": TARGET}
+    )
+    assert named.json()["detail"]["message"].endswith("Send a shorter since_seconds.")
+    # Both reads of per-item decisions are one group: five in all.
     monkeypatch.setattr(admin_repo, "SUMMARY_GROUPS_MAX", 5)
-    assert _summary(summary)["total"] == 4
+    assert _summary(summary)["total"] == 2
+
+
+async def test_the_reads_of_per_item_decisions_fold_into_one_group(summary_ch: KeptCH) -> None:
+    """Fails when the reads of two items' decisions make a group each: their labels differ
+    by the item alone, which no reader is served."""
+    rows = await admin_repo.audit_summary(3600, ch=summary_ch)
+    reads = [(r["labels"], r["cnt"]) for r in rows if r["event_type"] == "memory.sensitive_read"]
+    assert reads == [("null", 2)]
+
+
+async def test_the_summary_judges_the_rows_as_the_calling_principal(
+    summary_ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the route judges the rows with no principal bound: the label scope loader
+    reads the caller from the request's context, and here admits the labelled rows to the
+    calling admin alone."""
+    ops = AuthInfo(
+        subject="ops",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        caller = context.current_auth()
+        if caller is None or caller.subject != "ops":
+            raise LabelStateUnavailable()
+        return READS_BOTH
+
+    async def admitted(info: Any, orgs: Any) -> list[str]:
+        return sorted(set(orgs))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(admin_routes, "admitted_orgs", admitted)
+    monkeypatch.setattr(admin_repo, "_default_client", lambda: summary_ch)
+    set_current_auth(None)
+    try:
+        out = await admin_routes.admin_audit_summary(AuditSummaryInput(since_seconds=3600), ops)
+    finally:
+        set_current_auth(None)
+    assert {r.event_type: r.count for r in out.rows} == {"memory.set": 3, "memory.get": 1}
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------
 
 # ann's newest rows are hidden from a reader of `READ_SET` alone; bob's one row, a person's,
-# is hidden from it.
+# is hidden from it. Four label lists in all, the per-item reads' one: two are served to a
+# reader of `READ_SET` alone.
 _ACTIVITY_ROWS = (
     _row("'2026-09-01 00:00:00'", "memory.get", "ann"),
     _row("'2026-09-03 00:00:00'", "memory.set", "human:ann", READ),
     _row("'2026-09-05 00:00:00'", "memory.set", "ann", HIDDEN),
     _row("'2026-09-06 00:00:00'", "memory.sensitive_read", "ann", PER_ITEM),
+    _row("'2026-09-07 00:00:00'", "memory.sensitive_read", "ann", PER_ITEM_OTHER),
     _row("'2026-09-04 00:00:00'", "memory.set", "human:bob", HIDDEN),
 )
 
@@ -197,10 +261,10 @@ class _CH:
         self.audit = KeptCH(path, ddl("audit_log"), *_ACTIVITY_ROWS)
         self.sent: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         if "loom.audit_log" in sql:
             self.sent.append(sql)
-            return list(await self.audit.query_all(sql, params))
+            return list(await self.audit.query_all(sql, params, **kw))
         if "uniqExact" in sql:
             return [{"n": 2}]
         if "SELECT DISTINCT subject" in sql:
@@ -247,14 +311,16 @@ def users(monkeypatch: pytest.MonkeyPatch, client: _CH) -> Any:
     set_current_auth(None)
 
 
-async def _listed(h: Any) -> tuple[dict[str, tuple[Any, Any]], list[str]]:
-    """Each user's (last_active, is_service_account), and the answer's `degraded` notes."""
+async def _listed(h: Any) -> tuple[dict[str, tuple[Any, Any]], int | None, list[str]]:
+    """Each user's (last_active, is_service_account), the answer's count of users active in
+    the last 7 days, and its `degraded` notes."""
     from server.identity.api.models_admin_users import AdminUsersInput
 
     with degradations.scoped():
         out = await h.handle_admin_users(AdminUsersInput(org=ORG))
         notes = degradations.current()
-    return {u.subject: (u.last_active, u.is_service_account) for u in out.users}, notes
+    listed = {u.subject: (u.last_active, u.is_service_account) for u in out.users}
+    return listed, out.total_active_last_7d, notes
 
 
 async def test_last_active_moves_only_on_rows_the_caller_is_served(
@@ -263,11 +329,11 @@ async def test_last_active_moves_only_on_rows_the_caller_is_served(
     """Fails when a hidden row, or the read of a per-item decision, moves an account's last
     activity, or when a hidden row of a person's actor marks the account a person's."""
     _scope(monkeypatch, READS_ONE)
-    listed, notes = await _listed(users)
+    listed, active, notes = await _listed(users)
     assert listed == {"ann": (datetime(2026, 9, 3), False), "bob": (None, None)}
-    assert notes == []
+    assert (active, notes) == (0, [])
     _scope(monkeypatch, READS_BOTH)
-    listed, _ = await _listed(users)
+    listed, _, _ = await _listed(users)
     assert listed == {
         "ann": (datetime(2026, 9, 5), False),
         "bob": (datetime(2026, 9, 4), False),
@@ -277,36 +343,45 @@ async def test_last_active_moves_only_on_rows_the_caller_is_served(
 async def test_an_unread_label_state_withholds_every_last_activity(
     users: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """No last activity, no evidence of a person and no count of active users, not a 0."""
     _scope(monkeypatch, None)
-    listed, notes = await _listed(users)
+    listed, active, notes = await _listed(users)
     assert listed == {"ann": (None, None), "bob": (None, None)}
+    assert active is None
     assert [n.split(" (")[0] for n in notes] == ["identity: last_active_unread"]
 
 
-async def test_rows_past_the_bound_withhold_every_last_activity(
-    users: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Whether the bound is passed is the number of (actor, label list) groups, served or
-    not, the same for every caller."""
-    _scope(monkeypatch, READS_BOTH)
-    monkeypatch.setattr(users, "ACTIVITY_GROUPS_MAX", 3)
-    listed, notes = await _listed(users)
-    assert listed == {"ann": (None, None), "bob": (None, None)}
-    assert [n.split(" (")[0] for n in notes] == ["identity: last_active_unread"]
-
-
-async def test_the_packs_last_activity_is_the_listings_in_one_read(
+async def test_label_lists_past_the_bound_withhold_every_last_activity(
     users: Any, client: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`last_active_by_subject` judges the rows as the listing does, in one statement, and
-    refuses where the listing withholds: an evidence file keeps no silent gap."""
+    """Whether the bound is passed is the number of label lists the actors' rows carry,
+    served or not, the same for every caller: four here, two of them served. Past it no
+    label is judged and no last event read. Both reads of per-item decisions are one list,
+    so four lists pass."""
+    _scope(monkeypatch, READS_ONE)
+    monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 3)
+    listed, active, notes = await _listed(users)
+    assert listed == {"ann": (None, None), "bob": (None, None)}
+    assert active is None
+    assert notes == ["identity: last_active_unread (past_bound)"]
+    assert len(client.sent) == 1
+    monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 4)
+    listed, active, notes = await _listed(users)
+    assert listed == {"ann": (datetime(2026, 9, 3), False), "bob": (None, None)}
+    assert (active, notes) == (0, [])
+
+
+async def test_the_packs_last_activity_is_the_listings_for_every_actor(
+    users: Any, client: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`last_active_by_subject` judges the rows as the listing does, in two statements
+    whatever the number of actors, and answers None where the listing withholds, which the
+    pack marks on each grant."""
     _scope(monkeypatch, READS_ONE)
     assert await users.last_active_by_subject(ORG) == {"ann": datetime(2026, 9, 3)}
-    assert len(client.sent) == 1
-    monkeypatch.setattr(users, "ACTIVITY_GROUPS_MAX", 3)
-    with pytest.raises(ScopeTooLargeError):
-        await users.last_active_by_subject(ORG)
+    assert len(client.sent) == 2
+    monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 3)
+    assert await users.last_active_by_subject(ORG) is None
     _scope(monkeypatch, None)
-    monkeypatch.setattr(users, "ACTIVITY_GROUPS_MAX", 50_000)
-    with pytest.raises(LabelStateUnavailable):
-        await users.last_active_by_subject(ORG)
+    monkeypatch.setattr(users, "ACTIVITY_LABEL_LISTS_MAX", 50_000)
+    assert await users.last_active_by_subject(ORG) is None

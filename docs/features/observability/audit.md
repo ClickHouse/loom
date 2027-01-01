@@ -704,10 +704,15 @@ collection: it is listed only to a caller the decision's own check admits, on it
 under no audience, as the decision is read, while the decision governs from the item the
 row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
-The aggregates over the trail count only the rows `audit.list` would list to their caller:
+The aggregates over the trail count only rows `audit.list` would list to their caller:
 `/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
 last activity `admin.users` and an evidence pack's `grants` file answer for each account
-([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
+reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
+for no caller, so an account whose only activity is such reads shows no last activity.
+Neither counts a row of a restricted namespace the caller may not read, and the last
+activity leaves out the namespaces whose default label the request does not hold, as a
+listing of the org's namespaces leaves them out.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

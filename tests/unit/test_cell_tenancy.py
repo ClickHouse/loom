@@ -1080,8 +1080,8 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
         lambda out: {r["key"].split("-")[0] for r in out["rows"]},
     ),
 }
-# The reads above that read the orgs of their window before their own statements.
-_ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+# The reads above, each of which reads the orgs of its window before its own statements.
+_ORGS_READ_FIRST = sorted(_EVERY_ORG_READS)
 # The listings outside `_EVERY_ORG_READS` that read every org, or each org their body
 # names: the case of `test_admin_listings_keep_to_admitted_orgs.py` that lists each with
 # an org refusing the admin.

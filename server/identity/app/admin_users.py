@@ -5,15 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.auth import alias_rows
 from server.auth.context import current_auth, listing_hidden_from
 from server.auth.login import platform_roles
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
-from server.core import audit_label, org_admins, pg, pg_grants, pg_mirrors
+from server.core import audit_label, ch_params, org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client, uncounted_in_request
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
-from server.core.errors import ScopeTooLargeError
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
 from server.core.principals import (
     EVERYONE,
@@ -249,67 +251,87 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         return await ch.query_all(sql, params=params)
 
 
-# not a setting: bounds one read of the last activity; the docs state it. The read answers a
-# row for each actor and label list the actor's rows carry, and at most one more than this,
+# not a setting: bounds the label lists one read of the last activity judges; the docs state
+# it. The read answers each label list the actors' rows carry, and at most one more than this,
 # which tells that the bound was passed. The count takes every list, served or not: whether
 # a read passes it is the same for every caller.
-ACTIVITY_GROUPS_MAX: Final = 50_000
+ACTIVITY_LABEL_LISTS_MAX: Final = 50_000
+
+
+class ActivityUnjudged(Exception):
+    """The audit rows were not judged, so no last activity is answered: they carry more
+    than `ACTIVITY_LABEL_LISTS_MAX` label lists, or the label state cannot be read
+    (`reason`)."""
+
+    def __init__(self, reason: object) -> None:
+        # The reason goes to `degradations`, which summarises an error; the text names none.
+        super().__init__("the label lists of the audit rows were not judged")
+        self.reason = reason
 
 
 async def _activity(
-    ch: CHClient, org: str, actors: list[str] | None = None
-) -> list[dict[str, Any]] | None:
-    """Each actor's last audit event in `org` for each label list the actor's rows carry
-    (`audit_label.COUNTED_LABELS_SQL`), of `actors` alone when given, from audit_log.actor
-    (the JWT principal), not agent_events.user_id (the end user the agent acts for, not the
-    subject). An event records the bare subject or, as a memory write does, its `human:`
-    or `process:` actor. None when the rows make more than `ACTIVITY_GROUPS_MAX` groups,
-    served or not, where a last event taken over the groups a cut kept could be one the
-    caller is not served or miss one it is. The caller keeps the groups it is served
-    (`_served`)."""
-    named = "" if actors is None else " AND actor IN {actors:Array(String)}"
-    params: dict[str, Any] = {"org": org, "groups": ACTIVITY_GROUPS_MAX + 1}
+    ch: CHClient, org: str, hidden: list[str], actors: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Each actor's last audit event in `org` that the current request is served, of
+    `actors` alone when given, from audit_log.actor (the JWT principal), not
+    agent_events.user_id (the end user the agent acts for, not the subject). An event
+    records the bare subject or, as a memory write does, its `human:` or `process:` actor.
+    The rows of the `hidden` namespaces, those a listing of the org leaves out for the
+    caller (`listing_hidden_from`), are read by neither statement.
+
+    The label lists the actors' rows carry (`audit_label.COUNTED_LABELS_SQL`) are read
+    first, and each is judged once, as `audit.list` judges the rows that carry it
+    (`audit_label.served_labels`). Then each actor's newest row is taken among those whose
+    list is served: a row the caller is not served, and the read of a per-item decision,
+    moves no actor's last event. The served lists travel as an external table. Raises
+    `ActivityUnjudged` past `ACTIVITY_LABEL_LISTS_MAX` lists, served or not, where a last
+    event taken over the lists a cut kept could be one the caller is not served or miss one
+    it is, and where the label state cannot be read. A failed statement raises as it is."""
+    # Always bound, empty included, as the listing binds it (`_narrow_and_note`).
+    not_hidden, bound = none_of("namespace", hidden, "ns_hidden")
+    where = f"org = {{org:String}} AND {not_hidden}" + (
+        "" if actors is None else " AND actor IN {actors:Array(String)}"
+    )
+    params: dict[str, Any] = {"org": org, **bound}
     if actors is not None:
         params["actors"] = actors
-    rows = await ch.query_all(
-        "SELECT actor, labels, max(ts) AS last_active FROM ("
-        f" SELECT actor, ts, {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
-        " WHERE org = {org:String}" + named + ")"
-        " GROUP BY actor, labels LIMIT {groups:UInt32}",
-        params=params,
+    lists = await ch.query_all(
+        f"SELECT DISTINCT {audit_label.COUNTED_LABELS_SQL} AS labels FROM loom.audit_log"
+        f" WHERE {where} LIMIT {{lists:UInt32}}",
+        params={**params, "lists": ACTIVITY_LABEL_LISTS_MAX + 1},
     )
-    return None if len(rows) > ACTIVITY_GROUPS_MAX else rows
+    if len(lists) > ACTIVITY_LABEL_LISTS_MAX:
+        raise ActivityUnjudged("past_bound")
+    try:
+        shown = await audit_label.served_labels(org, (str(r["labels"]) for r in lists))
+    except Exception as e:  # an unjudged label withholds the last activity, not its answer
+        raise ActivityUnjudged(e) from e
+    return await ch.query_all(
+        "SELECT actor, max(ts) AS last_active FROM loom.audit_log"
+        f" WHERE {where} AND {audit_label.COUNTED_LABELS_SQL} IN (SELECT labels FROM served)"
+        " GROUP BY actor",
+        params=params,
+        external_data=ExternalData(**ch_params.column_file("served", "labels", sorted(shown))),
+    )
 
 
-async def _served(org: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The groups of `rows` (`_activity`) whose label list the current request is served,
-    each list judged once, as `audit.list` judges the rows that carry it
-    (`audit_label.served_labels`): a row the caller is not served, and the read of a
-    per-item decision, moves no actor's last event. A label state that cannot be read
-    raises."""
-    shown = await audit_label.served_labels(org, (str(r["labels"]) for r in rows))
-    return [r for r in rows if str(r["labels"]) in shown]
-
-
-async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str, Any], set[str]]:
-    """Each subject's last audit event the caller is served (`_activity`, `_served`) under
-    either form its actor takes. Also the subjects with a served `human:` row: a person's
-    token made it. Both are withheld, none answered, where the rows cannot be judged: past
-    `ACTIVITY_GROUPS_MAX`, or with a label state that cannot be read, noted as
+async def _last_active(
+    ch: Any, org: str, subjects: list[str], hidden: list[str]
+) -> tuple[dict[str, Any], set[str]] | None:
+    """Each subject's last audit event the caller is served (`_activity`) outside the
+    `hidden` namespaces, under either form its actor takes. Also the subjects with a
+    served `human:` row there: a person's token made it. None, neither answered, where
+    the rows were not judged (`ActivityUnjudged`), noted as
     `identity: last_active_unread`."""
     actors = [
         *subjects,
         *(actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
-    rows = await _activity(ch, org, actors)
-    if rows is None:
-        degradations.partial("identity", "last_active_unread", "past_bound")
-        return {}, set()
     try:
-        rows = await _served(org, rows)
-    except Exception as e:  # noqa: BLE001 — an unjudged last activity is withheld, not the listing
-        degradations.partial("identity", "last_active_unread", e)
-        return {}, set()
+        rows = await _activity(ch, org, hidden, actors)
+    except ActivityUnjudged as e:
+        degradations.partial("identity", "last_active_unread", e.reason)
+        return None
     known = set(subjects)
     last: dict[str, Any] = {}
     people: set[str] = set()
@@ -323,23 +345,25 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     return last, people
 
 
-async def last_active_by_subject(org: str) -> dict[str, datetime]:
+async def last_active_by_subject(org: str) -> dict[str, datetime] | None:
     """Every subject's last audit event in `org`, the `last_active` `admin.users` lists for
-    the subjects of a page (`_last_active`), in one statement over the org's audit rows
-    (`_activity` of every actor), whatever number of people a reader then looks up. A
-    subject with none is left out. Where the listing withholds it, this raises, so an
-    evidence file holds no gap that reads as no activity: 422 `SCOPE_TOO_LARGE` past
-    `ACTIVITY_GROUPS_MAX`, and the label state's error where it cannot be read."""
-    found = await _activity(get_client(), org)
-    if found is None:
-        raise ScopeTooLargeError(
-            "The org's audit rows make more groups of an actor and a label list than one read"
-            f" of the last activity judges ({ACTIVITY_GROUPS_MAX:,}).",
-            field="org",
-            ceiling=ACTIVITY_GROUPS_MAX,
-        )
+    the subjects of a page (`_last_active`), read for every actor of the org at once,
+    whatever number of people a reader then looks up, outside the namespaces a listing of
+    the org leaves out for the caller (`listing_hidden_from`). A subject with none is left
+    out. None where the listing withholds it (`ActivityUnjudged`), and where the
+    namespaces it leaves out cannot be told: the restricted set or the label state unread."""
+    try:
+        hidden = await listing_hidden_from(org)
+    except LabelStateUnavailable:
+        return None
+    if hidden == ["*"]:
+        return None
+    try:
+        found = await _activity(get_client(), org, hidden)
+    except ActivityUnjudged:
+        return None
     last: dict[str, datetime] = {}
-    for r in await _served(org, found):
+    for r in found:
         # The subject of a `human:` or `process:` actor, else the bare subject some events
         # write (a pipeline's own actor, which names no subject, is kept as it is).
         subj = trust.subject_of(str(r["actor"])) or str(r["actor"])
@@ -373,7 +397,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
 
     A user's `last_active`, and the evidence of a person a `human:` row gives, come only
     from the audit rows the caller is served (`_last_active`). Where those cannot be
-    judged, no user has either, and `degraded` names `identity: last_active_unread`.
+    judged, no user has either, `total_active_last_7d` is null, and `degraded` names
+    `identity: last_active_unread`.
     """
     from server.settings import settings as _settings
 
@@ -404,9 +429,8 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
             existing[ns] = r
 
     subjects = list(by_subject.keys())
-    last_active_map, people = (
-        await _last_active(ch, input.org, subjects) if subjects else ({}, set())
-    )
+    judged = await _last_active(ch, input.org, subjects, hidden) if subjects else ({}, set())
+    last_active_map, people = judged or ({}, set())
 
     # Contact emails, password presence and the namespace rows that show a person.
     contact_map: dict[str, dict[str, Any]] = {}
@@ -466,8 +490,12 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     # Counts over the page, matching what's rendered.
     pending_count = sum(1 for u in users for g in u.grants if g.pending_role)
     seven_days = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=7)
-    active_count = sum(
-        1 for u in users if u.last_active and u.last_active.replace(tzinfo=None) >= seven_days
+    active_count = (
+        None
+        if judged is None
+        else sum(
+            1 for u in users if u.last_active and u.last_active.replace(tzinfo=None) >= seven_days
+        )
     )
     next_cursor = None
     if len(picked) > input.limit:

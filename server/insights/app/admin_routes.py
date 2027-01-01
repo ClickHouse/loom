@@ -453,37 +453,51 @@ def _refuse_unserved(namespace: str | None) -> None:
 async def admin_audit_summary(
     input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window, over the orgs the caller may read;
-    a namespace the body names is counted only where the caller may read it.
+    """Aggregate audit_log by event_type in a window, over the orgs and namespaces the
+    caller may read.
 
-    A call that names no namespace counts every row, those of restricted namespaces
-    included, and asks for no restricted set. A call that names a namespace counts none
-    of an org's rows of it where it is restricted and the caller may not read it, as for
-    a namespace with no audit rows, and answers 503 when the restricted set of an org it
-    counts cannot be read.
+    Naming no org, it reads the orgs of the window's rows first and counts the rows of
+    those that admit the caller alone. It counts no row of a restricted namespace the
+    caller may not read (`hidden_namespaces`), whether the body names a namespace or not:
+    a call that names one answers as for a namespace with no audit rows. It answers 503
+    when the restricted set of an org it counts cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
     would serve it to the caller: its labels are judged by the caller's label scope, one
     judgement for each label list an org's rows carry (`_served_rows`). It answers 503
     when the label state of an org it counts cannot be read, and 422 `SCOPE_TOO_LARGE`
-    when an org's rows of the window make more than `admin.SUMMARY_GROUPS_MAX` groups of
+    when the rows it counts make more than `admin.SUMMARY_GROUPS_MAX` groups of an org,
     an event type and a label list, served or not."""
     _refuse_unserved(input.namespace)
-    if input.org:
-        await admit_org(auth, input.org, "read the audit of", platform=True)
-    rows = await admin_repo.audit_summary(
-        input.since_seconds,
-        org=input.org,
-        namespace=input.namespace,
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the audit of",
+        lambda: admin_repo.audit_orgs(input.since_seconds, namespace=input.namespace),
     )
-    if not input.org:
-        readable = set(await admitted_orgs(auth, (r["org"] for r in rows)))
-        rows = [r for r in rows if r["org"] in readable]
-    if input.namespace:
-        # A count keyed by nothing inside a namespace is whole; one the body names is the
-        # namespace's own, and a caller the restricted gate refuses there counts none.
-        hidden = set(await hidden_namespaces(auth, (r["org"] for r in rows)))
-        rows = [r for r in rows if (r["org"], input.namespace) not in hidden]
+    rows = (
+        await admin_repo.audit_summary(
+            input.since_seconds,
+            orgs=orgs,
+            hidden=await hidden_namespaces(auth, orgs),
+            namespace=input.namespace,
+        )
+        if orgs != []
+        else []
+    )
+    if len(rows) > admin_repo.SUMMARY_GROUPS_MAX:
+        # Past the bound the statement's rows are a cut: a count of them could leave out
+        # rows the caller is served, so none is answered.
+        narrower = ["a shorter since_seconds"]
+        narrower += [] if input.org else ["an org"]
+        narrower += [] if input.namespace else ["a namespace"]
+        raise ScopeTooLargeError(
+            "The audit rows this summary counts make more groups of an org, an event type"
+            f" and a label list than one summary reads ({admin_repo.SUMMARY_GROUPS_MAX:,})."
+            f" Send {', or '.join(narrower)}.",
+            field="since_seconds",
+            ceiling=admin_repo.SUMMARY_GROUPS_MAX,
+        )
     rows = await _served_rows(auth, rows)
     by_type: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -518,24 +532,14 @@ async def admin_audit_summary(
 
 async def _served_rows(auth: AuthInfo | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The summary's `rows` whose labels the caller is served (`audit_label.served_labels`,
-    under its label scope in each org). Where an org's rows passed `SUMMARY_GROUPS_MAX` it
-    raises a 422 first, judging nothing: a count of the groups a cut kept would leave out
-    rows the caller is served. A label state that cannot be read raises, as its loader
-    does (503 `label_state_unavailable`), and no count is answered."""
+    under its label scope in each org). A label state that cannot be read raises, as its
+    loader does (503 `label_state_unavailable`), and no count is answered."""
     from server.auth.context import set_current_auth
     from server.core import audit_label
 
     by_org: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_org.setdefault(str(r["org"]), []).append(r)
-    if any(len(kept) > admin_repo.SUMMARY_GROUPS_MAX for kept in by_org.values()):
-        raise ScopeTooLargeError(
-            "The audit rows of one org in this window make more groups of an event type and"
-            f" a label list than one summary judges ({admin_repo.SUMMARY_GROUPS_MAX:,}). Send"
-            " a shorter since_seconds, or name an org or a namespace.",
-            field="since_seconds",
-            ceiling=admin_repo.SUMMARY_GROUPS_MAX,
-        )
     set_current_auth(auth)  # the rows are judged by the caller's label scope
     out: list[dict[str, Any]] = []
     for org, kept in sorted(by_org.items()):

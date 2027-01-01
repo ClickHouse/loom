@@ -216,7 +216,7 @@ export function Users() {
   const options = data
     ? [
         // Each counts the accounts loaded, as its filter lists them (the toolbar says when
-        // they are the first of more).
+        // they are the first of more). Where the last activity is withheld, Active shows none.
         { value: "all", label: "All", count: data.users.length },
         {
           value: "pending",
@@ -224,7 +224,11 @@ export function Users() {
           count: filtered(data, "pending").length,
           icon: "clock" as const,
         },
-        { value: "active7d", label: "Active last 7d", count: filtered(data, "active7d").length },
+        {
+          value: "active7d",
+          label: "Active last 7d",
+          count: activityUnread(data) ? null : filtered(data, "active7d").length,
+        },
       ]
     : [];
   const serviceAccounts = (
@@ -326,7 +330,7 @@ export function Users() {
                 >
                   {options.map((o) => (
                     <Select.Item key={o.value} value={o.value}>
-                      {dataCurrent ? `${o.label} ${o.count.toLocaleString()}` : o.label}
+                      {dataCurrent && o.count !== null ? `${o.label} ${o.count.toLocaleString()}` : o.label}
                     </Select.Item>
                   ))}
                 </Select>

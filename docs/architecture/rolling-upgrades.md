@@ -39215,26 +39215,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1454. **`/v1/admin/audit.summary`, the last activity of `admin.users` and the `grants` file
       of an evidence pack count only the audit rows their caller would be served** (no
-      migration, no setting, no stored form, no wire field;
-      `admin_repo.audit_summary`, `admin_routes._served_rows`, `admin_users._activity`,
-      `admin_users._served`, `audit_label.COUNTED_LABELS_SQL`). N's statements group each
-      org's rows, or each actor's, by the labels they carry as well, and N keeps only the
-      groups whose labels the caller's label scope admits (`audit_label.served_labels`),
-      so a row that names a labelled row the caller may not read, and the read of a
-      per-item decision, count for no event type, move no first, last or last-active time
-      and mark no account a person's. N-1 counts every row. Where such rows exist the
+      migration, no setting, no stored form; `admin.users`' `total_active_last_7d` may be
+      null; `admin_repo.audit_summary`, `admin_repo.audit_orgs`,
+      `admin_routes._served_rows`, `admin_users._activity`,
+      `audit_label.COUNTED_LABELS_SQL`). N judges the label lists the rows carry by the
+      caller's label scope (`audit_label.served_labels`), so a row that names a labelled
+      row the caller may not read, and the read of a per-item decision, count for no event
+      type, move no first, last or last-active time and mark no account a person's. N's
+      summary counts no row of a restricted namespace the caller may not read, whether the
+      call names a namespace or not, and N's last activity leaves out the namespaces a
+      listing of the org leaves out for the caller. N-1 counts every row, and its summary
+      naming no namespace counts restricted namespaces whole. Where such rows exist the
       builds answer differently: N's counts can be lower, its times earlier, a
-      `last_active` null and an `is_service_account` null where N-1's is false. N
-      answers the summary 503 where the label state of an org it counts cannot be read,
-      and 422 `SCOPE_TOO_LARGE` past 50,000 groups of an event type and a label list in
-      one org, where N-1 answers the counts; `admin.users` answers no last activity and
-      names `identity: last_active_unread` in `degraded` where N-1 answers it, and an
-      evidence pack stops where N-1 writes it. N's statements read the `subject` column
-      N-1's do not: on 1,200,000 audit rows the summary read 121 MB where N-1 read 13 MB,
-      in 46 to 81 ms where N-1 took 18 to 24 ms, and one org's last activity read 7 MB
-      where N-1 read 2 MB. A dashboard of either build renders either answer. Neither
-      build stores anything the other does not, so an upgrade and a rollback need no step.
-      `tests/unit/test_admin_audit_aggregates_labels.py` checks N's side; the
+      `last_active` null and an `is_service_account` null where N-1's is false. N answers
+      the summary 503 where the label state or the restricted set of an org it counts
+      cannot be read, and 422 `SCOPE_TOO_LARGE` past 50,000 groups of an org, an event type
+      and a label list in one read, where N-1 answers the counts. Where N cannot judge the
+      last activity (past 50,000 label lists, or a label state it cannot read)
+      `admin.users` answers no last activity and a null `total_active_last_7d` and names
+      `identity: last_active_unread` in `degraded`, and an evidence pack writes each
+      grant's `last_active` null with `last_active_withheld` true; N-1 answers them. A
+      dashboard of N-1 draws N's withheld last activity as "never" under the notice of the
+      missing part, and its Active filter counts 0; a dashboard of N draws N-1's answer as
+      N-1 meant it. N's statements read the `subject` column N-1's do not: on 1,200,000
+      audit rows a one-day summary of every org read 121 MB in 59 to 66 ms where N-1 read
+      13 MB in 17 to 21 ms, after a read of the window's orgs of 12 MB in 12 to 15 ms; the
+      last activity of a page of 600 actor forms read 7.8 MB and 8.5 MB in two statements,
+      46 to 49 ms together, where N-1 read 1.8 MB in 12 to 13 ms. A summary of every org
+      over a long window can pass the bound where N-1 answers: on that data a 30-day
+      summary of 20 orgs makes 82,484 groups. Neither build stores anything the other does
+      not, so an upgrade and a rollback need no step.
+      `tests/unit/test_admin_audit_aggregates_labels.py`,
+      `tests/unit/test_admin_diagnostics_restricted_namespaces.py` and
+      `tests/unit/test_admin_users_restricted_namespace.py` check N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

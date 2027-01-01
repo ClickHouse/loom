@@ -965,7 +965,8 @@ export interface AdminUsersResult {
   users: AdminUserRow[];
   total: number;
   total_pending_elevations: number;
-  total_active_last_7d: number;
+  /** Null where the answer withholds every last activity (`identity: last_active_unread`). */
+  total_active_last_7d: number | null;
   platform_admins_configured: string[];
   /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
    *  Null or absent where the server keeps none or does not say. */

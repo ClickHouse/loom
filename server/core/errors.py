@@ -810,7 +810,8 @@ class KeyTakenError(LoomServerError):
 
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
-    preview or a cost summary by group would read past its bound. A memory.search or
+    preview, a cost summary by group or an admin audit summary would read past its bound.
+    A memory.search or
     memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
     `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
     read and hide no row of the namespace): narrow it with read_scope (own_user with
@@ -828,11 +829,9 @@ class ScopeTooLargeError(ValidationError):
     more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
     (`field` `datasets`) over a namespace whose live sources are more than one read takes,
     which its `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose
-    window's audit rows in one org make more than 50,000 groups of an event type and a
-    label list (`field` `since_seconds`, with `ceiling`): a shorter window, an org or a
-    namespace. An evidence pack whose org's audit rows make more than 50,000 groups of an
-    actor and a label list, read for the last activity of its `grants` file (`field`
-    `org`, with `ceiling`)."""
+    window's audit rows make more than 50,000 groups of an org, an event type and a label
+    list (`field` `since_seconds`, with `ceiling`): a shorter window, or name an org or a
+    namespace where the call named none."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

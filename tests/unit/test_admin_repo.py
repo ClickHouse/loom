@@ -56,7 +56,7 @@ async def test_audit_summary_optional_filters() -> None:
     # sums each event type over the orgs its caller may read.
     assert "GROUP BY org, event_type, labels" in sql
     # No org/namespace filter when not supplied.
-    assert "org = {p_org:String}" not in sql
+    assert "p_orgs" not in sql and "p_ns" not in sql
 
 
 @pytest.mark.asyncio

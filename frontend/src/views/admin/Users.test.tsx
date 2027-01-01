@@ -439,6 +439,35 @@ describe("Users, what the list holds", () => {
     expect(within(bodyRows()[0]).queryByText("never")).toBeNull();
     expect(notice()).toHaveTextContent("identity: last_active_unread (past_bound)");
   });
+
+  // Fails when the Active filter counts 0 accounts, or says none was active, while every
+  // last activity is withheld.
+  it("shows no active count and says it could not judge when the last activity is withheld", async () => {
+    adminListUsers.mockResolvedValue({
+      ...result([user(1)]),
+      total_active_last_7d: null,
+      degraded: ["identity: last_active_unread"],
+    });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const active = screen.getByRole("button", { name: /Active last 7d/ });
+    expect(active).toHaveTextContent(/^Active last 7d$/);
+    fireEvent.click(active);
+    expect(
+      await screen.findByText("Loom couldn't judge when these users were last active just now."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No users active in the last 7 days.")).toBeNull();
+  });
+
+  it("counts and lists no active account as none active where the last activity was judged", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const active = screen.getByRole("button", { name: /Active last 7d/ });
+    expect(active).toHaveTextContent(/^Active last 7d0$/);
+    fireEvent.click(active);
+    expect(await screen.findByText("No users active in the last 7 days.")).toBeInTheDocument();
+  });
 });
 
 describe("Users, a list that could not be read", () => {

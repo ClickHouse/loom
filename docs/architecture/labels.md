@@ -7144,15 +7144,16 @@ so is one that holds a per-item item entry, which `audit.list` judges by the dec
 row's own key names. A statement that groups its rows by their labels reads every label
 that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads of
 per-item decisions, whose labels each name their own item, make one group and not one
-each. The admin summary takes at most 50,000 groups of an event type and a label list
-from one org's rows of its window, and the last activity 50,000 groups of an actor and a
-label list from the org's rows, each counting every list, served or not, so whether a read
-passes its bound is the same for every caller. Past it the summary answers 422
-`SCOPE_TOO_LARGE`, `admin.users` answers no last activity and names
-`identity: last_active_unread` in `degraded`, and the evidence pack stops with the 422. A
-label state that cannot be read answers the summary's 503, withholds the listing's last
-activity under the same note, and stops the pack. The retirements that gap
-counts beside the restore records (`loom.chunk_supersessions`, which holds no label
+each. The admin summary takes at most 50,000 groups of an org, an event type and a label
+list from the rows of its window. The last activity reads the label lists of the actors
+it answers for, a page's in `admin.users` and the org's in the evidence pack, at most
+50,000, before it reads their last events among the rows whose list is served. Each bound counts every list, served or not, so whether a read passes it is the
+same for every caller. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+answers no last activity and no count of active users and names
+`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
+`last_active` null with `last_active_withheld` true. A label state that cannot be read
+answers the summary's 503, and withholds the listing's and the pack's last activity the
+same way. The retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which holds no label
 column) are read under the names the request reads, its target and the shadows it may
 read, and count the same way: one counts only when the first chunk of the ingestion it
 retired passes the request's label condition, in the statement, as the document reads

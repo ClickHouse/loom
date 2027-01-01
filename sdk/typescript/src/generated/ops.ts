@@ -50,7 +50,7 @@ export interface AdminUsersOutput {
   next_cursor?: string | null;
   truncated?: boolean;
   total_pending_elevations?: number;
-  total_active_last_7d?: number;
+  total_active_last_7d?: number | null;
   platform_admins_configured: string[];
   org_admin_count?: number | null;
 }
