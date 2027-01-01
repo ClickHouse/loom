@@ -28,6 +28,7 @@ from server.code.app.search.shared import (
     _not_covered_output,
     _read_pool_settling,
     _scope_of,
+    budget_search_page,
     page_plan,
 )
 from server.code.app.search.state import _POOL_KEEP, CodeSearchResult
@@ -774,6 +775,10 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.signature_parts:
+        for entry in payload["pool"]:
+            if parts := res.signature_parts.get(entry["id"]):
+                entry["signature_parts"] = parts
     if res.retrieval_work.get("overlap_swaps"):
         payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
@@ -822,7 +827,6 @@ async def _serve_search_page(
     the reason. A cursor this server did not issue for this request shape
     is a 400."""
     from server.code.app import search_cursor as paging
-    from server.code.domain.units import budget_units
     from server.core.errors import ValidationError
 
     model = input.embedding_model or _embedding_model_name()
@@ -850,17 +854,37 @@ async def _serve_search_page(
     # The pool holds what the first page's fallbacks left: each page says so again.
     degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])
-    entries, next_offset, has_more = paging.take_page(
+    entries, read_end, has_more = paging.take_page(
         pool, offset=offset, size=input.top_k, exclude=set(input.exclude_unit_ids)
     )
     rows = await _page_bodies(repo, org, ns, str(payload.get("model") or model), entries)
-    units = paging.rebuild_units(entries, rows)
+    candidates = paging.rebuild_units(entries, rows)
+    held = _page_pool(
+        org,
+        ns,
+        pool_id,
+        candidates,
+        pool[offset:read_end],
+        first=offset,
+        params=ph,
+        row=row,
+        issued=int(fields["t"]),
+    )
 
     # the plan page 1 resolved
     plan = page_plan(input)
-    units, tokens = budget_units(
-        units, remaining_token_budget(plan.token_budget, plan.reserve), bodies=plan.bodies
+    units, tokens = budget_search_page(
+        candidates,
+        remaining_token_budget(plan.token_budget, plan.reserve),
+        bodies=plan.bodies,
+        optional_signatures={e["id"] for e in entries if e.get("signature_parts")},
     )
+    # Exclusions and deleted chunks can separate the last served card from the next live one.
+    next_offset = read_end
+    if held:
+        if 0 < len(units) < len(candidates):
+            next_offset, has_more = held.at[len(units)], True
+        del held.at[len(units) :]
     if plan.annotate and units:
         tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
@@ -943,23 +967,13 @@ async def _serve_search_page(
                 "embedding_calls": 0,
                 "page_read": 1,
                 "body_rows": len(rows),
-                "excluded_units": max(0, next_offset - offset - len(entries)),
+                "excluded_units": max(0, read_end - offset - len(entries)),
             }
         ),
         trace_run_id=trace_run_id,
         top_similarity=float(calib.get("top_similarity") or 0.0),
     )
-    page._pool = _page_pool(
-        org,
-        ns,
-        pool_id,
-        units,
-        pool[offset:next_offset],
-        first=offset,
-        params=ph,
-        row=row,
-        issued=int(fields["t"]),
-    )
+    page._pool = held
     return page, "", offset
 
 
@@ -971,9 +985,12 @@ async def _page_bodies(
     if not entries:
         return []
     with code_span("search.page_bodies", results=len(entries)):
-        return await repo.chunks_by_keys(
-            org, ns, model, [(str(e["path"]), str(e["id"])) for e in entries]
-        )
+        keys = [
+            (str(e["path"]), str(cid))
+            for e in entries
+            for cid in (e["id"], *e.get("signature_parts", ()))
+        ]
+        return await repo.chunks_by_keys(org, ns, model, keys)
 
 
 async def _annotate_page(

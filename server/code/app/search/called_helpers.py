@@ -14,6 +14,7 @@ from server.code.app.search.python_bindings import (
     namespace_access,
     writes_attribute,
 )
+from server.code.app.search.python_calculation import CALLER_LIMIT, calculation_site
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.index.state import IndexState
@@ -36,8 +37,8 @@ _TYPED = re.compile(r"\s*return\s+(?:await\s+)?([a-zA-Z_]\w*)<[\w.,<>\s&|]{1,256
 _GUARD = re.compile(r"\s*if\s*\(\s*([a-zA-Z_]\w*)\(\)\s*\)\s*return\b")
 
 
-def _source(unit: CodeUnit) -> list[str]:
-    if unit.kind != "function" or unit.elided or not 0 < len(unit.body) <= _BODY_CHARS:
+def _source(unit: CodeUnit, limit: int = _BODY_CHARS) -> list[str]:
+    if unit.kind != "function" or unit.elided or not 0 < len(unit.body) <= limit:
         return []
     return (
         retained_source_lines(
@@ -233,13 +234,13 @@ def _distinct_calls(rows: list[_Row]) -> list[_Row]:
 
 
 async def _steps(
-    repo: CodeRepo, org: str, ns: str, root: str, sites: _Sites, nested: bool
+    repo: CodeRepo, org: str, ns: str, root: str, sites: _Sites, nested: bool, *, hops: int = _HOPS
 ) -> list[_Row]:
     """Read one outgoing list at a time. Beyond the visible calls require a single site."""
     path: list[_Row] = []
     seen = {root}
     source = root
-    for hop in range(2 if nested else _HOPS):
+    for hop in range(2 if nested else hops):
         rows = await repo.edges_for_symbols(
             org,
             ns,
@@ -270,7 +271,9 @@ async def _steps(
     return path
 
 
-def _valid_call(edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit) -> bool:
+def _valid_call(
+    edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit, *, direct: bool
+) -> bool:
     if root.path.endswith(".py"):
         owner, _, name = root.symbol.rpartition("::")
         fn = python_function("".join(_source(target)))
@@ -279,7 +282,7 @@ def _valid_call(edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit) 
             and target.path == root.path
             and target.symbol == f"{owner}::{fn.name}"
             and fn.name != name
-            and _receives_self(fn)
+            and (_receives_self(fn) or (direct and fn.decorator_list))
         )
     return (
         target.path.endswith(_SCRIPT)
@@ -298,6 +301,8 @@ async def definition_units(
     root: CodeUnit,
     ids: list[str],
     nodes: dict[str, _Row],
+    *,
+    caller_limit: int = _BODY_CHARS,
 ) -> list[CodeUnit]:
     """Check each chunk against its indexed extent, including the caller from fusion."""
     rows = await repo.definition_chunks(
@@ -330,7 +335,12 @@ async def definition_units(
             ):
                 return []
             node["decorated_start"] = u.start_line
-        if not graph._owns(node, u, first=True) or node["end_line"] != u.end_line or not _source(u):
+        limit = caller_limit if sid == ids[0] else _BODY_CHARS
+        if (
+            not graph._owns(node, u, first=True)
+            or node["end_line"] != u.end_line
+            or not _source(u, limit)
+        ):
             return []
     # A publication between fusion and the graph read may have moved the caller.
     seed = units[ids[0]]
@@ -371,7 +381,8 @@ async def _bodies(
     compiler = sorted({n["path"] for n in nodes.values()}) if "scip" in calls.values() else []
     if compiler and await repo.scip_stale_paths(org, ns, compiler):
         raise graph._Gap("stale compiler index")
-    if root.path.endswith(".py"):
+    direct = root.path.endswith(".py") and callback is None
+    if callback is not None:
         nested = nodes[ids.pop(1)]
         if not (
             nested["path"] == root.path
@@ -380,16 +391,18 @@ async def _bodies(
             and nested["qualified_name"] == f"{root.symbol}::{_site(path[0])[2]}"
         ):
             return []
-    helpers = await definition_units(repo, org, ns, model, root, ids, nodes)
+    helpers = await definition_units(
+        repo, org, ns, model, root, ids, nodes, caller_limit=CALLER_LIMIT if direct else _BODY_CHARS
+    )
     if not helpers:
         return []
     caller = root
     for edge, unit in zip(path[-len(helpers) :], helpers, strict=True):
-        if not _valid_call(edge, root, caller, unit):
+        if not _valid_call(edge, root, caller, unit, direct=direct):
             return []
         caller = unit
     if not await script_bindings.verified(
-        org, ns, head, files, [root, *helpers], [edge["line"] for edge in path]
+        org, ns, head, files, [root, *helpers], [edge["line"] for edge in path], direct=direct
     ):
         return []
     await graph.annotate_added(
@@ -443,16 +456,22 @@ async def place_called(
     repo: CodeRepo, org: str, ns: str, st: _SearchState, ranked: list[CodeUnit], query: str
 ) -> list[CodeUnit]:
     """Keep the first result and named function, then show their verified helpers in order."""
-    index = _target(st, ranked, " ".join(query.split()))
+    query = " ".join(query.split())
+    index = _target(st, ranked, query)
+    direct = None
     if index is None:
-        return ranked
+        if not (direct := calculation_site(st, ranked, query)):
+            return ranked
+        index = 0
     root = ranked[index]
     nested = root.path.endswith(".py")
     if not (nested or root.path.endswith(_SCRIPT)):
         return ranked
     lines = _source(root)
     callback = None
-    if nested:
+    if direct:
+        sites = {direct.site}
+    elif nested:
         if not (match := _nested_sites(root, lines)):
             return ranked
         sites, callback = match
@@ -471,8 +490,12 @@ async def place_called(
         st.named_method_id = root.unit_id
 
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
-        sid = st.definition_rows[0]["symbol_ids"][0]
-        steps = await _steps(repo, org, ns, sid, sites, nested)
+        sid = (
+            st.ranked_symbols[root.unit_id][0] if direct else st.definition_rows[0]["symbol_ids"][0]
+        )
+        steps = await _steps(
+            repo, org, ns, sid, sites, nested and not direct, hops=1 if direct else _HOPS
+        )
         helpers = (
             await _bodies(
                 repo,
@@ -488,7 +511,8 @@ async def place_called(
             if steps
             else []
         )
-        return _place(ranked, index, helpers), frozenset(u.unit_id for u in helpers)
+        after = direct.after if direct else index
+        return _place(ranked, after, helpers), frozenset(u.unit_id for u in helpers)
 
     try:
         order, added = await graph.bounded_walk(repo, org, ns, st, build, metric="called_helpers")
@@ -496,7 +520,13 @@ async def place_called(
         note_gap(st, exc)
         return ranked
     if order is not ranked:
-        st.body_group = tuple(u.unit_id for u in order[index : index + 1 + len(added)])
+        if direct:
+            st.group_question = direct.subject
+            st.body_group = tuple(
+                order[i].unit_id for i in sorted({0, direct.after, direct.after + 1})
+            )
+        else:
+            st.body_group = tuple(u.unit_id for u in order[index : index + 1 + len(added)])
         st.work.update(called_helpers=len(added), called_helper_start=index)
         st.result.score_explanation_extra = f"called_helpers={len(added)}"
     return order

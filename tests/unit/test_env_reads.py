@@ -27,6 +27,8 @@ ALLOWED: dict[str, str] = {
     "server/observability/instance.py": "the host name and the process's own instance label",
     "server/core/provider_process.py": "the Kubernetes downward API (pod name and namespace)",
     "server/core/runtime_files.py": "XDG_RUNTIME_DIR",
+    "server/embedding/_provider.py": "tiktoken's TIKTOKEN_CACHE_DIR and DATA_GYM_CACHE_DIR, "
+    "where the cl100k file is looked up",
     "server/core/web_server.py": "uvicorn's UVICORN_* option variables, which it refuses",
     "server/auth/single_user.py": "the listen address and uvicorn's FORWARDED_ALLOW_IPS, "
     "which the launchers hand uvicorn",
