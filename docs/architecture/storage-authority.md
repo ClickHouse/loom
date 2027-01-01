@@ -3652,8 +3652,9 @@ returns, at an address where the caller is served no live document: it answers t
 address as it does without that head, but neither answers nor retires a chunk there
 ([labels](labels.md#one-current-version-per-key)). A single delete of an older live row
 is refused at the commit of its tombstone and answers the same 409 with the reason, or
-that of a moved head, by the same reads. The one case: a `knowledge.delete` at an address
-that holds a served document under each name
+that of a moved head, by the same reads, whether or not its caller is served the head:
+the tombstone could land only by replacing that head, which no read serves. The one
+case: a `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which
 stays live, and a read of the address serves it next. Another writer of the source (the

@@ -1357,6 +1357,11 @@ usage. A kept version's harm reports count for its own person, who reads it, sum
 shared row's on the id. A scheduled pass, which reads under the target's plain filter, counts
 no credit or served day of the shadow. The harm, served-day and usage-label reads hold the
 request's store figures back by their scope, as the reads at ids below do.
+The curator's failed-run keys and its read of the read record (`curator.failed_keys`,
+`receipt_reads.broad_readers`), once they find as many keys as they ask for, count a key
+only where the request's label scope admits a live row under it with a status the section
+lists, so no scan cap moves with a key that only a row the caller is not served holds.
+They hold the figures back by the same scope before their first statement.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
@@ -1444,7 +1449,10 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 `decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
 `decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
 hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), the
-rows a `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
+reads `curator.status` makes at keys, ids and stored revisions (`curator.rows_by_key`,
+`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, and the lookups of
+`failed_keys`, `served_days` and `receipt_reads.broad_readers`), the rows a
+`memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
 recalled keys), the decision heads and the other documents a removal or a restore of
 documents counts by (`decision_lineage._admitted_heads`,
 `document_state.admitted_head_facts`; **Removal counts** under
@@ -1456,7 +1464,16 @@ name the links can be stored in: `memory.search`'s evidence support count and so
 passages (`evidence_support._evidence_support_count`, `payload._source_passages`) and
 `memory.ask`'s deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of
 them the plain filter of the names it decides on has the figures held back where labels may
-be, as a read does. The reads of a namespace's event refs decide the same way
+be, as a read does. The curator's reads decide before they look at what they were asked
+for, an empty list included: the keys and ids a section asks for can come from rows the
+caller is not served, the keys a failed run or the read record names and the ids the
+served-read log holds, so a `pin` section whose log names only a hidden fact carries the
+same figures as one whose log names none. Their reads of the served-read log and of the
+pins' `used` labels by name and id (`curator.served_days_of`, `used_since`) name no label
+and hold the figures back where the org may hold a labelled row, and their scans of the
+namespace (`curator.rows_tagged`, `pinned_rows` and `citing_rows`; the worklist's
+changed-evidence kind also reads `citing_rows`) hold them back by the request's scope. The
+reads of a namespace's event refs decide the same way
 (`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
 `event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
@@ -1510,17 +1527,49 @@ reads of where the namespace's history starts: over its chunks
 (`knowledge.store.past_time.retained_from`), which a document read at a past time and
 `namespace.history_coverage` report, and over its skill acts, which
 `namespace.history_coverage` reads at an instant and for a period (`skills.first_acts`).
-Each decides by the same rule before its first statement, whatever it finds: a
-scope whose condition reads a label column holds the figures back, and the plain
-filter holds them back where the org may hold a labelled row. The namespaces
-a decision part's bare key is hinted in are found by an org-wide lookup
-(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
-and bytes it reads grow with the active decision records at the key that the caller's labels
-admit in namespaces the caller does not read. By the same sort as above, a read under the
-plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
-of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
-org that may hold a labelled row the org check holds the read's figures back anyway; in an
-org that holds none, nothing holds them back for those rows.
+Each decides by the same rule before its first statement, whatever it finds: a scope whose
+condition reads a label column holds the figures back, and the plain filter holds them back
+where the org may hold a labelled row. By the same sort as above, a read under the plain
+filter at a key in a granule at the edge of its namespace's rows reads the rows there of a
+neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an org
+that may hold a labelled row the org check holds the read's figures back anyway; in an org
+that holds none, nothing holds them back for those rows.
+
+The namespaces where an unknown bare key of a knowledge get's Rests on entries, or of a
+knowledge write's links, may be named (`decision_targets.namespace_hints`) are found by an
+org-wide lookup (`records.namespaces_holding`), whose rows and bytes grow with the active
+decision records at the key that the caller's labels admit in namespaces the caller does not
+read. The reach check of each namespace it finds, which reads that namespace's grant rows
+where the caller holds none, and the read of the key's rows in each one the caller reaches,
+under that namespace's label scope, follow it. So the whole hint pass runs apart from the
+request, under either authority, in the blocks the lookup of an id's holders runs its reach
+checks in (`id_namespace.apart_blocks` without `scopes`). Its statements count in none of
+the request's figures (`ch.uncounted_in_request`), and the reads above hold nothing back
+inside it. It reads and fills copies of the request's memos, of those bound to its principal
+and of its collection limits (`request_work.memos_apart`, `context.request_memos_apart`,
+`per_item_scope.bound` with `limits_apart`), so no later read of the request skips a
+statement for what the pass loaded, or fails on a limits read that failed there. Nothing its
+scopes let in, count or leave out reaches the run's record or the answer's per-item entry
+(`request_work.uncollected`, `carries` False), so a namespace it checked and did not name
+notes nothing, as a hidden row answers like a missing one. Once it ends, the run's record
+takes what each namespace a hint names rests on, beside the rows the reply notes
+(`request_work.note_served_aside`): each live row at the key in the caller's read scope,
+with its label columns (`records.decision_rows_in_scope` with `labelled`, the hint's read
+alone), its target the namespace named, a derived shadow's row with its label set. The
+records the lookup found the namespace by add nothing, under either authority: that lookup
+applies neither the read scope nor liveness, so their removals may be those of rows the
+caller cannot read, while each live row that named the hint carries its own. A write of the
+run then carries every label a hint it was shown rests on. A get reads the hints of its
+parse record's keys beside its other reads, before it knows whether it serves the Rests on
+list (a record of its text) and which entries a cut frontmatter keeps, so a hint it does not
+serve notes its namespace too: more than the answer rests on, never less. What its checks
+note for the caller stays the request's. The reach check a knowledge read passes
+(`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
+nothing, so a namespace the caller cannot reach marks nothing; a check the org-wide scope or
+the scope of a holder the caller reaches could not verify marks the request answered
+unverified once the pass ends (`fail_closed.noting_unverified_private`). A failed read fails
+the pass and names no namespace: a knowledge get then shows its generic hint
+(`decision_hints_unread`).
 
 The scans of `memory.list`, of the counts of a namespace's rows, of `namespace.worklist` and of
 `memory.search`, which have no key or id to find, read by the names alone too: the label condition
@@ -1573,11 +1622,10 @@ type, digests and profile, and the rule scans of `namespace.audit` and `namespac
 decide under the scope they load (`request_work.scope_and_withhold`), and their answers
 count only the rows the condition admits. The audit's scan-ceiling check counts every vector
 row of the namespace, as the write's flag does, so under a scope that leaves rows of the
-namespace out it does not run and is named in `skipped` as `label_scoped`. Several sections
-of `curator.status` read labelled rows by the names and hold nothing on their own: the
-pinned rows that the `primer` and `unpin` sections measure, the queue's counts, the tagged
-and citing rows of `stale` and the rows `opinions` lists, as does the setup checks' read of
-the namespace's documents. The scope and the org decide the store figures once, before the
+namespace out it does not run and is named in `skipped` as `label_scoped`. Two sections
+of `curator.status` read labelled rows by the names and hold nothing on their own, the
+queue's counts and the rows `opinions` lists, as does the setup checks' read of the
+namespace's documents. The scope and the org decide the store figures once, before the
 first read, whichever sections a call asks for (`curator_status.handle_curator_status`).
 `curator.opinions_request` reads the chosen proposals under the scope with `FINAL` across
 the namespace and decides the same way before its first read
@@ -2214,11 +2262,12 @@ support count of `memory.search` reads a hit's (`evidence_support.key_support_co
 each identity of the key, under the namespace and each shadow set the caller reads, the
 memory of its newest version while the label condition admits that version and it is no
 tombstone, with its links under its name and, for a shadow, the target, each link judged
-by its latest row. A row of the key the caller is not served adds nothing, and neither
-does a deleted memory or one whose head a revision under a set the caller does not read
-moved to the shadow, which leaves a tombstone on the namespace's version. The read prunes
-by the names and judges the versions after, so it holds the request's store figures back
-by its scope.
+by its latest row. It counts each turn once, however many of those names and memories
+link it; `memory.evidence` lists a memory's turn once across both names. A row of the key
+the caller is not served adds nothing, and neither does a deleted memory or one whose head
+a revision under a set the caller does not read moved to the shadow, which leaves a
+tombstone on the namespace's version. The read prunes by the names and judges the versions
+after, so it holds the request's store figures back by its scope.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -7411,10 +7460,16 @@ tombstoned one included.
     hold, whether or not the caller is served that head, in two cases. Over a live row it
     is served, under either name, the commit of that row's tombstone refuses over the
     head, where the same call with no such head answers `deleted`; the delete judges the
-    head above only where it is served no live row. Served a document under the derived
-    shadow, it refuses when its read of that document under the claim finds no live row it
-    is served, since a head read so carries no label set
-    ([storage authority](storage-authority.md#knowledge-documents)).
+    head above only where it is served no live row. A name holds one head per address,
+    so the tombstone could land only by replacing that head, deleting a version no read
+    serves and Postgres alone holds until the reconcile publishes it. Answering `deleted`
+    without it would leave the row served to every reader until then. So the refusal
+    stays, as `row_key_held` does for a write
+    ([kept versions](#kept-versions-and-sharing)), and says nothing of the head's label:
+    a guarded delete's `conflict` names the row the delete read whoever is served the
+    head. Served a document under the derived shadow, it refuses when its read of that
+    document under the claim finds no live row it is served, since a head read so carries
+    no label set ([storage authority](storage-authority.md#knowledge-documents)).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -8297,13 +8352,14 @@ test fails any function under `server/` that calls `pair_of` without either.
   another person's kept version or a shared version its scope does not admit, the refusal
   is 422 `row_key_held` and names nothing of that version: not its content, its label,
   whose it is or that it is kept. It still tells the caller that the row key holds a
-  version it does not read, which is the one exception to a hidden version never being
-  named. A caller reaches it only by writing under that version's identity (for a kept
-  version, its person's own `user_id`) or at a document's address, which is one row
-  whatever its user. `memory.update` and `memory.update_by_id` reach it too, through a
-  revision that `memory.set` stores in the shadow ([revisions](#revisions)), which writes
-  under its row's own identity and key. Storing the row would remove a version this design
-  never removes in passing, and answering as stored without storing would lose the write
+  version it does not read, as the residuals of a write or delete over a hidden row do
+  ([one current version per key](#one-current-version-per-key)). A caller reaches it
+  only by writing under that version's identity (for a kept version, its person's own
+  `user_id`) or at a document's address, which is one row whatever its user.
+  `memory.update` and `memory.update_by_id` reach it too, through a revision that
+  `memory.set` stores in the shadow ([revisions](#revisions)), which writes under its
+  row's own identity and key. Storing the row would remove a version this design never
+  removes in passing, and answering as stored without storing would lose the write
   unannounced, so the refusal is the narrowest answer left.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
