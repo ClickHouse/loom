@@ -1224,7 +1224,7 @@ dashboard draws such a page's Used and Wrote figures as unread, and so the lists
 opened from it until the run's own read answers. While your labels may hide a row of the
 namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
 lists as empty, as its rows answer them: `with` keeps only the active runs and those off the
-record, `without` every other run, and the relied-on orders fall to start time. So they do
+record, `without` every other run, and the `relied_on_*` orders fall to start time. So they do
 too while the namespace's derived shadow holds a label set you do not read, or a labelled
 row whose set an erasure took, and while ClickHouse lags behind Postgres past the wait or
 the wait finds Postgres down or busy, which `degraded` names as `stored_keys_unread`.
