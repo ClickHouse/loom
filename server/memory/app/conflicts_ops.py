@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -129,10 +129,14 @@ async def _review_counts_cached(
     """Review counts per read scope, caller and audience: conflicted rows, pending
     proposals and open conflicts (`count_review`), with the row backlog split when
     `backlog` asks for it (`conflicts.list count_only`); a decision's count reads no
-    split. Whose captures the caller sees is read on a miss only, so a cached count costs
-    no read."""
+    split. Whose captures the caller sees is read on a miss only. A decision anywhere in the
+    namespace drops the cached counts, one on a row the caller cannot read too, so whether a
+    call reads them follows such rows: the request's store figures are held back by the
+    scope `count_review` reads under before the cache is looked in, and a hit holds them as
+    the read that filled it did (`request_work.withhold_store_parts_under`)."""
     from server.auth.context import current_auth, principal_of
 
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     key = (
         org,
         namespace,
