@@ -2519,16 +2519,16 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
 
 - `leakage`: the cross-principal leakage suite against the ladder's stack, at
   `LOOM_BASE_URL`, counts each of its cases that fails or errors as a cross-org read, since
-  the suite cannot tell a case that never reached its check from one that leaked, beside the
-  number of cases that ran and the names of those left out. Every case must run, so a run
-  that was cut short, or in which a case skipped or none ran, writes no section; the run
-  names the file whole and runs without xdist. The cases need what CI's `tenant-isolation`
-  job gives its server and the suite (`.github/workflows/ci.yml`), among them auth on,
-  `LOOM_TRUSTED_CALLERS=gateway`, a code repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`,
-  and the test end-user issuer's variables (`python -m tests.end_user_issuer <dir>`). Leave
-  out a case the stack cannot run with `--deselect`; the gate passes only when
-  `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists each case left out with the
-  reason.
+  the suite cannot tell a case that never reached its check from one that leaked. The
+  section also records how many cases ran and names those left out. Every case must run, so
+  a run that was cut short, or in which a case skipped or none ran, writes no section; the
+  run names the file whole and runs without xdist. The cases need what CI's
+  `tenant-isolation` job gives its server and the suite in a Postgres mode
+  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
+  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
+  variables (`python -m tests.end_user_issuer <dir>`). Deselect the cases that skip under
+  the Postgres authority, which `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists
+  with the reason; the gate fails any other case left out.
 - `faults`: the fault gate's `content` profile
   ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
   content case, held when it breached no invariant and the run reached its end with its

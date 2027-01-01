@@ -999,20 +999,30 @@ def clickhouse_only(results: Results, model: Model) -> GateResult:
 
 # The leakage suite's cases the ladder's stack cannot serve, by name within
 # tests/integration/test_cross_principal_leakage.py, each with the reason. A run may leave
-# these out; any other case left out fails the gate.
-LEAKAGE_LEFT_OUT: dict[str, str] = {}
+# these out; any other case left out fails the gate. The ladder runs under the Postgres
+# authority, where these skip (`_skip_under_postgres` in test_label_lapse_reads.py).
+LEAKAGE_LEFT_OUT: dict[str, str] = dict.fromkeys(
+    (
+        "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+        "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+        "test_finding_link_lapsed_removal_answers_as_missing",
+        "test_finding_confirm_hidden_record_answers_as_missing",
+    ),
+    "its seed writes the label columns to ClickHouse alone",
+)
 
 
 def leakage(results: Results, model: Model) -> GateResult:
     """No case of the leakage suite read another tenant's rows, and every case ran but those
     LEAKAGE_LEFT_OUT names."""
     found = results.get("leakage")
-    if not found or not found.get("ran") or "left_out" not in found:
+    if not found or not {"cross_org_reads", "ran", "left_out"} <= found.keys() or not found["ran"]:
         return outcome("leakage", [_missing("cross-org reads")])
-    n, ran, left_out = int(found.get("cross_org_reads", -1)), int(found["ran"]), found["left_out"]
+    n = found["cross_org_reads"]
+    left_out = found["left_out"]
     named = [f"{case} ({LEAKAGE_LEFT_OUT.get(case, 'not listed')})" for case in left_out]
     checks = [
-        _check("cross-org reads", n == 0, f"{n} over {ran} cases"),
+        _check("cross-org reads", n == 0, f"{n} over {found['ran']} cases"),
         _check(
             "cases left out", set(left_out) <= set(LEAKAGE_LEFT_OUT), ", ".join(named) or "none"
         ),

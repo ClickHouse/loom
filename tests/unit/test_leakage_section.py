@@ -7,6 +7,7 @@ writes none."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,13 @@ def suite(pytester: pytest.Pytester) -> pytest.Pytester:
         def test_skipped():
             pass
         """,
-        test_other="def test_other_fails():\n    assert False\n",
+        test_other="""
+        def test_other_fails():
+            assert False
+
+        def test_other_left_out():
+            pass
+        """,
     )
     pytester.syspathinsert(ROOT)
     return pytester
@@ -178,11 +185,15 @@ def test_a_run_that_names_cases_by_id_or_runs_under_xdist_is_refused(
 
 
 def test_only_the_leakage_files_cases_count(suite: pytest.Pytester) -> None:
+    # Another file's case that fails does not count, and one deselected is not named.
     found = _section(
-        suite, "test_cross_principal_leakage.py", "test_other.py", "-k", "clean or other"
+        suite, "test_cross_principal_leakage.py", "test_other.py", "-k", "clean or other_fails"
     )
-    assert found is not None and (found["cross_org_reads"], found["ran"]) == (0, 1)
-    assert "test_other_fails" not in found["left_out"]
+    assert found == {
+        "cross_org_reads": 0,
+        "ran": 1,
+        "left_out": ["test_planted_cross_org_read", "test_skipped", "test_unseeded"],
+    }
 
 
 def test_a_run_in_which_no_case_ran_leaves_no_section(suite: pytest.Pytester) -> None:
@@ -190,10 +201,20 @@ def test_a_run_in_which_no_case_ran_leaves_no_section(suite: pytest.Pytester) ->
     assert _section(suite, "test_cross_principal_leakage.py", "-k", "no_such_case") is None
     assert not out.exists()
     # So the gate fails the run as not measured, as it does a section short of a figure.
-    short = ({"cross_org_reads": 0, "left_out": []}, {"cross_org_reads": 0, "ran": 1})
+    short = (
+        {"cross_org_reads": 0, "left_out": []},
+        {"cross_org_reads": 0, "ran": 1},
+        {"ran": 1, "left_out": []},
+    )
     for results in ({}, *({"leakage": section} for section in short)):
         found = gates.leakage(results, gates.Model())
         assert [(c.verdict, c.detail) for c in found.checks] == [("fail", "not measured")]
+
+
+def test_each_case_the_gate_lets_a_run_leave_out_is_a_case_of_the_suite() -> None:
+    text = (ROOT / "tests/integration/test_cross_principal_leakage.py").read_text()
+    cases = set(re.findall(r"^(?:async )?def (test_\w+)\(", text, re.MULTILINE))
+    assert gates.LEAKAGE_LEFT_OUT and set(gates.LEAKAGE_LEFT_OUT) <= cases
 
 
 def test_without_the_option_nothing_is_written(suite: pytest.Pytester) -> None:
