@@ -20,6 +20,24 @@ ClickHouse:
 
 Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
+The server stores no chat with the assistant, so a backup holds none: the dashboard keeps a
+person's chats in that person's browser for 30 days from last use
+([what is kept](../features/memory/retention-and-erasure.md#what-is-kept-and-for-how-long)).
+The chat app keeps its rows, which hold no message text, in a store of its own, a Postgres
+database or a SQLite file ([store modes](../architecture/chat-app.md#store-modes)): they are
+no Loom table, so a Loom backup does not cover them and a restore of Loom's tables leaves
+them as they are. A backup does hold what a chat source copied from a channel the chat app
+answers in, as that source's documents: the questions people posted there, like any other
+message, and the app's answers only where the source's `exclude_authors` does not name
+`answer_app`, which each source starts with
+([authors left out](../features/provenance.md#authors-a-chat-source-leaves-out)).
+`loom.answer_feedback` holds the record of an answer (the hash of its text, the namespaces
+it read, what it cited, its audience and its asker), its labels with their notes and the
+online judge's rows (a label, a verdict for each criterion and a fingerprint), with no text
+of a question or an answer
+([answer feedback](../architecture/assistant.md#answer-feedback)). The table is in the
+`content` group ([native backups](#native-backups)) and comes back with it.
+
 ## Choosing a backup
 
 | Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
@@ -1868,6 +1886,7 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them                                                                                                        |
 | Vocabulary code refs and their confirmations             | from a backup                    | `loom.ontology_code_refs` holds each ref's baseline, its flag and the last confirmation, which no other table holds; the `ontology_code_refs_reconcile` worker writes a row again for a stored ref that has none, baselined at the indexed head, so a change made before the loss flags nothing |
 | The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                                                                                                                                    |
+| The stored finding counts of a namespace                 | from a backup                    | `loom.namespace_finding_counts` is in the `content` group and keeps one row a namespace and UTC day for 400 days; a curator pass stores only the row of the day it started, so nothing writes a lost earlier day again                                                                          |
 | Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                                                                                                                          |
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                                                                                                                       |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                                                                                                               |

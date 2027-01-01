@@ -35384,6 +35384,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1340. **Same-key supersession in a request judges only the rows its caller's labels let it
+      read** (no migration, setting, stored form or wire field;
+      `key_supersession.same_key_scope`, `key_supersession.live_rows`,
+      `key_supersession.keys_held_elsewhere`). For a write made in a request, N reads the
+      written key's older live rows in the namespace under the request's label scope. A
+      row that carries a label removal the caller does not hold, or any entry it does not
+      hold while the removals could not be read, answers as missing: under `newest_wins` N
+      neither retires it nor flags it beside the new row, and no `memory.auto_supersede`
+      or `memory.auto_supersede_refused` record names it; `decision.record` with
+      `supersedes` leaves it live and answers its key as for the rows the caller reads
+      alone (`unknown` for a key that holds no other, where N-1 answered `not_permitted`
+      or retired the row), and an accepted `supersedes` suggestion retires the chosen rows
+      at a key that also holds it, where N-1 retired none there; and outside `newest_wins`
+      it owes the write no judgement of the conflict resolver. The accept's change shows
+      only for such a row written after the suggestion: on both builds the suggestion pass
+      runs with no caller bound and drops a `supersedes` suggestion at a key that holds
+      another live decision. N-1 reads every row of the key: it retires such a row behind
+      the write, or, where the row stands above the write, flags both `conflicted`,
+      answers the write's row `conflicted`, counts its key among a batch's `conflicted`
+      keys and records the row's id, key and identity. A write that runs with no caller
+      bound, such as the extraction queue's replay of a deferred
+      `memory.set_from_messages` or the observe worker's extraction, judges over every row
+      of the key on both builds, as its conflict check does. While both builds serve, the
+      same write can retire or flag a hidden row on an N-1 replica and leave it live on an
+      N one. A row either build retired or flagged stays so until `memory.restore` or a
+      resolution of the pair settles it, as before, so a rollback needs no step.
+      `tests/unit/test_same_key_label_scope.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1340. **A write that stores a memory under a label admitting more readers retires its links
       to the turns stored beside it in the shadow** (no migration, setting or wire field).
       N's `governance.declassify`, its disclosure of a labelled row, N's memory.set or share
