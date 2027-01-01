@@ -15393,7 +15393,7 @@ export interface KnowledgeSourceSync {
   copies_withheld_at?: string;
   /** Only for a source assigned to a worker subject: when its copies are deleted unless its worker verifies the connection first, ISO UTC to the second; once it has… */
   copies_delete_at?: string;
-  /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has… */
+  /** How many live copies of an assigned source are withheld now, as a count of the documents the caller's labels let it read: present while `copies_withheld_at`… */
   copies_withheld?: number | null;
   /** Seconds between the last two sync passes of an assigned source that ended without an error; until the first sync pass of its second listing of the source, the… */
   verified_gap_seconds?: number;
