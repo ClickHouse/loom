@@ -56,6 +56,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger, speaker_items
 from server.erasure.workers import recovery
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain.decision_verdicts import Judged
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources
 from server.observability import audit
@@ -348,8 +349,10 @@ async def test_a_decision_the_erasure_does_not_own_stays(
 ) -> None:
     """Beside the one quoting Ana, a decision that quotes Ben's turn, another writer's
     decision quoting Ana (the erasure purges only the extractor's, and it has no earlier
-    version to scrub), and one whose row serves under the namespace's name (the erasure
-    that completed read it there and judged it) are not purged."""
+    version to scrub), and one whose row serves under the namespace's name are not
+    purged: the judgement reads only decisions stored in the shadow, and one served under
+    the namespace's name is the erasure's own, or one moved back there since, which stays
+    out of its reach."""
     w = _world(monkeypatch)
     hers = _mined(w, "d1", 1, sw.SHIP)
     if whose == "another-persons-words":
@@ -406,14 +409,14 @@ async def test_a_confirmed_purge_is_recorded_and_not_purged_again(
     assert _counts(w) == [(2, 0, 0)]
 
 
-async def test_a_key_written_again_after_its_purge_was_left_unconfirmed_stays(
+async def test_a_key_stored_again_after_its_purge_was_left_unconfirmed_is_judged_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One judgement leaves d1's purge unconfirmed (its heads are gone) and confirms d2's.
-    A write then stores d1 again: the next judgement's purge finds d1's head in the
-    shadow at a version it never judged, so it takes d1's rows under the namespace's name
-    alone and leaves d1 unconfirmed, which the judgement records as moved, leaving the
-    erasure unmarked; the one after marks it, d1 counted as kept."""
+    """One judgement leaves d1's purge unconfirmed (its heads are gone, so the walk no
+    longer finds it) and confirms d2's. The extractor then stores d1 again in the shadow:
+    its edges still serve, so the next walk finds it, judges it again from its current row
+    and purges it over the heads it read then, and the erasure is marked with both
+    counted as purged."""
     w = _world(monkeypatch)
     d1 = _mined(w, "d1", 1, sw.SHIP)
     d2 = _mined(w, "d2", 1, sw.SHIP)
@@ -421,14 +424,98 @@ async def test_a_key_written_again_after_its_purge_was_left_unconfirmed_stays(
     assert not await _judge(w)
     assert w.purged_keys == [[d1.key, d2.key]] and not _marked(w)
     w.unconfirmed = set()
-    w.decision_heads[d1.key] = (TOMBSTONE, COMPLETED_NS + 9)
-    assert not await _judge(w)
-    assert w.purged_keys == [[d1.key, d2.key], [d1.key]] and not _marked(w)
-    assert _verdict(w, d1) == {"moved": True, "rev": 2}
-    assert w.decision_heads[d1.key] == (None, COMPLETED_NS + 9)
+    again = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 9)
+    w.decision_heads[again.key] = (None, COMPLETED_NS + 9)
     assert await _judge(w)
     assert w.purged_keys == [[d1.key, d2.key], [d1.key]] and _marked(w)
-    assert w.decision_heads[d1.key] == (None, COMPLETED_NS + 9)
+    assert _verdict(w, d1) == {
+        "purge": True,
+        "at": None,
+        "there": COMPLETED_NS + 9,
+        "purged": True,
+        "rev": 3,
+    }
+    assert _counts(w) == [(2, 0, 0)]
+
+
+async def test_a_persons_write_between_the_walk_and_the_purge_keeps_every_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ana's colleague edits d1 in the shadow after the walk judged it for the purge: the
+    purge finds the head there moved before it deletes anything under either name, so d1
+    keeps its rows, records and edges, and is recorded as moved. The next walk finds it,
+    judges it again as the colleague's since the completion, and keeps it with only its
+    quoting version from before the completion scrubbed."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.settle_writes[f.key] = (COMPLETED_NS + 7, "human:ben")
+    assert not await _judge(w)
+    assert _purged(w) == [] and not _marked(w)
+    assert _verdict(w, f) == {"moved": True, "rev": 2}
+    # The edit, as the next walk reads the decision's versions and history.
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(3,)),
+        sw.version("r1", "Ship it later", current=True, memory_versions=(COMPLETED_NS + 7,)),
+    ]
+    w.people_written[f.key] = COMPLETED_NS + 7
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert _verdict(w, f) == {
+        "purge": False,
+        "at": TOMBSTONE,
+        "there": COMPLETED_NS + 7,
+        "rev": 3,
+    }
+    assert w.kept_changes == [("restamp", f.key, (["r0"], [])), ("scrub", f.key, {"r0": [3]})]
+    assert _counts(w) == [(0, 1, 0)]
+
+
+async def test_a_persons_write_after_the_purge_took_its_records_is_kept_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write of d1 in the shadow lands after the purge's deletes under the namespace's
+    name, which took its records: the purge keeps its rows there, leaves it unconfirmed
+    and answers it as written since, recorded as moved. The next walk finds it with no
+    record version, written by a person since the completion: its quotes of Ana's words
+    are emptied and its memory versions up to the completion redacted, and it stays."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.late_writes[f.key] = (COMPLETED_NS + 7, "human:ben")
+    assert not await _judge(w)
+    assert _purged(w) == [f.key] and not _marked(w)
+    assert _verdict(w, f) == {"moved": True, "rev": 2}
+    assert w.kept_changes == []
+    assert await _judge(w)
+    assert _purged(w) == [f.key] and _marked(w)
+    assert w.kept_changes == [("whole", f.key, (COMPLETED_NS, [sw.SHIP]))]
+    assert _verdict(w, f) == {"purge": False, "at": None, "there": COMPLETED_NS + 7, "rev": 3}
+    assert _counts(w) == [(0, 1, 0)]
+
+
+async def test_a_decision_with_no_record_version_a_person_wrote_is_kept_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision with no record version, whose row in the shadow a person wrote since the
+    completion and whose edges quote Ana, is not purged: the quotes of Ana's words are
+    emptied and its memory versions up to the completion redacted; one the extractor
+    wrote is purged whole."""
+    w = _world(monkeypatch)
+    hers = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 5)
+    mined = _mined(w, "d2", 1, sw.SHIP)
+    for f in (hers, mined):
+        w.decision_versions[f.key] = []
+        w.decision_texts[f.key] = [sw.SHIP, "the team agreed"]
+        w.judged[f.key] = Judged("", versioned=False)
+    w.head_actors[hers.key] = "human:ada"
+    assert await _judge(w)
+    assert _purged(w) == [mined.key] and _marked(w)
+    assert w.kept_changes == [("whole", hers.key, (COMPLETED_NS, [sw.SHIP]))]
+    assert _verdict(w, hers) == {
+        "purge": False,
+        "at": TOMBSTONE,
+        "there": COMPLETED_NS + 5,
+        "rev": 1,
+    }
     assert _counts(w) == [(1, 1, 0)]
 
 

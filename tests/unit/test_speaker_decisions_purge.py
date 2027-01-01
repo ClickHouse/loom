@@ -9,14 +9,27 @@ key written since its judgement purged, or taken for one whose purge waits."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.memory.app import decision_purge, speaker_decisions
+from server.memory.domain.lineage import (
+    ERASURE_CAUSE,
+    CheckFlag,
+    Quote,
+    flags_to_json,
+    quotes_to_json,
+)
+from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources
+from server.memory.store.decision_sources import _unquoted
+from tests.unit import speaker_world as sw
 
 _A = ("eng", "extractor", "-", "-", "decision:a")
 _B = ("eng", "extractor", "-", "-", "decision:b")
@@ -144,30 +157,114 @@ async def test_a_purge_over_held_heads_leaves_a_key_written_since(
     ]
 
 
-async def test_a_key_whose_head_under_the_other_name_moved_is_told_from_one_that_waits(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_key_whose_head_under_the_other_name_moved_is_not_purged_again(
+    store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A purge leaves a key whose head under the other name stands at another version than
-    its caller judged unconfirmed rather than naming it (`_purge_other_name`): `purge_held`
-    reads the heads of the keys left and leaves that key out, where a key whose head there
-    is gone, or stands where it was judged, waits."""
+    """A purge leaves a key whose head under the other name moved after the namespace's
+    deletes unconfirmed (`_purge_other_name`): `purge_over` reads the heads there of the
+    keys left before it waits, answers that key as written since and purges only the rest
+    again, where a key whose head there is gone, or stands where it was judged, waits."""
     _c = ("eng", "extractor", "-", "-", "decision:c")
     _d = ("eng", "extractor", "-", "-", "decision:d")
+    calls: list[list[Any]] = []
 
-    async def purge(org: str, keys: list[Any], **kw: Any) -> list[Any]:
-        return [k for k in keys if k != _A]
+    async def purge_decisions(org: str, keys: list[Any], **kw: Any) -> int:
+        calls.append(list(keys))
+        return int(_A in keys)
 
-    async def head_rows(org: str, keys: list[Any]) -> dict[Any, Any]:
-        heads = {
-            _B: (None, speaker_decisions.Head(7, "human:ada")),
-            _c: (None, speaker_decisions.Head(8, "")),
-            _d: (None, None),
-        }
-        return {k: heads[k] for k in keys}
+    async def edges_of_decisions(org: str, keys: list[Any]) -> dict[Any, list[Any]]:
+        return {k: [SimpleNamespace(state="live")] for k in keys if k != _A}
 
-    monkeypatch.setattr(speaker_decisions, "purge", purge)
-    monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
-    held = {_A: (5, 9), _B: (None, 4), _c: (3, 8), _d: (3, 6)}
-    keys = [_d, _c, _B, _A]
-    left, moved = await speaker_decisions.purge_held("o", keys, held, erasure_id="e1")
+    async def rows_under_other_name(identities: list[Any]) -> dict[Any, Any]:
+        there = {_B: 7, _c: 8}
+        return {i: SimpleNamespace(version=there[i[1:]]) for i in identities if i[1:] in there}
+
+    monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
+    monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
+    held = {"decision:b": 4, "decision:c": 8, "decision:d": 6}
+    left, moved = await speaker_decisions.purge_over(
+        "o", [_d, _c, _B, _A], erasure_id="e1", held_at={}, held_there=held
+    )
     assert (left, moved) == ([_c, _d], [_B])
+    assert calls[0] == [_A, _B, _c, _d] and len(calls) > 1
+    assert all(c == [_c, _d] for c in calls[1:])
+
+
+async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision with no record version that a person wrote since the erasure completed
+    is kept whole: under the review leases of its memory key, the quotes of its edges that
+    hold her words go, with the speaker her keys name, and its memory versions under both
+    names up to the completion are redacted; one after it stays."""
+    calls: list[Any] = []
+
+    @asynccontextmanager
+    async def rewrite_lease(org: str, key: Any) -> AsyncIterator[None]:
+        calls.append(("lease", key))
+        yield
+
+    async def stamp_quotes(org: str, key: Any, quoted: Any, **kw: Any) -> int:
+        texts = ["Ana: ship it", "Ben: later"]
+        calls.append(("stamp", key, [t for t in texts if quoted(t)], kw))
+        return 0
+
+    async def writer_versions(org: str, ns: str, writers: list[Any], **kw: Any) -> Any:
+        assert kw == {"every_name": True}
+        return {writers[0]: [SimpleNamespace(version=v) for v in (3, 10, 12)]}
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        calls.append(("redact", key, sorted(versions), kw))
+        return 0
+
+    monkeypatch.setattr(speaker_decisions, "rewrite_lease", rewrite_lease)
+    monkeypatch.setattr(decision_sources, "stamp_quotes", stamp_quotes)
+    monkeypatch.setattr(speaker_decisions.records, "writer_versions", writer_versions)
+    monkeypatch.setattr(decision_purge, "redact_decision_versions", redact)
+    left = await speaker_decisions.keep_whole(
+        "o",
+        _A,
+        lambda text: text.startswith("Ana"),
+        10,
+        person_keys={"p1"},
+        redacted_by="speaker-erasure",
+    )
+    assert left == 0
+    assert calls == [
+        ("lease", _A),
+        ("stamp", _A, ["Ana: ship it"], {"person_keys": {"p1"}, "cause": ERASURE_CAUSE}),
+        (
+            "redact",
+            _A,
+            [3, 10],
+            {"reason": ERASURE_SCRUB_REASON, "redacted_by": "speaker-erasure"},
+        ),
+    ]
+
+
+def test_a_stamp_by_quote_drops_her_quotes_and_a_speaker_left_with_none() -> None:
+    """The quotes a stamp by quote takes, with the check flags on them: an edge left with
+    a quote keeps its speaker unless its person keys are hers, one left with none loses
+    it, and one it changes nothing of is not rewritten."""
+    f = sw.decision("d1", "zoom://m/1")
+    edge = sw.mined_edge(f, "eng", "zoom://m/1", 2, 1)
+    hers = Quote("Ana: ship it", 1, "", None, None, None, "")
+    his = Quote("Ben: later", 2, "", None, None, None, "")
+    flag = CheckFlag("name", "Ben", "quote", 1, 0, 3, None, None, "")
+    both = replace(
+        edge, quotes=(hers, his), check_flags=(flag,), speaker="Ben", speaker_keys=("b",)
+    )
+
+    def quoted(text: str) -> bool:
+        return text.startswith("Ana")
+
+    values = _unquoted(both, quoted, {"a"}, ERASURE_CAUSE)
+    assert values is not None
+    assert values[0] == quotes_to_json([his]) and values[2:] == ("Ben", ["b"], ERASURE_CAUSE)
+    assert values[1] == flags_to_json([replace(flag, quote_index=0)])
+    named = replace(both, speaker_keys=("a",))
+    assert _unquoted(named, quoted, {"a"}, ERASURE_CAUSE)[2:4] == ("", [])  # type: ignore[index]
+    only = replace(edge, quotes=(hers,), speaker="Ana", speaker_keys=("x",))
+    assert _unquoted(only, quoted, {"a"}, ERASURE_CAUSE)[2:4] == ("", [])  # type: ignore[index]
+    assert _unquoted(replace(edge, quotes=(his,), speaker="Ben"), quoted, {"a"}, "") is None

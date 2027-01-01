@@ -272,10 +272,11 @@ async def purge_decisions(
     judges any other marked row from the row at each turn, purging it once nothing
     freezes it. `held_at` and `held_there`: the version of each key's head under the
     namespace's name and under its other name as the caller read and judged them, a key
-    with none left out: a group deletes only while each head under the namespace's name
-    still stands at that version or is gone, else HeadsMoved names the keys written
-    since, and a key whose head under the other name moved keeps its rows there and is
-    left unconfirmed (`purge_keys`)."""
+    with none left out: the namespace's group deletes only while each head under either
+    name still stands at that version or is gone, else HeadsMoved names the keys written
+    since, whose rows and records under both names stay (`purge_keys`' `there_first`); a
+    key whose head under the other name moves after that group's deletes keeps its rows
+    there and is left unconfirmed (`_purge_other_name`)."""
     confirmed = await purge_keys(
         org,
         keys,
@@ -290,6 +291,7 @@ async def purge_decisions(
         kept_there=kept_there,
         held_at=held_at,
         held_there=held_there,
+        there_first=held_there is not None,
     )
     return len(confirmed)
 
@@ -572,6 +574,7 @@ async def purge_keys(
     both_names: bool = False,
     held_there: Mapping[str, int] | None = None,
     kept_there: Mapping[str, str] = NONE_KEPT,
+    there_first: bool = False,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -609,8 +612,12 @@ async def purge_keys(
     confirmed once the namespace's name reads clean, so their edges read `deleted` while
     that row stands, each carrying that mark in `kept_by` (`_confirm`), under an erasure
     cause too, for the lineage worker's residue pass to find the row left there, where
-    the confirm of an erasure deletes every edge of every other key. Answers the keys
-    confirmed."""
+    the confirm of an erasure deletes every edge of every other key. `there_first`: with
+    `held_there`, the namespace's group checks the heads under the other name too, where
+    it checks `held_at`'s, so a key written there since its caller's read keeps every row
+    and record under both names, HeadsMoved naming it (a speaker erasure's judgement,
+    which judges such a key again from its rows); without it only the steps there check
+    them. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     # An erasure's confirm deletes every edge of its keys, labels too, once it took both
@@ -636,6 +643,7 @@ async def purge_keys(
                     tag=tag,
                     head_ids=head_ids,
                     held_at=held_at,
+                    held_there=held_there if there_first and both_names else None,
                     with_ids=with_ids,
                 )
                 if both_names and (there := [k for k in done if k not in kept_there]):
@@ -1075,6 +1083,7 @@ async def _purge_group(
     tag: str = "",
     head_ids: dict[str, str] | None = None,
     held_at: Mapping[str, int] | None = None,
+    held_there: Mapping[str, int] | None = None,
     with_ids: Mapping[str, Collection[str]] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
@@ -1090,13 +1099,16 @@ async def _purge_group(
     `head_ids`: filled with the id of each key's newest row as read before any delete, which
     names its review lease. `held_at`: the head version of each key its caller read under
     the key's review lease, which the group checks before it prunes the names its rows hold
-    and again inside the fence before its deletes (`_unmoved`). `with_ids`: memory ids the
+    and again inside the fence before its deletes (`_unmoved`). `held_there`: the version
+    of the newest row under each key's other name its caller read, checked with `held_at`,
+    so a key written there since keeps its rows here too. `with_ids`: memory ids the
     caller found at each key beyond those its versions and head hold, taken with the key,
     and then counted by the residue check in every table a delete by id takes
     (`store.BY_ID_TABLES`); an id a row of the namespace at another key holds is left out of
     every step by id, so that decision keeps what its id names, unless a head of the group's
     keys holds it (`_own_ids`)."""
     identities = [(org, namespace, *identity, k) for k in group]
+    judged = [(identities, held_at), ([other_name(i) for i in identities], held_there)]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
     with decision_reads():
@@ -1121,8 +1133,9 @@ async def _purge_group(
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends
-        if held_at is not None:
-            await _unmoved(identities, held_at)
+        for idents, versions in judged:
+            if versions is not None:
+                await _unmoved(idents, versions)
         if labels:
             await _record_labels(org, identities, uncertain)
         # A write since the prune, which the fence now holds back, may add a name.
@@ -1158,9 +1171,10 @@ async def _purge_group(
         uncertain(False)
 
     await _projections_landed(org, namespace)
-    if held_at is not None:
-        # Before the prune too: a group whose heads moved keeps the names they hold.
-        await _unmoved(identities, held_at)
+    for idents, versions in judged:
+        if versions is not None:
+            # Before the prune too: a group whose heads moved keeps the names they hold.
+            await _unmoved(idents, versions)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):

@@ -447,14 +447,7 @@ PURGE_SETTLE_S: Final = 30.0  # not a setting: the caller's next call purges the
 PURGE_POLL_S: Final = 0.5  # not a setting: the wait between two reads of the mutations
 
 
-async def purge(
-    org: str,
-    keys: Sequence[MemoryKey],
-    *,
-    erasure_id: str,
-    held_at: Mapping[str, int] | None = None,
-    held_there: Mapping[str, int] | None = None,
-) -> list[MemoryKey]:
+async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
     """Every version and copy of these decisions, frozen ones included, in batches; the
     vectors are rebuilt at the next hourly audit. `purge_decisions` takes its own fence,
     so the caller holds none. Keys a call leaves unconfirmed (a mutation still running, a
@@ -462,10 +455,28 @@ async def purge(
     run no mutation, for up to `PURGE_SETTLE_S`. Idempotent. Answers the keys still
     unconfirmed: their heads are gone, so no read finds them again, and the caller keeps
     them for its next call. The lineage link erase and the holders' sets the purge sends
-    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`). `held_at`, `held_there`: the head
-    versions its caller judged, under the namespace's name and its other name, of keys of
-    one namespace (`purge_decisions`); HeadsMoved names the keys written since."""
+    are the speaker erasure's (`SPEAKER_ERASURE_ACTOR`)."""
+    left, _moved = await purge_over(org, keys, erasure_id=erasure_id)
+    return left
+
+
+async def purge_over(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    erasure_id: str,
+    held_at: Mapping[str, int] | None = None,
+    held_there: Mapping[str, int] | None = None,
+) -> tuple[list[MemoryKey], list[MemoryKey]]:
+    """`purge` over the head versions its caller judged, under the namespace's name and
+    its other name, of keys of one namespace (`purge_decisions`): HeadsMoved names a key
+    written under either name before the namespace's group deletes anything. A key whose
+    head under the other name moves after that group's deletes keeps its rows there and
+    is left unconfirmed (`_purge_other_name`); one read of the heads there of the keys
+    left, before each wait, leaves such a key out of the calls after it. Answers the keys
+    still unconfirmed and those left out."""
     left = sorted(set(keys))
+    moved: list[MemoryKey] = []
     deadline = time.monotonic() + PURGE_SETTLE_S
     while left:
         done = 0
@@ -482,11 +493,29 @@ async def purge(
                     held_there=held_there,
                 )
         if done >= len(left):
-            return []
+            return [], moved
         left = await _unconfirmed(org, left)
+        if held_there is not None and left:
+            since = await _written_there(org, left, held_there)
+            moved += since
+            left = [k for k in left if k not in since]
         if not left or not await _settled(deadline):
             break
-    return left
+    return left, moved
+
+
+async def _written_there(
+    org: str, keys: Sequence[MemoryKey], held_there: Mapping[str, int]
+) -> list[MemoryKey]:
+    """The keys whose newest row under the other name stands at another version than
+    `held_there` names, or stands where it names none: a write since the caller's read. A
+    key with no row there passes, its rows going already. One row read."""
+    rows = await decision_purge.rows_under_other_name([(org, *k) for k in keys])
+    return [
+        k
+        for k in keys
+        if (row := rows.get((org, *k))) is not None and int(row.version) != held_there.get(k[4])
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -553,13 +582,11 @@ async def written_since(org: str, keys: Collection[MemoryKey], since: int) -> se
 async def purge_held(
     org: str, keys: Sequence[MemoryKey], held: Mapping[MemoryKey, HeldAt], *, erasure_id: str
 ) -> tuple[list[MemoryKey], list[MemoryKey]]:
-    """`purge` over the heads a judgement read (`held`, the `held_at` of its `head_rows`),
+    """`purge_over` the heads a judgement read (`held`, the `held_at` of its `head_rows`),
     a namespace at a time: a key whose head under either name stands at another version,
-    or stands where the judgement read none, was written since and is left out.
-    HeadsMoved names such a key under the namespace's name; under its other name the
-    purge keeps the key's rows there and leaves it unconfirmed (`_purge_other_name`), and
-    one read of the heads of the keys left unconfirmed tells it apart from a key whose
-    purge waits. Answers the keys still unconfirmed and those left out."""
+    or stands where the judgement read none, was written since and is left out, and the
+    rest purged again without it. Answers the keys still unconfirmed and those left
+    out."""
     left: list[MemoryKey] = []
     moved: list[MemoryKey] = []
     for _ns, page in sorted(by_namespace(set(keys)).items()):
@@ -568,19 +595,51 @@ async def purge_held(
             at = {k[4]: v for k in todo if (v := held[k][0]) is not None}
             there = {k[4]: v for k in todo if (v := held[k][1]) is not None}
             try:
-                waits = await purge(org, todo, erasure_id=erasure_id, held_at=at, held_there=there)
+                waits, since = await purge_over(
+                    org, todo, erasure_id=erasure_id, held_at=at, held_there=there
+                )
             except decision_purge.HeadsMoved as e:
-                since = [k for k in todo if k[4] in e.keys]
-                moved += since
-                todo = [k for k in todo if k not in since]
+                written = [k for k in todo if k[4] in e.keys]
+                moved += written
+                todo = [k for k in todo if k not in written]
                 continue
-            if waits:
-                now = await head_rows(org, waits)
-                since = [k for k in waits if (h := now[k][1]) and h.version != held[k][1]]
-                moved += since
-                left += [k for k in waits if k not in since]
+            left += waits
+            moved += since
             break
     return left, moved
+
+
+async def keep_whole(
+    org: str,
+    key: MemoryKey,
+    quoted: Callable[[str], bool],
+    bound: int,
+    *,
+    person_keys: Collection[str],
+    redacted_by: str,
+) -> int:
+    """A decision with no record version that a person wrote since an erasure completed
+    (`bound`, the writer's clock), kept as the erasure keeps one it judges version by
+    version with that bound: under the review leases of every writer's row at its memory
+    key (`rewrite_lease`), the quotes of its edges that hold the person's words (`quoted`)
+    emptied under the erasure cause, with the speaker of an edge left with no quote or
+    naming one of `person_keys`, then its memory versions at or below `bound`, under both
+    names, redacted as `scrub_versions` redacts one. A version above it, the person's
+    among them, stays as written. Idempotent. Answers what it left (an edge rewritten
+    since its read, a version refused as the row's live head), which the caller runs it
+    again for."""
+    namespace, agent, user_id, session_id, memory_key = key
+    async with rewrite_lease(org, key):
+        left = await store.stamp_quotes(
+            org, key, quoted, person_keys=person_keys, cause=ERASURE_CAUSE
+        )
+        writer = (agent, user_id, session_id, memory_key)
+        with decision_reads():
+            held = await records.writer_versions(org, namespace, [writer], every_name=True)
+        versions = {v.version for v in held.get(writer, []) if v.version <= bound}
+        return left + await decision_purge.redact_decision_versions(
+            org, key, versions, reason=ERASURE_SCRUB_REASON, redacted_by=redacted_by
+        )
 
 
 async def _unconfirmed(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:

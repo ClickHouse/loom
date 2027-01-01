@@ -419,10 +419,14 @@ class World:
     # key -> the versions of a decision's head under its namespace's name and under its
     # other name (the writer's clock, nanoseconds), None where it has none; (None, None)
     # for one not named. A purge takes both; one handed the versions its caller read
-    # refuses a key whose head under the namespace's name stands at another
-    # (`decision_purge.HeadsMoved`), and leaves one whose head under the other name does
-    # unconfirmed, with that head.
+    # refuses a key whose head under either name stands at another
+    # (`decision_purge.HeadsMoved`).
     decision_heads: dict[MemoryKey, tuple[int | None, int | None]] = field(default_factory=dict)
+    # key -> (version, actor) of a write of the decision's row under its other name that
+    # lands between a judgement's walk and its purge, or after the purge's deletes under
+    # the namespace's name (which take its records), before those under the other name
+    settle_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
+    late_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
     # key -> who wrote a decision's head under its other name; the extractor ('') for
     # one not named
     head_actors: dict[MemoryKey, str] = field(default_factory=dict)
@@ -1098,35 +1102,74 @@ class World:
                 for at, h in zip(heads, held, strict=True)
             )
 
-        async def purge(
+        def write(k: MemoryKey, there: int, actor: str) -> None:
+            """A write of the decision's row under its other name, at `there`."""
+            w.decision_heads[k] = (w.decision_heads.get(k, (None, None))[0], there)
+            w.head_actors[k] = actor
+
+        async def purge_over(
             org: str,
             keys: Sequence[MemoryKey],
             *,
             erasure_id: str,
             held_at: Mapping[str, int] | None = None,
             held_there: Mapping[str, int] | None = None,
-        ) -> list[MemoryKey]:
+        ) -> tuple[list[MemoryKey], list[MemoryKey]]:
             w.calls.append("purge_decisions")
-            if since := sorted(k[4] for k in keys if moved(k, (held_at, None))):
+            for k, (there, actor) in sorted(w.settle_writes.items()):
+                if k in keys:
+                    write(k, there, actor)
+                    del w.settle_writes[k]
+            # The namespace's group checks both names before it deletes anything.
+            if since := sorted(k[4] for k in keys if moved(k, (held_at, held_there))):
                 raise decision_purge.HeadsMoved(since)
             w.purged_keys.append(list(keys))
-            # A key whose head under the other name moved keeps its rows there and is left
+            # A write under the other name after that group's deletes: its rows and records
+            # under the namespace's name are gone, and the key keeps its row there,
             # unconfirmed (`decision_purge._purge_other_name`).
-            there = {k for k in keys if moved(k, (None, held_there))}
+            late = {k for k in keys if k in w.late_writes}
             for k in keys:
-                if k in there:
-                    w.decision_heads[k] = (None, w.decision_heads[k][1])
-                else:
-                    w.decision_heads.pop(k, None)
-            # Every head goes, confirmed or not, so no later find_decisions finds one.
+                w.decision_heads.pop(k, None)
+            for k in sorted(late):
+                write(k, *w.late_writes.pop(k))
+                # Judged whole from then on, by the texts its versions held.
+                said = [t for v in w.decision_versions.get(k, []) for t in version_texts(v)]
+                w.decision_texts.setdefault(k, said)
+                w.decision_versions[k] = []
+                w.judged[k] = Judged("", versioned=False)
+            # A key leaves the walk once it is confirmed or both its heads are gone.
+            gone = set(keys) - late
             for uri, found in w.quoting.items():
-                w.quoting[uri] = [f for f in found if f.key not in keys]
+                w.quoting[uri] = [f for f in found if f.key not in gone]
             for at, mined in w.mined.items():
-                w.mined[at] = [m for m in mined if m[0].key not in keys]
-            w.stored_keys -= set(keys) - w.unconfirmed - there
-            for k in set(keys) - w.unconfirmed - there:
+                w.mined[at] = [m for m in mined if m[0].key not in gone]
+            w.stored_keys -= gone - w.unconfirmed
+            for k in gone - w.unconfirmed:
                 w.people_rows.pop(k, None)
-            return sorted(set(keys) & (w.unconfirmed | there))
+            left = sorted(set(keys) & (w.unconfirmed | late))
+            if held_there is None:
+                return left, []
+            # The read of the heads there before the wait.
+            since_there = [k for k in left if moved(k, (None, held_there))]
+            return [k for k in left if k not in since_there], since_there
+
+        async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
+            left, _moved = await purge_over(org, keys, erasure_id=erasure_id)
+            return left
+
+        async def keep_whole(
+            org: str,
+            key: MemoryKey,
+            quoted: Any,
+            bound: int,
+            *,
+            person_keys: Any,
+            redacted_by: str,
+        ) -> int:
+            leased("whole", key)
+            said = [t for t in w.decision_texts.get(key, []) if quoted(t)]
+            w.kept_changes.append(("whole", key, (bound, said)))
+            return w.stamp_left
 
         async def decision_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
             # The served row of each decision with texts or versions, where it is stored.
@@ -1407,6 +1450,8 @@ class World:
         monkeypatch.setattr(decision_purge, "clear_people", clear_people)
         monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
+        monkeypatch.setattr(speaker_decisions, "purge_over", purge_over)
+        monkeypatch.setattr(speaker_decisions, "keep_whole", keep_whole)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)

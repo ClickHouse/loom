@@ -1851,8 +1851,9 @@ quote the person, and the rewrite kept the documents. The recovery worker judges
 erasure's decisions in the shadow again once, while its records last, purging under the
 erasure's cause what the erasure would have purged over the head versions it judged. A
 row a person wrote or restored since the erasure completed stays, with only its earlier
-quoting versions written before the completion scrubbed, and so does a key written again
-between two judgements ([speaker
+quoting versions written before the completion scrubbed. A key written between the
+judgement's read and its purge keeps its rows, and the next judgement judges it again
+from its current row ([speaker
 erasure](speaker-erasure.md#decisions-version-by-version); [rolling
 upgrades](rolling-upgrades.md), rule 1454).
 

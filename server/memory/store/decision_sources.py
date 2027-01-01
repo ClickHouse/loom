@@ -938,6 +938,28 @@ def _unstamped(
     if supported.isdisjoint(gone):
         return None
     dropped = {n for n, of in enumerate(held) if of and of <= gone}
+    labelled = len(dropped) < len(edge.quotes) and bool(supported - gone)
+    return _stamped(edge, dropped, labelled=labelled, cause=cause)
+
+
+def _unquoted(
+    edge: LineageEdge, quoted: Callable[[str], bool], person_keys: Collection[str], cause: str
+) -> tuple[Any, ...] | None:
+    """`edge`'s `_STAMPED` values with every quote whose text is `quoted` gone, with the
+    check flags on them, and with no speaker once the stamp leaves no quote or while its
+    person keys hold one of `person_keys`; None when the stamp would change none of them."""
+    dropped = {n for n, q in enumerate(edge.quotes) if quoted(q.text)}
+    emptied = bool(dropped) and len(dropped) == len(edge.quotes)
+    labelled = not emptied and set(edge.speaker_keys).isdisjoint(person_keys)
+    return _stamped(edge, dropped, labelled=labelled, cause=cause)
+
+
+def _stamped(
+    edge: LineageEdge, dropped: Collection[int], *, labelled: bool, cause: str
+) -> tuple[Any, ...] | None:
+    """`edge`'s `_STAMPED` values without the quotes at `dropped` and the check flags on
+    them, keeping its speaker and person keys only while `labelled`; None when that
+    changes nothing."""
     kept = [q for n, q in enumerate(edge.quotes) if n not in dropped]
     moved = {
         old: new for new, old in enumerate(n for n in range(len(edge.quotes)) if n not in dropped)
@@ -947,7 +969,6 @@ def _unstamped(
         for f in edge.check_flags
         if f.quote_index is None or f.quote_index in moved
     ]
-    labelled = bool(kept) and bool(supported - gone)
     if not dropped and (labelled or not (edge.speaker or edge.speaker_keys)):
         return None  # nothing to empty
     speaker, keys = (edge.speaker, list(edge.speaker_keys)) if labelled else ("", [])
@@ -981,10 +1002,44 @@ async def stamp_versions(
     landed: an edge rewritten since its read is left for the caller's next read."""
     if not record_ids:
         return 0
+    _items, written = await _stamp(
+        org, key, lambda e: _unstamped(e, record_ids, active_id, cause), ch
+    )
+    return written
+
+
+async def stamp_quotes(
+    org: str,
+    key: MemoryKey,
+    quoted: Callable[[str], bool],
+    *,
+    person_keys: Collection[str],
+    cause: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """Empty, over the version each edge of `key` was read at, the quotes whose text is
+    `quoted` (and the check flags on them), and the speaker and its person keys of an edge
+    left with no quote or whose person keys hold one of `person_keys`, as
+    `stamp_versions` does for a decision with no record version, whose quotes support none.
+    Answers the edges the stamp left: one rewritten since its read, for the caller's next
+    call."""
+    items, written = await _stamp(org, key, lambda e: _unquoted(e, quoted, person_keys, cause), ch)
+    return items - written
+
+
+async def _stamp(
+    org: str,
+    key: MemoryKey,
+    values_of: Callable[[LineageEdge], tuple[Any, ...] | None],
+    ch: _CHClient | None,
+) -> tuple[int, int]:
+    """Each edge of `key` rewritten with its `_STAMPED` values (`values_of`, None to leave
+    it), over the version it was read at. Answers the edges it meant to rewrite and those
+    whose rewrite landed."""
     client = ch or _default_client()
     with own_write_reads():
         edges = (await edges_of_decisions(org, [key], ch=client)).get(key, [])
-    items = [(e, v) for e in edges if (v := _unstamped(e, record_ids, active_id, cause))]
+    items = [(e, v) for e in edges if (v := values_of(e))]
     sql = _rewrite_sql(_STAMP_VALUES, row=_STAMP_ROW)
     written = 0
     for part in ch_params.chunks_multi(items, widths=_stamp_widths):
@@ -1005,7 +1060,7 @@ async def stamp_versions(
                 edge.version + 1,
                 values[0],
             )
-    return written
+    return len(items), written
 
 
 async def unstamped(

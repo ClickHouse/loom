@@ -748,6 +748,43 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
     assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
 
 
+async def test_an_erasure_purge_deletes_nothing_of_a_key_written_in_the_shadow_since(
+    world: _World,
+) -> None:
+    """A speaker erasure's judgement purges a key over the heads it read under both names.
+    Fails when the namespace's group deletes the key's rows and records while its head in
+    the derived shadow stands at a version the judgement never read, as a person's edit
+    there leaves it: the purge there keeps the edit, and the key has lost the records the
+    next judgement judges it by. The head there is checked before the prune and again
+    inside the fence, as the namespace's is, and HeadsMoved names the key."""
+    here = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    there = (ORG, shadow_of("team"), EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {
+        here: _head("m-a", version=5),
+        there: _head("m-a", namespace=shadow_of("team"), version=8),
+    }
+    keys = [_key("team", "decision:a")]
+    args: dict[str, Any] = {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
+    with pytest.raises(app.HeadsMoved) as moved:
+        await app.purge_decisions(
+            ORG, keys, **args, held_at={"decision:a": 5}, held_there={"decision:a": 7}
+        )
+    assert moved.value.keys == ("decision:a",)
+    assert world.prunes == [] and world.fences == []
+    # A write there lands while the group waits for its fence.
+    world.log.clear()
+    world.heads_in_fence = {
+        **world.heads,
+        there: _head("m-a", namespace=shadow_of("team"), version=9),
+    }
+    with pytest.raises(app.HeadsMoved):
+        await app.purge_decisions(
+            ORG, keys, **args, held_at={"decision:a": 5}, held_there={"decision:a": 8}
+        )
+    assert "heads:other@fence" in world.log
+    assert not [step for step in world.log if step.startswith(("pg@", "rows@", "heads_delete"))]
+
+
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m2")}
     world.incarnations = {"decision:a": {"m1"}}
