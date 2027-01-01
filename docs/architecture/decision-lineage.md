@@ -1770,9 +1770,9 @@ written at, so the record keeps the stamp by which a redaction pairs it with a m
 version, and the records' other rows below the new version in the three record tables and
 the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
 call, and an emptied required field is written `absent`. Without `scrub`, a change that
-empties a required field is refused, with nothing of the call written, while the record's
-stored JSON holds a value of it, and while that JSON reads as no object with a member
-beside a `value` row of the field: the row is then the value's only copy. A change that
+empties a required field beside a `value` row of the field is refused, with nothing of the
+call written, while the record's stored JSON holds a value of it, and while that JSON
+reads as no object with a member: the row is then the value's only copy. A change that
 would leave the key two active records is refused, and a call that sets a status lands
 whole or leaves every record: its insert lands only while every record still stands at the
 version read, judged in that one statement, so a swap of the active record never lands

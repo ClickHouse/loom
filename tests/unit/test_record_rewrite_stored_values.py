@@ -16,12 +16,13 @@ row holds while its field is empty; one that keeps an `absent` row beside a valu
 the record's text, which a rewrite whose field rows are not written leaves; and one that
 keeps a `value` row's evidence id over a ref it writes in another text.
 
-A rewrite that is no erasure judges a required field it leaves empty by the record's
-stored text: it is refused while that text holds a value of the field, and writes the
-field `absent` while the text holds none beside a field row that holds one, which a
+Beside a field row that holds a value, a rewrite that is no erasure judges a required
+field it leaves empty by the record's stored text: it is refused while that text holds a
+value of the field, and writes the field `absent` while the text holds none, the pair a
 rewrite whose field rows are not written, or a record write sent an empty text, leaves.
-It is refused too while the text reads as no object with a member, cut short or empty:
-the field rows are then the only copy of the record's values.
+It is refused too while the text reads as no object with a member (cut short, empty, or a
+value that is no object): the field rows are then the only copy of the record's values.
+
 A defect these fail on: a rewrite refused for a required field its record's text already
 holds empty, one that empties a required field whose value the text holds, and one that
 writes `absent` over the field rows of a record whose text reads as no object.
@@ -1163,25 +1164,25 @@ class _NoFieldRows:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_rewrite_that_is_no_erasure_completes_over_a_scrub_that_wrote_no_field_row(
+async def test_a_rewrite_that_is_no_erasure_completes_over_a_rewrite_that_wrote_no_field_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On the tables as the schema declares them: a record with a `value` row for each of
     its fields, the outcome's with an evidence id, and an owner ref that holds the
-    person's key. The erasure form scrubs it and its insert of field rows fails: the
-    record row is written with its texts empty, and FINAL still serves each field row as
-    stored. A rewrite that is no erasure then sets the record's revision, as a settle of
-    the key's versions does. It writes the record. The rows read back are one for each
-    field the text names, all at the one version the rewrite writes, which is the record
-    row's and above the scrub's. Each is compared on its org, namespace, schema, type,
-    state, three values, evidence id, tombstone time and label columns: each emptied
-    text, required or not, `absent` with no value and no evidence id, the category as
-    the `value` its row held, and the owner ref without the key, the scrub's mark and
-    the revision as the values the text holds. Fails when the rewrite is refused for a
-    required text its record's text already holds empty, which refuses every later
-    rewrite of the key that is no erasure, when an emptied text is read back as a
-    `value` or with the evidence id its value held, or when a field is read back in no
-    row, in two, or at another version."""
+    person's key. A rewrite that empties the record's texts writes its record row and not
+    its field rows: the record row holds the texts empty, and FINAL still serves each
+    field row as stored. A rewrite that is no erasure then sets the record's revision, as
+    a settle of the key's versions does. It writes the record. The rows read back are one
+    for each field the text names, all at the one version the rewrite writes, which is
+    the record row's and above the first rewrite's. Each is compared on its org,
+    namespace, schema, type, state, three values, evidence id, tombstone time and label
+    columns: each emptied text, required or not, `absent` with no value and no evidence
+    id, the category as the `value` its row held, and the owner ref without the key, the
+    first rewrite's mark and the revision as the values the text holds. Fails when the
+    rewrite is refused for a required text its record's text already holds empty, which
+    refuses every later rewrite of the key that is no erasure, when an emptied text is
+    read back as a `value` or with the evidence id its value held, or when a field is
+    read back in no row, in two, or at another version."""
     ch = _on_tables(tmp_path, monkeypatch)
     whole = {**SAID, "alternatives": "wait a week"}
     record = {k: v for k, v in _row(OTHER, _text(whole), "active").items() if v is not None}

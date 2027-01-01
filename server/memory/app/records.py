@@ -1655,9 +1655,7 @@ def _restamped_fields(
                     continue
                 written[name] = value = None
         if _empty(value):
-            # The record's JSON says whether it holds a value: a rewrite whose field rows
-            # are not written leaves a `value` row beside none there. A JSON that holds no
-            # member says nothing of the record, and the row is the value's only copy.
+            # The stored JSON says whether the record holds a value; one with no member cannot.
             emptied = valued is not None and (not was or not _empty(was.get(name)))
             if not scrub and spec.get("required") and emptied:
                 raise HTTPException(
@@ -1726,9 +1724,10 @@ async def restamp_records(
     holds one of the keys: the only ones that hold what the changes remove) are then
     deleted, one statement per table for the call (`record_rewrites.delete_below`), and an
     emptied required field is written `absent`; without it, the write is checked as
-    `write_record`'s, and emptying a required field the stored record's JSON holds a value
-    of is refused, with nothing of the call written, and so is one while that JSON reads
-    as no object with a member; one a JSON with members holds no value of is written
+    `write_record`'s, and a change that empties a required field beside a stored `value`
+    row of the field is refused, with nothing of the call written, while the stored
+    record's JSON holds a value of it, and while that JSON reads as no object with a
+    member; beside a JSON with members that holds no value of it, the field is written
     `absent`. In either form a value a change brings is judged as a write's, and one the
     stored record already holds that its field refuses is carried, not refused: a field
     row that holds it is written again as stored, and with no field row the value is
