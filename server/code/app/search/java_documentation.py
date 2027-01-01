@@ -128,8 +128,32 @@ def _forwarded(
     return matches[0] if len(matches) == 1 else ()
 
 
+def _accepts_policy(method: _Method, request: str, flag: str, value: str) -> bool:
+    # A matching boolean signature can still select the opposite policy.
+    params = re.search(rf"\b{method.name} *\(([^()]*)\)", method.declaration)
+    if not params or not _accepts(method, request, ""):
+        return False
+    positions = [
+        i
+        for i, param in enumerate(params[1].split(","))
+        if re.fullmatch(rf"(?:final )?boolean {flag}", param.strip())
+    ]
+    if len(positions) != 1:
+        return False
+    slot = positions[0]
+    calls = [args.split(",") for name, args in _LOCAL.findall(request) if name == method.name]
+    return bool(calls) and all(
+        slot < len(args) and args[slot].strip() in {flag, value} for args in calls
+    )
+
+
 def _policy(
-    ranked: list[CodeUnit], doc: str, text: str, duplicates: list[CodeUnit]
+    ranked: list[CodeUnit],
+    doc: str,
+    text: str,
+    duplicates: list[CodeUnit],
+    request: str,
+    called: str,
 ) -> tuple[int, ...]:
     # A boolean argument can select an enum policy. Require the same constant in
     # a forwarded argument, a link in the class comment and the linked method.
@@ -161,9 +185,11 @@ def _policy(
     source, constant = choices[0]
     if tuple(constant.split(".")) not in links:
         return ()
+    if called == source.name and not _accepts_policy(source, request, flag, value):
+        return ()
     local = set(_METHOD_LINK.findall(doc))
     targets = [
-        m.index
+        m
         for m in methods
         if m.name != source.name
         and (param := re.search(rf"\b{m.name} *\( *(?:final )?(\w+) \w+ *\)", m.declaration))
@@ -172,10 +198,13 @@ def _policy(
     ]
     if len(targets) != 1:
         return ()
-    unit = ranked[targets[0]]
+    target = targets[0]
+    if called == target.name and not _accepts(target, request, ""):
+        return ()
+    unit = ranked[target.index]
     if any(u.path == unit.path and u.symbol == unit.symbol for u in duplicates):
         return ()
-    return source.index, targets[0]
+    return source.index, target.index
 
 
 def _string_calls(
@@ -344,7 +373,7 @@ def _group(
             if (
                 len(calls) == 1
                 and not re.search(r"\.\w+ *\(", request)
-                and (pair := _policy(ranked, doc, text, duplicates))
+                and (pair := _policy(ranked, doc, text, duplicates, request, next(iter(calls))))
             ):
                 return (*pair, i)
         elif paths:

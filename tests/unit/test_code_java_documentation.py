@@ -243,6 +243,63 @@ async def _serve(
     )
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        'walk("leaf")',
+        "walk()",
+        "walk(1234)",
+        "walk(false)",
+        "walk(true) and walk(false)",
+        "visit()",
+        'visit("leaf")',
+    ],
+)
+async def test_incompatible_policy_call_keeps_the_original_outline(call: str) -> None:
+    rows = _mode()
+    rows[0].body = rows[0].body.replace("int field0;", "String walk(String key);")
+    rows.append(_function(8, "walk", "String walk(String key) { return key; }", "TreeWalker"))
+    rows.extend(_unit(i, f"Peer{i}") for i in range(11, 11 + _POOL_KEEP))
+    query = f"I use TreeWalker with visitLeaves set to true. What does {call} return?"
+    st = _state(1, 2)
+    ordered = await _order(st, rows, query)
+    await _serve(st, ordered, query, 807)
+    assert [u.unit_id for u in ordered[:5]] == list("12345")
+    assert not st.body_group
+    assert "String walk(String key)" in st.result.units[0].body
+    assert st.result.tokens_returned <= 807
+
+
+@pytest.mark.parametrize(
+    ("call", "matches"),
+    [
+        ("walk(false, true)", True),
+        ("walk(true, false)", False),
+        ("walk(false, visitLeaves)", True),
+        ("walk(false, otherFlag)", False),
+        ("visit(node)", True),
+        ("getVisits()", True),
+    ],
+)
+def test_policy_call_checks_the_configured_argument_position(call: str, matches: bool) -> None:
+    rows = _mode()
+    rows[5].body = rows[5].body.replace("final boolean", "boolean verbose, final boolean")
+    st = _state(1, 2)
+    place_java_context(st, rows, _MODE.replace("getVisits()", call), [])
+    assert bool(st.body_group) is matches
+
+
+@pytest.mark.parametrize(("value", "matches"), [("true", False), ("false", True)])
+def test_explicit_call_must_also_agree_with_a_disabled_flag(value: str, matches: bool) -> None:
+    rows = _mode()
+    rows[4].body = rows[4].body.replace("Traversal#ALL", "Traversal#INNER")
+    rows[6].body = rows[6].body.replace("Traversal.ALL", "Traversal.INNER")
+    st = _state(1, 2)
+    query = _MODE.replace("true", "false").replace("getVisits()", f"walk({value})")
+    place_java_context(st, rows, query, [])
+    assert bool(st.body_group) is matches
+
+
 async def test_linked_comment_excerpt_uses_physical_lines_and_leaves_cursor_intact() -> None:
     rows = _large_mode()
     st = _state(1, 2)
