@@ -29,6 +29,7 @@ from server.embedding._provider import (
     retrying,
     split_cached,
     store,
+    token_ends,
     vector,
 )
 from server.llm import customer
@@ -80,6 +81,9 @@ class GeminiEmbedder:
 
     def count_tokens(self, text: str) -> int:
         return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
     def _content_request(self, text: str) -> dict[str, object]:
         # The batch API needs the qualified `models/<name>` in every request;

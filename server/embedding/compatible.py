@@ -35,6 +35,7 @@ from server.embedding._provider import (
     fit_query,
     refuse_too_long,
     retrying,
+    token_ends,
     vector,
 )
 from server.llm import customer, gateway
@@ -165,6 +166,9 @@ class CompatibleEmbedder:
 
     def count_tokens(self, text: str) -> int:
         return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
     def route_model(self) -> str:
         return self.model_name

@@ -44,7 +44,13 @@ from functools import cache
 from typing import Final, TypedDict
 
 from server.core.hashing import sha256_text
-from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
+from server.core.token_counter import (
+    TRUNCATION_MARK,
+    TokenCounter,
+    TokenEnds,
+    fit_text,
+    longest_fit,
+)
 from server.knowledge.domain.content_class import ContentClass
 from server.knowledge.domain.discussion import TurnMap, speakers_of
 from server.knowledge.domain.doc_lines import line_feeds, line_of
@@ -71,6 +77,7 @@ _BOUNDARIES: Final = tuple(
     re.compile(p) for p in (r"\n\n", r"\n", r"[.!?] |[。！？]", r"\s", r"[、，]")
 )
 _SPACE: Final = re.compile(r"\s")
+_WORD: Final = re.compile(r"\S")
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,7 +330,14 @@ def _plain(
     speakers: tuple[str, ...] = (),
 ) -> list[Window]:
     """The windows of `seg`, which starts at `base` of the planned text, each naming
-    `speakers`; at most one past `max_windows`."""
+    `speakers`; at most one past `max_windows`.
+
+    A counter that says where its tokens end (`TokenEnds`) encodes `seg` once, and a
+    window's end is placed by the tokens of that encoding it reaches into; any other is
+    probed, a count for each candidate end (`longest_fit`). Either way the window found is
+    counted on its text as embedded, context included. Counts are not monotone under
+    merges, so a placed window whose count is past the budget is cut again, shorter by the
+    excess."""
 
     def count(end: int) -> int:
         tokens = counted[end] = counter.count_tokens(embedding_text(header, seg[start:end]))
@@ -333,17 +347,36 @@ def _plain(
         return count(end) <= budget
 
     head = counter.count_tokens(header) if header else 0
+    ends = counter.token_ends(seg) if isinstance(counter, TokenEnds) else []
     out: list[Window] = []
     start, per_token, n = 0, _FIRST_CHARS_PER_TOKEN, len(seg)
     while start < n:
         counted: dict[int, int] = {}
-        guess = start + int((budget - head) * per_token)
         reach = min(n, start + budget * MAX_CHARS_PER_TOKEN)
-        # One character is taken to fit: the context holds at most half the window.
-        end = longest_fit(fits, start + 1, reach + 1, guess)
-        if end < n and (snapped := _snap_back(seg, start, end)) != end and fits(snapped):
-            end = snapped
-        tokens = counted[end] if end in counted else count(end)
+        if ends:
+            # The token the window's first word falls in. Up to its end the window is
+            # counted on its own, with the context: the blank line after the context and
+            # the window's leading blanks are tokenized together.
+            word = _WORD.search(seg, start, min(reach, start + MAX_CHARS_PER_TOKEN))
+            first = bisect_right(ends, word.start() if word else start)
+            lead = counter.count_tokens(embedding_text(header, seg[start : ends[first]]))
+            room = budget
+            while True:
+                last = first + room - lead
+                end = start + 1 if last < first else min(reach, ends[min(last, len(ends) - 1)])
+                if end < n:
+                    end = _snap_back(seg, start, end)
+                tokens = count(end)
+                if tokens <= budget or end == start + 1:
+                    break
+                room -= tokens - budget
+        else:
+            guess = start + int((budget - head) * per_token)
+            # One character is taken to fit: the context holds at most half the window.
+            end = longest_fit(fits, start + 1, reach + 1, guess)
+            if end < n and (snapped := _snap_back(seg, start, end)) != end and fits(snapped):
+                end = snapped
+            tokens = counted[end] if end in counted else count(end)
         out.append(Window(base + start, base + end, header, tokens, speakers))
         if end >= n or len(out) > max_windows:
             break

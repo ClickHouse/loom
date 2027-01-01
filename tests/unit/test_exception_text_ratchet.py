@@ -120,6 +120,10 @@ BASELINE = {
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # encoder_refusal: TokenEncoderUnavailable's text, Loom-written: the outbound check's
+    # refusal or the load error's kind (`caller_text`), and the fix. The doctor prints it and
+    # a refused start logs it; no op answers it.
+    "server/embedding/_provider.py": 1,
     # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
     "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,

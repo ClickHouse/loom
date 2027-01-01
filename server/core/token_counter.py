@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from typing import Final, Protocol
+from typing import Final, Protocol, runtime_checkable
 
 # Appended to a text cut short for embedding; the stored text keeps its whole content.
 TRUNCATION_MARK: Final = "\n…[truncated for embedding]"
@@ -25,6 +25,16 @@ class TokenCounter(Protocol):
         ...
 
     def count_tokens(self, text: str) -> int: ...
+
+
+@runtime_checkable
+class TokenEnds(Protocol):
+    """A counter that also says where each token of a text ends, as a character offset,
+    from one encoding of the text: the cl100k embedders. A chunker then places a window's
+    end by arithmetic on that encoding rather than by counting candidate windows; where the
+    answer is [], it counts them."""
+
+    def token_ends(self, text: str) -> list[int]: ...
 
 
 def longest_fit(

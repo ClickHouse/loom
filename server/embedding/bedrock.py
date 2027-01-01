@@ -23,6 +23,7 @@ from server.embedding._provider import (
     fit_query,
     split_cached,
     store,
+    token_ends,
     vector,
 )
 from server.llm import customer
@@ -124,6 +125,9 @@ class BedrockEmbedder:
 
     def count_tokens(self, text: str) -> int:
         return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
     async def _fetch(self, texts: list[str], purpose: str) -> tuple[list[list[float]], int | None]:
         who = await customer.require()

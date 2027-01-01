@@ -2479,7 +2479,8 @@ def _saved_refusal(setup: ProviderSetupInput) -> EmbedderKeyMissing | EmbedderEx
 
 def require_embedder() -> None:
     """Refuse to start a process whose served embedder cannot embed (`served_refusal`),
-    rather than serve with every embedding call failing. Runs once the saved model
+    or counts with cl100k where that encoding does not load (`encoder_refusal`), rather
+    than serve with every embedding call failing. Runs once the saved model
     configuration is loaded, the first point its keys are known. In the server,
     `require_embedder_before_enrolling` has refused before enrolling where the
     configurations it read tell the same refusal.
@@ -2490,7 +2491,8 @@ def require_embedder() -> None:
     too while the committed configuration is sealed under a sealing root this process does
     not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
     known, and model work is held until the refresh loop opens and applies it."""
-    from server.embedding.embedder import served_refusal
+    from server.embedding._provider import encoder_refusal
+    from server.embedding.embedder import counts_with_cl100k, served_refusal
     from server.insights.app.provider_runtime import (
         refused_configuration,
         sealed_configuration_held,
@@ -2513,6 +2515,9 @@ def require_embedder() -> None:
         return
     if (refused := served_refusal()) is not None:
         _refuse_embedder(refused)
+    if counts_with_cl100k(settings.embedding_model) and (unloaded := encoder_refusal()):
+        logging.getLogger(__name__).error("Embedder: %s", unloaded)
+        raise RuntimeError(f"refusing to start: {unloaded}")
 
 
 async def load_model_configuration() -> None:

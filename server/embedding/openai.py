@@ -21,6 +21,7 @@ from server.embedding._provider import (
     retrying,
     split_cached,
     store,
+    token_ends,
     vector,
 )
 from server.llm import customer, gateway
@@ -118,6 +119,9 @@ class OpenAIEmbedder:
 
     def count_tokens(self, text: str) -> int:
         return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
     def _pinned_width(self) -> int | None:
         """The width the request asks for; ada-002 takes no `dimensions`."""

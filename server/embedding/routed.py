@@ -231,11 +231,10 @@ async def _post(embedder: Routable, choice: Choice, texts: list[str]) -> list[li
         ),
         texts,
     )
-    from server.embedding._provider import count_tokens
     from server.observability.cost_accumulator import report_embed
 
     # The org's own compute: its tokens are counted, at no cost to the deployment.
-    counted = tokens or sum(map(count_tokens, texts))
+    counted = tokens or sum(map(embedder.count_tokens, texts))
     report_embed(embedder.model_name, counted, estimated=not tokens, org_compute=True)
     return vectors
 

@@ -118,6 +118,24 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     return ("llm_provider", PASS, f"{provider} / {model} ({how})")
 
 
+def _doctor_token_encoder_check(ch_ok: bool) -> tuple[str, str, str]:
+    """The `token_encoder` line: FAIL where the served embedder counts its inputs with
+    cl100k and that encoding does not load, as the server then refuses to start
+    (`boot.require_embedder`). The served embedder is the saved configuration's where one
+    serves and ClickHouse answered, else the environment's."""
+    from server.embedding._provider import encoder_refusal
+    from server.embedding.embedder import counts_with_cl100k
+    from server.settings import settings
+
+    saved = _doctor_models_served().saved_embedder if ch_ok else None
+    model = saved.model if saved else str(settings.embedding_model)
+    if not counts_with_cl100k(model):
+        return ("token_encoder", PASS, f"not used: {model} counts with its own tokenizer")
+    if refusal := encoder_refusal():
+        return ("token_encoder", FAIL, refusal)
+    return ("token_encoder", PASS, f"cl100k loaded for {model}")
+
+
 # The erasure saga's ClickStack leg matches OTel rows by a Map
 # value (`Attributes['loom.namespace'] = …`); a `mapValues(...)` bloom filter
 # turns that from a full scan into a granule read. The collector's default
@@ -2141,11 +2159,15 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
-    # key is absent — the runtime then falls back to the echo client.
+    # key is absent — the runtime then falls back to the echo client. Then whether the
+    # served embedder's token count loads.
     if settings_ok:
-        checks.append(_doctor_llm_provider_check())
+        checks += [_doctor_llm_provider_check(), _doctor_token_encoder_check(ch_ok)]
     else:
-        checks.append(("llm_provider", PASS, "skipped (settings did not load)"))
+        checks += [
+            (name, PASS, "skipped (settings did not load)")
+            for name in ("llm_provider", "token_encoder")
+        ]
 
     return checks
 

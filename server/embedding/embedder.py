@@ -409,6 +409,19 @@ def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
     return embedder_refused(model, provider, reason, applied_saved_embedder())
 
 
+# The providers whose embedders count their inputs with cl100k (`_provider.count_tokens`).
+CL100K_PROVIDERS = frozenset({"openai", "compatible", "gemini", "bedrock"})
+
+
+def counts_with_cl100k(model: str) -> bool:
+    """Whether the embedder of `model` counts its inputs with cl100k; False for a model name
+    no provider serves."""
+    try:
+        return provider_for(served_model_label(model)) in CL100K_PROVIDERS
+    except ValueError:
+        return False
+
+
 def served_space() -> str:
     """The embedding space the settings serve, as an org's embedding route is verified for
     it: the fingerprint of their public identity (`embedding_space.public_identity`)."""

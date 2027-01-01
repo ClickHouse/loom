@@ -294,8 +294,8 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
-  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
-  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
+  with cl100k; a Gemini request carries up to 100 inputs. `memory.set` embeds value and
+  key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
@@ -312,11 +312,11 @@ one input may hold (`max_input_tokens`). Nothing past the limit is cut silently:
 | Embedder   | Counts with                                                                  | Limit                                                                                                                                         |
 | ---------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | local      | the model's own tokenizer, special tokens counted; a query counts its prefix | pinned per model (`PinnedModel.max_input_tokens`): 512 for `bge-small`, `bge-base` and `arctic-m-v2`, 256 for `minilm`, 2048 for `qwen3-0.6b` |
-| openai     | cl100k (tiktoken), else about 4 characters a token                           | 8191, the stated limit: cl100k is the model's own tokenizer                                                                                   |
+| openai     | cl100k (tiktoken)                                                            | 8191, the stated limit: cl100k is the model's own tokenizer                                                                                   |
 | gemini     | the same                                                                     | 0.8 of the stated 2048                                                                                                                        |
 | bedrock    | the same                                                                     | 0.8 of the stated 128,000                                                                                                                     |
 | compatible | the same                                                                     | 0.8 of `LOOM_EMBEDDING_MAX_INPUT_TOKENS`; none when it is 0                                                                                   |
-| fake       | the same                                                                     | 8191                                                                                                                                          |
+| fake       | four characters a token, with no tokenizer file                              | 8191                                                                                                                                          |
 
 The 0.8 is a class constant (`COUNT_SHARE`): a provider whose tokenizer is not cl100k can
 count more tokens than Loom does for the same text, and every reader of the limit keeps
@@ -326,6 +326,13 @@ files state; a pin may sit below it. `qwen3-0.6b`'s files state 32,768, and its 
 2048: attention memory grows with the square of the input, about 0.9 GB of activations
 for one 2048-token text on a CPU and about 11 GB for one of 8192. The limit is known
 without the files, which only a count reads.
+
+cl100k reads one BPE file, which tiktoken keeps in the directory `TIKTOKEN_CACHE_DIR`
+names: the server image carries it in `/app/tiktoken`, checked against the sha256 the
+Dockerfile pins, and a source install fetches it at its first use. A process whose served
+embedder counts with cl100k loads it as it starts and refuses to start when it cannot
+(`boot.require_embedder`), as `loom doctor`'s `token_encoder` line fails then: no other
+count stands in for it. The fake embedder reads no file.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose

@@ -1198,7 +1198,7 @@ class _Embedding:
         `billed_tokens` is what the provider actually charged for — it comes
         from the response `usage` block and is the only figure that feeds
         cost. `cached_tokens` is what the in-process LRU served instead, counted
-        locally with tiktoken.
+        locally by the embedder's own count.
 
         The two are deliberately NOT summed into `gen_ai.usage.input_tokens`,
         and cached tokens are deliberately NOT sent to

@@ -246,17 +246,12 @@ class SpendPart:
     input_tokens: int = 0
 
 
-# not a setting: counting tokens holds the event loop, tens of milliseconds at this length.
-_COUNTED_CHARS = 200_000
-
-
 def parts_of_rows(
     rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the provider billed for them: `billed(i)` gives row i's, and a row with none
-    takes no share. Past `_COUNTED_CHARS` in all, every part is weighed by the length of its
-    texts."""
+    the texts the provider billed for them (`weight`): `billed(i)` gives row i's, and a row
+    with none takes no share."""
     from server.observability.run_context import clean_run_id
 
     groups: dict[SpendPart, list[str]] = {}
@@ -275,10 +270,8 @@ def parts_of_rows(
         groups.setdefault(part, []).extend(texts)
     if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
-    counted = sum(len(t) for own in groups.values() for t in own) <= _COUNTED_CHARS
-    measure = weight if counted else _length_weight
     return [
-        dataclasses.replace(part, input_tokens=sum(map(measure, own)))
+        dataclasses.replace(part, input_tokens=sum(map(weight, own)))
         for part, own in groups.items()
     ]
 
@@ -290,18 +283,9 @@ def one_value(values: Iterable[str]) -> str:
 
 
 def weight(text: str) -> int:
-    """`text`'s tokens, for a share of a bill; by its length for a text the tokenizer
-    refuses (one that spells a special token, such as `<|endoftext|>`)."""
-    from server.embedding._provider import count_tokens
-
-    try:
-        return count_tokens(text)
-    except ValueError:
-        return _length_weight(text)
-
-
-def _length_weight(text: str) -> int:
-    """`text`'s tokens at about four characters each."""
+    """`text`'s weight in a share of a bill: its tokens at about four characters each. The
+    bill may be any model's, so no one tokenizer counts it, and a share reads no tokenizer
+    file."""
     return len(text) // 4 + 1
 
 
