@@ -436,12 +436,14 @@ async def ingest(
 async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> None:
     """The timed writes of pair `j` (`timed_chain`), in the group `ingest` writes: document
     `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
-    with the content of the document after it."""
+    with the content of the document after it. A refused add is not written again."""
     hidden = job.layout.groups
     added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
     token = _TIMED.set(True)
     try:
-        await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        landed = await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        if landed.refused:
+            return  # no head to write over: the upsert would land as a second add
         again = replace(again, index=added.index)
         await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
     finally:

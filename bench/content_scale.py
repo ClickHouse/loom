@@ -14,9 +14,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   .measured.jsonl, which a rerun reads back. With D, each
                                   real row's document, and V holding only the held-out
                                   rows, the generator's filtered check too. With
-                                  --check-only, it stops after the checks, and a rerun
-                                  without it to the same F measures the growth sizes and
-                                  adds the vector-growth section
+                                  --check-only, it stops after the checks and removes F's
+                                  .npz, and a rerun without it to the same F measures the
+                                  growth sizes and adds the vector-growth section
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
@@ -359,8 +359,10 @@ def rig(args: argparse.Namespace) -> int:
         out["filtered_check"] = [asdict(c) for c in filtered]
     if args.check_only:
         # A rerun without --check-only to the same --out measures the growth sizes: it reads
-        # the calibration and the held-out prediction back from the measurement file.
+        # the calibration and the held-out prediction back from the measurement file. The
+        # points an earlier full run saved beside --out may be of other settings: none stay.
         Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+        points_path(args.out).unlink(missing_ok=True)
         print(json.dumps(out, indent=2))
         return 0
     for n in GENERATOR_SIZES:

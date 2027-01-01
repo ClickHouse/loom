@@ -1029,12 +1029,14 @@ def test_the_rigs_check_alone_writes_no_growth_and_a_rerun_without_it_adds_the_g
     assert "vector_growth" in grown
     assert cli.points_path(str(out)).exists()
     assert len(cli.measured_path(str(out)).read_text().splitlines()) == len(lines)
-    # Lists of another size give other records: a rerun under them measures again.
+    # Lists of another size give other records: a rerun under them measures again, and the
+    # points the full run measured under the old size are not left for `growth` to read.
     drawn.clear()
     monkeypatch.setattr(rig.settings, "content_list_rows", 40)
     assert cli.main(argv) == 0
     assert drawn[-1] == (1500, True)
     assert len(cli.measured_path(str(out)).read_text().splitlines()) == len(lines) + len(drawn)
+    assert not cli.points_path(str(out)).exists()
 
 
 def test_the_rig_fits_real_and_generated_vectors(tmp_path, monkeypatch) -> None:
@@ -1393,6 +1395,27 @@ async def test_a_timed_pair_adds_one_document_then_writes_it_again_both_timed(
     ]
     assert writes[0][0][0].texts == corpus.document(spec, first).texts
     assert writes[1][0][0].texts == corpus.document(spec, first + 1).texts
+    assert not run._TIMED.get()
+
+
+async def test_a_timed_pair_whose_add_is_refused_sends_no_upsert(monkeypatch) -> None:
+    writes: list[tuple[list[corpus.Document], bool, bool]] = []
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        writes.append((docs, upserts, run._TIMED.get()))
+        return load.Loaded(refused=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
+
+    await run.timed_pair(SimpleNamespace(), job, 0)
+
+    # No head to write over: an upsert would land as a second add and be timed as one.
+    first = 100 + run.TIMED_PAST
+    assert [([d.index for d in docs], upserts, timed) for docs, upserts, timed in writes] == [
+        ([first], False, True),
+    ]
     assert not run._TIMED.get()
 
 
