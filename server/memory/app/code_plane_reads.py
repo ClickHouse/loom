@@ -215,10 +215,11 @@ async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
     """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
     the namespaces and each shadow of them the request reads on loom.memory, with no
     version an open publication request lets in. A shadow row's links carry the shadow's
-    name, so the links of the lessons are read under these. That read takes the links of
-    memories the caller is not served too, and whether the heads read after it runs
-    follows them (`code_links.heads_by_identity`, `path_hint_heads`), so the request holds
-    its store figures back by the scope and the org here, before the links are read
+    name, so the links of the lessons, and those `memory.for_file` reads for a file
+    (`for_file._linked`), are read under these. Those reads take the links of memories
+    the caller is not served too, and whether the heads read after each runs follows them
+    (`code_links.heads_by_identity`, `path_hint_heads`), so the request holds its store
+    figures back by the scope and the org here, before the links are read
     (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_requested(await label_scope.scope(org, namespaces))
     await request_work.withhold_store_parts_under(org, label)

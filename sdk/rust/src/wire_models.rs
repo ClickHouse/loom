@@ -6132,6 +6132,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6153,6 +6155,10 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62827,6 +62833,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub conflict: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_note")]
+    pub note: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]

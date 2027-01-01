@@ -2602,9 +2602,19 @@ the links made from that row alone, one page of rows of one id included
 state and times from them, and a pass over a rewritten or deleted row writes or
 tombstones those links and leaves other rows' as they are. The guidance reads
 (`guidance_code_states`, `guidance_event_flags`) match by name, id and inputs hash: two
-rows of one id under one name made from the same inputs say the same of the same code. `memory.for_file` reads the links stored under the
-names it addresses and not under their derived shadows, so it shows a shadow's row with
-no code state. A relabel in place keeps the name, so the links stay.
+rows of one id under one name made from the same inputs say the same of the same code.
+`memory.for_file` reads a file's links under the names it reads rows of, as a symbol's
+lessons do (`code_plane_reads.lesson_names`): the namespaces it reads and each derived
+shadow of them where the caller reads a label set, with no version an open publication
+request lets in. Those namespaces are the ones the request addresses, the caller's other
+namespaces it reads under the `all_mine` default scope, and, for a code answer, the ones
+whose rows the listing beside it reads (`for_file.listing_rows`): the path lessons and
+the decisions and constraints of the files read (`code_plane_reads.decisions_for_paths`).
+A reader of a shadow row's set is served the row with its code state, and the row's links
+bring it into the answer when its files do not name the path. A caller who reads no set
+of a shadow reads none of its links, so the answer and the statements sent are those of
+a namespace without that shadow's rows. A relabel in place keeps the name, so the links
+stay.
 
 A row moved between the target and its derived shadow with its text, by a labelled
 restatement or a declassification, tombstones its row under the old name as it writes
@@ -2619,11 +2629,11 @@ of this one may not be served. Each copy takes a fresh version, so it outlasts t
 tombstone of an earlier copy at its key, and is left uncovered so the follow engine
 checks it at the next head; the pass reads the row again after the insert, as it does a
 row it links, and links a text rewritten meanwhile. `memory.get`, `memory.list`,
-`memory.bulk_get`, `memory.get_by_id`, a symbol's lessons and the path lessons serve the
-code state the copies hold. The pass over a moved row's tombstone drops the old links. A
-row moved with another text is linked anew. The backfill reads rows by identity, so it
-can read a moved row's tombstone first: the old links go, and the moved row is linked
-anew.
+`memory.bulk_get`, `memory.get_by_id`, `memory.for_file`, a symbol's lessons and the path
+lessons serve the code state the copies hold. The pass over a moved row's tombstone
+drops the old links. A row moved with another text is linked anew. The backfill reads
+rows by identity, so it can read a moved row's tombstone first: the old links go, and
+the moved row is linked anew.
 
 `namespace.restore` with `rebind_agent` writes a snapshot of a namespace into that
 namespace with each memory's id under the other agent, so one id has rows under two keys
@@ -4851,6 +4861,21 @@ person's own call, writes the memory from it.
   [user correction](#user-corrections) does: a text that was deleted is refused, and no row
   lands after an erasure of the memory's user, the asker, either session or the namespace.
   A text for a `high` memory, or one that reads as a secret, is refused before that.
+- **What the asker read.** Each ask carries the label of what its asker read in the label
+  columns of `loom.memory` (`input_namespaces`, `label_set_id`, `reach_removed`): the
+  label the asker's own revision of the memory would take (`write.revision_label`),
+  refused as that revision is (`write.revised_label`), whose set, removals and items are
+  stored first as a write's are, and `label_recorded`, 0 on an ask stored by a build that
+  records no label. A reader is served a change, its counts and its history only when its
+  label scope admits every ask's label as it admits a row of that label in the memory's
+  namespace (`change_requests._served`); a decision on any other answers as one on a
+  change nobody asked for, and each decision notes the asks' labels on its audit rows. The
+  list, the worklist, a decision and a request read asks the caller may not be served, so
+  their answers leave the store parts out of `Server-Timing`
+  (`request_work.withhold_store_parts`). A label erasure judges an ask as such a row too
+  ([erasure](labels.md#erasure)), and a decision move that copies an ask into the other
+  store of its collection records the ask's label there, before the copy and, for an ask
+  filed while the copy ran, right after it (`decision_moves._carry_ask_labels`).
 - **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
   action and the text with its spacing normalized) and the asker (`requester`: a hash of the
   actor and the session, run or request). Two agents that ask at once insert two rows, so no
@@ -4865,7 +4890,11 @@ person's own call, writes the memory from it.
   yet the version it was refused on.
 - **The accept** writes through the revision of the row it read, inside the person's own
   call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
-  decision row follows it: when that insert fails, the memory's own text settles the change.
+  text and the label of the last ask are read in one statement (`change_requests.texts`),
+  and the revision joins that label as a row the text was drawn from
+  (`write.revision_label`'s `drawn_from`). An ask with `label_recorded` 0 refuses the
+  accept, 422 `label_not_recorded`. The decision row follows it: when that insert fails,
+  the memory's own text settles the change.
 - **The reject** writes the decision row alone. A reject of a change that waits takes a
   claim on the change (`server.core.leases`), named from the stored row whichever way the
   call spells the memory's id, and reads the change again with sequential consistency ([what
@@ -4877,8 +4906,9 @@ person's own call, writes the memory from it.
   nor its decision row: the memory then takes the accepted text, each call writes a
   `memory.change_request` audit row, and the table keeps the decision row with the later
   `version`.
-- **The fleet.** No row is written until every live replica runs the table's migration
-  ([rolling upgrades](rolling-upgrades.md#the-rules)).
+- **The fleet.** No row is written until every live replica runs the table's migration,
+  and no ask whose label names a namespace, a removal or an item until every live replica
+  reads an ask's label ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Link suggestions
 

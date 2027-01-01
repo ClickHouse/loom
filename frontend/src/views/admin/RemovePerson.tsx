@@ -23,6 +23,19 @@ const NO_PERSON_NAMES = ["", "*", "everyone", "public"];
 // words say what ran and what to send next.
 const UNFINISHED_REASONS = new Set(["erasure_unfinished", "removal_unfinished"]);
 
+/** What a removal that stopped part way had finished, from its refusal's `erasure_ids` and
+ *  `released`; null when it had finished neither. */
+function finishedLine(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const ids = list(err.detail.erasure_ids);
+  const released = list(err.detail.released);
+  const done: string[] = [];
+  if (ids.length > 0) done.push(`completed ${ids.length > 1 ? "erasures" : "erasure"} ${ids.join(", ")}`);
+  if (released.length > 0) done.push(`released ${released.join(", ")}`);
+  return done.length > 0 ? `Before it stopped, the removal ${done.join(" and ")}.` : null;
+}
+
 /** Whether `subject` may name a person person.remove takes: no service account, end user,
  *  group, agent, operator, `everyone` or `public`. */
 export function isPerson(subject: string): boolean {
@@ -60,6 +73,7 @@ export function RemovePersonDialog({
   const [eraseRows, setEraseRows] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finished, setFinished] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     setPlan(null);
@@ -78,6 +92,7 @@ export function RemovePersonDialog({
     if (!ready) return;
     setBusy(true);
     setError(null);
+    setFinished(null);
     try {
       onRemoved(await removePerson(org, subject, eraseRows));
     } catch (e) {
@@ -86,6 +101,7 @@ export function RemovePersonDialog({
       // keeps its lead-in and tail.
       const unfinished = e instanceof ApiError && UNFINISHED_REASONS.has(String(e.detail.reason));
       setError(unfinished ? refusalLine(e) : humanizeError(e));
+      setFinished(finishedLine(e));
       setBusy(false);
     }
   };
@@ -139,7 +155,23 @@ export function RemovePersonDialog({
             checked={eraseRows}
             onCheckedChange={(x) => setEraseRows(x === true)}
           />
-          {error && <Alert role="alert" state="danger" text={error} />}
+          {error && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={
+                finished ? (
+                  <>
+                    {error}
+                    <br />
+                    {finished}
+                  </>
+                ) : (
+                  error
+                )
+              }
+            />
+          )}
         </div>
         <ModalFooter>
           <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>

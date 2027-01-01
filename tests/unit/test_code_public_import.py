@@ -7,7 +7,7 @@ import json
 import time
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -15,15 +15,20 @@ from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app.index import gitrepo
 from server.code.app.search import handler
 from server.code.app.search import public_import as lookup
+from server.code.app.search.constructors import place_constructor
 from server.code.app.search.public_import import imported_function
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.deadline import Budget
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import request_work
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import read_receipts
-from server.observability import invocation
+from server.observability import degradations, invocation
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import gates, mcp_call, mcp_outcome, post_rows
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_call import _validated_input
@@ -45,6 +50,13 @@ def test_follow_only_explicit_package_bindings() -> None:
     assert imported_function(PUBLIC, "message", imports, {same_name}) == same_name
 
 
+def test_a_stored_instance_setter_and_a_module_fallback_keep_the_explicit_export() -> None:
+    imports = {INIT: "from ._queue import message\n__getattr__ = other_exports\n"}
+    assert imported_function(INIT, "message", imports, {MODULE}) == MODULE
+    source = BODY + "set_field = object.__setattr__\n"
+    assert lookup._definition(_page().results[1], source, "message")
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -56,6 +68,17 @@ def test_follow_only_explicit_package_bindings() -> None:
         "from ._queue import message\nfrom .other import message\n",
         "from ._queue import message\nfrom .other import *\n",
         "from ._queue import message\ndel message\n",
+        "from ._queue import message\nglobals()['message'] = len\n",
+        "from ._queue import message\nvars().update(message=len)\n",
+        "from ._queue import message\ndel locals()['message']\n",
+        "from ._queue import message\nmodule.__dict__['message'] = len\n",
+        "from ._queue import message\nimport builtins\nbuiltins.globals()['message'] = len\n",
+        "from builtins import globals as names\nfrom ._queue import message\nnames()['message'] = len\n",
+        "from ._queue import message\n[None for globals()['message'] in (len,)]\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__].__setattr__('message', len)\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__].__delattr__('message')\n",
+        "from ._queue import message\nimport sys\nsys.modules[__name__] = other\n",
+        "from ._queue import message\nfrom sys import modules as registry\ndel registry[__name__]\n",
         "def load():\n    from ._queue import message\n",
         "from ._queue import (\n    message,\n",
     ],
@@ -89,7 +112,7 @@ def _page() -> CodeSearchOutput:
 
 def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
     row = _page().results[1]
-    source = BODY + "def other(message): return message\n"
+    source = BODY + "def other(message, name): setattr(message, name, True)\n"
     with patch.object(ast, "parse", wraps=ast.parse) as parse:
         assert lookup._definition(row, source, "message")
     assert parse.call_count == 1
@@ -107,6 +130,26 @@ def test_the_imported_function_and_its_extent_use_one_syntax_tree() -> None:
         "del message",
         "class message: pass",
         "def reset():\n    global message\n    message = None",
+        "import sys\nsys.modules[__name__].message = replacement",
+        "import sys\nsetattr(sys.modules[__name__], 'message', replacement)",
+        "import sys\ndel sys.modules[__name__].message",
+        "class Hooks:\n    module.message = replacement",
+        "globals()['message'] = len",
+        "del globals()['message']",
+        "vars(module)[name] = replacement",
+        "module.__dict__.pop('message')",
+        "import builtins\nbuiltins.globals()['message'] = len",
+        "message.__globals__['message'] = len",
+        "getattr(message, '__globals__')['message'] = len",
+        "[None for globals()['message'] in (len,)]",
+        "[None for module.message in (len,)]",
+        "import sys\nsys.modules[__name__].__setattr__('message', len)",
+        "import sys\nsys.modules[__name__].__delattr__('message')",
+        "import sys\nwrite = setattr\nwrite(sys.modules[__name__], 'message', len)",
+        "module.__getattribute__('__dict__')['message'] = len",
+        "import sys\nsys.modules[__name__] = other",
+        "import sys\ndel sys.modules[__name__]",
+        "exec(source)",
         "def reset(x=(message := None)): pass",
         "match value:\n    case {'message': message}: pass",
         "def unfinished(",
@@ -476,6 +519,190 @@ async def test_require_a_live_import_and_definition_in_scope(
     if case in ("prefix", "scoped", "deadline", "budget_spent", "partial", "different_head"):
         index.file_rows_for_paths.assert_not_awaited()
         read.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "two_calls",
+        "roomy",
+        "spent",
+        "during_read",
+        "replaced",
+        "deleted_export",
+        "skipped_initializer",
+        "module_write",
+        "namespace_write",
+        "bad_hash",
+        "package_conflict",
+        "reassigned",
+        "differs",
+        "constrained",
+        "other_owner",
+        "named_slot",
+        "constructor",
+        "numbered_slot",
+        "reranked",
+        "deadline",
+        "fixed",
+        "calls_method",
+        "same_name",
+        "filtered",
+        "no_room",
+    ],
+)
+async def test_the_public_call_gets_its_definition_in_an_unused_slot_from_the_same_file(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    sources, files = _modules(case)
+    if case == "namespace_write":
+        sources[PUBLIC] += b"globals()['message'] = len\n"
+        files[PUBLIC].update(blob_sha=blob_sha(sources[PUBLIC]), loc=2)
+    if case == "module_write":
+        sources[MODULE] += b"import sys\nsys.modules[__name__].message = replacement\n"
+        files[MODULE].update(blob_sha=blob_sha(sources[MODULE]), loc=6)
+    if case == "skipped_initializer":
+        sources[PUBLIC] = b"from widget._queue import message\n"
+        files[PUBLIC].update(blob_sha=blob_sha(sources[PUBLIC]))
+    if case in ("replaced", "deleted_export", "skipped_initializer"):
+        change = (
+            b"del _queue.message" if case == "deleted_export" else b"_queue.message = replacement"
+        )
+        sources[INIT] = b"from . import _queue\n" + change + b"\n" + sources[INIT]
+        files[INIT].update(blob_sha=blob_sha(sources[INIT]), loc=3)
+    index = SimpleNamespace(
+        get_state=AsyncMock(return_value=HEAD),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
+    )
+    monkeypatch.setattr(
+        lookup, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(lookup, "present_dir", AsyncMock(return_value="checkout"))
+    read = AsyncMock(side_effect=lambda commit, path, **kw: sources[path])
+    monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
+    monkeypatch.setattr(lookup, "_RANK_SECONDS", 10.0)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    st = _SearchState(
+        result=CodeSearchResult(),
+        work={},
+        model="m",
+        scope=None,
+        constrained=case == "constrained",
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+    )
+    if case == "reranked":
+        st.reranked = frozenset({"top"})
+    if case in ("roomy", "deadline"):
+        st.result.budget = Budget(60000 if case == "roomy" else 1)
+    if case == "during_read":
+        st.result.budget = Budget(200)
+        monkeypatch.setattr(lookup, "_remaining_seconds", lambda _: 1.0)
+        timeout = Mock(wraps=lookup.ch.statement_timeout)
+        monkeypatch.setattr(lookup.ch, "statement_timeout", timeout)
+        index.file_rows_for_paths.side_effect = TimeoutError
+    if case == "spent":
+        monkeypatch.setattr(request_work, "age_s", lambda: 120.0)
+    other, impl, *rest = _page().results
+    slot = CodeUnit(
+        path=MODULE,
+        symbol="src.widget._queue::flush",
+        kind="function",
+        body="def flush(): pass\n",
+        start_line=10,
+        end_line=10,
+    )
+    if case == "differs":
+        impl.body = "def message(): pass\n"
+    if case == "no_room":
+        slot.path = "src/widget/unused.py"
+    rows = [rest[0], other, slot, *rest[1:], impl]
+    if case == "constructor":
+        slot.kind = "class_skeleton"
+        slot.symbol = "src.widget._queue::Queue"
+        slot.body = "class Queue:\n    def __init__(self, data): ...\n"
+        slot.end_line = 13
+        rows.append(
+            CodeUnit(
+                path=MODULE,
+                symbol=slot.symbol + "::__init__",
+                kind="function",
+                body="    def __init__(self, data):\n        self.items = data\n",
+                start_line=11,
+                end_line=12,
+            )
+        )
+    if case == "numbered_slot":
+        slot.symbol += "#2"
+    if case == "fixed":
+        rows[0], rows[2] = rows[2], rows[0]
+    for i, row in enumerate(rows):
+        row.score = 1 / (1 + i)
+        row.unit_id = str(i)
+        row.via = "both"
+    query = {
+        "other_owner": "What does self.client.message(data) return?",
+        "two_calls": "client.message(data) before client.options.clear(True) on a failed send",
+        "named_slot": "What does client.message(data) return when flush() fails?",
+        "numbered_slot": "What does client.message(data) return when flush() fails?",
+        "constructor": "How does the Queue constructor call client.message(data)?",
+        "calls_method": "How does Client.message(data) handle failures?",
+        "same_name": "Compare client.message(data) with widget.message(data)",
+    }.get(case, "What does client.message(data) return on a failed send?")
+    if case == "constructor":
+        rows = place_constructor(st, rows, query, 5)
+        assert rows[2].symbol.endswith("::__init__")
+    with degradations.scoped():
+        ranked = await _order_window(
+            index,
+            "o",
+            "ns",
+            st,
+            rows,
+            query=query,
+            top_k=5,
+            path_prefix="",
+            sort_by="score",
+            min_fan_in=0,
+            exclude_unit_ids=None,
+            allow_forwarded=case != "filtered",
+        )
+        if case in ("spent", "deadline"):
+            assert not degradations.keepable() or st.result.partial
+        if case == "during_read":
+            assert 0 < timeout.call_args.args[0] <= 0.1
+            assert st.result.partial
+            assert "public import cut at the deadline" in st.result.partial_reason
+    assert [u.path for u in ranked] == [u.path for u in rows]
+    assert [u.score for u in ranked] == [u.score for u in rows]
+    expected = [str(i) for i in range(len(rows))]
+    if case == "constructor":
+        expected[2], expected[6] = expected[6], expected[2]
+    if case in ("match", "two_calls", "roomy"):
+        expected[2], expected[5] = expected[5], expected[2]
+        assert ranked[2].symbol == OWNER and ranked[2].body == BODY
+        assert st.result.score_explanation_extra == "public_import"
+    elif case not in (
+        "bad_hash",
+        "package_conflict",
+        "reassigned",
+        "differs",
+        "replaced",
+        "deleted_export",
+        "skipped_initializer",
+        "module_write",
+        "namespace_write",
+        "during_read",
+    ):
+        index.file_rows_for_paths.assert_not_awaited()
+    assert [u.unit_id for u in ranked] == expected
+    assert [u.unit_id for u in st.result.pool] == expected
 
 
 async def test_search_keeps_the_match_off_the_shared_page_and_sends_the_definition(

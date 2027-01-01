@@ -818,9 +818,9 @@ def test_run_list_fails_when_a_read_of_its_folds_check_fails(
 def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypatch, case) -> None:
     """Fails when run.reliance answers a key of the run's stored report that run.get leaves
     out for the same caller, the version reported beside it, or a `misled` or `likely_used`
-    mark it stored, or reads the receipts of such a key as reported: the report's keys name
-    no row, so they take run.get's rule there too. Its answer is that of the run whose
-    report never named them."""
+    mark it stored: the report's keys name no row, so they take run.get's rule there too.
+    Its answer is that of the run whose report never named them. The receipts of such a
+    key are left out too (`test_run_reliance_keys`)."""
     from server.tasks.app import run_as_served
     from server.tasks.store import runs as runs_store_module
 
@@ -833,12 +833,10 @@ def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypa
     assert got.run is not None
     left_out = set(held["memories_used"]) - set(got.run.memories_used)
     assert left_out and left_out <= HIDDEN
-    asked: list[list[str]] = []
 
-    async def receipted(ch: Any, org: str, ns: str, label: Any, reported: Any, **_: Any) -> Any:
-        asked.append([entry.key for entry in reported])
+    async def receipted(*_: Any, **__: Any) -> Any:
         # No receipt: each reported key answers as one the record does not hold.
-        return [], False
+        return []
 
     async def kept(*_: Any) -> bool:
         return True
@@ -857,7 +855,6 @@ def test_run_reliance_serves_no_reported_key_run_get_leaves_out(ledger, monkeypa
     assert answers[0] == answers[1]
     keys = {item["key"] for item in answers[0]["items"]}
     assert keys == set(got.run.memories_used) and not keys & HIDDEN
-    assert asked[0] == asked[1] == list(never["memories_used"])
 
 
 def _page_statement(fake: _FakeCH) -> str:

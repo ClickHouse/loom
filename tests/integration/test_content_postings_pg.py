@@ -534,7 +534,7 @@ async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_hold
     await store.insert_term_counts(c, twice, f"{ns.org}:retried")
     await _quiet()
     key = documents.doc_key("doc")
-    rows = postings.postings(
+    rows, _ = postings.posting_rows(
         org_id=ns.org_id,
         ns_id=ns.ns_id,
         doc_key=key,

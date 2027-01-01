@@ -1019,16 +1019,16 @@ def _statement(
     gets: int = 1,
     cpu_s: float = 0.0,
 ):
-    return hosted.Statement(host, round_, ms, gets, start_us, cpu_s)
+    return load.Statement(host, round_, ms, gets, start_us, cpu_s)
 
 
 def test_each_statements_round_is_the_first_of_its_tables_by_the_rounds_order() -> None:
-    assert hosted.round_of(["ladder.vectors"]) == "vectors"
-    assert hosted.round_of(["ladder.postings", "ladder.vector_codes"]) == "candidates"
-    assert hosted.round_of(["ladder.segments", "ladder.heads"]) == "heads"
-    assert hosted.round_of(["ladder.chunk_terms"]) == "completion"
-    assert hosted.round_of(["system.one"]) is None
-    assert hosted.round_of([]) is None
+    assert load.round_of(["ladder.vectors"]) == "vectors"
+    assert load.round_of(["ladder.postings", "ladder.vector_codes"]) == "candidates"
+    assert load.round_of(["ladder.segments", "ladder.heads"]) == "heads"
+    assert load.round_of(["ladder.chunk_terms"]) == "completion"
+    assert load.round_of(["system.one"]) is None
+    assert load.round_of([]) is None
 
 
 def test_a_hedge_is_a_statement_of_a_round_sent_while_another_still_ran() -> None:
@@ -1081,7 +1081,7 @@ async def test_a_passs_statements_are_read_from_every_replica_by_its_tag(monkeyp
     assert found == {
         0: [
             _statement("r1", "vectors", 100, 12.0, 3, 0.25),
-            hosted.Statement("r1", "candidates", 12.0, 3, 100, 0.25, failed=True),
+            load.Statement("r1", "candidates", 12.0, 3, 100, 0.25, failed=True),
         ],
         2: [_statement("r2", "heads", 100, 12.0, 3, 0.25)],
     }
@@ -1224,7 +1224,7 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
         for i, _ in enumerate(texts):
             found = [_statement("r1", name, start) for name in ("vectors", "heads", "candidates")]
             # A failed statement, and the first search's answer lost a part.
-            found.append(hosted.Statement("r1", "candidates", 9.0, 0, start, failed=True))
+            found.append(load.Statement("r1", "candidates", 9.0, 0, start, failed=True))
             out.append(hosted.Timed(_answer(50.0, complete=i != 0), found))
             start += 100_000
         return out
