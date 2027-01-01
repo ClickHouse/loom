@@ -55,4 +55,34 @@ describe("NamespaceChecks", () => {
     expect(within(group()).getByText("No namespaces to choose from.")).toBeInTheDocument();
     expect(await axeViolations(none.container)).toEqual([]);
   });
+
+  // Fails when the group mounts a box for every name, when it leaves a ticked name past
+  // the first 100 out, or when it does not say how many names the filter reaches.
+  it("shows the ticked names and the first 100 others, and says how many more the filter reaches", async () => {
+    render(<Group names={Array.from({ length: 150 }, (_, i) => `ns${i}`)} />);
+    // One query of the boxes a state, and the text pasted whole: a query by name reads the
+    // name of every box it passes, and each typed letter draws the group again.
+    const shown = group();
+    const first = within(shown).getAllByRole("checkbox");
+    expect(first).toHaveLength(100);
+    expect(first[0]).toHaveAccessibleName("ns0");
+    expect(first[99]).toHaveAccessibleName("ns99");
+    expect(shown).toHaveTextContent("50 more not shown. Filter to find them.");
+
+    const filter = screen.getByRole("textbox", { name: "Filter namespaces" });
+    await userEvent.click(filter);
+    await userEvent.paste("ns149");
+    const match = within(shown).getAllByRole("checkbox");
+    expect(match).toHaveLength(1);
+    expect(match[0]).toHaveAccessibleName("ns149");
+    expect(shown).not.toHaveTextContent("more not shown");
+    await userEvent.click(match[0]);
+    await userEvent.clear(filter);
+    const after = within(shown).getAllByRole("checkbox");
+    expect(after).toHaveLength(101);
+    expect(after[99]).toHaveAccessibleName("ns99");
+    expect(after[100]).toHaveAccessibleName("ns149");
+    expect(after[100]).toBeChecked();
+    expect(shown).toHaveTextContent("49 more not shown. Filter to find them.");
+  });
 });
