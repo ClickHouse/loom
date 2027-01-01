@@ -49,6 +49,7 @@ from server.core.key_range import after_key_params, after_key_sql
 from server.core.listed_names import quoted_names
 from server.core.naming import (
     is_mirror_name,
+    is_reserved_name,
     is_shadow,
     key_names,
     shadow_name_sql,
@@ -839,6 +840,7 @@ async def label_hidden(
     own_write: bool = False,
     ch: _CHClient | None = None,
     scope: label_scope.LabelScope | None = None,
+    moved: bool = False,
 ) -> set[str]:
     """The sources among `source_uris` whose newest row, a deleted one included, the label
     condition leaves out: each answers as missing, at every time. Empty, with no read,
@@ -852,9 +854,22 @@ async def label_hidden(
     `namespace`'s target when the caller took it already. The request's store figures are
     held back by that scope first (`judged_scope`), whether or not the condition leaves a
     row of the namespace out: the caller reads the target's rows at these addresses,
-    counted, before or after."""
+    counted, before or after.
+
+    `moved`, for a read of a target that answers from a deleted head (a tombstone in its
+    restore window, a deleted document's state or its facts), and that no reserved name
+    (a mirror, a code store) takes: a source whose rows under the target and its derived
+    shadow, judged as `label_split` judges them, the condition keeps none of is left out
+    too. A labelled write over a document of the target stores it in
+    the shadow and leaves a tombstone under the target that carries no label, which the
+    live row in the shadow outranks: judged by its removal entries alone, the tombstone
+    would tell a reader who does not read that row's set that the address holds a
+    document. Both names are then read whatever they hold, and whatever the condition
+    leaves out of the target, unless the org holds no labelled row
+    (`label_scope.may_hold_labelled_rows`), where no shadow row can outrank a tombstone. A
+    read of live heads alone needs none of this: the tombstone serves it nothing."""
     judged = await label_judged(
-        org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope
+        org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope, moved=moved
     )
     return judged[1]
 
@@ -867,18 +882,28 @@ async def label_judged(
     own_write: bool = False,
     ch: _CHClient | None = None,
     scope: label_scope.LabelScope | None = None,
+    moved: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """`label_hidden`'s judgement with the rows it keeps: the newest row of each source the
     label condition keeps, by address, with its version and label columns, and apart from
     them the sources it leaves out. Both empty, with no read, while the condition leaves no
-    row of the namespace out, so a derived shadow's sources always come with their rows."""
+    row of the namespace out, so a derived shadow's sources always come with their rows.
+    `moved` is as in `label_hidden`: a kept source comes with its row under the target,
+    none when it has only a shadow row there."""
     if scope is None:
         scope = await judged_scope(org, namespace)
     else:
         await request_work.withhold_store_parts_under(org, scope)
-    if not source_uris or not scope.leaves_out(namespace):
+    # A labelled write lands in the shadow of a namespace a caller writes, never of a
+    # mirror, a code store or a shadow: none of those has a tombstone a shadow row outranks.
+    moved = moved and not is_reserved_name(namespace)
+    if not source_uris:
         return {}, set()
-    kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write)
+    if not scope.leaves_out(namespace) and not (
+        moved and await label_scope.may_hold_labelled_rows(org)
+    ):
+        return {}, set()
+    kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write, moved=moved)
     return {uri: rows[0] for uri, rows in kept.items()}, hidden
 
 
@@ -921,6 +946,7 @@ async def _by_label(
     own_write: bool = False,
     *,
     both_names: bool = False,
+    moved: bool = False,
 ) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
     """The sources among `source_uris` that have a document, deleted ones included, split
     into the rows `scope` keeps of those each is judged by, by address, and the sources
@@ -929,6 +955,9 @@ async def _by_label(
     namespace out, and under a derived shadow with its entries, which a capped shadow's
     row is judged by; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`), read uncounted in a request.
+    With `moved`, under both names too, and a source is kept only where `scope` keeps its
+    newest row under `namespace`, if it has one, and one of the rows both names judge it
+    by: its row under `namespace` is what it keeps.
     Each name is read apart, the reads sent at once (`_newest`): one statement of
     `loom.documents`, and under the Postgres authority a read of the name's committed
     heads too, for a head still owed above ClickHouse's row a read of the `purged` privacy
@@ -936,8 +965,8 @@ async def _by_label(
     `loom.documents` at sequential consistency for a published head newer than the row
     ClickHouse showed, for a head at such a record's address that is matched, gone or at
     another version, or, with `own_write`, for a row no head answers for."""
-    names = key_names(namespace) if both_names else [namespace]
-    if both_names or is_shadow(namespace):
+    names = key_names(namespace) if both_names or moved else [namespace]
+    if both_names or moved or is_shadow(namespace):
         columns = _SOURCE_JUDGED
     else:
         columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
@@ -947,16 +976,21 @@ async def _by_label(
     kept: dict[str, list[dict[str, Any]]] = {}
     hidden: set[str] = set()
     for uri in dict.fromkeys(source_uris):
-        judged = label_scope.judged_rows(
-            [
-                {**rows[uri], "namespace": name}
-                for name, rows in zip(names, found, strict=True)
-                if uri in rows
-            ],
-            deleted_column="superseded_at",
-        )
+        rows = [
+            {**by_uri[uri], "namespace": name}
+            for name, by_uri in zip(names, found, strict=True)
+            if uri in by_uri
+        ]
+        judged = label_scope.judged_rows(rows, deleted_column="superseded_at")
         admitted = [row for row in judged if label_scope.admits(row, scope)]
-        if admitted:
+        if moved:
+            # The target's own row, a tombstone included, is what a read of it answers from.
+            own = [row for row in rows if row["namespace"] == namespace]
+            if (judged and not admitted) or not all(label_scope.admits(r, scope) for r in own):
+                hidden.add(uri)
+            elif own:
+                kept[uri] = own
+        elif admitted:
             kept[uri] = admitted
         elif judged:
             hidden.add(uri)

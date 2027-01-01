@@ -35776,6 +35776,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1353. **A tombstone a labelled write left under the namespace is judged by the row it moved
+      into the derived shadow** (no migration, no setting, no wire field; no stored row
+      changes shape; `documents.label_hidden` with `moved`). On N the reads of a namespace
+      that answer from a deleted head (a `document` rule's address, a removal request's
+      link, `knowledge.source.locate`'s heads, `document_state.admitted_head_facts`, a
+      held item's release or purge, a links read's replacers, an exclusion's thread parts)
+      read the address under the namespace and its shadow and leave it out when the
+      caller does not read the set of the shadow row that outranks the tombstone. N-1
+      judges the tombstone by its removal entries alone, so for such a caller it resolves
+      a `document` rule on the address, resolves a message link to that thread and
+      answers the removal request 404, and locates the address as a deleted document,
+      where N answers as for an address that holds nothing. A caller who reads the set,
+      and every address no labelled write moved, are answered the same on both builds.
+      Nothing is written differently, so a rollback needs no step.
+      `tests/unit/test_document_address.py` and `tests/unit/test_removal_requests.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
