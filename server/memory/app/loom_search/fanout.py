@@ -24,15 +24,14 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import nullcontext
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict
 
 from server.auth import reach
+from server.auth.fail_closed import private_answer
 from server.core import cut_deadline, leg_work, request_tail, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag
-from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.ifc import ITEM_ACCESS
 from server.core.read_envelope import (
@@ -1228,7 +1227,7 @@ class _LiveSection:
             return [], (), "not_configured"
         if found.reason:
             return [], (), "audience" if reach.narrowed() else "not_permitted"
-        with private_work() if request_work.mirror_marked() else nullcontext():
+        with private_answer(request_work.mirror_marked()):
             found = await live_search.publish(found)
             hits = [
                 LiveSearchHit(
@@ -1357,7 +1356,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     # Each counting section opens its own tally: what one leg's reads withheld for the
     # audience marks no other leg.
     with (
-        nullcontext() if mirrored is None else private_work(),
+        private_answer(mirrored is not None),
         scan_slots.counting(plan.org),
         permission_recheck.one_page(),
     ):

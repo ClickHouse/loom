@@ -159,12 +159,19 @@ FULL_SHARD_ROWS = 10**9  # a full 2.7 TB shard's rows
 SLICE_REACH = {"H1": 1e8, "H2": float(FULL_SHARD_ROWS)}
 # The filtered rows: the shares judged, the draws a share needs for its mean's standard
 # error to stay under 8% at the rig's worst spread (the narrowest from rung L's spread, in
-# the model), a draw's readable share within 5% of f, the mean within 25% of the model's.
+# the model), a draw's readable share within 5% of f, the mean at most 25% over the
+# model's. The groups' layouts: by index at a fixed count and in proportion, and by
+# directory in proportion.
 FILTERED_SHARES = (0.3, 0.1, 0.03, 0.01, 0.001)
 FILTERED_DRAWS = {0.3: 4, 0.1: 4, 0.03: 12, 0.01: 29}
 FILTERED_SHARE_BAND = 0.05
 FILTERED_BAND = 0.25
-GROUP_LAYOUTS = ("fixed", "proportional")
+GROUP_LAYOUTS = ("fixed", "proportional", "directory")
+# A miss of the directory layout's, whose groups follow topic, changes the design: it is
+# never answered by a probe count chosen from the result.
+DIRECTORY_REMEDY = (
+    "amend the design before the next hosted run; choose no probe count from this result"
+)
 ANSWER_DISTRACTOR = "inside a distractor namespace at f=0.3"
 # What follows each outcome but a pass of the embedder's cost run
 # (`bench/embedder_cost.py`).
@@ -1025,11 +1032,13 @@ def filtered_draws(share: float, model: Model) -> int | None:
 
 def filtered_rows(results: Results, model: Model) -> GateResult:
     """At each share, the filtered rows scanned for recall 0.95, a cell's mean over its
-    draws, within `FILTERED_BAND` of the model's prediction, with each draw's readable
-    share within `FILTERED_SHARE_BAND` of f and enough draws; once with groups at a fixed
-    count and once in proportion to the namespace's size, the worse deciding."""
+    draws, at most `FILTERED_BAND` over the model's prediction, with each draw's readable
+    share within `FILTERED_SHARE_BAND` of f and enough draws; with groups at a fixed count,
+    in proportion to the namespace's size and by directory, the worst deciding. A cell that
+    no grant of whole groups reached fails, a directory cell's miss takes
+    `DIRECTORY_REMEDY`, and how far the directory deal followed topic is recorded."""
     rows = results.get("filtered_rows") or []
-    checks, then = [], []
+    checks, then = [_directory_deal(results.get("directory_deal"))], []
     for layout in GROUP_LAYOUTS:
         for share in FILTERED_SHARES:
             name = f"{layout} groups at f={share:g}"
@@ -1037,11 +1046,21 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
             if not cell:
                 checks.append(_missing(name))
                 continue
+            if cell[0].get("granted") is False:
+                checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
+                then.append(
+                    f"{name}: {DIRECTORY_REMEDY}"
+                    if layout == "directory"
+                    else f"{name}: load more documents, so whole groups can read f"
+                )
+                continue
             draws = cell[0]["draws"]
             found = _filtered_cell(name, share, draws, model)
             checks.extend(found)
             if any(d.get("past_ranking") for d in draws):
                 then.append(f"{name}: rank the truth deeper and run the leg again")
+            elif any(c.verdict == "fail" for c in found) and layout == "directory":
+                then.append(f"{name}: {DIRECTORY_REMEDY}")
             elif any(c.verdict == "fail" for c in found):
                 then.append(
                     "refit the filtered fit, the probes per share and the cost lines, and "
@@ -1050,6 +1069,19 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
                 if share == NARROWEST:
                     then.append(NARROW_LAYOUT)
     return outcome("filtered_rows", checks, then)
+
+
+def _directory_deal(deal: Mapping[str, float] | None) -> Check:
+    if not deal:
+        return _missing("directory deal")
+    return Check(
+        "directory deal",
+        "recorded",
+        f"{deal['documents_a_directory']:.1f} documents a directory, "
+        f"{deal['directories_a_group']:.1f} directories a group, "
+        f"{deal['largest_directory_share']:.0%} of a group's documents in its largest "
+        f"directory, over {deal['groups']:,.0f} groups",
+    )
 
 
 def _filtered_cell(
@@ -1074,8 +1106,13 @@ def _filtered_cell(
         why = f"{short} of {len(draws)} draws never reached recall 0.95 in the lists probed"
         out.append(Check(f"{name}: rows", "fail", why))
         return out
-    scanned = [d["rows"] for d in draws]
-    out.append(_within(sum(scanned) / len(scanned), predicted, FILTERED_BAND, f"{name}: rows", ""))
+    # Rows feed upper limits, the price, latency and the narrow reader's budget, so only a
+    # mean over the line fails; one well under it says the model is pessimistic there.
+    mean = sum(d["rows"] for d in draws) / len(draws)
+    detail = f"{mean:,.1f} against {predicted:,.1f}"
+    if mean < (1 - FILTERED_BAND) * predicted:
+        detail += ": the model is pessimistic here"
+    out.append(_check(f"{name}: rows", mean <= (1 + FILTERED_BAND) * predicted, detail))
     return out
 
 

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import pg
+from server.core import audit_label, label_scope, naming, pg, request_work
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.leases import LeaseBusy
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -67,7 +67,8 @@ def _sha(n: int) -> str:
 
 def _proposal(n: int, **more: Any) -> dict[str, Any]:
     """A pending proposal of the namespace, as the chosen-rows statement reads it, with
-    the `text` the texts statement would cut for it."""
+    the `text` the texts statement would cut for it: stored under the namespace's name
+    with no label unless said otherwise."""
     return {
         "id": _id(n),
         "memory_key": f"deploy/fact-{n}",
@@ -75,6 +76,10 @@ def _proposal(n: int, **more: Any) -> dict[str, Any]:
         "content_sha256": _sha(n),
         "high": False,
         "scoped": False,
+        "namespace": NS,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
         "text": f"PROPOSAL-MARK-{n} the fact",
         **more,
     }
@@ -156,15 +161,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def chosen_rows(org: str, namespace: str, ids: Any, **_: Any) -> list[dict[str, Any]]:
         assert (org, namespace) == (ORG, NS)
         w.bound.append(list(ids))
-        return [{k: v for k, v in p.items() if k != "text"} for p in w.proposals if p["id"] in ids]
+        # Newest first, as the statement answers them: here, the higher version first.
+        named = sorted((p for p in w.proposals if p["id"] in ids), key=lambda p: -p["version"])
+        return [{k: v for k, v in p.items() if k != "text"} for p in named]
 
     async def opinion_texts(org: str, namespace: str, rows: Any, *, chars: int) -> dict[str, str]:
         assert chars == codes.OPINION_TEXT_MAX
-        named = {r["id"] for r in rows}
+        named = {(r["id"], r["version"]) for r in rows}
         return {
             p["id"]: p["text"][:chars]
             for p in w.proposals
-            if p["id"] in named and p["text"] is not None
+            if (p["id"], p["version"]) in named and p["text"] is not None
         }
 
     async def request_rows(org: str, namespaces: Any, lower: int, each: int) -> list[Any]:
@@ -658,12 +665,224 @@ async def test_the_plan_writes_no_audit_row_and_an_applied_request_writes_one(
                 "estimate_calls": 2,
                 "estimate_usd": plan.estimate.usd,
                 "priced": True,
+                audit_label.FIELD: [],
             },
         }
     ]
     stored = json.dumps([world.audits, metadata])
     assert "deploy/fact" not in stored and "PROPOSAL-MARK" not in stored
     assert not any(_id(n) in json.dumps(world.audits) for n in (1, 2, 3))
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
+    """Install a label scope loader that answers `scope` for every target."""
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_a_proposal_stored_in_the_shadow_is_passed_over_by_its_own_code(
+    world: _World,
+) -> None:
+    """Fails when a request asks about, files, prices or audits a proposal stored in the
+    derived shadow, or answers one its caller reads as missing. The worker reads the
+    namespace under the plain filter, which holds no shadow row, so it never asks about
+    one: the request row's `asked` and the estimate would count a call never made, and
+    the audit row a proposal a reader the label hides may not know of."""
+    shadow = naming.shadow_of(NS)
+    labelled = {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}
+    # The id of a proposal of the namespace's own name can also name a person's kept
+    # version in the shadow: the proposal is asked about, and the kept version adds
+    # nothing.
+    kept = _proposal(3, **labelled, version=2, text="KEPT-MARK")
+    world.proposals = [_proposal(1, **labelled), _proposal(2), kept, _proposal(3)]
+    plan = await _call([_id(1), _id(2), _id(3)])
+    assert [a.memory_id for a in plan.asked] == [_id(2), _id(3)]
+    assert _passed(plan) == [
+        (_id(1), "deploy/fact-1", "labelled", "Stored under a label: the curator asks about none")
+    ]
+    assert plan.estimate.calls == 2
+    assert plan.estimate == requests._estimate(
+        GUIDE, ["PROPOSAL-MARK-2 the fact", "PROPOSAL-MARK-3 the fact"]
+    )
+
+    sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)
+    assert (sent.asked, sent.passed_over, sent.estimate) == (
+        plan.asked,
+        plan.passed_over,
+        plan.estimate,
+    )
+    ((_, _, _, metadata),) = world.rows
+    assert metadata == codes.request_open_metadata(
+        [(_id(n), curator_opinions.hash_prefix(_sha(n))) for n in (2, 3)]
+    )
+    (row,) = world.audits
+    assert (row["subject"]["asked"], row["subject"]["passed_over"]) == (2, 1)
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, NS, row["subject"])
+
+    # A request of shadow proposals alone has nothing to ask about.
+    world.requests.clear()
+    alone = await _call([_id(1)], dry_run=False)
+    assert alone.state == "nothing_to_ask" and len(world.rows) == 1
+
+
+async def test_the_plan_judges_the_row_of_an_id_the_worker_reads(world: _World) -> None:
+    """Fails when the plan judges another row of an id than the worker's read takes. A
+    namespace restored into itself under another agent holds a pending proposal's id
+    under a second key at a higher version, and the copies' texts can differ. The
+    worker reads the newest row of the id that a model may be sent; a plan that asked
+    with another row's hash prefix would count, price and file an id the worker then
+    skips, and one that judged a row the worker does not read would pass over or ask
+    about the id wrongly."""
+    newer = _proposal(
+        1,
+        version=2,
+        memory_key="deploy/fact-1-copy",
+        content_sha256=_sha(11),
+        text="PROPOSAL-MARK-11 the newer text",
+    )
+    world.proposals = [_proposal(1), newer]
+    sent = await _call([_id(1)], dry_run=False)
+    assert [(a.memory_id, a.memory_key) for a in sent.asked] == [(_id(1), "deploy/fact-1-copy")]
+    assert sent.estimate == requests._estimate(GUIDE, ["PROPOSAL-MARK-11 the newer text"])
+    ((_, _, _, metadata),) = world.rows
+    assert metadata == codes.request_open_metadata(
+        [(_id(1), curator_opinions.hash_prefix(_sha(11)))]
+    )
+    world.requests.clear()
+
+    # The worker's read leaves out a row marked high or filed under a user: the newest
+    # row it reads is judged.
+    for mark in ({"high": True}, {"scoped": True}):
+        world.proposals = [_proposal(1), {**newer, **mark}]
+        plan = await _call([_id(1)])
+        assert [a.memory_key for a in plan.asked] == ["deploy/fact-1"], mark
+    # With no row the worker reads, the newest says why.
+    world.proposals = [{**_proposal(1), "scoped": True}, {**newer, "high": True}]
+    assert _passed(await _call([_id(1)])) == [
+        (_id(1), "deploy/fact-1-copy", "sensitive", "Marked or read as sensitive")
+    ]
+    # The newest row the worker reads holds no content hash: the worker drops the id
+    # rather than read an older row, and so does the plan.
+    world.proposals = [_proposal(1), {**newer, "content_sha256": ""}]
+    assert _passed(await _call([_id(1)])) == [
+        (_id(1), "", "not_pending", "Not a pending proposal of this namespace")
+    ]
+
+
+async def test_the_store_figures_are_held_back_before_the_first_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call reads the namespace before its label scope decides its store
+    figures: the chosen rows are read under that scope with `FINAL`, so the rows and
+    bytes they read, which `Server-Timing` and the ledger row carry, grow with rows the
+    caller's scope leaves out, such as a proposal of a label set it does not read."""
+    _reads(monkeypatch, label_scope.LabelScope(targets=(NS,), shadows={naming.shadow_of(NS): (7,)}))
+    held: list[bool] = []
+    gates, chosen = curator_gates.first_unmet, store.chosen_rows
+
+    async def first_unmet(org: str, namespace: str) -> Any:
+        held.append(request_work.store_parts_withheld())
+        return await gates(org, namespace)
+
+    async def chosen_rows(org: str, namespace: str, ids: Any, **kw: Any) -> Any:
+        held.append(request_work.store_parts_withheld())
+        return await chosen(org, namespace, ids, **kw)
+
+    monkeypatch.setattr(curator_gates, "first_unmet", first_unmet)
+    monkeypatch.setattr(store, "chosen_rows", chosen_rows)
+    world.proposals = [_proposal(1)]
+    with request_work.http_owner({}):
+        request_work.begin()
+        await _call([_id(1)])
+    assert held == [True, True]
+
+
+async def test_the_audit_row_carries_the_removal_of_each_proposal_the_plan_judges(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row of a filed request counts a proposal whose judged row
+    carries a removal and does not carry its entry: `audit.list` would serve its `asked`,
+    `passed_over` and estimate to a reader whose label scope leaves that row out. A row
+    judged and passed over carries its entry too: a newer copy of an id can displace an
+    older one the plan would ask about, so the counts turn on the copy. A copy the plan
+    does not judge decides no count and adds no entry, and a request whose judged rows
+    carry no removal stores no label."""
+    removal, other = "fin#0:default_label", "hr#0:default_label"
+    displaced, unhashed = "ops#0:default_label", "eng#0:default_label"
+    unjudged = "legal#0:default_label"
+    # A newer copy of the second id, marked high, is not the row the worker reads.
+    copy = _proposal(2, version=2, high=True, memory_key="deploy/fact-2-copy")
+    # Newer copies the worker reads over an older copy it would ask about: one with a
+    # stored opinion on its content, one with no content hash.
+    opined = _proposal(4, version=2, memory_key="deploy/fact-4-copy", content_sha256=_sha(41))
+    no_hash = _proposal(5, version=2, memory_key="deploy/fact-5-copy", content_sha256="")
+    world.proposals = [
+        _proposal(1, reach_removed=[removal]),
+        _proposal(2),
+        {**copy, "reach_removed": [unjudged]},
+        _proposal(3, high=True, reach_removed=[other]),
+        _proposal(4),
+        {**opined, "reach_removed": [displaced]},
+        _proposal(5),
+        {**no_hash, "reach_removed": [unhashed]},
+    ]
+    world.lookback = [
+        {
+            "prompt_version": 1,
+            "opinions": [
+                {
+                    "memory_id": _id(4),
+                    "hash_prefix": curator_opinions.hash_prefix(_sha(41)),
+                    "verdict": "fits",
+                    "reason": "in_scope",
+                    "guide_revision": REVISION,
+                }
+            ],
+        }
+    ]
+    sent = await _call([_id(n) for n in range(1, 6)], dry_run=False)
+    assert [a.memory_id for a in sent.asked] == [_id(1), _id(2)]
+    assert [(p.memory_id, p.code) for p in sent.passed_over] == [
+        (_id(3), "sensitive"),
+        (_id(4), "has_opinion"),
+        (_id(5), "not_pending"),
+    ]
+    (row,) = world.audits
+
+    def entry(removed: str) -> dict[str, Any]:
+        return {
+            "namespace": NS,
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": [removed],
+        }
+
+    assert row["subject"][audit_label.FIELD] == [
+        entry(removal),
+        entry(other),
+        entry(displaced),
+        entry(unhashed),
+    ]
+    subject = json.dumps(audit_label.stored_subject(ORG, NS, row["subject"]), sort_keys=True)
+    # The copy the plan does not judge decides no count: a scope that leaves it out is
+    # served the row.
+    for unheld, served in (
+        ((), True),
+        ((unjudged,), True),
+        ((removal,), False),
+        ((displaced,), False),
+    ):
+        _reads(monkeypatch, label_scope.LabelScope(targets=(NS,), unheld={NS: unheld}))
+        assert await audit_label.served(ORG, [subject]) == [served], unheld
+
+    world.audits.clear()
+    world.requests.clear()
+    await _call([_id(2)], dry_run=False)
+    (row,) = world.audits
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, NS, row["subject"])
 
 
 async def test_the_wait_is_the_workers_tick(world: _World) -> None:
@@ -713,7 +932,7 @@ def _memory(n: int, **kw: Any) -> str:
         "agent": "'writer'",
         "user_id": f"'{kw.get('user_id', '-')}'",
         "session_id": f"'{kw.get('session_id', '-')}'",
-        "memory_key": f"'deploy/fact-{n}'",
+        "memory_key": f"'{kw.get('key', f'deploy/fact-{n}')}'",
         "memory_type": "'semantic'",
         "value": f"'\"VALUE-MARK-{n}\"'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
@@ -722,16 +941,43 @@ def _memory(n: int, **kw: Any) -> str:
         "memory_id": f"'{_id(n)}'",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "input_namespaces": str(kw.get("input_namespaces", [])),
+        "label_set_id": str(kw.get("label_set_id", 0)),
+        "reach_removed": str(kw.get("reach_removed", [])),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
 
+# Removal entries of a proposal of the namespace's own name: one the caller holds, and one
+# it does not, whose rows its label scope leaves out.
+HELD_REMOVAL, UNHELD_REMOVAL = "fin#0:default_label", "hr#0:default_label"
+
+
+def _scope_reads_set_7(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Install a label scope that reads the namespace, the shadow's set 7 and every
+    removal but `UNHELD_REMOVAL`; the shadow's name."""
+    shadow = naming.shadow_of(NS)
+    _reads(
+        monkeypatch,
+        label_scope.LabelScope(
+            targets=(NS,), shadows={shadow: (7,)}, unheld={NS: (UNHELD_REMOVAL,)}
+        ),
+    )
+    return shadow
+
+
 @needs_clickhouse
-async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_scope() -> None:
+async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_scope_and_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the chosen-rows statement returns a row of another namespace, a
-    decided or a deleted one or one that was not named, drops a row for its mark or its
-    scope, misreads either flag, or names the value column."""
+    decided or a deleted one, one that was not named, one of a label set the caller does
+    not read or one with a removal it does not hold, drops a row for its mark or its
+    scope, misreads either flag, names the value column, or answers a row without the
+    name it is stored under and its label columns, which the plan and the filed
+    request's audit row read."""
     assert "value" not in store._CHOSEN_ROWS_SQL
+    shadow = _scope_reads_set_7(monkeypatch)
     ch = LocalCH(
         ddl("memory"),
         "SYSTEM STOP MERGES loom.memory",
@@ -744,9 +990,27 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_s
         _memory(6, version=2, deleted=True),
         _memory(7, ns="other"),
         _memory(8),
+        _memory(9, ns=shadow, input_namespaces=["fin#0"], label_set_id=7),
+        _memory(10, ns=shadow, input_namespaces=["hr#0"], label_set_id=8),
+        _memory(11, reach_removed=[HELD_REMOVAL]),
+        _memory(12, reach_removed=[UNHELD_REMOVAL]),
     )
-    rows = await store.chosen_rows(ORG, NS, [_id(n) for n in range(1, 8)], ch=ch)
-    marks = ((1, False, False), (2, True, False), (3, False, True), (4, False, True))
+    named = [_id(n) for n in (*range(1, 8), 9, 10, 11, 12)]
+    rows = await store.chosen_rows(ORG, NS, named, ch=ch)
+    plain = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": []}
+    marks = (
+        (1, False, False, plain),
+        (2, True, False, plain),
+        (3, False, True, plain),
+        (4, False, True, plain),
+        (
+            9,
+            False,
+            False,
+            {**plain, "namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7},
+        ),
+        (11, False, False, {**plain, "reach_removed": [HELD_REMOVAL]}),
+    )
     assert sorted(rows, key=lambda r: r["id"]) == [
         {
             "id": _id(n),
@@ -755,7 +1019,39 @@ async def test_the_statement_reads_the_chosen_pending_rows_with_their_mark_and_s
             "content_sha256": _sha(n),
             "high": high,
             "scoped": scoped,
+            **label,
         }
-        for n, high, scoped in marks
+        for n, high, scoped, label in marks
     ]
     assert await store.chosen_rows(ORG, NS, [], ch=ch) == []
+
+
+@needs_clickhouse
+async def test_the_statement_answers_every_row_of_an_id_that_names_several(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the chosen-rows statement stops at as many rows as ids sent: an id can
+    name a row under the namespace's name and a person's kept version in the shadow,
+    and a cut there can drop the row of another id, which the plan then passes over as
+    missing and the audit row counts so."""
+    shadow = _scope_reads_set_7(monkeypatch)
+    ch = LocalCH(
+        ddl("memory"),
+        "SYSTEM STOP MERGES loom.memory",
+        _memory(1),
+        _memory(1, ns=shadow, input_namespaces=["fin#0"], label_set_id=7),
+        _memory(2),
+        # A namespace restored into itself under another agent holds the id under a
+        # second key, at a higher version.
+        _memory(1, key="deploy/fact-1-copy", version=2),
+    )
+    rows = await store.chosen_rows(ORG, NS, [_id(1), _id(2)], ch=ch)
+    assert sorted((r["id"], r["namespace"], r["memory_key"]) for r in rows) == [
+        (_id(1), NS, "deploy/fact-1"),
+        (_id(1), NS, "deploy/fact-1-copy"),
+        (_id(1), shadow, "deploy/fact-1"),
+        (_id(2), NS, "deploy/fact-2"),
+    ]
+    # The newest first, as the worker's read takes them.
+    mine = [r["memory_key"] for r in rows if r["id"] == _id(1) and r["namespace"] == NS]
+    assert mine == ["deploy/fact-1-copy", "deploy/fact-1"]

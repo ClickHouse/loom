@@ -47,7 +47,13 @@ from server.knowledge.api.models_sources import (
     StoreCheck,
     WouldDelete,
 )
-from server.knowledge.app import document_removals, legal_holds, source_rules, store_check
+from server.knowledge.app import (
+    document_removals,
+    legal_holds,
+    served_counts,
+    source_rules,
+    store_check,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
@@ -94,6 +100,7 @@ from server.knowledge.domain.source_controls import (
     digest_sorted,
     kind_not_ready,
     live_buckets,
+    may_delete,
     merge,
     merge_blocked,
     not_governable,
@@ -103,6 +110,8 @@ from server.knowledge.domain.source_controls import (
     store_kind_refused,
     stored_disclosure,
     utc_instant,
+    withheld_bucket,
+    withheld_sha256,
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.store_check import CheckState, follow_change_id, new_check_id, started
@@ -524,6 +533,32 @@ async def plan_retention(
     )
 
 
+def withheld_answer(values: Mapping[str, Any], as_of: datetime, *, with_hash: bool) -> WouldDelete:
+    """The preview of a change that may delete, to a caller whose labels may hide a
+    document of the namespace (`served_counts.counts_whole` false): no count, since the
+    change deletes every document it reaches, those the caller is not served included,
+    and a dry run's hash over the change's values and as_of alone (`withheld_sha256`).
+    Decided by the label state and the values before any stored item is scanned or
+    planned, so it is the same whatever the namespace holds."""
+    return WouldDelete(
+        documents=None,
+        by_type=None,
+        decisions_deleted=None,
+        decisions_kept=None,
+        decisions_exact=None,
+        documents_on_hold=None,
+        unknown_time=None,
+        shortened=None,
+        shortened_on_hold=None,
+        restorable=False,
+        counts_withheld=True,
+        as_of=as_of,
+        expires_at=as_of + PREVIEW_TTL,
+        preview_sha256=withheld_sha256(values, as_of) if with_hash else "",
+        store_check=None,
+    )
+
+
 async def would_delete_answer(
     plan: Plan, as_of: datetime, held: HeldSet, *, with_hash: bool
 ) -> WouldDelete:
@@ -549,6 +584,7 @@ async def would_delete_answer(
         unknown_time=plan.unknown_time,
         shortened=shortened_n,
         shortened_on_hold=shortened_held,
+        counts_withheld=False,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=await asyncio.to_thread(plan.preview, as_of) if with_hash else "",
@@ -589,8 +625,10 @@ def effective_retention(
     return None
 
 
-def pending_view(change: Change, *, admin: bool) -> PendingChange:
-    return PendingChange(
+def pending_view(change: Change, *, admin: bool, withheld: bool = False) -> PendingChange:
+    """`change` on the wire; with no count or types for a `withheld` caller
+    (`uncounted`)."""
+    shown = PendingChange(
         id=change.change_id,
         cause=change.wire_cause(admin=admin),
         deletes_at=change.deletes_at,
@@ -600,6 +638,13 @@ def pending_view(change: Change, *, admin: bool) -> PendingChange:
         next=dict(change.next) if admin else None,
         confirmed_by=change.confirmed_by if admin else None,
     )
+    return uncounted(shown) if withheld else shown
+
+
+def uncounted(shown: PendingChange) -> PendingChange:
+    """A pending change as a caller whose labels may hide a document it deletes reads it:
+    its count and types are of every document, so neither is answered."""
+    return shown.model_copy(update={"documents": None, "by_type": None})
 
 
 @dataclass(slots=True)
@@ -868,10 +913,44 @@ async def handle_knowledge_source_set_retention(
     input: KnowledgeSourceSetRetentionInput,
 ) -> KnowledgeSourceSetRetentionOutput:
     name = domain.normalize_name(input.name)
+    # Its counts are of every document it reaches, whatever the caller reads: whether
+    # they are answered is decided before the first statement, by the label state alone.
+    await served_counts.held_back(input.org)
+    withheld = not await served_counts.counts_whole(input.org, input.namespace)
+    out = await _retention_call(input, name, withheld=withheld)
+    return withheld_view(out) if withheld else out
+
+
+def withheld_view(out: KnowledgeSourceSetRetentionOutput) -> KnowledgeSourceSetRetentionOutput:
+    """An answer to a caller whose labels may hide a document of the namespace: the
+    pending change's count and types, and the store check's counts, are of every document,
+    so none is answered (`uncounted`, `check_view`)."""
+    would = out.would_delete
+    if would is not None and would.store_check is not None:
+        would = would.model_copy(update={"store_check": check_view(would.store_check)})
+    change = out.pending_change
+    return out.model_copy(
+        update={
+            "would_delete": would,
+            "pending_change": uncounted(change) if change is not None else None,
+            "store_check": check_view(out.store_check) if out.store_check is not None else None,
+        }
+    )
+
+
+def check_view(shown: StoreCheck) -> StoreCheck:
+    """A store check as a caller whose labels may hide a document reads it: its counts are
+    of every transcript, so none is answered."""
+    return shown.model_copy(update={"checked": None, "total": None, "missing_at_store": None})
+
+
+async def _retention_call(
+    input: KnowledgeSourceSetRetentionInput, name: str, *, withheld: bool
+) -> KnowledgeSourceSetRetentionOutput:
     if input.cancel_pending:  # sent alone
         return await _cancel_call(input, name)
     if input.start_store_check:  # sent alone
-        return await _start_store_check(input, name)
+        return await _start_store_check(input, name, withheld=withheld)
     # Everything below reads outside the sources lease; a dry run never takes it.
     src, state = await _checked(input, name)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
@@ -897,9 +976,14 @@ async def handle_knowledge_source_set_retention(
             return await _answer(src, before, changed=False, state=state)
         return await _set_window(input, src, after)
     if (waiting := state.pending_retention()) is not None:
-        raise _change_pending(waiting)
+        raise _change_pending(waiting, withheld=withheld)
     if input.follow_store is not None:  # on previews the check's finds; off is at once
-        return await (_follow_on if input.follow_store else _follow_off)(input, src, state, stored)
+        if input.follow_store:
+            return await _follow_on(input, src, state, stored, withheld=withheld)
+        return await _follow_off(input, src, state, stored, withheld=withheld)
+    change = _Change(input, src, state, stored, after, in_force)
+    if withheld:
+        return await _withheld_change(change)
     held = await _held(src)
     now = utc_now()
     plan = await plan_retention(src, state, before, after, now)
@@ -912,22 +996,77 @@ async def handle_knowledge_source_set_retention(
     deletes, confirms = await _takes_confirm(plan, as_of)
     matched = await _confirmed(src, input, plan, as_of, held, deletes=deletes) if confirms else None
     chosen = await asyncio.to_thread(plan.at, matched) if matched is not None else []
+    return await _write_change(change, chosen, held, opens=confirms, withheld=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    """A retention change as read outside the sources lease: the call, the source and the
+    state it was planned on, the stored controls, the values it sets, and those in force
+    until it applies."""
+
+    input: KnowledgeSourceSetRetentionInput
+    src: KnowledgeSource
+    state: SourceState
+    stored: StoredControls
+    after: Controls
+    in_force: Controls
+
+    @property
+    def before(self) -> Controls:
+        return self.stored.controls
+
+
+async def _withheld_change(c: _Change) -> KnowledgeSourceSetRetentionOutput:
+    """The change of a caller whose labels may hide a document of the namespace. Whether
+    it may delete is told by the values alone (`may_delete`). One that may is previewed
+    with no count, confirmed by the source's name and a hash of its values (both checked
+    before any stored item is scanned or planned), and always opens a pending change,
+    which deletes what it reaches when its hour is over; one that may not is in force at
+    once, with no preview. So neither its answer nor its refusal moves with a document
+    that caller is not served. The plan, read only after the confirm, gives the change row
+    its candidates."""
+    src, now = c.src, utc_now()
+    values = _values(src, c.after)
+    may = may_delete(c.before, c.after, src.kind)
+    if c.input.dry_run:
+        would = withheld_answer(values, bucket_of(now), with_hash=True) if may else None
+        return await _answer(
+            src, c.before, changed=False, unreadable=c.state.stored is None, would_delete=would
+        )
+    matched = _withheld_confirmed(src, c.input, values, now) if may else None
+    held = await _held(src)
+    chosen: list[Item] = []
+    if matched is not None:
+        plan = await plan_retention(src, c.state, c.before, c.after, now)
+        chosen = await asyncio.to_thread(plan.at, matched)
+    return await _write_change(c, chosen, held, opens=may, withheld=True)
+
+
+async def _write_change(
+    c: _Change, chosen: Sequence[Item], held: HeldSet, *, opens: bool, withheld: bool
+) -> KnowledgeSourceSetRetentionOutput:
+    """Under the sources lease: re-read the source and its state, compare them with the
+    state the change was planned on, then write the controls in force at once, or open a
+    pending change of `chosen` when it `opens` one. A state that moved refuses
+    (`_refusal_on`, read after the lease)."""
+    input, src, stored, before, after = c.input, c.src, c.stored, c.before, c.after
     change: Change | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
-            again = await source_ops._source_or_404(input.org, input.namespace, name)
+            again = await source_ops._source_or_404(input.org, input.namespace, src.name)
         # The fingerprint misses a switch to a mirror that found no change to cancel.
         require_retention_governable(again)
         fresh = await read_state(again)
-        moved = fresh.fingerprint() != plan.fingerprint
-        if not moved and not confirms:  # deletes nothing: in force at once
+        moved = fresh.fingerprint() != c.state.fingerprint()
+        if not moved and not opens:  # deletes nothing: in force at once
             await write_controls(src, after, actor=writer_actor(), raw_scope=_raw(stored, input))
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
             # An unreadable row is rewritten with the values in force, a new window too.
-            if state.stored is None or in_force != before:
+            if c.state.stored is None or c.in_force != before:
                 await write_controls(
-                    src, in_force, actor=writer_actor(), raw_scope=stored.raw_scope
+                    src, c.in_force, actor=writer_actor(), raw_scope=stored.raw_scope
                 )
             change = await _open_change_row(
                 src,
@@ -939,19 +1078,50 @@ async def handle_knowledge_source_set_retention(
             )
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
-        raise await _refusal_on(again, fresh, input, held)
+        raise await _refusal_on(again, fresh, input, held, withheld=withheld)
     if change is not None:
         await _record_change_candidates(src, change, chosen)
-        await _after_controls_change(src, in_force, held)
+        await _after_controls_change(src, c.in_force, held)
         return await _answer(
             src,
-            in_force,
+            c.in_force,
             changed=True,
             pending_change=change,
-            previous=_previous(before) if in_force != before else None,
+            previous=_previous(before) if c.in_force != before else None,
         )
     await _after_controls_change(src, after, held)
     return await _answer(src, after, changed=True, previous=_previous(before))
+
+
+def _withheld_confirmed(
+    src: KnowledgeSource,
+    input: KnowledgeSourceSetRetentionInput,
+    values: Mapping[str, Any],
+    now: datetime,
+) -> datetime:
+    """The bucket a withheld caller's confirm names, read from nothing: the source's name
+    typed in `confirm`, and a hash of `values` alone (`withheld_sha256`) one of the live
+    buckets answers. Each refusal carries a preview with no count."""
+    if domain.normalize_name(input.confirm) != src.name:
+        would = withheld_answer(values, bucket_of(now), with_hash=False)
+        raise ValidationError(
+            f"Type the source's name ({domain.shown(src.name)}) in `confirm` to delete these "
+            "documents.",
+            code="CONFIRM_REQUIRED",
+            would_delete=would.model_dump(mode="json"),
+        )
+    if (matched := withheld_bucket(values, now, input.preview_sha256)) is None:
+        raise withheld_stale(values, now)
+    return matched
+
+
+def withheld_stale(values: Mapping[str, Any], now: datetime) -> PreconditionFailedError:
+    """`preview_stale` to a caller whose labels may hide a document: a preview of `values`
+    with no count and no hash, which no read decides."""
+    would = withheld_answer(values, bucket_of(now), with_hash=False)
+    return PreconditionFailedError(
+        _STALE, reason="preview_stale", would_delete=would.model_dump(mode="json")
+    )
 
 
 async def _set_window(
@@ -1077,19 +1247,19 @@ def _follows(state: SourceState) -> bool:
     return state.stored is not None and state.stored.controls.follow_store
 
 
-def _start_refusal(state: SourceState) -> Exception | None:
+def _start_refusal(state: SourceState, *, withheld: bool) -> Exception | None:
     """Why a check cannot start: a pending `store_check` change (a new check would cancel
     the candidates that change is bound to), or a source that follows the store already
     (its sweeps ask Zoom, and governance would never remove what a check found)."""
     if (waiting := _pending_check(state)) is not None:
-        return _change_pending(waiting)
+        return _change_pending(waiting, withheld=withheld)
     if _follows(state):
         return BadConfigError(_FOLLOWING, reason="follow_store_on")
     return None
 
 
 async def _start_store_check(
-    input: KnowledgeSourceSetRetentionInput, name: str
+    input: KnowledgeSourceSetRetentionInput, name: str, *, withheld: bool
 ) -> KnowledgeSourceSetRetentionOutput:
     """Start a store check, or answer the one running (`_start_refusal` first). The new
     check's first slice cancels the old check's candidates (`CheckState.replaces`), so
@@ -1117,7 +1287,7 @@ async def _start_store_check(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
-    if (refusal := _start_refusal(state)) is not None:
+    if (refusal := _start_refusal(state, withheld=withheld)) is not None:
         raise refusal
     row = await store_check.read_row(src)
     current = store_check.decoded(row, src)
@@ -1139,7 +1309,7 @@ async def _start_store_check(
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, name)
         fresh = await read_state(again)
-        refusal = _start_refusal(fresh)
+        refusal = _start_refusal(fresh, withheld=withheld)
         now_check = await store_check.read_check(again)
         if refusal is None and now_check.state != "running":
             written = started(now_check, new_check_id(), total, utc_now())
@@ -1168,7 +1338,11 @@ class CheckPlan(Plan):
 
 
 async def plan_store_check(
-    src: KnowledgeSource, state: SourceState, before: Controls, current: CheckState, now: datetime
+    src: KnowledgeSource,
+    state: SourceState,
+    before: Controls,
+    current: CheckState,
+    now: datetime,
 ) -> CheckPlan:
     """Read outside the sources lease: the check's candidate records, paged, whose
     documents are live copies of the source."""
@@ -1198,9 +1372,15 @@ async def plan_store_check(
             )
         )
     after = replace(before, follow_store=True)
-    values = {**_values(src, after), "follow_store": True, "check_id": current.check_id}
+    values = _check_values(src, before, current)
     items = [found[u] for u in sorted(found) if u in live]
     return CheckPlan(src, before, after, now, items, 0, values, state.fingerprint())
+
+
+def _check_values(src: KnowledgeSource, before: Controls, current: CheckState) -> dict[str, Any]:
+    """The hash's values of turning follow_store on against `current`."""
+    after = replace(before, follow_store=True)
+    return {**_values(src, after), "follow_store": True, "check_id": current.check_id}
 
 
 async def _follow_on(
@@ -1208,13 +1388,19 @@ async def _follow_on(
     src: KnowledgeSource,
     state: SourceState,
     stored: StoredControls,
+    *,
+    withheld: bool,
 ) -> KnowledgeSourceSetRetentionOutput:
     """Turn follow-the-store on against a done check: what it found Zoom deleted is
     previewed and confirmed like a retention change, then pending for PENDING_DELAY as a
     `store_check` change. With nothing to delete it is on at once, and no change settles
     the check's candidates (their documents are gone already); their open records would
     hide those addresses from the follow sweeps, so the check id goes into `unsettled`
-    under the lease and its candidates are cancelled after it."""
+    under the lease and its candidates are cancelled after it. A `withheld` caller is
+    previewed no count, with a hash of the values and the check id alone, both checked
+    before any stored item is scanned or planned (`_withheld_confirmed`), and its confirm
+    always opens the pending change, which deletes what the check found when its hour is
+    over."""
     before = stored.controls
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
@@ -1222,17 +1408,24 @@ async def _follow_on(
     if shown.state != "done":
         if input.dry_run:
             return await _answer(src, before, changed=False, store_check=shown)
-        raise _check_required(shown)
-    held = await _held(src)
+        raise _check_required(shown, withheld=withheld)
     now = utc_now()
-    plan = await plan_store_check(src, state, before, current, now)
     as_of = bucket_of(now)
+    values = _check_values(src, before, current)
+    if withheld:
+        if input.dry_run:  # nothing to count: no candidate is read
+            would = withheld_answer(values, as_of, with_hash=True)
+            would.store_check = shown
+            return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
+        _withheld_confirmed(src, input, values, now)
+    held = await _held(src)
+    plan = await plan_store_check(src, state, before, current, now)
     if input.dry_run:
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
         return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
-    deletes = bool(plan.items)
-    if deletes:
+    opens = withheld or bool(plan.items)
+    if plan.items and not withheld:
         await _confirmed(src, input, plan, as_of, held)
     change: Change | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
@@ -1245,7 +1438,7 @@ async def _follow_on(
             or now_check.check_id != current.check_id
             or now_check.shown(utc_now()) != "done"
         )
-        if not moved and not deletes:  # deletes nothing: on at once
+        if not moved and not opens:  # deletes nothing: on at once
             if current.missing_at_store:
                 await _add_unsettled(src, (current.check_id,))
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
@@ -1261,7 +1454,7 @@ async def _follow_on(
             )
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
-        raise await _follow_refusal(again, fresh, now_check, input, held)
+        raise await _follow_refusal(again, fresh, now_check, input, held, withheld=withheld)
     if change is not None:
         await _after_controls_change(src, before, held)
         return await _answer(src, before, changed=True, pending_change=change, store_check=shown)
@@ -1277,9 +1470,11 @@ async def _follow_on(
     )
 
 
-def _check_required(shown: StoreCheck) -> PreconditionFailedError:
+def _check_required(shown: StoreCheck, *, withheld: bool) -> PreconditionFailedError:
+    """The check a follow-the-store change needs, with no count for a `withheld` caller."""
+    view = check_view(shown) if withheld else shown
     return PreconditionFailedError(
-        _CHECK_REQUIRED, reason="store_check_required", store_check=shown.model_dump(mode="json")
+        _CHECK_REQUIRED, reason="store_check_required", store_check=view.model_dump(mode="json")
     )
 
 
@@ -1289,18 +1484,22 @@ async def _follow_refusal(
     current: CheckState,
     input: KnowledgeSourceSetRetentionInput,
     held: HeldSet,
+    *,
+    withheld: bool,
 ) -> Exception:
     """The refusal of a follow-the-store confirm whose state or check moved after its
-    plan."""
+    plan; for a `withheld` caller one that reads nothing more and counts nothing."""
     if not fresh.changes_readable:
         return _change_unreadable(fresh)
     if (waiting := fresh.pending_retention()) is not None:
-        return _change_pending(waiting)
+        return _change_pending(waiting, withheld=withheld)
     now = utc_now()
     shown = store_check.view(current, now)
     if shown.state != "done":
-        return _check_required(shown)
+        return _check_required(shown, withheld=withheld)
     stored = fresh.stored or StoredControls(defaults(src.kind, src.source_id), "")
+    if withheld:
+        return withheld_stale(_check_values(src, stored.controls, current), now)
     plan = await plan_store_check(src, fresh, stored.controls, current, now)
     return await _stale(plan, bucket_of(now), held)
 
@@ -1310,6 +1509,8 @@ async def _follow_off(
     src: KnowledgeSource,
     state: SourceState,
     stored: StoredControls,
+    *,
+    withheld: bool,
 ) -> KnowledgeSourceSetRetentionOutput:
     """Turn follow-the-store off, at once: it deletes nothing. The source's follow-mode
     candidates and those of the checks that turned it on are cancelled after the lease;
@@ -1334,7 +1535,7 @@ async def _follow_off(
         if not fresh.changes_readable:
             raise _change_unreadable(fresh)
         if (waiting := fresh.pending_retention()) is not None:
-            raise _change_pending(waiting)
+            raise _change_pending(waiting, withheld=withheld)
         raise PreconditionFailedError(_MOVED, reason="preview_stale")
     for change_id in ids:  # paged and idempotent
         await document_removals.cancel_candidates(src.org, src.namespace, change_id)
@@ -1410,16 +1611,21 @@ async def _refusal_on(
     fresh: SourceState,
     input: KnowledgeSourceSetRetentionInput,
     held: HeldSet,
+    *,
+    withheld: bool,
 ) -> Exception:
     """The refusal of a confirm whose state moved after its plan: the state the person
-    confirms against now, with its counts."""
+    confirms against now, with its counts; for a `withheld` caller one that reads nothing
+    more and counts nothing."""
     if not fresh.changes_readable:
         return _change_unreadable(fresh)
     if (waiting := fresh.pending_retention()) is not None:
-        return _change_pending(waiting)
+        return _change_pending(waiting, withheld=withheld)
     stored = fresh.stored or StoredControls(defaults(src.kind, src.source_id), "")
     after = merge(src.kind, stored, _request(input))
     now = utc_now()
+    if withheld:
+        return withheld_stale(_values(src, after), now)
     plan = await plan_retention(src, fresh, stored.controls, after, now)
     return await _stale(plan, bucket_of(now), held)
 
@@ -1434,13 +1640,15 @@ def _change_unreadable(state: SourceState) -> PreconditionFailedError:
     )
 
 
-def _change_pending(c: Change) -> PreconditionFailedError:
+def _change_pending(c: Change, *, withheld: bool) -> PreconditionFailedError:
+    """The refusal of a change while `c` waits its hour; for a `withheld` caller with no
+    count of what `c` deletes, in the message or in the change (`pending_view`)."""
+    what = "documents" if withheld else f"{c.documents} documents"
     return PreconditionFailedError(
-        f"A deletion is pending: {c.documents} documents will be deleted at "
-        f"{c.deletes_at:%H:%M} UTC. Stop it with cancel_pending {c.change_id}, or wait until "
-        "it applies.",
+        f"A deletion is pending: {what} will be deleted at {c.deletes_at:%H:%M} UTC. Stop it "
+        f"with cancel_pending {c.change_id}, or wait until it applies.",
         reason="change_pending",
-        pending_change=pending_view(c, admin=True).model_dump(mode="json"),
+        pending_change=pending_view(c, admin=True, withheld=withheld).model_dump(mode="json"),
     )
 
 
@@ -1793,10 +2001,14 @@ def set_retention_audit_subject(
         "before": response.get("previous") or in_force,
         "after": after,
         "change_id": input.cancel_pending or (change.get("id", "") if action == "pending" else ""),
-        "documents": change.get("documents", 0)
-        if action == "pending"
-        else would.get("documents", 0),
-        "by_type": change.get("by_type", {}) if action == "pending" else would.get("by_type", {}),
+        # Every reader of the namespace's audit lists the row: the counts only where no
+        # reader is hidden a document (`served_counts.recorded`).
+        "documents": served_counts.recorded(
+            change.get("documents", 0) if action == "pending" else would.get("documents", 0)
+        ),
+        "by_type": served_counts.recorded(
+            change.get("by_type", {}) if action == "pending" else would.get("by_type", {})
+        ),
         "restored": response.get("restored", ""),
         "check_id": (response.get("store_check") or {}).get("check_id", "")
         if action == "store_check"

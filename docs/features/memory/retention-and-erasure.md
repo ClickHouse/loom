@@ -717,11 +717,14 @@ store](../../operations/backup-and-recovery.md#restoring-one-store)).
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 that list a row of it or of its derived namespace (a memory row of their window, or a
 ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
-`user_id` and a `namespace` erasure each move the org's write mark before their first step
-and again once the steps that delete what an answer can quote have run, so an answer
-stored before then is served only after a fresh retrieval
-([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
-one is logged and does not fail the erasure.
+replay of the erasure after a ClickHouse restore runs the two steps that delete them
+(`ask_precedents.delete`, `llm_response_cache.delete`) whatever the restored checkpoint
+names ([restoring one
+store](../../operations/backup-and-recovery.md#restoring-one-store)). A `user_id` and a
+`namespace` erasure each move the org's write mark before their first step and again once
+the steps that delete what an answer can quote have run, so an answer stored before then
+is served only after a fresh retrieval ([stored answers](search-and-ask.md#memoryask)). A
+mark is best effort: a failed write of one is logged and does not fail the erasure.
 
 ### Removing a person
 
@@ -1785,6 +1788,9 @@ What the receipt does not cover:
 - backups, point-in-time recovery, WAL and standbys of either service;
 - copies made outside Loom, such as a table built in an org's own Postgres from the
   [SQL surface](../../reference/sql-surface.md);
+- what a reader was already shown and kept, under any scope (a chat saved in a
+  person's browser, for 30 days from last use; an answer the chat app posted; a result
+  a caller stored), which only a person erasure's receipt lists (`held_outside`);
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.

@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import pytest
 
-from server.auth import authz, sharing
+from server.auth import authz, fail_closed, sharing
 from server.cli import journal_replay
 from server.core import diagnostics, governance_journal, leases, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
@@ -587,6 +587,34 @@ def test_a_collection_wide_copy_names_only_the_items_a_read_serves(world: World)
     [retiring] = _call().retiring
     assert retiring.only_here == 3 and retiring.only_here_named == ["v2"]
     assert retiring.only_here_named_truncated
+
+
+@pytest.mark.parametrize("survivor_per_item", [True, False])
+def test_a_label_condition_that_could_not_verify_marks_the_dry_run_the_servers(
+    world: World, monkeypatch: pytest.MonkeyPatch, survivor_per_item: bool
+) -> None:
+    """Fails when a dry run whose survivor's copies live in a mirror, which reads them as
+    private work on a request marked as reading one, drops the mark of the label condition
+    that names a collection-wide copy's items when it rests on a grant that could not be
+    read (`namespace_labels._scope` notes it): the request's ledger row counts it as the
+    server's failure, as on a dry run that reads no mirror."""
+    if survivor_per_item:
+        [survivor] = _per_item(world, SURVIVOR)
+        world.held[f"source-id:{survivor.source_id}@{MIRROR}"] = world.held.pop(
+            f"source:wiki@{SURVIVOR}"
+        )
+    world.held[TEAM_COPIES] = {"u1", "v1"}
+    hidden = documents.label_hidden
+
+    async def label_hidden(org: str, ns: str, uris: list[str]) -> set[str]:
+        fail_closed.note_answered_unverified()
+        return await hidden(org, ns, uris)
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        [retiring] = _call().retiring
+    assert retiring.only_here_named == ["v1"] and bag.answered_unverified
 
 
 def test_labelled_rows_no_label_entry_can_carry_over_refuse_the_retirement(
