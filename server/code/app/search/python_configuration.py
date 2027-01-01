@@ -34,6 +34,7 @@ class Configuration(NamedTuple):
     helper: int
     definition: CodeUnit
     signature: str
+    parts: tuple[str, ...]
 
 
 def import_context(query: str) -> str:
@@ -42,7 +43,7 @@ def import_context(query: str) -> str:
     if not match:
         return query
     module = re.escape(match[2][:-1])
-    return re.sub(rf"\bimport {module}(?![\w./])", "import module", query)
+    return re.sub(rf"\bimport {module}(?![\w/]|\.\S)", "import module", query)
 
 
 def _types(nodes: list[ast.expr]) -> set[str]:
@@ -182,6 +183,23 @@ def _strategy(unit: CodeUnit, types: set[str], method: str) -> str:
     return names[0] if len(names) == 1 else ""
 
 
+def registration_source(unit: CodeUnit, parts: list[CodeUnit]) -> tuple[CodeUnit, str] | None:
+    """Keep the declaration on a continuation whose body omits parameter defaults."""
+    if (
+        any(p.path != unit.path or p.symbol != unit.symbol for p in parts)
+        or not (definition := _joined(unit, parts))
+        or not (fn := plain_function(unit, parts))
+    ):
+        return None
+    if definition.start_line == unit.start_line or unit.signature:
+        return definition, ""
+    lines = definition.body.split("\n")
+    header = "\n".join(lines[: fn.body[0].lineno - 1]).rstrip()
+    if not 0 < len(header) <= 512 or not header.endswith(":"):
+        return None
+    return definition, header
+
+
 def configuration(
     st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
 ) -> Configuration | None:
@@ -222,17 +240,13 @@ def configuration(
         or not _available(ranked[member], operation, [*ranked, *hidden], check_module=True)
         or len(matches) != 1
         or (helper := matches[0]) < _FIRST_PAGE
-        or not (definition := _joined(ranked[helper], hidden))
-        or not (fn := plain_function(ranked[helper], hidden))
-        or any(_rebound(u, [*ranked, *hidden]) for u in (setup, factory, definition))
     ):
         return None
-    # A continuation can omit the defaults that control the operation.
-    signature = ""
-    if definition.start_line < ranked[helper].start_line and not ranked[helper].signature:
-        lines = definition.body.splitlines()
-        header = "\n".join(lines[: fn.body[0].lineno - 1]).rstrip()
-        if not 0 < len(header) <= 512 or not header.endswith(":"):
-            return None
-        signature = header
-    return Configuration(member, helper, definition, signature)
+    hit = ranked[helper]
+    parts = [u for u in hidden if u.path == hit.path and u.symbol == hit.symbol]
+    if not (source := registration_source(hit, parts)):
+        return None
+    definition, signature = source
+    if any(_rebound(u, [*ranked, *hidden]) for u in (setup, factory, definition)):
+        return None
+    return Configuration(member, helper, definition, signature, tuple(u.unit_id for u in parts))

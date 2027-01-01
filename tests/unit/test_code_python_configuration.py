@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.api.models_search import CodeSearchInput
+from server.code.app import search_cursor
+from server.code.app.search import handler
 from server.code.app.search.ranked_calls import place_ranked_calls
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.chunker import continuation_prefix
@@ -112,6 +116,106 @@ async def test_the_registered_types_and_their_default_reach_the_page(
     assert all(u.elided for u in cards)
 
 
+async def test_an_import_can_end_the_sentence_before_the_factory_call() -> None:
+    repo, st, rows, hidden = _example()
+    query = _QUERY.replace(" and use", ". I use")
+    order = await place_ranked_calls(
+        cast(Any, repo), "acme", "code-packets", st, rows, query, hidden
+    )
+    assert [u.symbol for u in order[2:4]] == [rows[-2].symbol, rows[-1].symbol]
+
+
+def _cursor_pool(
+    st: _SearchState, order: list[CodeUnit], monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, Any]]:
+    st.result.pool, st.result.units = order, order[:3]
+    monkeypatch.setattr(settings, "code_search_cursor_pool", 5)
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    stored: dict[str, Any] = {}
+
+    def save(org, ns, key, payload, **kw):
+        stored.update(json.loads(json.dumps(payload)))
+
+    monkeypatch.setattr(search_cursor, "put_pool", save)
+    request = CodeSearchInput(query=_QUERY, top_k=3)
+    cursor, _ = handler._issue_search_cursor(
+        request,
+        "acme",
+        "code-packets",
+        st.result,
+        run_id="run",
+        embedding_model="m",
+        indexed_commit="a" * 40,
+        scope=handler._scope_of(request),
+    )
+    assert cursor and "strict=False" not in json.dumps(stored)
+    assert [e["id"] for e in stored["pool"]] == [u.unit_id for u in order[:5]]
+    return stored["pool"]
+
+
+@pytest.mark.parametrize(
+    "case", ["live", "three", "missing", "gap", "namesake", "other_hit", "excluded", "skipped"]
+)
+async def test_a_cursor_reads_the_declaration_only_with_its_continuation(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, st, rows, hidden = _example()
+    header = hidden[0]
+    if case == "three":
+        first, _, rest = _HEAD.partition("\n")
+        middle = continuation_prefix("#") + first + "\n" + rest
+        hidden.append(
+            header.model_copy(update={"unit_id": "middle", "start_line": 3, "body": middle})
+        )
+        header.body, header.end_line = first + "\n", 2
+    order = await place_ranked_calls(
+        cast(Any, repo), "acme", "code-packets", st, rows, _QUERY, hidden
+    )
+    hit = order[3]
+    assert "strict=False" in hit.signature
+    pool = _cursor_pool(st, order, monkeypatch)
+    exclude = {"excluded": {header.unit_id}, "skipped": {hit.unit_id}}.get(case, set())
+    entries, offset, more = search_cursor.take_page(pool, offset=3, size=3, exclude=exclude)
+    assert offset == 5 and not more
+    if case == "gap":
+        header.end_line -= 1
+    elif case == "namesake":
+        header.symbol = "other::register"
+    available = [hit, *hidden, order[4]]
+    if case == "missing":
+        available.remove(header)
+    elif case == "other_hit":
+        # Another hit can carry the same declaration at the expected line.
+        available = [hit, header.model_copy(update={"unit_id": order[4].unit_id})]
+        entries[1]["path"] = hit.path
+
+    async def read(org, ns, model, keys):
+        assert (org, ns, model) == ("acme", "code-packets", "m")
+        if exclude:
+            assert (header.path, header.unit_id) not in keys
+        return [
+            dict(
+                chunk_id=u.unit_id,
+                path=u.path,
+                scope=u.symbol,
+                kind=u.kind,
+                content=u.body,
+                start_line=u.start_line,
+                end_line=u.end_line,
+            )
+            for u in available
+            if (u.path, u.unit_id) in keys
+        ]
+
+    monkeypatch.setattr(repo, "chunks_by_keys", read, raising=False)
+    chunks = await handler._page_bodies(cast(Any, repo), "acme", "code-packets", "m", entries)
+    units = search_cursor.rebuild_units(entries, chunks)
+    assert [u.unit_id for u in units] == [u.unit_id for u in order[3:5] if u.unit_id not in exclude]
+    if case != "skipped":
+        assert units[0].body == hit.body and units[0].start_line == hit.start_line
+        assert units[0].signature == (hit.signature if case in {"live", "three"} else "")
+
+
 @pytest.mark.parametrize("position", [2, 3, 4])
 async def test_a_consumer_already_on_page_one_is_part_of_the_question(position: int) -> None:
     repo, st, rows, _ = _example(split=False)
@@ -173,6 +277,10 @@ async def test_setup_and_consumer_keep_the_same_cursor_order(
         _QUERY + " Which callers use it?",
         _QUERY + " Where is it defined?",
         _QUERY.replace("What", "In src/file.py what"),
+        _QUERY.replace(" and use", ". In src/file.py I use"),
+        _QUERY.replace("lib.json and", "lib.json.extra.py. I"),
+        _QUERY.replace("lib.json and", "lib.json/file.py. I"),
+        _QUERY.replace("lib.json and", "other.json. I"),
         _QUERY + " What does box.load('a', Text | Extra) return?",
     ],
 )

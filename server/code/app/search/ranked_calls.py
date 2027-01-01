@@ -287,6 +287,7 @@ async def place_ranked_calls(
                 i for i, u in enumerate(order) if u.unit_id == configured.definition.unit_id
             )
             order[index] = order[index].model_copy(update={"signature": configured.signature})
+            st.result.signature_parts[configured.definition.unit_id] = configured.parts
         return order
     order = _place(st, ranked, query, duplicates, selected, fixed=3)
     if order is not ranked:

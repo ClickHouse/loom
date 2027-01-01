@@ -774,6 +774,10 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.signature_parts:
+        for entry in payload["pool"]:
+            if parts := res.signature_parts.get(entry["id"]):
+                entry["signature_parts"] = parts
     if res.retrieval_work.get("overlap_swaps"):
         payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
@@ -971,9 +975,12 @@ async def _page_bodies(
     if not entries:
         return []
     with code_span("search.page_bodies", results=len(entries)):
-        return await repo.chunks_by_keys(
-            org, ns, model, [(str(e["path"]), str(e["id"])) for e in entries]
-        )
+        keys = [
+            (str(e["path"]), str(cid))
+            for e in entries
+            for cid in (e["id"], *e.get("signature_parts", ()))
+        ]
+        return await repo.chunks_by_keys(org, ns, model, keys)
 
 
 async def _annotate_page(
