@@ -433,7 +433,7 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(lc.shareMemory).not.toHaveBeenCalled();
     cleanup();
 
-    // The action with no expiry, and an expiry that removes the memory, hold nothing.
+    // The action with no expiry, and an expiry that removes the memory, leave Share available.
     for (const detail of [
       { ...LIVE, on_expire: "anonymize" },
       { ...LIVE, expires_at: due, on_expire: "tombstone" },

@@ -1037,8 +1037,7 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   // The shared layer carries no expiry, so the server refuses a row whose expiry anonymizes
-  // it. The item stays listed with that reason: the drawer shows nothing else of what an
-  // expiry does.
+  // it. Listed with that reason, not hidden: the drawer shows nothing else of what an expiry does.
   const anonymizes = !!detail?.expires_at && detail?.on_expire === "anonymize";
   const shareReason =
     why("memory.promote") ?? (anonymizes ? "A memory whose text is removed when it expires cannot be shared." : null);
@@ -4612,7 +4611,8 @@ function applyEverywhereRefusal(e: unknown): string | null {
   return `Not changed: ${e.serverMessage || e.message}`;
 }
 
-/** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */
+/** One More-menu item: `reason` is why the caller cannot use it now (their role, or a state
+ *  of the row), if they cannot. */
 interface MoreItem {
   label: string;
   icon: IconName;
