@@ -78,6 +78,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as sources_store
+from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 
@@ -151,6 +152,8 @@ class _CH:
         self.rows: dict[tuple[str, str], dict[str, Any]] = state["rows"]
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if "groupUniqArrayArray(tags)" in sql and "ns" not in params:
+            return self._served_tags(params)
         if "groupUniqArrayArray(tags)" in sql:
             # The withhold's tags read (`documents.tags_of`): every row at the addresses.
             tagged = [r for u in params["uris"] if (r := self.rows.get((params["ns"], u)))]
@@ -176,6 +179,33 @@ class _CH:
             found = [row for row in found if not row["reach_removed"]]
         return found
 
+    def _served_tags(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The withhold's tags read under the request's scope (`documents.served_tags`):
+        every row of the target and its shadow at the addresses, counted, by name, the
+        target's and those of the shadow the scope admits, each marked when its name has a
+        say, one version each here: the head served, a live one, the newest, the target's,
+        and the target's whenever admitted."""
+        scope = self.state["scope"]
+        read = [r for (ns, u), r in self.rows.items() if ns in (NS, SHADOW) and u in params["uris"]]
+        _counted(self.state, len(read), "documents.served_tags")
+        out = []
+        for r in read:
+            admitted = label_scope.admits(r, scope)
+            if r["namespace"] != NS and not admitted:
+                continue
+            uri = r["source_uri"]
+            rivals = [o for o in read if o["source_uri"] == uri and label_scope.admits(o, scope)]
+            served = max(
+                rivals,
+                key=lambda o: (o["superseded_at"] is None, o["version"], o["namespace"] == NS),
+                default=None,
+            )
+            say = admitted and (r is served or r["namespace"] == NS)
+            out.append(
+                {"source_uri": uri, "namespace": r["namespace"], "tags": r["tags"], "has_say": say}
+            )
+        return out
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -184,7 +214,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     answers `possible`, noting in `asked` each org it is asked about before the request
     holds its figures back: an ask after that decides no hold. A native withhold
     applies in the target, so every address check reads the tags of the rows there
-    (`copy_freshness.served`, `documents.tags_of`), counted, before the address is read.
+    (`copy_freshness.served`; `documents.tags_of`, or `documents.served_tags` under a
+    scope whose condition reads a label column), counted, before the address is read.
     Each counted statement sent before the request holds its figures back is noted in
     `before_hold`."""
     state: dict[str, Any] = {
@@ -552,17 +583,22 @@ async def test_a_hidden_target_head_tells_nothing_by_the_figures(
     document there that carries a removal its caller does not hold from none. The figures
     are held back in both worlds, decided before the read's first counted statement, the
     withhold's tags read included: by the scope a read judges by, without asking the org,
-    or by the org where the read judges by no scope taken before it."""
+    or by the org where the read judges by no scope taken before it. Every withhold's
+    tags read answers: an address the check leaves out because the read failed would
+    answer as missing too, and test no hold before it."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     case = _READERS[reader]
-    missing = await _figures(case.read)
-    _store(world, _hidden_row(case))
-    hidden = await _figures(case.read)
+    with degradations.scoped():
+        missing = await _figures(case.read)
+        _store(world, _hidden_row(case))
+        hidden = await _figures(case.read)
+        noted = degradations.current()
     assert (missing[0], hidden[0]) == (case.missing, case.hidden)
     assert hidden[1:] == missing[1:]
     assert missing[1:] == ("app;dur=5", {}, True)
     assert bool(world["asked"]) is case.by_org
     assert world["before_hold"] == []
+    assert not [n for n in noted if "source_withhold_unread" in n]
 
 
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])

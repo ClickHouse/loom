@@ -811,7 +811,9 @@ def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
     """Fails when the delete of a document stored in the derived shadow, gone since the
     pair's read, asks whether its read left out a head under the target name: a target
     head above the shadow document's version refuses the delete for nothing, and a head
-    under the shadow that the read left out is missed."""
+    under the shadow that the read left out is missed. A head read under the shadow
+    carries no label set, so it refuses even when it carries a removal the request does
+    not hold."""
     shadow = naming.shadow_of("a")
     asked: list[tuple[str, dict[str, int]]] = []
     refused: list[str] = []
@@ -822,9 +824,11 @@ def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
     async def get_one(org: str, namespace: str, uri: str, **kw: Any) -> None:
         return None
 
-    async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> str:
+    async def heads_above(
+        org: str, namespace: str, read: dict[str, int]
+    ) -> dict[str, documents_repo.DocumentHead]:
         asked.append((namespace, read))
-        return ONE
+        return {ONE: documents_repo.DocumentHead(1, "", "-", 1, False, ("r9",))}
 
     async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
         refused.append(namespace)
@@ -832,10 +836,11 @@ def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
 
     monkeypatch.setattr(kh.knowledge_repo, "count_active_for_doc", count_active)
     monkeypatch.setattr(kh.documents_repo, "get_one", get_one)
-    monkeypatch.setattr(kh, "unpublished_head", unpublished_head)
+    monkeypatch.setattr(kh, "_heads_above", heads_above)
     monkeypatch.setattr(kh, "head_refusal", head_refusal)
     body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE)
-    _refusal(kh._delete(body, "route", shadow, scope=LabelScope(targets=("a",))))
+    scope = LabelScope(targets=("a",), unheld={"a": ("r9",)})
+    _refusal(kh._delete(body, "route", shadow, scope=scope))
     assert asked == [(shadow, {ONE: 0})] and refused == [shadow]
 
 
