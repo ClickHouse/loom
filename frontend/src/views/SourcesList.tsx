@@ -114,6 +114,7 @@ import {
   type SourceForm,
   type SourceSwitches,
   type SyncTone,
+  syncCountsWithheld,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -345,7 +346,10 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, {
+    tierCheck: s.tier_check,
+    countsWithheld: syncCountsWithheld(s),
+  });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";

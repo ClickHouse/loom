@@ -38037,54 +38037,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1424. **The scans by namespace name of documents, conversations and records, and the scans
-      of `loom.memory` `labels.md` names beside them, hold the request's store figures
-      back** (no migration, no setting, no stored form, no wire field;
-      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
-      N holds back the statement count, rows and bytes read of a request whose scan by
-      namespace name of the documents, chunks, document copies (an assigned source's copy
-      counts by its key range among them), parses, marks or links, conversation turns,
-      evidence turns, records, record fields or record conflicts, or whose namespace
-      tuning read, run derivation, curator citing-row read, precedents' evidence read or
-      `namespace.summary` type count over `loom.memory`, reads under a scope whose
-      condition reads a label column, or under any scope in an org that may hold a
-      labelled row (the merged granule that holds a target's last rows can hold a
-      shadow's first rows): `knowledge.list`, `knowledge.search`, `knowledge.inspect`,
-      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`,
-      `knowledge.source.list`, the duplicate checks of `knowledge.add`,
-      `conversation.search`, `conversation.threads`,
-      `conversation.list_saved_messages`, `conversation.undo_import`,
-      `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
-      `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
-      `namespace.summary`, `namespace.tune`, `run.complete` and `run.get` among them,
-      under either memory authority. Its `Server-Timing` carries no `ch` or `pg` part and
-      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
-      reports for such a request still grow with a row the caller is not served. Both
-      builds answer the same body, but for `copies_withheld` (rule 1137), and write the
-      same rows. A rollback needs no step.
-      `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
-      does not check this rule.
-
-1425. **A namespace assignment's turn counts go only to a caller its labels serve every
+1424. **A namespace assignment's turn counts go only to a caller its labels serve every
       copy, and its copy counts count the copies the caller reads** (no migration, no
-      setting, no stored form, no wire field; `source_passes.counts_shown_to`,
-      `source_passes.every_copy_served`, `sources.served_copies`). Of a source assigned to
-      a worker subject whose copies live in the namespace, N withholds from a caller whose
-      scope of the namespace may leave a copy out, or whose org's removals cannot be read,
-      a namespace admin included, the last turn's counts and held files in `sync`, the
-      turn's access counts, the progress counts and rate (and the catalogue's admitted
-      figure) and the last good passes. It judges the `copies` of a pause, and counts a
-      switch preview's `copies` and an acknowledgement's `counted`, over the copies the
-      caller's labels let it read. N-1 shows every count to every reader, and the turn's
-      access counts to every namespace admin, and counts every live copy. While both
-      builds serve, the same source can show a caller its counts from N-1 and withhold
-      them from N, a pause can answer `expiring` from N-1 where N answers `none`, and an
-      acknowledgement stored by N-1 keeps every copy's count in its summary; the dashboard
-      shows whichever build answered. Both builds hash an acknowledgement the same way and
-      do the same to the copies. A rollback needs no step.
-      `tests/unit/test_source_turn_counts_labels.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      setting, no stored form, no wire field; `source_passes.counts_decided`,
+      `source_passes.counts_shown_to`, `sources.served_copies`). Of a source assigned to a
+      worker subject whose copies live in the namespace, N withholds from a caller whose
+      label scope may hide a row of the namespace or of its derived shadow
+      (`served_counts.counts_whole`), or could not be read, which it notes
+      `label_scope_unread`, a namespace admin included, the last turn's counts and held
+      files in `sync`, the turn's access counts, a listing's unread counts, the progress
+      counts and rate (and the catalogue's admitted figure) and the last good passes, and
+      marks the source's entry `counts_withheld`. It judges the `copies` of a pause, and
+      counts a switch preview's `copies` and an acknowledgement's `counted` and `other`,
+      over the copies the caller's labels let it read. N-1 shows every count to every
+      reader, and the turn's access counts and unread counts to every namespace admin,
+      marks no such entry and counts every live copy. While both builds serve, the same
+      source can show a caller its counts from N-1 and withhold them from N, a pause can
+      answer `expiring` from N-1 where N answers `none`, and an acknowledgement stored by
+      N-1 keeps every copy's count in its summary; the dashboard shows whichever build
+      answered, the counts from N-1 and `Counts withheld` in their place from N. Both
+      builds hash an acknowledgement the same way and do the same to the copies. A
+      rollback needs no step. `tests/unit/test_source_turn_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -3,8 +3,9 @@ namespace access follows the caller's labels. Such a copy is stored in the names
 its upload's label, which can carry a removal entry: once the entry's rule lapses, a
 reader of the namespace who does not hold it is not served the copy. So the counts a turn
 recorded once for every copy (the sync block's turn counts and held puts, the listing
-progress and last good passes) go only to a caller whose scope of the namespace leaves no
-row out, failing closed while the removals cannot be read, and every count Loom can make
+progress and last good passes) go only to a caller whose label scope keeps every row of
+the namespace (`served_counts.counts_whole`), failing closed while the removals or the
+scope cannot be read, and every count Loom can make
 again for the caller counts only the copies it is served (`copies` of a pause, a switch
 preview's `copies`, an acknowledgement's count). A namespace admin is no exception, for
 the turn's access counts too. A removal answers such a caller `retiring` and no count
@@ -23,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import types
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,11 +37,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
+from server.knowledge.app import served_counts
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import revocation_queue
+from server.observability import degradations
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_assigned_source import (
     HOME,
@@ -61,6 +65,7 @@ UNHELD = LabelScope(targets=(HOME,), unheld={HOME: (ENTRY,)})
 EVERY = LabelScope(targets=(HOME,))
 UNREAD = LabelScope(targets=(HOME,), summary_unread=True)
 VIEWER = principal("viewer", subject="sa:reader", namespaces=(HOME,))
+OP = "knowledge.source.list"
 # A turn that listed 9 documents, uploaded 4, refused 2 for size and retired 3, held 5
 # absent ones against 40 copies, and whose put of one document a required suite holds.
 HELD_URI = "held-page"
@@ -208,8 +213,53 @@ def test_a_turns_counts_go_only_to_a_reader_every_copy_is_served(
                 [HELD_URI],
                 ("all", 9, 12),
             )
+        # The zeros are marked as no count.
+        assert bool(entry.counts_withheld) is hidden
         # What no copy decides is every reader's in both worlds.
         assert (sync.status, sync.last_synced_at) == ("ok", DETAIL["turn_ended_at"])
+
+
+def test_an_unread_label_scope_withholds_the_counts_and_is_noted(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect fails, or answers a turn's counts, where the caller's
+    label scope cannot be read: the counts decision (`served_counts.counts_whole`)
+    withholds them, marks the entry `counts_withheld` and notes `label_scope_unread`."""
+    _with_turn(registry)
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the label state did not answer")
+
+    # The decision's scope alone: the reads' own scopes still answer.
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        types.SimpleNamespace(scope=unread, keeps_every_row=label_scope.keeps_every_row),
+    )
+
+    async def noted() -> tuple[list[Any], list[str]]:
+        degradations.begin()
+        with acting_as(VIEWER):
+            listed = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=HOME)
+            )
+            inspected = await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+        return [listed.sources[0], inspected], degradations.current()
+
+    entries, notes = asyncio.run(noted())
+    for entry in entries:
+        shown = (entry.sync.documents_seen, entry.sync.copies, entry.sync.checks_held)
+        assert (shown, entry.progress.scope, entry.counts_withheld) == (
+            (0, 0, []),
+            "admitted",
+            True,
+        )
+    assert sorted(n.split(":")[0] for n in notes if "label_scope_unread" in n) == [
+        "knowledge.source.inspect",
+        "knowledge.source.list",
+    ]
 
 
 def test_a_turns_counts_go_to_no_reader_while_the_removals_are_unread(
@@ -224,6 +274,95 @@ def test_a_turns_counts_go_to_no_reader_while_the_removals_are_unread(
     # but which copies carry what is unknown: the counts stay withheld.
     worlds.scope = dataclasses.replace(UNREAD, allowed=frozenset({"ops#1"}))
     assert all(entry.sync.documents_seen == 0 for entry in _shown(registry))
+
+
+GOOD_PASS: dict[str, Any] = {
+    "namespace": HOME,
+    "engine": "worker",
+    "pass_id": "pass-1",
+    "trigger": "schedule",
+    "full": True,
+    "started_at": datetime(2026, 3, 1, 11, 0, tzinfo=UTC),
+    "last_ended_at": datetime(2026, 3, 1, 12, 0, tzinfo=UTC),
+    "listed": 9,
+    "written": 4,
+    "unchanged": 5,
+    "retired": 3,
+    "failed": 1,
+    "withheld": 2,
+}
+
+
+def _passes_recorded(monkeypatch: pytest.MonkeyPatch, source_id: str) -> None:
+    """Pass records every live replica writes: one good pass of the source, and 7
+    documents written in the last hour."""
+    from server.knowledge.app import source_passes
+
+    async def recorded(_migration: int) -> bool:
+        return True
+
+    async def last_good(org: str, nss: Any, ids: Any, since: Any) -> list[dict[str, Any]]:
+        return [{**GOOD_PASS, "source_id": source_id}] if source_id in ids else []
+
+    async def written_since(org: str, nss: Any, ids: Any, since: Any) -> dict[Any, int]:
+        return {(source_id, HOME): 7} if source_id in ids else {}
+
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", recorded)
+    monkeypatch.setattr(source_passes.store, "last_good", last_good)
+    monkeypatch.setattr(source_passes.store, "written_since", written_since)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_a_passes_counts_and_rate_go_only_to_a_reader_every_copy_is_served(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a reader whose scope may hide a copy is answered the counts of the
+    source's last good pass or its write rate: a pass counted every copy once."""
+    source_id = _with_turn(registry)
+    worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
+    worlds.enter(hidden)
+    _passes_recorded(monkeypatch, source_id)
+    for entry in _shown(registry):
+        [good] = entry.last_good_pass
+        counts = (good.listed, good.written, good.unchanged, good.retired, good.failed)
+        shown = (counts, good.withheld, entry.progress.rate_per_hour)
+        assert good.pass_id == "pass-1"
+        assert shown == (((0, 0, 0, 0, 0), 0, None) if hidden else ((9, 4, 5, 3, 1), 2, 7))
+
+
+def _unread(registry: _Registry, too_large: int = 2) -> dict[str, Any]:
+    """The record of the source's last complete full listing, as a worker turn stores it."""
+    from server.knowledge.app import source_unread
+
+    counts = {"too_large": too_large, "over_cap": 1, "over_budget": 4, "acl_stale": 3}
+    summary = source_unread.counted(registry.rows["notes"], listing_id="turn-1", counts=counts)
+    return {"unread": summary.stored()}
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_a_listings_unread_counts_go_to_an_admin_only_where_every_copy_is_served(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """The items a full listing could not read are turn counts too: a namespace admin
+    whose scope may hide a copy is answered the listing with none of them."""
+    source_id = _with_turn(registry)
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(DETAIL | _unread(registry))}
+    worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
+    worlds.enter(hidden)
+    _roles_from_tokens(monkeypatch)
+    for entry in _shown(registry, ADMIN):
+        unread = entry.unread
+        assert unread is not None and unread.listing_id == "turn-1"
+        counted = (unread.counts, unread.uncounted, unread.items)
+        if hidden:
+            assert counted == ({}, [], [])
+        else:
+            assert {k: unread.counts.get(k) for k in ("too_large", "acl_stale")} == {
+                "too_large": 2,
+                "acl_stale": 3,
+            }
+    # A reader who is no admin is answered none, in both worlds.
+    assert all(entry.unread is None for entry in _shown(registry))
 
 
 def _revocation(
@@ -393,10 +532,10 @@ def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
     mirrored = dataclasses.replace(
         native, credential_mode="worker", worker_subject="sa:w", access=domain.MIRRORED_ACCESS
     )
-    served = source_passes.every_copy_served(ORG, HOME, [native, mirrored])
+    served = source_passes.counts_decided(ORG, HOME, [native, mirrored], op=OP)
     assert asyncio.run(served) is True and loads == []
     assigned = dataclasses.replace(mirrored, access=domain.NAMESPACE_ACCESS)
-    assert asyncio.run(source_passes.every_copy_served(ORG, HOME, [assigned])) is False
+    assert asyncio.run(source_passes.counts_decided(ORG, HOME, [assigned], op=OP)) is False
     assert loads == [(HOME,)]
 
 
@@ -421,8 +560,10 @@ def test_an_acknowledgements_count_is_of_the_copies_its_caller_is_served(
 
     found = asyncio.run(exposed())
     assert (found.counted, found.other) == ((1, 1) if hidden else (2, 2))
+    # A confirmation by an admin of another scope, which counts the copies another way,
+    # still matches.
     assert exposure.ack_hash(found, 3) == exposure.ack_hash(
-        dataclasses.replace(found, counted=2), 3
+        dataclasses.replace(found, counted=7, other=7), 3
     )
 
 
@@ -452,6 +593,9 @@ def test_the_catalogues_progress_names_no_figure_where_a_copy_may_be_hidden(
                 {},
                 op="knowledge.catalog",
                 sync_block_shown=(),
+                counted=await source_passes.counts_decided(
+                    ORG, HOME, [src], op="knowledge.catalog"
+                ),
                 admitted={"notes": card_count},
             )
 
@@ -475,11 +619,13 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
     # In its world, the turn counted the hidden copy and the document whose put failed for
     # want of an access list, and the purge deferred it under a legal hold.
     counts = {**DETAIL["counts"], "access_missing": int(hidden), "withheld_n1": int(hidden)}
+    # And its full listing found it too large to read again.
     detail = {
         **DETAIL,
         "counts": counts,
         "copies": DETAIL["copies"] + hidden,
         "absent_held": 5 + hidden,
+        **_unread(registry, too_large=2 + hidden),
     }
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
     registry.put(source_id, "page-1", *(["page-2"] if hidden else []))
@@ -503,6 +649,8 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
                     revocation.hold_ids,
                     (entry.access_missing, entry.access_stale, entry.withheld_n1),
                     (entry.progress.scope, entry.progress.documents_done),
+                    (entry.unread.counts, entry.unread.uncounted) if entry.unread else None,
+                    entry.counts_withheld,
                 )
             )
 
@@ -511,7 +659,8 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
             return await collection_wide_ack.exposure_of(registry.rows["notes"], adding=False)
 
     shown = (0, 0, 0, 0, (None, None, None), None, (None, None, None), ("admitted", None))
-    assert answers == [shown] * 4
+    # The admin alone is answered the listing, with no count of it.
+    assert answers == [(*shown, None, True)] * 2 + [(*shown, ({}, []), True)] * 2
     assert asyncio.run(exposed()).counted == 1
     paused = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
     assert paused.copies == "expiring"

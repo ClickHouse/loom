@@ -311,23 +311,28 @@ async def _coverage(
     """Each row's `progress` and last good passes by id, from the sync-state `details` by
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
-    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
+    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once, each
+    after the namespace's counts decision (`source_passes.counts_decided`, which reads the
+    caller's label scope only for a namespace that holds a namespace assignment)."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
+
+    async def covered(
+        namespace: str, srcs: list[domain.KnowledgeSource]
+    ) -> dict[str, source_passes.Coverage]:
+        return await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            {s.name: details[s.source_id] for s in srcs},
+            op=_OP,
+            sync_block_shown={s.name for s in srcs if s.source_id in synced},
+            counted=await source_passes.counts_decided(org, namespace, srcs, op=_OP),
+        )
+
     answers = await bounded_gather(
-        COVERAGE_READS,
-        (
-            source_passes.coverage(
-                org,
-                namespace,
-                srcs,
-                {s.name: details[s.source_id] for s in srcs},
-                op=_OP,
-                sync_block_shown={s.name for s in srcs if s.source_id in synced},
-            )
-            for namespace, srcs in spaces.items()
-        ),
+        COVERAGE_READS, (covered(namespace, srcs) for namespace, srcs in spaces.items())
     )
     return {
         s.source_id: answer[s.name]

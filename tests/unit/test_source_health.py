@@ -30,9 +30,10 @@ from pydantic import ValidationError as PydanticValidationError
 from server.auth import authz, context
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
-from server.core import instances, request_work
+from server.core import instances, label_scope, request_work
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.label_scope import LabelScope
 from server.core.paths import REPO_ROOT
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_source_health import (
@@ -1198,6 +1199,34 @@ async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_n
     assert (registered.first_full_at, registered.last_full_at) == ("", "")
     assert registered.last_good_pass == []
     assert world.pass_reads == [(("a",), ("a/assigned",))]
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+async def test_an_assigned_source_s_listings_follow_the_caller_s_labels(
+    world: World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a caller whose labels may hide a copy of a source assigned with
+    namespace access, whose copies carry their uploads' labels, is answered its listing
+    figures, its rate or its last good pass's counts, which count every copy, as
+    knowledge.source.list withholds them; or a caller they hide none of is not."""
+    world.sources = [_source("a", "assigned", credential_mode="worker", worker_subject="sa:bot")]
+    recent = NOW - timedelta(minutes=10)
+    world.states[("a", "assigned")] = _with(_completed(_state("ok", recent)), **_listing(40, 120))
+    world.good = [_good_row("a/assigned", "a")]
+    world.written = {("a/assigned", "a"): 12}
+    unheld = {"a": ("ops#1:everyone",)} if hidden else {}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=unheld)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    [row] = (await _list()).sources
+    assert row.progress is not None
+    [good] = row.last_good_pass
+    progress = (row.progress.scope, row.progress.documents_done, row.progress.rate_per_hour)
+    assert (progress, good.written) == (
+        (("admitted", None, None), 0) if hidden else (("all", 40, 12), 4)
+    )
 
 
 def _blocks_checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:

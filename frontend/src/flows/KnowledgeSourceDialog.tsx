@@ -137,6 +137,7 @@ import {
   type SetField,
   type SourceForm,
   type WorkerKind,
+  syncCountsWithheld,
 } from "../lib/knowledgeSources";
 import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
@@ -1386,8 +1387,8 @@ export function AcceptAbsentDialog({
       open={open}
       onOpenChange={onOpenChange}
       width={460}
-      title={acceptAbsentTitle(source.sync)}
-      description={acceptAbsentDescription(name, source.sync)}
+      title={acceptAbsentTitle(source.sync, syncCountsWithheld(source))}
+      description={acceptAbsentDescription(name, source.sync, syncCountsWithheld(source))}
       footer={
         <>
           <CancelButton />

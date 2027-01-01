@@ -456,7 +456,10 @@ _COUNTS_WITHHELD = (
     "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
     "error '', and each pending change's documents and by_type, each rule's removed, "
     "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null; absent otherwise."
+    "sync.store_deleted_held are null. Of a source assigned to a worker subject whose copies "
+    "live in the namespace, it is true on the same terms: its sync block's turn counts and "
+    "held files read 0 or empty, its access counts and unread counts are left out and its "
+    "progress names no figure. Absent otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -3003,8 +3006,9 @@ class KnowledgeSourceTableContract(BaseModel):
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
     "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
-    "judged by those the caller's labels let it read (a removal answers `retiring` where "
-    "they may hide one); `withheld_after_acl_bound` for the pause of a mirrored source "
+    "judged by those the caller's labels let it read (a removal answers `retiring`, with no "
+    "count read, where they may hide a document of the namespace or could not be read); "
+    "`withheld_after_acl_bound` for the pause of a mirrored source "
     "Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
     "`purging` for the removal of a rolling source, whose copies the removal queued for "
