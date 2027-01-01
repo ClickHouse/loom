@@ -74,11 +74,12 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     subject = re.sub(r"\b(?:do|did|will|would) (?:I|we|you) get\b(?!\s*\()", "", query, flags=re.I)
     # The outline may be the only source of another member or its default.
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
-    members.update(re.findall(r"\b(\w+)\s*(?::(?!:)|=(?!=|>))", page[0].body))
+    members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", page[0].body))
+    others = members - {target, bare_name(page[0].symbol)}
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
-        and not (members - {target}).intersection(re.findall(r"\b\w+\b", _requests(subject)))
+        and not others.intersection(re.findall(r"\b\w+\b", subject))
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 

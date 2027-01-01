@@ -160,6 +160,7 @@ async def test_setup_method_keeps_the_outline_for_questions_about_the_type(
         "Now I call q.peek. What does it return?",
         "Now I call peek(). What does it return?",
         "Now I call self.peek(). What does it return?",
+        "Now I call peek. What does it return?",
         "What does peek return?",
         "What if I call peek?",
     ],
