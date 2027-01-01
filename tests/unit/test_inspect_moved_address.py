@@ -9,8 +9,10 @@ rows, the chunks and the jobs run on clickhouse-local against the real tables; e
 read is the inspect harness's stub (`test_knowledge_inspect.Stubs`). Each report
 runs inside an HTTP request whose statements each note a summary of every row the world
 stores, as a scan of the namespace reads the rows its condition leaves out too, so its
-`Server-Timing` would tell the two worlds apart unless the request holds its store
-figures back, which an org that may hold labelled rows does."""
+`Server-Timing` and its ledger row would tell the two worlds apart unless the request
+holds its store figures back, which an org that may hold labelled rows does. The
+statements a request counts are compared apart from that: private work must count none
+of those that judge the shadow's owed heads."""
 
 from __future__ import annotations
 
@@ -18,12 +20,13 @@ from typing import Any
 
 import pytest
 
-from server.core import naming, request_work
+from server.core import naming, pg, request_work
 from server.knowledge.app import inspect as ki
 from server.knowledge.store import inspect as store
+from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
-from tests.unit.test_knowledge_inspect import Stubs, _inp
+from tests.unit.test_knowledge_inspect import Stubs, _Authority, _inp
 from tests.unit.test_knowledge_inspect_sql import _MOVED, _moved_row_owed, _moved_world, _reads
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -84,11 +87,22 @@ def _on_local(
         monkeypatch.setattr(store, name, call)
 
 
-async def _report(**fields: Any) -> tuple[dict[str, Any], str]:
-    """The report and its `Server-Timing`, inside an HTTP request with its own work."""
-    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+async def _report(**fields: Any) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """The report, its `Server-Timing` and what its work counts, inside an HTTP request
+    with its own work: its ledger row's columns (`event_args.request_work_columns`) and
+    the statements it counted, which the ledger row leaves out once the request holds its
+    store figures back."""
+    work = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(work):
         out = await ki.handle_knowledge_inspect(_inp(**fields))
-        return out.model_dump(exclude={"computed_at"}), server_timing_header(0, narrowed=False)
+        timing = server_timing_header(0, narrowed=False)
+    counted = {
+        "ledger": request_work_columns(work),
+        "ch_statements": work.ch_statements,
+        "pg_statements": work.pg_statements,
+        "pg_elapsed_ms": work.pg_elapsed_ms,
+    }
+    return out.model_dump(exclude={"computed_at"}), timing, counted
 
 
 @pytest.mark.asyncio
@@ -103,26 +117,32 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     document counts count it deleted, its revisions as earlier ones or the chunks it
     retired among the retired versions, the live chunks count those left below it, or the
     ingestion figures take it for a write that replaced the address's failed job. Fails
-    too when the report reads other statements, or carries other `Server-Timing` figures,
-    than the same report where the address never held a document. So it does under the
-    Postgres authority while the moved row waits on its publication to ClickHouse after
-    the tombstone landed (`_moved_row_owed`), where the shadow's owed heads are read and
-    judged once, as private work. A reader of the set is reported the moved document, its
+    too when the report reads other statements, or carries other `Server-Timing` or
+    ledger figures, than the same report where the address never held a document. So it
+    does under the Postgres authority while the moved row waits on its publication to
+    ClickHouse after the tombstone landed (`_moved_row_owed`): the shadow's owed heads
+    are read once, for the namespace by page and for one document at its address, as in
+    the world where nothing is owed, and judged as private work, so the statements the
+    request counts match too. A reader of the set is reported the moved document, its
     chunks and the write that replaced the job."""
     _reads(monkeypatch, 8)
     fields = {"source_uri": URI} if one else {}
-    reports = []
+    reports, reads = [], []
     for moved in (False, True):
         stubs.calls.clear()
-        owed = None if published or not moved else _moved_row_owed(monkeypatch)
+        owed = None if published else _moved_row_owed(monkeypatch, [URI] if moved else [])
         _on_local(monkeypatch, stubs, moved, published=published)
-        out, timing = await _report(**fields)
+        out, timing, counted = await _report(**fields)
         # Each read the report sent, by how many times: its arguments hold the run's objects.
-        reports.append((out, timing, {name: len(sent) for name, sent in stubs.calls.items()}))
+        reports.append((out, timing, counted, {n: len(sent) for n, sent in stubs.calls.items()}))
+        reads.append(None if owed is None else (owed.pages, owed.at))
     assert reports[0] == reports[1]
-    assert owed is None or owed == [naming.shadow_of("ns")]
-    _, timing, calls = reports[0]
+    shadow = naming.shadow_of("ns")
+    once = ([], [(shadow, (URI,))]) if one else ([(shadow, "")], [])
+    assert reads == [None, None] if published else reads == [once, once]
+    _, timing, counted, calls = reports[0]
     assert timing == "app;dur=0"
+    assert counted["pg_statements"] == 0
     assert ("one_document" in calls) is one
     assert one or set(_LOCAL) - {"one_document"} <= set(calls)
     if not published:
@@ -130,10 +150,37 @@ async def test_a_report_at_a_moved_address_is_the_report_of_an_empty_one(
     _reads(monkeypatch, 7)
     stubs.calls.clear()
     _on_local(monkeypatch, stubs, True)
-    seen, _ = await _report(**fields)
+    seen, _, _ = await _report(**fields)
     if one:
         assert [(d["source_uri"], d["deleted_at"]) for d in seen["listed"]] == [(URI, None)]
     else:
         assert (seen["documents"]["live"], seen["documents"]["deleted"]) == (2, 1)
         assert [(m["model"], m["live"]) for m in seen["chunks"]["by_model"]] == [("embed-a", 2)]
         assert seen["ingestions"]["without_document"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [pg.PostgresUnavailableError, pg.PgPoolBusyError], ids=["unavailable", "busy"]
+)
+async def test_an_authority_found_down_first_is_not_asked_by_the_sections_that_judge_a_move(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """Under the Postgres authority, the report's first read of it (the namespace's
+    unpublished commits) finds it not answering. Fails when a section that judges a moved
+    document's tombstone asks the authority again for the derived shadow's owed heads, or
+    answers from ClickHouse's rows alone, which count the tombstone of a move whose row
+    waits on its publication: each such section is named in `skipped` with the class of
+    the first failure, and the outage once."""
+    _reads(monkeypatch, 8)
+    authority = _Authority(monkeypatch)
+    authority.unpublished = error("Postgres did not answer")
+    asked = _moved_row_owed(monkeypatch, [URI])
+    _on_local(monkeypatch, stubs, True, published=False)
+    out, _, _ = await _report()
+    assert (asked.pages, asked.at) == ([], [])
+    name = error.__name__
+    assert {"documents", "documents.retired_versions", "chunks", "ingestions"} <= {
+        s.removesuffix(f": {name}") for s in out["skipped"] if s.endswith(f": {name}")
+    }
+    assert len([s for s in out["skipped"] if s.startswith("documents.projection: ")]) == 1

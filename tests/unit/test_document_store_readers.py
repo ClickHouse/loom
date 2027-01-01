@@ -228,6 +228,7 @@ NOT_READS: dict[str, frozenset[str]] = {
         {
             "addresses_term",  # a term over the key columns, no statement
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
+            "authority_unanswered",  # a failure kept in the request's memo, no statement
             "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
             "carry_sticky",

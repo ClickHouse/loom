@@ -3174,13 +3174,16 @@ def _judged_sql(
     having = "countIf(superseded_at IS NULL) = 0"
     judged_at = f"source_uri IN ({in_shadow})"
     if deleted_term:
-        params["jd_moved"] = sorted(moved)
-        judged_at = f"({judged_at} OR has({{jd_moved:Array(String)}}, source_uri))"
+        # A backlog of the shadow's publication can list more addresses than one form
+        # field carries: bound in as many parameters as they take, one term over all.
+        at_moved, moved_params = ch_params.one_of_unfolded("source_uri", sorted(moved), "jd_moved")
+        params.update(moved_params)
+        judged_at = f"({judged_at} OR {at_moved})"
         admitted = label_scope.namespaces_sql(label, params, prefix="jdl")
         columns, judged = f"{columns}, {admitted} AS admitted", "jd_target, source_uri"
         keep = f"NOT ({deleted_term}) OR (namespace, source_uri) NOT IN"
-        having = """countIf(namespace = jd_target AND superseded_at IS NOT NULL) = 1
-                     AND (has({jd_moved:Array(String)}, source_uri)
+        having = f"""countIf(namespace = jd_target AND superseded_at IS NOT NULL) = 1
+                     AND ({at_moved}
                           OR (countIf(namespace != jd_target AND NOT admitted) = 1
                               AND (countIf(namespace != jd_target AND superseded_at IS NULL) = 1
                                    OR maxIf(version, namespace != jd_target)
@@ -3212,6 +3215,7 @@ async def moved_and(
     *,
     where: str = "",
     deleted: str = DELETED_ROW,
+    at: Sequence[str] | None = None,
 ) -> str:
     """' AND …' for a read of `namespace`'s rows under the request's label condition that
     answers from the target's deleted documents, as a count of them or a report of one: it
@@ -3221,11 +3225,12 @@ async def moved_and(
     request does not read the row that outranks it there, as `label_hidden` with
     `deleted_heads` leaves such an address out (`_judged_sql`); a person's kept version
     the request does not read decides nothing there. `where` narrows the addresses it
-    judges, its values already in `params`. The term reads the shadow's rows whatever
-    label they carry, so the request's store figures are held back first
-    (`request_work.withhold_store_parts`). '' where a read judges no deleted head under both
-    names (`judges_deleted_heads`): under a reserved name, and in an org that holds no
-    labelled row, where no shadow row can outrank a tombstone and the figures are kept.
+    judges, its values already in `params`; `at`, for a read of those addresses alone,
+    names them. The term reads the shadow's rows whatever label they carry, so the
+    request's store figures are held back first (`request_work.withhold_store_parts`). ''
+    where a read judges no deleted head under both names (`judges_deleted_heads`): under a
+    reserved name, and in an org that holds no labelled row, where no shadow row can
+    outrank a tombstone and the figures are kept.
 
     Under the Postgres authority the moved row can still wait on its publication to
     ClickHouse once the tombstone landed there (a write's own publication failed, and the
@@ -3236,46 +3241,74 @@ async def moved_and(
         return ""
     request_work.withhold_store_parts()
     label = await label_scope.scope(org, [target_of(namespace)])
-    moved = await _moved_unpublished(org, namespace, label)
+    moved = await _moved_unpublished(org, namespace, label, at)
     return _judged_sql(params, [namespace], where, label, deleted_term=deleted, moved=moved)
 
 
 # The most owed heads of a derived shadow one read of them lists; the next read lists those
 # past the last.
 _OWED_PAGE = 1000  # not a setting: a bound on one statement's rows
+# The request's memos: the addresses `_moved_unpublished` found, by org, target and the
+# addresses asked (None for every one), and the class of the error of a Postgres authority
+# that did not answer, by org and target (`authority_unanswered`).
+_MOVED = "documents.moved_unpublished"
+_UNANSWERED = "documents.moved_unanswered"
 
 
-async def _moved_unpublished(org: str, namespace: str, label: label_scope.LabelScope) -> list[str]:
+def authority_unanswered(org: str, namespace: str, error: Exception) -> None:
+    """Keep for the rest of the request that the Postgres authority did not answer
+    (`error`, a `pg.PostgresUnavailableError` or a `pg.PgPoolBusyError`), for a caller
+    that found it so first: every later read of the request that judges the moved
+    addresses of `namespace`'s target (`moved_and`) fails with an error of its class, and
+    the authority is not asked again."""
+    request_work.memo(_UNANSWERED)[(org, target_of(namespace))] = type(error)
+
+
+async def _moved_unpublished(
+    org: str, namespace: str, label: label_scope.LabelScope, at: Sequence[str] | None
+) -> list[str]:
     """Under the Postgres authority, of the addresses where the head under `namespace`'s
-    derived shadow waits on its publication to ClickHouse (`heads_owed_in`, every page),
-    those where the request, under `label`, reads the target's head as none
-    (`moved_away`, which reads the committed heads beside ClickHouse's rows); [] under the
-    ClickHouse authority. Read once a request (`request_work.memo`), as private work
-    (`uncounted_in_request`): which addresses it judges follows the shadow's heads,
-    whatever label they carry, so its statements and what they read count nowhere in the
-    request. An authority that did not answer fails every read of the request that takes
-    the term, and is not asked again in it."""
+    derived shadow waits on its publication to ClickHouse (`heads_owed_in`, every page;
+    with `at`, those of its addresses, `heads_owed_at`), those where the request, under
+    `label`, reads the target's head as none (`moved_away`, which reads the committed
+    heads beside ClickHouse's rows); [] under the ClickHouse authority. Read once a
+    request (`request_work.memo`), as private work (`uncounted_in_request`): which
+    addresses it judges follows the shadow's heads, whatever label they carry, so its
+    statements and what they read count nowhere in the request. An authority that did not
+    answer, here or first elsewhere in the request (`authority_unanswered`), fails every
+    read of the request that takes the term with an error of the class it failed with,
+    and is not asked again in it."""
     from server.core import pg
 
-    key = (org, target_of(namespace))
-    memo = request_work.memo("documents.moved_unpublished")
-    if key not in memo:
-        try:
-            memo[key] = await _moved_owed(org, key[1], label)
-        except (pg.PostgresUnavailableError, pg.PgPoolBusyError):
-            memo[key] = None
-            raise
-    if memo[key] is None:
-        raise pg.PostgresUnavailableError("Postgres did not answer")
-    return list(memo[key])
+    target = target_of(namespace)
+    key = (org, target, None if at is None else tuple(sorted(set(at))))
+    memo, unanswered = request_work.memo(_MOVED), request_work.memo(_UNANSWERED)
+    if key in memo:
+        return list(memo[key])
+    if (org, target) in unanswered:
+        raise unanswered[(org, target)]("Postgres did not answer")
+    try:
+        moved = await _moved_owed(org, target, label, key[2])
+    except (pg.PostgresUnavailableError, pg.PgPoolBusyError) as e:
+        authority_unanswered(org, namespace, e)
+        raise
+    memo[key] = moved
+    return list(moved)
 
 
-async def _moved_owed(org: str, target: str, label: label_scope.LabelScope) -> list[str]:
-    """`_moved_unpublished`'s reads, a page of owed heads at a time."""
-    moved: set[str] = set()
+async def _moved_owed(
+    org: str, target: str, label: label_scope.LabelScope, at: Sequence[str] | None
+) -> list[str]:
+    """`_moved_unpublished`'s reads: of the addresses `at`, or a page of owed heads at a
+    time."""
+    shadow = shadow_of(target)
     with uncounted_in_request():
+        if at is not None:
+            owed = await heads_owed_at(org, shadow, at)
+            return sorted(await moved_away(org, target, sorted(owed), label))
+        moved: set[str] = set()
         after = ""
-        while page := await heads_owed_in(org, shadow_of(target), limit=_OWED_PAGE, after=after):
+        while page := await heads_owed_in(org, shadow, limit=_OWED_PAGE, after=after):
             uris = [uri for uri, _, _ in page]
             moved |= await moved_away(org, target, uris, label)
             if len(page) < _OWED_PAGE:

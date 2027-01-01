@@ -5810,12 +5810,20 @@ for the delivery worker. Until it lands, the term also leaves the tombstone out 
 writes' judgement finds the address empty: `documents.moved_away`, which reads the
 committed heads beside ClickHouse's rows, run over the addresses whose head under the
 derived shadow is owed to ClickHouse (`documents._moved_unpublished`, reading every page
-of `documents.heads_owed_in`). That read runs once a request, as private work, since which
+of `documents.heads_owed_in`, or for the report of one document the head at its address,
+`documents.heads_owed_at`). The addresses found are bound in as many parameters as they
+take (`ch_params.one_of_unfolded`), so a backlog of the shadow's publication stays within
+what one form field carries. That read runs once a request, as private work, since which
 addresses it judges follows the shadow's heads whatever label they carry. When the
-authority does not answer it, every read of the request that takes the term fails, and
-`knowledge.inspect` names each such section in `skipped`. While the tombstone's own
-commit waits on its publication, the reads count the document the move replaced as live,
-as after any delete not yet published, and `skipped` counts that commit.
+authority does not answer it, or another read of the request found it not answering first
+(`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
+namespace's commits fails), every read of the request that takes the term fails with an
+error of that class, without asking the authority again, and `knowledge.inspect` names
+each such section in `skipped`. While the tombstone's own commit waits on its
+publication, the reads count the document the move replaced as live, as after any delete
+not yet published, and `skipped` counts that commit. A reader of the set counts the
+tombstone as deleted while the moved row waits, with nothing in `skipped`, which counts
+the commits of the namespace and none of its derived shadow's.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled

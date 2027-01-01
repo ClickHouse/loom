@@ -401,7 +401,7 @@ async def one_document(
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     docs += await documents_store.moved_and(
-        params, org, namespace, where=" AND source_uri = {uri:String}"
+        params, org, namespace, where=" AND source_uri = {uri:String}", at=[source_uri]
     )
     return await (ch or _default_client()).query_all(
         f"""

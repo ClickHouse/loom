@@ -11,16 +11,20 @@ documents' sections, one through a longer URI that starts with a shorter one's.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import inspect as store
 from server.memory.store.document_decisions import decisions_by_document
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, LocalCH, ddl, run
 from tests.unit.test_knowledge_inspect_ingest_sql import _job
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -359,11 +363,11 @@ def _moved_world(moved: bool, *, published: bool = True) -> list[str]:
     return rows
 
 
-def _report(moved: bool, *, published: bool = True) -> dict[str, Any]:
+def _report(moved: bool, *, published: bool = True, ch: Any = None) -> dict[str, Any]:
     """What the namespace reports of its documents, their retired versions, the documents
     that extend docs/a.md, its live chunks and its sources' jobs, in the world `moved` and
-    `published` pick."""
-    ch = LocalCH(*_moved_world(moved, published=published))
+    `published` pick, read through `ch` when given."""
+    ch = ch or LocalCH(*_moved_world(moved, published=published))
     jobs = {"lease_s": 120.0, "cancels": []}
     return {
         "groups": _go(store.document_groups("o", "ns", ch=ch)),
@@ -484,18 +488,33 @@ def test_a_source_counts_once_by_the_row_its_reader_is_served_at_its_address(
     assert both == alone
 
 
-def _moved_row_owed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The Postgres authority's heads where the row a labelled write moved into the
-    derived shadow waits on its publication to ClickHouse after the tombstone the write
+@dataclass
+class _Owed:
+    """What the stubs of `_moved_row_owed` were asked: each read of a name's owed heads by
+    page, as (name, the address it reads past), and at addresses, as (name, addresses),
+    and the addresses each label read of the shadow judged, in order."""
+
+    pages: list[tuple[str, str]] = field(default_factory=list)
+    at: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    judged: list[str] = field(default_factory=list)
+
+
+def _moved_row_owed(
+    monkeypatch: pytest.MonkeyPatch, addresses: Sequence[str] = (_ADDRESS,)
+) -> _Owed:
+    """The Postgres authority's heads where the rows a labelled write moved into the
+    derived shadow wait on their publication to ClickHouse after the tombstones the write
     left under the namespace landed there (`_moved_world` with `published` False): the
-    shadow's owed heads (`documents.heads_owed_in`) list `_ADDRESS`, and the label reads
-    of the address (`documents._newest_rows`) answer the tombstone under the namespace and
-    the moved row, set 7 and live, under the shadow. Returns the names whose owed heads
-    were read, one entry a read."""
+    shadow's owed heads list `addresses` (`documents.heads_owed_in`, in address order past
+    `after` and at most `limit`; `documents.heads_owed_at`), and the label reads of each
+    (`documents._newest_rows`) answer the tombstone under the namespace and the moved row,
+    set 7 and live, under the shadow. Each read notes in the request's work what the
+    server's clients note of a statement (`request_work.note_pg_statement`,
+    `note_ch_summary`), its figures growing with the heads it answers."""
+    from server.core import request_work
     from server.knowledge.store import documents as documents_store
 
     owed = {
-        "source_uri": _ADDRESS,
         "version": 2,
         "superseded_at": None,
         "label_set_id": 7,
@@ -503,23 +522,43 @@ def _moved_row_owed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         "input_namespaces": [],
     }
     tombstone = {**owed, "version": 3, "superseded_at": datetime(2026, 1, 5), "label_set_id": 0}
-    read: list[str] = []
+    listed = sorted(addresses)
+    asked = _Owed()
+
+    def noted(answered: int, *, ch: bool = False) -> None:
+        request_work.note_pg_statement(1.0 + answered)
+        if ch:
+            summary = {"read_rows": answered, "read_bytes": 100 * answered, "elapsed_ns": 1000}
+            request_work.note_ch_summary(summary)
 
     async def heads_owed_in(
         org: str, namespace: str, *, limit: int, after: str = ""
     ) -> list[tuple[str, int, bool]]:
-        read.append(namespace)
-        return [(_ADDRESS, 3, False)] if namespace == _SHADOW and after < _ADDRESS else []
+        asked.pages.append((namespace, after))
+        page = [(u, 3, False) for u in listed if u > after][:limit] if namespace == _SHADOW else []
+        noted(len(page))
+        return page
+
+    async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[str]:
+        asked.at.append((namespace, tuple(sorted(uris))))
+        found = set(uris) & set(listed) if namespace == _SHADOW else set()
+        noted(len(found))
+        return found
 
     async def newest_rows(
         org: str, namespace: str, uris: list[str], *_: Any, **__: Any
     ) -> dict[str, dict[str, Any]]:
+        if namespace == _SHADOW:
+            asked.judged += uris
         row = tombstone if namespace == "ns" else owed
-        return {_ADDRESS: dict(row)} if _ADDRESS in uris else {}
+        found = {u: {**row, "source_uri": u} for u in uris if u in listed}
+        noted(len(found), ch=True)
+        return found
 
     monkeypatch.setattr(documents_store, "heads_owed_in", heads_owed_in)
+    monkeypatch.setattr(documents_store, "heads_owed_at", heads_owed_at)
     monkeypatch.setattr(documents_store, "_newest_rows", newest_rows)
-    return read
+    return asked
 
 
 def test_a_moved_documents_tombstone_counts_nowhere_while_the_moved_row_waits_on_its_publication(
@@ -534,22 +573,77 @@ def test_a_moved_documents_tombstone_counts_nowhere_while_the_moved_row_waits_on
     the chunk left below it and takes it for a write that replaced the address's failed
     job, where the writes, which read the committed heads too (`documents.moved_away`),
     find the address empty. The report is the one of the namespace where the address
-    never held a document."""
+    never held a document, and so is the one-document read."""
     _reads(monkeypatch, 8)
     empty = _report(False)
-    read = _moved_row_owed(monkeypatch)
+    asked = _moved_row_owed(monkeypatch)
     assert _report(True, published=False) == empty
-    assert set(read) == {_SHADOW}
+    assert {name for name, _ in asked.pages} == {_SHADOW}
+    ch = LocalCH(*_moved_world(True, published=False))
+    assert _go(store.one_document("o", "ns", _ADDRESS, ch=ch)) == []
+    assert asked.at == [(_SHADOW, (_ADDRESS,))]
 
 
-def test_an_authority_that_does_not_answer_fails_the_reads_that_judge_a_move_asked_once(
+def test_the_owed_heads_are_read_a_page_at_a_time_to_the_last(
     monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of the shadow's owed heads stops before its last page, reads
+    one twice or does not end: with a page of one head, each read lists the heads past
+    the last address the one before listed, each address is judged once, and the read
+    past the last address ends the pages."""
+    from server.core import label_scope
+    from server.knowledge.store import documents as documents_store
+
+    monkeypatch.setattr(documents_store, "_OWED_PAGE", 1)
+    addresses = sorted([_ADDRESS, "docs/b.md", "docs/c.md"])
+    _reads(monkeypatch, 8)
+    asked = _moved_row_owed(monkeypatch, addresses)
+    label = _go(label_scope.scope("o", ["ns"]))
+    moved = _go(documents_store._moved_unpublished("o", "ns", label, None))
+    assert moved == addresses
+    assert asked.pages == [(_SHADOW, after) for after in ["", *addresses]]
+    assert asked.judged == addresses
+
+
+def test_a_backlog_of_owed_moved_rows_binds_within_one_form_field_each(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under the Postgres authority a backlog of the derived shadow's publication can list
+    thousands of addresses where the caller reads the target's head as none. Fails when
+    the reads that judge a moved document's tombstone bind them in one parameter longer
+    than a form field carries, which ClickHouse refuses ("Field value too long"), so every
+    such section of the report would fail. The report is the one of the namespace where
+    the address never held a document."""
+    from server.core import request_work
+
+    _reads(monkeypatch, 8)
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "moved").mkdir()
+    empty = _report(False, ch=FieldBoundCH(tmp_path / "empty", *_moved_world(False)))
+    backlog = [f"docs/owed/{n:05d}-{'x' * 40}.md" for n in range(3000)]
+    asked = _moved_row_owed(monkeypatch, [_ADDRESS, *backlog])
+    ch = FieldBoundCH(tmp_path / "moved", *_moved_world(True, published=False))
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        assert _report(True, published=False, ch=ch) == empty
+    # Read once for the request, a page of at most `_OWED_PAGE` at a time.
+    assert len(asked.pages) == 4
+    assert asked.judged == sorted([_ADDRESS, *backlog])
+
+
+@pytest.mark.parametrize(
+    "error", [pg.PostgresUnavailableError, pg.PgPoolBusyError], ids=["unavailable", "busy"]
+)
+@pytest.mark.parametrize("first", ["read", "said"], ids=["found here", "found before"])
+def test_an_authority_that_does_not_answer_fails_the_reads_that_judge_a_move_asked_once(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception], first: str
 ) -> None:
     """Under the Postgres authority, fails when a read that judges a moved document's
     tombstone answers from ClickHouse's rows alone while the shadow's owed heads could
     not be read, which counts the tombstone of a move whose row waits on its publication;
-    or when each such read of one request asks the authority again."""
-    from server.core import pg, request_work
+    when each such read of one request asks the authority again, or asks it at all once
+    another read of the request found it not answering (`authority_unanswered`); or when
+    a later read names another cause than the first."""
+    from server.core import request_work
     from server.knowledge.store import documents as documents_store
 
     asked: list[str] = []
@@ -558,16 +652,18 @@ def test_an_authority_that_does_not_answer_fails_the_reads_that_judge_a_move_ask
         org: str, namespace: str, *, limit: int, after: str = ""
     ) -> list[tuple[str, int, bool]]:
         asked.append(namespace)
-        raise pg.PostgresUnavailableError("Postgres did not answer")
+        raise error("Postgres did not answer")
 
     _reads(monkeypatch, 8)
     monkeypatch.setattr(documents_store, "heads_owed_in", heads_owed_in)
     ch = LocalCH(*_moved_world(True, published=False))
     with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        if first == "said":
+            documents_store.authority_unanswered("o", "ns", error("Postgres did not answer"))
         for read in (store.document_groups, store.chunk_models, store.retired_versions):
-            with pytest.raises(pg.PostgresUnavailableError):
+            with pytest.raises(error):
                 _go(read("o", "ns", ch=ch))
-    assert asked == [_SHADOW]
+    assert asked == ([_SHADOW] if first == "read" else [])
 
 
 def test_document_chunks_measure_the_live_chunks_of_the_listed_documents() -> None:
