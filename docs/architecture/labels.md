@@ -2327,7 +2327,15 @@ The other labelled tables follow the same placement:
   decisions reach the namespace the decision extractor's, under any condition: while the
   erasure ledger holds such an erasure, the statement judges both records of every row
   the same way, those records left out
-  ([typed records](../features/memory/writing.md#typed-records)). A record query at a past
+  ([typed records](../features/memory/writing.md#typed-records)). That statement reads
+  the namespace's records, so the request's store figures are held back before it is
+  sent, by the scope and the org as a read at keys holds them
+  (`record_admission.admit_fenced_conflicts`,
+  `request_work.withhold_store_parts_under`): always under a condition that reads a
+  label column, and under the plain filter in an org that may hold a labelled row, since
+  a merged granule at the edge of the namespace's records can hold records of its derived
+  shadow sorted beside them. A request the ledger names no such erasure for reads the
+  conflict rows alone and keeps its figures as above. A record query at a past
   time leaves the same records out in its statement, before its `LIMIT`, so its page and
   `truncated` hold none of them either
   ([typed records and definitions](../features/memory/past-time-reads.md#typed-records-and-definitions)).

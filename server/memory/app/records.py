@@ -62,7 +62,11 @@ from server.memory.app import labels, past_time, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.app.record_admission import admit_conflicts_read, admit_record_read
+from server.memory.app.record_admission import (
+    admit_conflicts_read,
+    admit_fenced_conflicts,
+    admit_record_read,
+)
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -2462,10 +2466,14 @@ async def _unfenced_conflicts(
     person. The statement leaves them out before its `LIMIT`, sent again while the ledger
     read after it holds one it did not leave out (`past_time.unfenced_read`, from
     `started_s`, the request's start), so the page and its `truncated` are those of a
-    namespace that never held them. A fence over the namespace answers as an erased
-    namespace, with no row."""
+    namespace that never held them. A statement that leaves them out reads the
+    namespace's records, so it is admitted before it is sent (`admit_fenced_conflicts`,
+    which decides whether the store figures are held back). A fence over the namespace
+    answers as an erased namespace, with no row."""
 
     async def read(users: list[str], extractor: bool) -> list[dict[str, Any]]:
+        if users or extractor:
+            await admit_fenced_conflicts(input.org, label)
         return await record_query.record_conflicts(
             input, label, users, fenced_extractor=extractor, ch=get_client()
         )
