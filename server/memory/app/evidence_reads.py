@@ -272,10 +272,11 @@ async def _source_heads(
     derived shadow, inside the read scope and the label scope with no requested version,
     whatever its expiry, the deleted and `high` rows left out before the pick: a cited
     memory that is `high` is readable by key alone. An id held under both names, or at
-    two keys, answers with its newer row. Each carries its org, id, key, name and label
-    columns, which identify it to the audit rows that name it (`audit_label.note`).
-    ClickHouse's read selects no content hash: no audit row of the call names a source's,
-    and under FINAL the read would fetch the hash of every row of the namespace it merges.
+    two keys, answers with its newer row, the target's at one version. Each carries its
+    org, id, key, name and label columns, which identify it to the audit rows that name it
+    (`audit_label.note`). ClickHouse's read selects no content hash: no audit row of the
+    call names a source's, and under FINAL the read would fetch the hash of every row of
+    the namespace it merges.
 
     Under the Postgres authority they are the authority's heads
     (`pg_memory.source_heads_by_ids`): ClickHouse may still hold a source the authority
@@ -294,7 +295,7 @@ async def _source_heads(
         "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
         "AND sensitivity != 'high'"
         + scope_and(scope, src_params)
-        + " ORDER BY version DESC LIMIT 1 BY memory_id",
+        + " ORDER BY version DESC, namespace LIMIT 1 BY memory_id",
         src_params,
     )
     return [{**r, "memory_id": str(r["memory_id"]), "org": input.org} for r in rows]

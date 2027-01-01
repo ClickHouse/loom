@@ -4672,7 +4672,7 @@ async def source_heads_by_ids(
     (`_newest_in_scope`): the source memories a derived row's links cite, which
     `memory.evidence` serves as ClickHouse's read of them selects them
     (`evidence_reads._source_heads`). An id held under both names answers with its newer
-    head, as there."""
+    head, the target's at one version, as there."""
     rows = await _newest_in_scope(
         HEAD_COLUMNS,
         org,
@@ -4682,11 +4682,12 @@ async def source_heads_by_ids(
         where=" AND row->>'sensitivity' IS DISTINCT FROM 'high'",
         requested=False,
     )
+    # The newer head of an id first, and at one version the one under the lesser name, the
+    # target's, as ClickHouse's read orders them.
+    heads = sorted(map(decode_head, rows), key=lambda h: (-h["version"], h["namespace"]))
     newest: dict[str, dict[str, Any]] = {}
-    for head in map(decode_head, rows):
-        held = newest.get(head["memory_id"])
-        if held is None or head["version"] > held["version"]:
-            newest[head["memory_id"]] = head
+    for head in heads:
+        newest.setdefault(head["memory_id"], head)
     return list(newest.values())
 
 
