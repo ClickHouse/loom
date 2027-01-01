@@ -2964,8 +2964,8 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", scrubbed)
         versions = m._Versions([], 0, {mid}, [])
         found = await m._redacted("acme", head, head, versions, **stores, to_key="k")
-        assert found.any
-        landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, **stores)
+        assert found.scrubbed
+        landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, {"k"}, **stores)
         assert landed == set()
 
     async def query_all(
