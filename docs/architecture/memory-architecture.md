@@ -1045,14 +1045,18 @@ judges a definition: its key is its identity
 ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
-Both reads take the writer's label scope over the namespace's own rows
-(`key_supersession.same_key_scope`). An older row of the key that carries a label removal
-the writer does not hold, or any entry it does not hold while the removals could not be
-read, answers as missing: no write retires it, flags it beside its own row or owes a
-judgement against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused`
-record names it. So the write's status, a batch's `conflicted` keys and the request's store
-figures are those of a key that never held it, and the row stays live for the readers who
-hold its removal ([labels](labels.md#reading-labelled-rows)).
+The `newest_wins` read (`key_supersession.live_rows`) and `keys_held_elsewhere` take the
+request's label scope over the namespace's own rows (`key_supersession.same_key_scope`). For
+a write made in a request, an older row of the key that carries a label removal the caller
+does not hold, or any entry it does not hold while the removals could not be read, answers
+as missing: the write neither retires it nor flags it beside its own row, owes no judgement
+against it, and no `memory.auto_supersede` or `memory.auto_supersede_refused` record names
+it. So the write's status, a batch's `conflicted` keys and the request's store figures are
+those of a key that never held it, and the row stays live for the readers who hold its
+removal ([labels](labels.md#reading-labelled-rows)). A write with no caller has no reader
+to hide a row from: the extraction queue's replay of a deferred `memory.set_from_messages`
+and the observe worker's extraction judge same-key supersession over every row of the key,
+as their conflict check does.
 
 ### Standing of a retiring row
 

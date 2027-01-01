@@ -7,9 +7,9 @@ Under `newest_wins` the newest row of a key retires every older one
 (`supersede_same_key_rows`). Under any other policy a shared key is not proof of one
 attribute (extraction reuses generic keys): the conflict resolver judges the rows
 (`memory.workers.conflict_resolver`); docs/architecture/memory-architecture.md has the
-rules. Both same-key reads judge the namespace's rows under the writer's label scope
+rules. Both same-key reads judge the namespace's rows under the request's label scope
 (`same_key_scope`): a row it leaves out is a row the writer is not served, which no write
-retires, flags, marks or records beside its own."""
+made in a request retires, flags, marks or records beside its own."""
 
 from __future__ import annotations
 
@@ -161,7 +161,10 @@ async def same_key_scope(org: str, namespace: str) -> label_scope.LabelScope:
     hold and, while the removals could not be read, a row that carries any entry the
     writer does not hold. Such a row answers as missing: a write neither retires nor flags
     it and owes no judgement against it, and the write's answer, its audit rows and the
-    request's store figures are those of a key that never held it."""
+    request's store figures are those of a key that never held it. A write with no caller
+    (the extraction queue's replay of a deferred `memory.set_from_messages`, the observe
+    worker's extraction) has no reader to hide a row from: it reads every row of the key,
+    as its conflict check does."""
     return label_scope.without_shadows(await label_scope.scope(org, [namespace]))
 
 
