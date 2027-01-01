@@ -59,6 +59,62 @@ def _receiver(node: ast.expr) -> bool:
     )
 
 
+def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) -> bool:
+    """An assignment to one field cannot explain a read of a different field."""
+    if expr.lineno <= target.lineno:
+        return False
+    if isinstance(target, ast.Name):
+        return any(isinstance(n, ast.Name) and n.id == key for n in ast.walk(expr))
+    if not isinstance(target, ast.Subscript) or not isinstance(
+        target.slice, ast.Constant | ast.Name
+    ):
+        return False
+    for n in nodes:
+        if (
+            not isinstance(n, ast.Subscript | ast.Attribute)
+            or not target.lineno <= n.lineno <= expr.lineno
+        ):
+            continue
+        if not isinstance(n.value, ast.Name) or n.value.id != key:
+            continue
+        if isinstance(n, ast.Attribute):
+            if n.attr in {"clear", "pop", "popitem", "update", "remove", "insert"}:
+                return False
+            continue
+        if n is target or isinstance(n.ctx, ast.Load):
+            continue
+        # A write in the other arm of the same conditional cannot overwrite this one.
+        if not any(
+            isinstance(test, ast.If)
+            and test.orelse
+            and test.lineno
+            <= target.lineno
+            < test.orelse[0].lineno
+            <= n.lineno
+            <= (test.end_lineno or 0)
+            for test in nodes
+        ):
+            return False
+    if isinstance(expr, ast.Name):
+        return expr.id == key
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "join"
+        and len(expr.args) == 1
+        and isinstance(expr.args[0], ast.Name)
+    ):
+        return expr.args[0].id == key
+    return any(
+        isinstance(n, ast.Subscript)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == key
+        and isinstance(n.slice, ast.Name | ast.Constant)
+        and ast.dump(n.slice) == ast.dump(target.slice)
+        for n in ast.walk(expr)
+    )
+
+
 def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
     # A call that only logs or refreshes the result need not compute the value.
     produced: set[ast.expr] = set()
@@ -90,19 +146,17 @@ def _result(fn: ast.FunctionDef) -> ast.Attribute | None:
             else:
                 assignments.append((target, node.value))
     # One intermediate value may be read through an expression or a container.
-    uses = {
-        (n.id, n.lineno)
-        for expr in produced
-        for n in ast.walk(expr)
-        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
-    }
+    results = tuple(produced)
     for target, value in assignments:
         key = target.value if isinstance(target, ast.Subscript) else target
         if (
-            isinstance(key, ast.Name)
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and _receiver(value.func)
+            and isinstance(key, ast.Name)
             and key.id != "self"
             and bindings[key.id] == 1
-            and any(name == key.id and line > key.lineno for name, line in uses)
+            and any(_consumes(target, key.id, result, nodes) for result in results)
         ):
             produced.add(value)
     methods = [

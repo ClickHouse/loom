@@ -72,6 +72,9 @@ async def test_store_keeps_the_source_of_the_value_and_the_named_side_effect() -
         "return self.encode(value)",
         "key = self.encode(value)\n        return key",
         "value[0] = self.encode(value[0])\n        self.key = ''.join(value)",
+        "value['id'] = self.encode(value)\n        self.key = value['id']",
+        "if value:\n            value[0] = self.encode(value)\n"
+        "        else:\n            value[0] = 'x'\n        self.key = value[0]",
     ],
 )
 async def test_one_short_instance_calculation_can_contribute_a_result(stmt: str) -> None:
@@ -79,6 +82,8 @@ async def test_one_short_instance_calculation_can_contribute_a_result(stmt: str)
         _PUT.replace(_STORE.strip(), stmt),
         _ENCODE.replace("    @staticmethod\n", "").replace("encode(value)", "encode(self, value)"),
     )
+    line = 11 + stmt.partition("self.encode")[0].count("\n")
+    repo.calls = [(0, 1, line), (0, 2, 12 + stmt.count("\n"))]
     result = await _find(repo, "I have a Queue q. What does q.put(12) return?")
     assert result.units[1].symbol == repo.defs[1]["scope"]
 
@@ -121,6 +126,11 @@ async def test_unrelated_or_ambiguous_queries_skip_graph_reads(query: str) -> No
         "self.key = self.encode(value)\n        self.key = 3",
         "key = self.encode(value)\n        key = 3\n        self.key = key",
         "self.key = value[0]\n        value[0] = self.encode(value[0])",
+        "obj = {'id': value}\n        obj['debug'] = self.encode(value)\n"
+        "        self.key = obj['id']",
+        "value[0] = self.encode(value)\n        value[0] = 'x'\n        self.key = ''.join(value)",
+        "value[0] = self.encode(value)\n        value.clear()\n        self.key = ''.join(value)",
+        "value[0] = self.encode(value)\n        self.key = len(value)",
     ],
 )
 async def test_a_discarded_or_uncertain_result_never_starts_a_walk(replacement: str) -> None:
