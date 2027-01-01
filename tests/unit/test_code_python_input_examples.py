@@ -305,3 +305,77 @@ async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str)
     await place_related(st, rows, _QUERY, [])
     assert ("Engine::expand" in st.body_group) == (method == "expand")
     assert st.body_group[-1] == "test_choice_order"
+
+
+def _alternate_reader() -> CodeUnit:
+    alternate = _unit(
+        "Reader", "class Reader: pass\n", 1, "src/tools/alternate.py", "class_skeleton"
+    )
+    return alternate.model_copy(update={"unit_id": "alternate"})
+
+
+@pytest.mark.parametrize(
+    ("scope", "source"),
+    [
+        ("alternate", "from .alternate import Reader"),
+        ("alternate", "from .alternate import OtherReader"),
+        ("public", "from .alternate import Reader"),
+        ("public", "from .reader import OtherReader as Reader"),
+        ("public", "Reader = OtherReader"),
+        ("impl", "Reader = OtherReader"),
+        ("impl", "Reader.expand = other"),
+        ("test", "tools.Reader = OtherReader"),
+        ("test", "tools.Reader.expand = other"),
+        ("test", "del tools.Reader"),
+        ("sibling", "tools.Reader = OtherReader"),
+        ("sibling", "tools.Reader.expand = other"),
+    ],
+)
+async def test_two_results_keep_the_input_assertion_when_the_component_changes(
+    scope: str, source: str
+) -> None:
+    rows, st = _rows()
+    if scope == "alternate":
+        rows.append(_module(rows[0], source))
+        rows.append(_alternate_reader())
+    elif scope == "sibling":
+        rows[-2].body = rows[-2].body.replace("    reader =", f"    {source}\n    reader =")
+        rows[-2].end_line += 1
+    else:
+        change = _module(rows[{"public": 0, "impl": 1, "test": -1}[scope]], source)
+        if scope == "impl":
+            change.start_line = change.end_line = 42
+        rows.append(change)
+    result = await _order_window(
+        cast(Any, Mock()),
+        "org",
+        "ns",
+        st,
+        rows,
+        query=_QUERY,
+        top_k=2,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert [u.unit_id for u in result[:2]] == ["decode", "test_choice_order"]
+    assert st.body_group == ("decode", "test_choice_order")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from .reader import Reader",
+        "from tools.reader import Reader",
+        "from .alternate import OtherReader",
+    ],
+)
+async def test_a_matching_or_unrelated_import_keeps_the_method(source: str) -> None:
+    rows, st = _rows()
+    rows.append(_module(rows[0], source))
+    if source.endswith("import Reader"):
+        rows.append(_alternate_reader())
+    await place_related(st, rows, _QUERY, [])
+    assert st.body_group == ("decode", "Reader::expand", "test_choice_order")

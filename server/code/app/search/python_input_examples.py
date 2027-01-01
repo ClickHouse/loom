@@ -8,12 +8,17 @@ import re
 from server.code.app.search.factory_member import _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _source_mention
-from server.code.app.search.public_import import _changes_export, _module
-from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.public_import import _changes_export, _module, imported_function
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.python_branches import _function
 from server.code.app.search.python_local_helpers import _local_method, _supplied
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
-from server.code.app.search.receiver_methods import _calls, _conflicting_outline, _replaced
+from server.code.app.search.receiver_methods import (
+    _calls,
+    _conflicting_outline,
+    _outline_source,
+    _replaced,
+)
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.lang_python import module_files, module_scope
@@ -154,6 +159,7 @@ def _tested_methods(
         if counts[package]:
             continue
         receivers: dict[str, str] = {}
+        calls: set[tuple[str, str]] = set()
         for stmt in fn.body:
             match stmt:
                 case ast.ClassDef():
@@ -169,7 +175,9 @@ def _tested_methods(
                             case ast.Call(
                                 func=ast.Attribute(value=ast.Name(id=target), attr=name)
                             ) if target in receivers:
-                                direct.add((receivers[target], name))
+                                calls.add((receivers[target], name))
+        if calls and not writes_attribute(ast.walk(fn), {part for pair in calls for part in pair}):
+            direct.update(calls)
     tested = {name for _, name in direct}
     return direct | {(owner, name) for owner, name in inherited if name in tested}
 
@@ -184,6 +192,46 @@ def _checks_topic(fn: ast.FunctionDef, topic: str) -> bool:
             ) if tag.rpartition(":")[2] == topic:
                 return True
     return False
+
+
+def _owner_available(
+    rows: list[CodeUnit], test: CodeUnit, outline: CodeUnit, name: str, components: set[str]
+) -> bool:
+    """A short component name can refer to a different class in the same package."""
+    root = rows[0]
+    cls = bare_name(outline.symbol)
+    targets = {cls, name, *components}
+    declarations: dict[str, dict[int, str]] = {key: {} for key in targets}
+    header = _outline_source(outline).partition("\n")[0]
+    owner = {**declarations, cls: {outline.start_line: header}}
+    competing = imported = False
+    for u in rows:
+        if u.path == outline.path:
+            if _replaced(u, owner, targets):
+                return False
+        elif u.path == test.path:
+            if _replaced(u, declarations, targets):
+                return False
+        elif u.path == root.path:
+            if unnumbered(u.symbol).partition("::")[2] in {cls, *components}:
+                return False
+            if not _replaced(u, declarations, targets):
+                continue
+            source = "".join(source_lines(u))
+            if (
+                not source
+                or imported_function(root.path, cls, {root.path: source}, {outline.path}, name)
+                != outline.path
+            ):
+                return False
+            imported = True
+        elif (
+            u.kind == "class_skeleton"
+            and bare_name(unnumbered(u.symbol)) == cls
+            and u.path.rpartition("/")[0] == outline.path.rpartition("/")[0]
+        ):
+            competing = True
+    return imported or not competing
 
 
 def _companion(
@@ -216,6 +264,9 @@ def _companion(
             or not _checks_topic(fn, topic)
         ):
             continue
+        components = {c for c, method in methods if method == name and "." not in c}
+        if not _owner_available(rows, test, outline, name, components):
+            return ()
         if _conflicting_outline(outline, [unit], set()) or any(
             (u is not unit and unnumbered(u.symbol).endswith("::" + name))
             or (u is not outline and unnumbered(u.symbol) == owner)
