@@ -312,6 +312,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "moves_params",  # the bindings of a statement, no statement
             "moves_parts",  # the bindings of a statement, no statement
             "moves_revision_params",  # the bindings of a statement, no statement
+            "noise_flags",  # each chunk's noise label, no statement
             "retire_versions",
             "revision_params",  # the bindings of a statement, no statement
         }

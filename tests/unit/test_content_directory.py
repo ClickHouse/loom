@@ -1371,6 +1371,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
+    ("server/knowledge/app/content_documents.py", "_stored"): "writer",
+    ("server/knowledge/app/content_documents.py", "restore"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/erasure/app/content_masking.py", "_daily_step"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",

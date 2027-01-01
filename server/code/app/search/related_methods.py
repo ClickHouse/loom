@@ -11,6 +11,7 @@ from server.code.app.search.failure_source import select_failure
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
+from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_members import select_java_members
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
@@ -26,7 +27,12 @@ from server.code.domain.units import CodeUnit
 
 
 def _eligible(
-    st: _SearchState, ranked: list[CodeUnit], query: str, *, fixed: int | None = None
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    *,
+    fixed: int | None = None,
+    outline_parts: tuple[str, ...] = (),
 ) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
@@ -68,12 +74,18 @@ def _eligible(
         len(ids) == len(rows) == st.work.get("named_definitions")
         and (fixed is not None or len(ids) == 1)
         and all(len(row.get("symbol_ids") or ()) == 1 for row in rows)
-        and ids.issubset(u.unit_id for u in ranked[: fixed or 2])
+        and ids.difference(outline_parts).issubset(u.unit_id for u in ranked[: fixed or 2])
     )
 
 
 def _order(
-    ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int, *, bound: str = ""
+    ranked: list[CodeUnit],
+    selected: tuple[int, ...],
+    query: str,
+    fixed: int,
+    *,
+    bound: str = "",
+    reserved: tuple[int, ...] = (),
 ) -> list[int]:
     # A cycle between a decorator and its callback cannot occupy two slots.
     if len(set(selected)) != len(selected):
@@ -103,6 +115,7 @@ def _order(
             and not mentioned.intersection(unnumbered(u.symbol).rpartition("::")[2].split(".")[:-1])
         )
     pinned = set(range(fixed))
+    pinned.update(reserved)
     if ranked[0].kind == "function" or ranked[0].path.endswith((".java", ".rs")):
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
@@ -172,6 +185,38 @@ def _place_path(
     return order
 
 
+def place_java_context(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    """Keep the best outline and every resolved position when choosing method bodies."""
+    if not ranked or not ranked[0].path.endswith(".java"):
+        return ranked
+    query = " ".join(query.split())
+    root = ranked[0]
+    # Diversity can retain a continuation of the resolved class in the
+    # first slot. Its declaration still belongs to that same pinned slot.
+    parts = tuple(
+        u.unit_id
+        for u in duplicates
+        if u.path == root.path
+        and u.symbol == root.symbol
+        and u.kind == "class_skeleton"
+        and root.body.startswith(continuation_prefixes())
+        and u.end_line + 1 == root.start_line
+        and not u.body.startswith(continuation_prefixes())
+        and u.unit_id
+    )
+    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
+        return ranked
+    if not (selected := select_java_context(ranked, query, duplicates)):
+        return ranked
+    ids = {str(r["chunk_id"]) for r in st.definition_rows}
+    reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    # This selector checked every competing chunk, including overloads
+    # that cannot accept the literal supplied by the caller.
+    return _place(st, ranked, query, [], selected, reserved=reserved)
+
+
 async def place_related(
     st: _SearchState,
     ranked: list[CodeUnit],
@@ -218,8 +263,12 @@ async def place_related(
     if ranked[0].path.endswith(".rs"):
         if not (rust := select_rust(ranked, query, duplicates)):
             return ranked
-        placed = _place(st, rust.ranked, query, rust.duplicates, rust.selected)
-        return ranked if placed is rust.ranked else placed
+        placed = _place(st, rust.ranked, rust.query or query, rust.duplicates, rust.selected)
+        if placed is rust.ranked:
+            return ranked
+        if rust.query:
+            st.group_question = rust.query
+        return placed
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):
@@ -281,6 +330,7 @@ def _place(
     entry: int | None = None,
     fixed: int = 1,
     bound: str = "",
+    reserved: tuple[int, ...] = (),
 ) -> list[CodeUnit]:
     from server.code.app.answer_excerpts import asks_for_named_callers
     from server.code.app.search.function_question import asks_for_wrapper
@@ -306,7 +356,7 @@ def _place(
         fixed = 2
     # Reserve the public card before larger helpers can exhaust a small page.
     placement = selected if entry is None or entry in selected else (entry, *selected)
-    order = _order(ranked, placement, query, fixed, bound=bound)
+    order = _order(ranked, placement, query, fixed, bound=bound, reserved=reserved)
     if not order:
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.

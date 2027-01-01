@@ -161,13 +161,15 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
-    """One entry's full compiler-tier run; the caller holds the entry lock. The run
-    holds the checkout's lock too (`git_locks.holding`), as the tier's pass does, and
-    returns 1 without running when another process holds it."""
+    """One entry's full compiler-tier run; the caller holds the entry lock. An entry the
+    sandbox rule refuses is a skip before its checkout is held or resolved, as in the tier's
+    pass. The run holds the checkout's lock (`git_locks.holding`) from before it resolves
+    the checkout, and returns 1 without writing there when another process holds it."""
     from server.code.app.index import disk_reserve, git_locks, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
     from server.code.app.index.entry_lock import EntryLockLost
     from server.code.app.index.local_paths import PATH_ENTRY_SKIPS
+    from server.code.domain.index.repos import checkout_for
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -180,21 +182,25 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     if getattr(args, "apply_delta", ""):
         return await _scip_apply_recorded(args, repo, org, ns, git_head)
 
-    checkout, bare, scip_clang, missing = await asyncio.to_thread(_scip_full_paths, args, cfg)
-    if missing:
-        print(f"missing: {', '.join(missing)}", file=sys.stderr)
-        return 2
-    # The harness runs the repository's CMake: a repository job, under the
-    # same sandbox and gate as the delta worker's.
+    # The harness runs the repository's CMake: a repository job, under the same sandbox
+    # and gate as the delta worker's.
     if skip := unsandboxed_skip(cfg, "scip-full", runs_repo_code=True):
         print(f"skip {ns}: {skip}", file=sys.stderr)
         # An entry added by path is stopped by its own rule, with the sandbox too.
         _note(skipped="path_entry" if skip in PATH_ENTRY_SKIPS else "unsandboxed", reason=skip)
         return 1 if skip == SANDBOX_REQUIRED_SKIP else 0
 
-    print(f"scip-clang full index at {git_head[:12]} (about an hour on a large tree)…")
+    # Held before the checkout is resolved, which writes into it (the mirror's packs).
+    tree = Path(args.checkout or checkout_for(cfg, scip_full.PRODUCER))
     try:
-        async with git_locks.holding(checkout, "scip-full", at_once=True):
+        async with git_locks.holding(tree, "scip-full", at_once=True):
+            checkout, bare, scip_clang, missing = await asyncio.to_thread(
+                _scip_full_paths, args, cfg
+            )
+            if missing:
+                print(f"missing: {', '.join(missing)}", file=sys.stderr)
+                return 2
+            print(f"scip-clang full index at {git_head[:12]} (about an hour on a large tree)…")
             stats, out = await scip_full.full_index(
                 repo,
                 cfg,
