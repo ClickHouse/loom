@@ -107,7 +107,7 @@ def _slice_read(
     # bound to the local. Require the complete expression to end here.
     binding = re.search(
         rf"(?<![\w.])(\w+)\s*=\s*(?:\w+\.)*{name}\([^()]*\)"
-        r"(?=[.,;] | (?:and|then|before) )",
+        r"(?:[.,;] | (?:and|then|before) )(?:then )?(?:I |we )?",
         query,
     )
     if not binding or "__getitem__" not in methods or "__next__" not in methods:
@@ -116,10 +116,12 @@ def _slice_read(
     rest = query[binding.end() :]
     if (
         not alias.isidentifier()
-        or len(re.findall(rf"\b{alias}\s*:?=(?!=)", query)) != 1
+        # The only occurrences are the assignment, the read and next().
+        # A loop target, annotation or other use can change the binding.
+        or len(re.findall(rf"\b{alias}\b", query)) != 3
         or not re.search(rf"(?<![\w.])next\(\s*{alias}\s*\)", rest)
-        or not re.search(
-            rf"\b(?:read|evaluate|take|print|return) {alias}"
+        or not re.match(
+            rf"(?:read|evaluate|take|print|return) {alias}"
             r"\[(?:-?\d+)?:(?:-?\d+)?(?::(?:-?\d+)?)?\](?!\s*[-+*/%@&|^<>]*=(?!=))",
             rest,
         )
