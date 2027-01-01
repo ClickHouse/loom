@@ -152,8 +152,9 @@ COST_SHARE = 0.3
 # The model's `cost_rates`, the rates and prices the cost leg prices what it measured at:
 # searches and ingested chunks a PB-second at the reference mix, chunks a PB, the shares of
 # chunks searched within the warm window and of searches into data no cache holds, vCPU
-# provisioned a busy vCPU, warehouses a PB, a replica's starts a day, and the published
-# prices of a vCPU-hour, a GET, a GB transferred and a GB-month of cache.
+# provisioned a busy vCPU, warehouses a PB, the times a day replica starts and recoveries
+# read a PB's whole warm set in again, and the published prices of a vCPU-hour, a GET, a GB
+# transferred and a GB-month of cache.
 COST_RATES = (
     "searches_a_pb_second",
     "ingest_chunks_a_pb_second",
@@ -162,7 +163,7 @@ COST_RATES = (
     "cold_share",
     "vcpu_a_busy_vcpu",
     "warehouses_a_pb",
-    "starts_a_day",
+    "warm_refills_a_day",
     "vcpu_hour_usd",
     "get_usd",
     "transfer_gb_usd",
@@ -839,7 +840,8 @@ def exhaustive_rows(sweep: Sequence[Mapping[str, Any]], scoped_p99_ms: float) ->
 
 def exhaustive(results: Results, model: Model) -> GateResult:
     """The threshold sweep: both paths on the same slices, and `content_exhaustive_rows`
-    at the largest count the rule gives."""
+    at the largest count the rule gives, once a larger count was measured that does not
+    fit."""
     section = results.get("exhaustive") or {}
     sweep = section.get("sweep") or []
     if not sweep:
@@ -861,6 +863,13 @@ def exhaustive(results: Results, model: Model) -> GateResult:
     if chosen is None:
         checks.append(Check("the threshold", "fail", "no exhaustive count fits"))
         return outcome("exhaustive", checks, ["the exhaustive path rescores more rounds"])
+    # Without a larger count that does not fit, the rule's count may be too small.
+    sizes = [int(r["rows"]) for r in sweep if r["path"] == "exhaustive"]
+    above = [n for n in sizes if n > chosen]
+    if not above:
+        checks.append(Check("a larger count", "fail", f"none above {chosen:,} rows measured"))
+        return outcome("exhaustive", checks, [f"sweep the exhaustive path past {chosen:,} rows"])
+    checks.append(Check("a larger count", "pass", f"{min(above):,} rows do not fit"))
     checks.append(
         _check("the threshold", setting == chosen, f"{chosen:,} rows; in force {setting}")
     )
