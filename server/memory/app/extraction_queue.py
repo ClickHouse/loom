@@ -139,10 +139,21 @@ CAPTURE_ORIGIN_KEY = "capture_origin"
 # Whom the request's raw turns belong to (`session_owner()` at enqueue), so the replay
 # stamps the evidence rows as the inline call would; N-1's replay ignores the key.
 SESSION_OWNER_KEY = "session_owner"
+# The claims of the token that queued the request (`deferred_reader.kept`), so the replay
+# is judged in the label scope they read when it runs; a request N-1 queued holds none,
+# and its replay is judged as no principal. N-1's replay ignores the key.
+ENQUEUER_CLAIMS_KEY = "enqueuer_claims"
 # The server's stamps on a stored request. Under the Postgres authority a job keeps them
 # beside the request, which alone is the caller's content and is cleared when the job
 # is done.
-_STAMPS = (ENQUEUED_BY_KEY, RULE_AGENT_KEY, CAPTURE_ORIGIN_KEY, SESSION_OWNER_KEY, READ_SCOPE_KEY)
+_STAMPS = (
+    ENQUEUED_BY_KEY,
+    RULE_AGENT_KEY,
+    CAPTURE_ORIGIN_KEY,
+    SESSION_OWNER_KEY,
+    READ_SCOPE_KEY,
+    ENQUEUER_CLAIMS_KEY,
+)
 # Where a claimed job rides on the row a Postgres-authority claim returns, and where the
 # worker puts its renewed hold on it while it runs (`jobs.Held`).
 JOB_KEY = "job"
@@ -155,9 +166,12 @@ def payload_for(
     """Serialize a MemorySetFromMessagesInput for storage: the request minus
     `defer` (the replay must run inline), plus the enqueuing principal
     (`enqueued_by`, else the current request's `writer_actor()`), whom its raw
-    turns belong to (`session_owner()`), the request's resolved read `scope`
-    and the agent a filed rule is for (`rule_agent`, '' files nothing).
+    turns belong to (`session_owner()`), the request's resolved read `scope`,
+    the agent a filed rule is for (`rule_agent`, '' files nothing) and the claims
+    of the request's token (`deferred_reader.kept`), which its replay is judged by.
     Returns (json, messages, chars)."""
+    from server.auth import deferred_reader
+    from server.auth.context import current_auth
     from server.memory.app.provenance import capture_origin, session_owner, writer_actor
 
     data = input.model_dump(mode="json", exclude={"defer"})
@@ -172,6 +186,8 @@ def payload_for(
         data[SESSION_OWNER_KEY] = owner
     data[RULE_AGENT_KEY] = rule_agent
     data[READ_SCOPE_KEY] = stored_read_scope(scope)
+    if (claims := deferred_reader.kept(current_auth())) is not None:
+        data[ENQUEUER_CLAIMS_KEY] = claims
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), len(msgs), chars
 
 
@@ -1564,6 +1580,7 @@ def rebuild_input(row: dict[str, Any]) -> Any:
     data.pop(RULE_AGENT_KEY, None)
     data.pop(CAPTURE_ORIGIN_KEY, None)
     data.pop(SESSION_OWNER_KEY, None)
+    data.pop(ENQUEUER_CLAIMS_KEY, None)
     return MemorySetFromMessagesInput.model_validate(data)
 
 
@@ -1584,9 +1601,11 @@ def queued_rule_agent(row: dict[str, Any]) -> str:
 
 async def replay_row(row: dict[str, Any]) -> int:
     """Run one queued request through the inline handler under the enqueuer's
-    principal and read scope; returns memories written, those committed but not yet
-    published among them (`handler.replay_extraction`). Rows it writes under a run
+    principal, read scope and label scope; returns memories written, those committed but
+    not yet published among them (`handler.replay_extraction`). Rows it writes under a run
     that was closed with `demote` or `expire` before the replay began take that mode."""
+    from server.auth import deferred_reader
+    from server.core import label_scope
     from server.identity.domain.read_scope import read_filters_bound
     from server.memory.app.extract.handler import replay_extraction
     from server.memory.domain import provenance as _prov
@@ -1601,9 +1620,16 @@ async def replay_row(row: dict[str, Any]) -> int:
     # The owner stored at enqueue, else the enqueuer: a payload N-1 queued names only its
     # token's own actor. With neither, the replay stamps `process:extraction-worker`.
     owner = str(payload.get(SESSION_OWNER_KEY) or "") or enqueued_actor(row)
+    # The label scope the enqueuer's token reads now, that of no principal when the
+    # request kept no claims or the token would be refused: every read of the handler
+    # that takes the request's scope (`label_scope.scope`), its conflict check's among
+    # them, takes no row the enqueuer may not read.
+    org = str(payload.get("org") or row.get("org") or "")
+    judged = await deferred_reader.loader(org, payload.get(ENQUEUER_CLAIMS_KEY))
     with (
         _prov.pipeline_actor(replay_actor(row), capture_origin=origin, session_owner=owner),
         read_filters_bound(None, scope),
+        label_scope.judged_as(judged),
         customer.for_org(
             str(row.get("org") or ""),
             namespace=str(row.get("namespace") or ""),

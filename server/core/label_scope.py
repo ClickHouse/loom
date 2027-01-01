@@ -2597,6 +2597,27 @@ def installed() -> bool:
     return _loader is not None
 
 
+# The loader of a write no request carries, bound by `judged_as`; None elsewhere.
+_judged: ContextVar[Loader | None] = ContextVar("loom_label_judged", default=None)
+
+
+@contextmanager
+def judged_as(loader: Loader | None) -> Iterator[None]:
+    """Every `scope` of the block answers through `loader`, ahead of the installed loader
+    and in a process with none (the workers child): a write that runs in no request (a
+    queued extraction's replay, the observe worker's) is judged in the label scope of the
+    principal that asked for it (`deferred_reader.loader`). None binds nothing, so the
+    block reads as any other."""
+    if loader is None:
+        yield
+        return
+    bound = _judged.set(loader)
+    try:
+        yield
+    finally:
+        _judged.reset(bound)
+
+
 async def may_hold_labelled_rows(org: str) -> bool:
     """Whether a row of `org` may be one that not every reader of its namespace reads, as
     the installed check answers it (True when it cannot read the org's label state).
@@ -2612,9 +2633,12 @@ def readiness_check() -> readiness.CheckResult:
 
 
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
-    """The current request's scope over `targets` (None: every namespace of `org`); the
-    plain namespace filter when no loader is installed."""
+    """The current request's scope over `targets` (None: every namespace of `org`); inside
+    `judged_as`, the scope its loader answers; the plain namespace filter when no loader is
+    installed."""
     key = None if targets is None else tuple(sorted(set(targets)))
+    if (judged := _judged.get()) is not None:
+        return await judged(org, key)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)

@@ -146,9 +146,14 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     session of successful reads alone has nothing to extract. Raises LLMDisabledError when
     the extract step skipped extraction for LOOM_LLM_PROVIDER=none (`skips_watched`): read
     from what the step did, since the setting may have changed either way by the time the
-    replay returns. A queued replay runs no step, so it records no skip."""
+    replay returns. A queued replay runs no step, so it records no skip. An observation
+    names its writer and keeps no token's claims, so the replay is judged as no principal
+    (`deferred_reader.loader`): it reads the rows every reader of the namespace reads, and
+    retires, flags and names no row the session's writer may not read."""
     if not msgs:
         return 0
+    from server.auth import deferred_reader
+    from server.core import label_scope
     from server.memory.app.chunk_projection import suppress_chunk_layer
     from server.memory.app.extract.handler import replay_extraction
     from server.memory.app.pipeline import skips_watched
@@ -167,7 +172,8 @@ async def _extract_replay(session: dict[str, Any], msgs: list[Any], observation_
     )
     # Facts, not verbatim chunks — the replayed lines are
     # already stored as the episodic observations themselves.
-    with suppress_chunk_layer(), skips_watched() as skipped:
+    judged = await deferred_reader.loader(str(session["org"]), None)
+    with suppress_chunk_layer(), skips_watched() as skipped, label_scope.judged_as(judged):
         out = await replay_extraction(extract_in)
     if skipped:
         raise LLMDisabledError("LOOM_LLM_PROVIDER=none: the replay's turns were not extracted")
