@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.app.index import gitrepo
+from server.code.app.search import public_import
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
+from server.code.domain.git_blob import blob_sha
+from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit
 from server.settings import settings
 
@@ -74,10 +80,16 @@ def _state() -> _SearchState:
 
 
 async def _window(
-    state: _SearchState, ranked: list[CodeUnit], query: str, *, allow: bool = True, top_k: int = 5
+    state: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    *,
+    allow: bool = True,
+    top_k: int = 5,
+    repo: Any = None,
 ) -> list[CodeUnit]:
     return await _order_window(
-        cast(Any, object()),
+        repo if repo is not None else cast(Any, object()),
         "acme",
         "code-record",
         state,
@@ -182,6 +194,9 @@ async def test_only_an_unambiguous_behavior_question_can_move_a_check(query: str
         "def resolve(value):\n    from other import NO_VALUE\n    return value is NO_VALUE\n",
         "def resolve(value):\n    if value is NO_VALUE:\n",
         _CHECK.replace("resolve", "different"),
+        "def resolve(value):\n    match value:\n        case {'new': NO_VALUE}:\n            return value is NO_VALUE\n",
+        "def resolve(value):\n    async def NO_VALUE(): ...\n    return value is NO_VALUE\n",
+        "def resolve(items):\n    return [x is NO_VALUE for NO_VALUE in items]\n",
     ],
 )
 async def test_require_an_identity_test_in_the_declared_function(body: str) -> None:
@@ -203,6 +218,7 @@ async def test_require_an_identity_test_in_the_declared_function(body: str) -> N
         _METHOD.replace("format(item)", "format(item) and read()"),
         _METHOD.replace("What does", "Where does"),
         _METHOD.replace("record.field", "record.unknown"),
+        _METHOD.replace("record.field", "other.field"),
         _METHOD.replace("return", "return in the tests"),
     ],
 )
@@ -217,6 +233,8 @@ async def test_do_not_guess_a_protocol_or_displace_a_named_function(query: str) 
         (6, _SOURCE.replace("return source, {}", "return {}")),
         (6, _SOURCE.replace("__format__", "__len__")),
         (6, _SOURCE.replace("source =", "# source =")),
+        (6, _SOURCE.replace("return source", "source = unrelated\n    return source")),
+        (7, _WRAPPER.replace("return __format__", "__format__ = other\n    return __format__")),
         (7, _WRAPPER.replace("return __format__", "return render")),
         (7, _WRAPPER.replace("return __format__", "return check(__format__)")),
         (7, "def wrap_format(render):\n    # def __format__(self, spec):\n    return render\n"),
@@ -248,7 +266,14 @@ async def test_an_existing_source_stays_visible_when_its_partner_is_missing() ->
 
 
 @pytest.mark.parametrize(
-    "path", ["tests/build.py", "vendor/build.py", "docs/build.py", "src/build.pyi"]
+    "path",
+    [
+        "tests/build.py",
+        "vendor/build.py",
+        "docs/build.py",
+        "src/build.pyi",
+        "src/unrelated/build.py",
+    ],
 )
 async def test_a_non_source_file_cannot_offer_a_marker_check(path: str) -> None:
     rows = _pool()
@@ -306,7 +331,7 @@ async def test_ambiguous_or_overfull_sources_keep_their_order() -> None:
         )
 
 
-def test_explicit_placements_and_incomplete_searches_keep_their_order() -> None:
+async def test_explicit_placements_and_incomplete_searches_keep_their_order() -> None:
     from dataclasses import replace
 
     from server.code.app.search.python_behavior import place_python_behavior
@@ -324,4 +349,111 @@ def test_explicit_placements_and_incomplete_searches_keep_their_order() -> None:
         replace(base, result=CodeSearchResult(legs_timed_out=["vector"])),
         replace(base, result=CodeSearchResult(abstain=True)),
     ):
-        assert place_python_behavior(state, rows, _MARKER) is rows
+        assert (
+            await place_python_behavior(cast(Any, object()), "o", "ns", state, rows, _MARKER)
+            is rows
+        )
+
+
+async def test_a_named_match_cannot_change_a_promotion_on_cursor_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)
+    query = _MARKER.replace("record.field", "record.create_field")
+    rows = [
+        *_pool()[:3],
+        _unit("resolve", 4, source=_CHECK),
+        _unit("create_field", 5, "src/record/create.py"),
+        _unit("extra", 6, "src/record/extra.py"),
+    ]
+    first = await _window(_state(), rows, query, top_k=3)
+    retry = _state()
+    retry.result.page_offset = 3
+    later = await _window(retry, rows, query, top_k=6)
+    # Saturation can change the unserved tail. Neither page may exchange
+    # a hit with that tail when the retry sees the named match.
+    assert first == await _window(_state(), rows, query, top_k=3, allow=False)
+    assert later == await _window(_state(), rows, query, top_k=6, allow=False)
+    assert first[:3] + later[3:] == later
+    assert sorted(u.unit_id for u in later) == sorted(u.unit_id for u in rows)
+
+
+@pytest.mark.parametrize("query", [_MARKER, _METHOD])
+@pytest.mark.parametrize("case", ["bound", "other", "shadow", "unavailable", "moved", "unrelated"])
+async def test_a_sibling_package_must_bind_the_public_function(
+    monkeypatch: pytest.MonkeyPatch, query: str, case: str
+) -> None:
+    rows = _pool() if query == _MARKER else _method_pool()
+    query = query.replace("record.", "catalog.")
+    entry = "src/catalog/__init__.py"
+    module = "src/record/api.py"
+    sources = {
+        entry: b"from record import field, NO_VALUE\n",
+        "src/record/__init__.py": b"from .api import field\nfrom .build import NO_VALUE\n",
+        module: b"def field(): pass\n",
+        _BUILDER: b"NO_VALUE = object()\n",
+    }
+    if case == "other":
+        sources[entry] = b"from other import field, NO_VALUE\n"
+    if case == "unrelated":
+        sources[entry] = b"from record.api import encode\nfrom other import field, NO_VALUE\n"
+    if case == "shadow":
+        sources[entry] += b"field = unrelated\n"
+    head = "a" * 40
+    files = {
+        p: dict(indexed_commit=head, index_error="", blob_sha=blob_sha(data), loc=data.count(b"\n"))
+        for p, data in sources.items()
+    }
+    monkeypatch.setattr(
+        public_import, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(
+        public_import,
+        "present_dir",
+        AsyncMock(return_value="" if case == "unavailable" else "checkout"),
+    )
+    monkeypatch.setattr(
+        gitrepo.LocalBlobBatch,
+        "read",
+        AsyncMock(side_effect=lambda commit, path, **kw: sources[path]),
+    )
+    monkeypatch.setattr(public_import, "_RANK_SECONDS", 10.0)
+    repo = SimpleNamespace(
+        get_state=AsyncMock(side_effect=[head, "b" * 40 if case == "moved" else head]),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
+    )
+    # The retained lines alone could suggest a different public binding.
+    rows.extend(
+        [
+            _unit("imports", 9, entry, "from record.api import encode\n"),
+            _unit("exports", 10, entry, '__all__ = ["field", "NO_VALUE"]\n'),
+        ]
+    )
+    state = _state()
+    result = await _window(state, rows, query, repo=repo)
+    if case == "bound":
+        assert state.result.score_explanation_extra == (
+            "sentinel" if "NO_VALUE" in query else "generated_method"
+        )
+    else:
+        assert result == await _window(_state(), rows, query, allow=False)
+
+
+@pytest.mark.parametrize("part", ["marker", "factory", "wrapper", "nested", "generated"])
+async def test_async_functions_can_supply_the_same_source(part: str) -> None:
+    rows = _pool() if part == "marker" else _method_pool()
+    query = _MARKER if part == "marker" else _METHOD
+    original = await _window(_state(), rows, query)
+    name = {"marker": "resolve", "factory": "build_format", "wrapper": "wrap_format"}.get(
+        part, "__format__"
+    )
+    target = next(
+        u
+        for u in rows
+        if f"def {name}(" in u.body and ("return render" in u.body or part != "nested")
+    )
+    target.body = target.body.replace(f"def {name}(", f"async def {name}(")
+    after = await _window(_state(), rows, query)
+    assert [u.unit_id for u in after] == [u.unit_id for u in original]

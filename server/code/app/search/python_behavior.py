@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
+from server.code.app.search.public_import import binds_helper
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract import py_member_reads
@@ -18,6 +20,7 @@ from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 
 # Only inspect a few functions, even if a module uses one marker throughout.
 _MAX_FUNCTIONS = 6  # not a setting: a per-request bound on parsing
@@ -26,10 +29,11 @@ _LOOKUP = re.compile(
 )
 _OPTION = re.compile(r"[(,]\s*([a-z]\w*)\s*=(?!=)")
 _CALL = re.compile(r"(?<![\w.:>])([a-z]\w*)\s*\(")
+_QUALIFIED = re.compile(r"(?<![\w.:>])([a-z]\w*)\.([a-z]\w*)\s*(\([^()]*\))")
 
 
-def _target(query: str, head: list[CodeUnit]) -> tuple[str, str] | None:
-    """A qualified marker or an option also called as a bare function."""
+def _target(query: str, ranked: list[CodeUnit]) -> tuple[str, str, str, CodeUnit] | None:
+    """Connect the question's public spelling to one implementation package."""
     if "?" not in query or _LOOKUP.search(query) or not asks_for_implementation(query):
         return None
     names, _ = spelled_names(query, _MAX_NAMES + 1)
@@ -42,43 +46,66 @@ def _target(query: str, head: list[CodeUnit]) -> tuple[str, str] | None:
     # The answer helpers import search.
     from server.code.app.answer_excerpts import asks_for_named_callers
 
-    public = {bare_name(u.symbol): u for u in head if u.kind == "function" and u.via == "both"}
     if markers:
-        marker = markers[0]
-        if not asks_about_behavior(query) or asks_for_named_callers(query, marker[-1]):
+        if len(markers[0]) != 2 or not asks_about_behavior(query):
             return None
-        # The public API can live in a different file from its marker check.
-        others = {p[-1] for p in names if p[:-1] == marker[:-1] and p != marker}
-        owners = {word for u in public.values() for word in re.findall(r"\w+", u.symbol)}
-        if marker[-2] in owners and not others.isdisjoint(public):
-            return marker[-1], ""
+        owner, name = markers[0]
+        method = ""
+        public = {p[1] for p in names if len(p) == 2 and p[0] == owner and p[1] != name}
     else:
         method = methods.pop()
-        special = f"__{method}__"
-        if (
-            re.search(r"\b(?:what|which|how|why)\b", query, re.I)
-            and not asks_for_named_callers(query, method)
-            and any(
-                p[-1] in public and special in public[p[-1]].body[:MAX_BODY_CHARS] for p in names
-            )
-        ):
-            return special, method
-    return None
+        name = f"__{method}__"
+        calls = {
+            (pkg, api)
+            for pkg, api, args in _QUALIFIED.findall(query)
+            if method in _OPTION.findall(args)
+        }
+        if len(calls) != 1 or not re.search(r"\b(?:what|which|how|why)\b", query, re.I):
+            return None
+        owner, api = calls.pop()
+        public = {api}
+    if asks_for_named_callers(query, method or name):
+        return None
+    candidates = [
+        u
+        for u in ranked[:_FIRST_PAGE]
+        if u.kind == "function"
+        and u.via == "both"
+        and u.path.endswith(".py")
+        and u.symbol.partition("::")[0] == module_scope(u.path)
+        and u.symbol.partition("::")[2] in public
+        and (not method or name in u.body[:MAX_BODY_CHARS])
+    ]
+    if len({u.path.rpartition("/")[0] for u in candidates}) != 1:
+        return None
+    return name, method, owner, candidates[0]
 
 
-def _identity_check(fn: ast.FunctionDef, name: str) -> bool:
-    """Ignore comments, prose and checks inside a different function."""
-    nodes = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
-    if any(isinstance(a, ast.arg) and a.arg == name for a in ast.iter_child_nodes(fn.args)):
-        return False
-    for node in nodes:
+def _bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Counter[str]:
+    """Count possible rebindings, including local captures and comprehension targets."""
+    counts: Counter[str] = Counter()
+    for node in ast.walk(fn):
         match node:
-            case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound == name:
-                return False
-            case ast.alias() if (node.asname or node.name) == name:
-                return False
-            case ast.FunctionDef() | ast.ClassDef() | ast.ExceptHandler() if node.name == name:
-                return False
+            case ast.Name(id=bound, ctx=ast.Store() | ast.Del()):
+                counts[bound] += 1
+            case ast.arg(arg=arg):
+                counts[arg] += 1
+            case ast.alias():
+                counts[node.asname or node.name.partition(".")[0]] += 1
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                counts[node.name] += 1
+            case ast.ExceptHandler() | ast.MatchAs() | ast.MatchStar() if node.name:
+                counts[node.name] += 1
+            case ast.MatchMapping(rest=rest) if rest:
+                counts[rest] += 1
+    return counts
+
+
+def _identity_check(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    """Ignore comments, prose and checks inside a different function."""
+    if _bindings(fn)[name]:
+        return False
+    nodes = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
     return any(
         isinstance(n, ast.Compare)
         and len(n.ops) == 1
@@ -88,17 +115,22 @@ def _identity_check(fn: ast.FunctionDef, name: str) -> bool:
     )
 
 
-def _method_part(fn: ast.FunctionDef, name: str) -> str:
+def _method_part(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
     """A factory returns a generated definition or the nested function it wraps."""
     last = fn.body[-1]
     if not isinstance(last, ast.Return):
         return ""
+    bindings = _bindings(fn)
     value = last.value
     if isinstance(value, ast.Name) and value.id == name:
-        wrappers = [s for s in fn.body if isinstance(s, ast.FunctionDef) and s.name == name]
-        return "wrapper" if len(wrappers) == 1 else ""
+        if bindings[name] == 1 and any(
+            isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef) and s.name == name
+            for s in fn.body
+        ):
+            return "wrapper"
+        return ""
     parts = value.elts if isinstance(value, ast.Tuple) else [value]
-    returned = {item.id for item in parts if isinstance(item, ast.Name)}
+    returned = {item.id for item in parts if isinstance(item, ast.Name) and bindings[item.id] == 1}
     for stmt in fn.body:
         if isinstance(stmt, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id in returned for t in stmt.targets
@@ -112,12 +144,16 @@ def _method_part(fn: ast.FunctionDef, name: str) -> str:
             source = source.values[0]
         if isinstance(source, ast.Constant) and isinstance(source.value, str):
             header = source.value.partition("\n")[0]
-            if header.startswith(f"def {name}(") and ")" in header and header.endswith(":"):
+            if (
+                header.startswith((f"def {name}(", f"async def {name}("))
+                and ")" in header
+                and header.endswith(":")
+            ):
                 return "template"
     return ""
 
 
-def _sources(ranked: list[CodeUnit], name: str, method: str) -> list[int]:
+def _sources(ranked: list[CodeUnit], name: str, method: str, package: str) -> list[int]:
     # File saturation can push both helpers past the cursor cutoff. Bound
     # the candidates by their original retrieval ranks, before that decay.
     paths = {
@@ -126,6 +162,7 @@ def _sources(ranked: list[CodeUnit], name: str, method: str) -> list[int]:
         if u.kind == "function"
         and u.via == "both"
         and u.path.endswith(".py")
+        and u.path.rpartition("/")[0] == package
         and not (
             _noise_path(u.path, prose=True)
             or is_vendored(u.path)
@@ -157,7 +194,11 @@ def _sources(ranked: list[CodeUnit], name: str, method: str) -> list[int]:
             dict(content=u.body, start_line=u.start_line, end_line=u.end_line)
         )
         fn = python_function("".join(lines or ()))
-        if not isinstance(fn, ast.FunctionDef) or fn.name != bare_name(u.symbol) or fn.name == name:
+        if (
+            not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
+            or fn.name != bare_name(u.symbol)
+            or fn.name == name
+        ):
             continue
         if method:
             role = _method_part(fn, name)
@@ -177,7 +218,9 @@ def _sources(ranked: list[CodeUnit], name: str, method: str) -> list[int]:
     return []
 
 
-def place_python_behavior(st: _SearchState, ranked: list[CodeUnit], query: str) -> list[CodeUnit]:
+async def place_python_behavior(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, ranked: list[CodeUnit], query: str
+) -> list[CodeUnit]:
     """Keep the leader, slot scores and one cursor order for every page size."""
     if (
         len(ranked) <= _FIRST_PAGE
@@ -198,8 +241,13 @@ def place_python_behavior(st: _SearchState, ranked: list[CodeUnit], query: str) 
         or any(u.namespace or u.via == "definition" for u in ranked)
     ):
         return ranked
-    target = _target(query, ranked[:_FIRST_PAGE])
-    if not target or not (selected := _sources(ranked, *target)) or 0 in selected:
+    target = _target(query, ranked)
+    if not target:
+        return ranked
+    name, method, owner, public = target
+    package = public.path.rpartition("/")[0]
+    selected = _sources(ranked, name, method, package)
+    if not selected or 0 in selected:
         return ranked
     # A package qualifier alone does not name a function of the same spelling.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query.casefold()))
@@ -220,7 +268,7 @@ def place_python_behavior(st: _SearchState, ranked: list[CodeUnit], query: str) 
                 break
         else:
             return ranked
-        st.result.score_explanation_extra = "sentinel"
+        reason = "sentinel"
     else:
         if max(selected) <= len(selected):
             return ranked
@@ -228,7 +276,12 @@ def place_python_behavior(st: _SearchState, ranked: list[CodeUnit], query: str) 
         displaced = set(range(_FIRST_PAGE)).difference(order[:_FIRST_PAGE])
         if any(bare_name(ranked[i].symbol).casefold() in mentioned for i in displaced):
             return ranked
-        st.result.score_explanation_extra = "generated_method"
+        reason = "generated_method"
+    if package.removeprefix("src/") != owner and not await binds_helper(
+        repo, org, ns, st, owner, public, "" if method else name, ranked[selected[0]].path
+    ):
+        return ranked
+    st.result.score_explanation_extra = reason
     return [
         ranked[j].model_copy(update={"score": ranked[i].score})
         if ranked[i].score != ranked[j].score

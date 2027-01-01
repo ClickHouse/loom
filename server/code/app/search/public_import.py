@@ -229,8 +229,14 @@ class _Plan:
     shadows: set[str]
     modules: dict[str, CodeUnit]
 
+    # When ranking a related helper, check the public bindings only. The
+    # source of the public function can span several search results.
+    related: tuple[str, str] | None = None
 
-def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
+
+def _plan(
+    spelling: tuple[str, str], rows: list[CodeUnit], *, related: tuple[str, str] | None = None
+) -> _Plan | None:
     package, target = spelling
     name, _, method = target.partition(".")
     suffix = "::" + target.replace(".", "::")
@@ -274,7 +280,16 @@ def _plan(spelling: tuple[str, str], rows: list[CodeUnit]) -> _Plan | None:
     shadows |= {p[:-3] + "/__init__.py" for p in modules}
     # Importing a submodule can replace a package attribute without an assignment.
     shadows |= {f"{root}{p}/{name}{ext}" for p in directories for ext in (".py", "/__init__.py")}
-    return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules)
+    if related:
+        marker, source = related
+        if source.rpartition("/")[0] != f"{root}{owner}":
+            return None
+        shadows.add(source[:-3] + "/__init__.py")
+        if marker:
+            shadows.update(
+                f"{root}{p}/{marker}{ext}" for p in directories for ext in (".py", "/__init__.py")
+            )
+    return _Plan(f"{root}{package}/__init__.py", name, method, packages, shadows, modules, related)
 
 
 async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> str | None:
@@ -287,6 +302,8 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
     ):
         return None
     paths = plan.packages | plan.modules.keys()
+    if plan.related:
+        paths.add(plan.related[1])
     files = await repo.file_rows_for_paths(org, ns, sorted(paths | plan.shadows))
     if files.keys() != paths or any(
         not row.get("indexed_commit") or row.get("index_error") != "" or not row.get("blob_sha")
@@ -307,6 +324,15 @@ async def _verify(repo: CodeRepo, org: str, ns: str, head: str, plan: _Plan) -> 
         )
         if not target or (paths & plan.shadows) - {target}:
             return None
+        if plan.related:
+            marker, source = plan.related
+            if (
+                marker
+                and await asyncio.to_thread(imported_function, plan.entry, marker, texts, {source})
+                != source
+            ):
+                return None
+            return plan.modules[target].symbol
         body, _ = await _verified_blob(
             directory, target, head, files[target]["blob_sha"], max_bytes=131072, batch=batch
         )
@@ -420,6 +446,40 @@ async def _verified_symbol(
 _CALL = re.compile(r"(?<![\w.:>])([a-z][a-z0-9_]*)\.([a-zA-Z][a-zA-Z0-9_]*)\s*\(")
 
 
+async def _ranked_export(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, plan: _Plan
+) -> str | None:
+    seconds = _remaining_seconds(_RANK_SECONDS)
+    deadline = None
+    if budget := st.result.budget:
+        left = budget.left_ms()
+        share = min(left / 2, left - 50) / 1000
+        if share < seconds:
+            seconds, deadline = share, budget
+    if seconds <= 0:
+        if deadline is not None:
+            deadline.drop("public import skipped")
+        # An unverified order must not answer a later call with more time.
+        degradations.unkeepable()
+        return None
+    return await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
+
+
+async def binds_helper(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    owner: str,
+    unit: CodeUnit,
+    marker: str,
+    source: str,
+) -> bool:
+    """Resolve a sibling package through its complete initializers at the indexed head."""
+    plan = _plan((owner, unit.symbol.partition("::")[2]), [unit], related=(marker, source))
+    return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
+
+
 async def place_imported(
     repo: CodeRepo, org: str, ns: str, st: _SearchState, ranked: list[CodeUnit], query: str
 ) -> list[CodeUnit]:
@@ -470,20 +530,7 @@ async def place_imported(
     plan = _plan((package, name), [_without_repeated_context(u) for _, u in candidates])
     if not plan:
         return ranked
-    seconds = _remaining_seconds(_RANK_SECONDS)
-    deadline = None
-    if budget := st.result.budget:
-        left = budget.left_ms()
-        share = min(left / 2, left - 50) / 1000
-        if share < seconds:
-            seconds, deadline = share, budget
-    if seconds <= 0:
-        if deadline is not None:
-            deadline.drop("public import skipped")
-        # An unverified order must not answer a later call with more time.
-        degradations.unkeepable()
-        return ranked
-    symbol = await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
+    symbol = await _ranked_export(repo, org, ns, st, plan)
     for j, unit in candidates:
         if j >= _FIRST_PAGE and unit.symbol == symbol and unit.path in slots:
             i = slots[unit.path]

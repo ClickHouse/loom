@@ -177,7 +177,16 @@ async def _focus_window(
 ) -> list[CodeUnit]:
     if allow_forwarded:
         ranked = await place_imported(repo, org, ns, st, ranked, query)
-        ranked = place_python_behavior(st, ranked, query)
+        # A cursor retry can expand the prefix that decides file saturation.
+        # Keep the ordinary order if a named symbol can change that decision.
+        if (
+            ranked
+            and ranked[0].path.endswith(".py")
+            and not _saturation_skip_reason(
+                route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
+            )
+        ):
+            ranked = await place_python_behavior(repo, org, ns, st, ranked, query)
         return place_forwarded(st, ranked, query)
     result, work = st.result, st.work
     # Explicit session context only breaks ties in a plain relevance ranking.
