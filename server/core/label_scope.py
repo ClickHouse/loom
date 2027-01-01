@@ -1374,21 +1374,29 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
-def keeps_every_row(scope: LabelScope, target: str) -> bool:
+def keeps_every_row(scope: LabelScope, target: str, sets: Collection[int] | None = None) -> bool:
     """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
     the label state the scope was built from, never by a row: the removals were read and
-    none of the target's lapsed entries is one the request does not hold, the shadow's
-    sets were read whole (not capped, no set unread) and each one the loader found is read
-    under every mode (in `shadows`, carrying no items), and the target's own rows are read.
-    A count over every row of the namespace goes to such a caller alone. A request with no
-    caller (a worker, auth off) has no reader to hide a row from: its plain scope loads no
-    set, and it answers True."""
+    none of the target's lapsed entries is one the request does not hold (an entry whose
+    grant could not be verified is one), the shadow's sets were read whole (not capped, no
+    set unread) and each one the loader found is read under every mode (in `shadows`,
+    carrying no items, none read on the reader's own rows alone), and the target's own rows
+    are read. The sets are those the loader found (`loaded`), or `sets`, the shadow's live
+    set ids read since, which a set stored after the scope's copy was cached joins. A count
+    over every row of the namespace goes to such a caller alone. A request with no caller
+    (a worker, auth off) has no reader to hide a row from: its plain scope loads no set and
+    reads no shadow row, so it answers True on its copy, and on `sets` only while the
+    shadow holds no live set. A row of a set no longer stored is kept from every scope, and
+    this does not see it (`reads.shadow_holds_other_sets`)."""
     shadow = naming.shadow_of(target)
     if scope.summary_unread or scope.shadows_unread or scope.shadows_only:
         return False
     if scope.unheld.get(target) or shadow in scope.capped or scope.per_item.get(shadow):
         return False
-    return set(scope.shadows.get(shadow, ())).issuperset(scope.loaded.get(shadow, ()))
+    if scope.own_only.get(shadow):
+        return False
+    held = scope.loaded.get(shadow, ()) if sets is None else sets
+    return set(scope.shadows.get(shadow, ())).issuperset(held)
 
 
 def reads_plain(scope: LabelScope, target: str) -> bool:

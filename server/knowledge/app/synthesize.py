@@ -6,16 +6,15 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Mapping
-from contextlib import nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, get_args
 
 import pydantic
 
+from server.auth.fail_closed import private_answer
 from server.core import request_tail
 from server.core.background import gather_or_cancel
 from server.core.ch import query_tag, set_query_tag
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, ValidationError
 from server.core.field_classes import Cut
@@ -103,7 +102,7 @@ async def _read_and_answer(input: KnowledgeSynthesizeInput) -> KnowledgeSynthesi
     group that is committed with the answer, so a synthesis cancelled at its bound serves
     nothing of a copy."""
     plan = await source_access.prepare(input.org, [input.namespace])
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         try:
             with request_tail.publication_group() as publication:
                 result = await _synthesize(input, plan)

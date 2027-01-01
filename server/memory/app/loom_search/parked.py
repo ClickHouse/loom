@@ -63,7 +63,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -73,6 +73,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.auth import reach
 from server.auth.context import current_auth, principal_of
+from server.auth.fail_closed import private_answer
 from server.auth.fanout import named_scope
 from server.auth.gateway import personal_namespace
 from server.code.api.models_history import (
@@ -81,7 +82,6 @@ from server.code.api.models_history import (
 )
 from server.core import naming
 from server.core.ch import get_client, query_step_tag
-from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, LoomServerError, error_code
 from server.core.read_envelope import (
     SERVED_STATES,
@@ -1670,7 +1670,7 @@ async def search_query_recent_page(
     if listed.note.cursor is not None:
         # As a first answer stores its list: as private work for a request that read
         # mirrored items.
-        with private_work() if mirror_marked() else nullcontext():
+        with private_answer(mirror_marked()):
             await continue_listing(input, sections["knowledge"], listed.note, coverage)
     out = SearchOutput.model_validate(
         {
@@ -1791,7 +1791,7 @@ async def _expanded_on(
 ) -> LegCoverage | None:
     """The linked items of the hits a listing's page lists past its cursor, added last
     as the first page adds them, so none moves, adds or drops a hit, and their leg."""
-    with private_work() if mirror_marked() else nullcontext():
+    with private_answer(mirror_marked()):
         return await links_expand.decorate(
             asked.org,
             asked.namespace,

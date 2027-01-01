@@ -63,8 +63,9 @@ the directory itself, `alias_holders` reads the persons a list of addresses, and
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
-by their handle alone, as stored, whatever their email, and `account_handle` the first,
-raising `TooManySpellings` where that read ends at its bound with none.
+by their handle alone, as stored, whatever their email, a case read as `lowerUTF8` reads it,
+and `account_handle` the first whose `str.lower()` is the name's, raising `TooManySpellings`
+where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -81,6 +82,8 @@ from server.core.ascii_case import (
     DOTTED_I,
     KELVIN_SIGN,
     ascii_lower,
+    lower_utf8,
+    sigma_settled,
     translation,
     translation_ready,
 )
@@ -693,20 +696,22 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
 
 
 async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
-    """The read of `account_handles` on the registry's head: each stored handle once, in
-    byte order, one past the bound, as the ClickHouse statement answers them. The head
-    folds ASCII letters alone (`pg_registry.folded`). Where no capital beyond ASCII but
-    the Kelvin sign lowers into `low`, a handle is matched with that sign read as `k`, on
-    its index key, then whole (`pg_registry.equals`): the fold of the
-    `namespaces_owner_address` index, which for a `low` with no `k` is the fold of every
-    handle `str.lower()` lowers to it. For any other `low` the statement lowers the fold
-    the rest of the way (`ascii_case.translation`, whose table the first read of a process
-    builds off the event loop): `İ` to the two characters it lowers to, each capital
-    beyond ASCII that lowers to a character of `low` to that character, and the sigma
-    that ends a word to the one within it, in `low` too. So a handle the statement reads
-    lowers to `low`, or to `low` with a sigma in its other form. The caller's fold leaves
-    out the second, the only kind of handle that takes a place of the bound and is not
-    answered."""
+    """The read of `account_handles` on the registry's head for `low`, a name as
+    `lower_utf8` lowers it: each stored handle once, in byte order, one past the bound, as
+    the ClickHouse statement answers them. The head folds ASCII letters alone
+    (`pg_registry.folded`). Where no capital beyond ASCII but the Kelvin sign lowers into
+    `low`, a handle is matched with that sign read as `k`, on its index key, then whole
+    (`pg_registry.equals`): the fold of the `namespaces_owner_address` index, which for a
+    `low` with no `k` is the fold of every handle `lower_utf8` lowers to it. For any other
+    `low` the statement lowers the fold the rest of the way (`ascii_case.translation`,
+    whose table the first read of a process builds off the event loop): `İ` to the two
+    characters it lowers to, each capital beyond ASCII that lowers to a character of `low`
+    to that character, a capital `str.lower()` keeps and `lowerUTF8` lowers (U+A7DC)
+    included, and the sigma that ends a word to the one within it, in `low` too. So a
+    handle the statement reads lowers to `low`, or to `low` with a sigma in its other
+    form. The caller's fold leaves out the second where `ascii_case.sigma_settled` holds
+    for the name and the handle: the only kind of handle that takes a place of the bound
+    and is not answered."""
     from server.core import pg
     from server.core.pg_registry import equals, folded
 
@@ -730,41 +735,67 @@ async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
 async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     """The login handles (`owner_email`), as stored and sorted, of the active accounts
     whose handle is `name` in any case, verified or not, with or without a contact email:
-    what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
-    first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
-    either store answers each handle once, in order, one past the bound. Read past another
-    replica's write, in one decision statement, or under Postgres from the registry's head
-    (`_handles_in_postgres`); raises when the directory cannot be read. Private work
-    inside a request, as `_rows` says."""
+    what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). A
+    case is read as ClickHouse's `lowerUTF8` reads it, on both sides: `str.lower()` keeps
+    a few capitals `lowerUTF8` lowers (U+A7DC), and a handle holding one, or the letter it
+    lowers to, is `name` in another case too. The ClickHouse statement also answers each
+    handle `lowerUTF8` lowers to `name.lower()`, and the Postgres read each handle in the
+    name's other sigma form, where `ascii_case.sigma_settled` does not hold for the name
+    or the handle: Python may pick the other sigma there, and reaching further fails
+    closed. The first `WHOLE_TIE_ROWS` of them in that order, and whether the directory
+    holds more: either store answers each handle once, in order, one past the bound. Read
+    past another replica's write, in one decision statement, or under Postgres from the
+    registry's head, folded as `lower_utf8` folds (`_handles_in_postgres`); raises when
+    the directory cannot be read. Private work inside a request, as `_rows` says."""
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
-    low = name.lower()
     if pg.enabled():
+        low = lower_utf8(name)
         with uncounted_in_request():
             rows = await _handles_in_postgres(org, low)
+        # The head's statement reads the name with a sigma in its other form as the name:
+        # such a handle is dropped here, and still took a place of the statement's bound.
+        # Where Python may pick another sigma than `lowerUTF8` for the name or the handle,
+        # it is kept: reaching further fails closed.
+        settled = sigma_settled(name)
+        found = {
+            h
+            for h in (str(r["owner_email"]) for r in rows)
+            if lower_utf8(h) == low or not (settled and sigma_settled(h))
+        }
     else:
+        # `name.lower()` too: where Python picks the other sigma for the name than
+        # `lowerUTF8` (`sigma_settled`), the handles `lowerUTF8` lowers to Python's fold are
+        # reached as well. For any other name it equals the first, or holds a capital
+        # `lowerUTF8` lowers and so meets no handle.
         with own_write_reads(), decision_reads(), uncounted_in_request():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"
-                " AND lowerUTF8(owner_email) = {low:String}"
+                " AND lowerUTF8(owner_email) IN (lowerUTF8({name:String}), {low:String})"
                 f" ORDER BY owner_email LIMIT {WHOLE_TIE_ROWS + 1}",
-                params={"org": org, "low": low},
+                params={"org": org, "name": name, "low": name.lower()},
             )
-    handles = sorted({h for h in (str(r["owner_email"]) for r in rows) if h.lower() == low})
-    # Counted before the fold: a handle it drops took a place of the statement's bound.
+        found = {str(r["owner_email"]) for r in rows}
+    handles = sorted(found)
     return handles[:WHOLE_TIE_ROWS], len(rows) > WHOLE_TIE_ROWS
 
 
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
-    `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`.
-    Raises `TooManySpellings` where that read ended at its bound with no handle that is
-    `name`: the store may hold one past the bound, so the read answers neither a handle
-    nor that there is none, and its caller stores under no spelling of its own."""
-    handles, more = await account_handles(org, name)
+    `name` in any case as `str.lower()` reads a case (the first in sort order of the
+    handles `account_handles` reads whose `str.lower()` is the name's): the user id an
+    erasure under that handle matches exactly. Its callers compare a person's handle with
+    a name and label by `str.lower()`, so a handle that is the name in another case only
+    as `lowerUTF8` reads a case (U+A7DC for U+019B) is not answered. None when no
+    account's handle is `name`. Raises `TooManySpellings` where that read ended at its
+    bound with no handle that is `name`: the store may hold one past the bound, so the
+    read answers neither a handle nor that there is none, and its caller stores under no
+    spelling of its own."""
+    found, more = await account_handles(org, name)
+    low = name.lower()
+    handles = [h for h in found if h.lower() == low]
     if not handles and more:
         log.warning(
             "aliases: the read of the handles that are %s in %s ended at its bound of %d"
