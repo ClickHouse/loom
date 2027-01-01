@@ -172,6 +172,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The reference sibling next to a test
     await repo.live_paths_present(ORG, NS, ["tests/queries/0_stateless/00001_a.reference"])
     await repo.paths_indexed(ORG, NS, ["src/a.py"])
+    await repo.definitions_held(ORG, NS, ["src/a.py"], ["f"], MODEL)
     # The test modules named after a Python module
     await repo.test_paths_named(ORG, NS, ["app", "blueprints"])
     # The convention rules' index reads

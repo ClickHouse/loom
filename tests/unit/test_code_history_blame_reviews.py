@@ -77,7 +77,7 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
         NS,
         [3, 1, 2, 2],
         [PATH],
-        within=[(PATH, "a::f")],
+        within=[(PATH, "a::f", "")],
         per_pr=3,
         bots=["mergify"],
         bot_suffixes=["[bot]"],
@@ -90,7 +90,7 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
     assert "ORDER BY version DESC LIMIT 1 BY pr_number, comment_id" in flat
     assert "is_bot = false" in flat and "LIMIT {limit:UInt32}" in flat
     assert params["nums"] == [1, 2, 3]
-    assert (params["anywhere"], params["within"]) == (False, [f"{PATH}\na::f"])
+    assert (params["anywhere"], params["within"]) == (False, [f"{PATH}\na::f\n"])
     assert params["per"] == 3 and params["bots"] == ["mergify"] and params["sfx"] == ["[bot]"]
     # a file-level read (history) takes every comment
     await repo.review_comments_on_prs(ORG, NS, [1], [PATH])

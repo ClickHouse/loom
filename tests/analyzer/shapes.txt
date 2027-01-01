@@ -1648,6 +1648,7 @@
 2cbffbb99357	SELECT namespace, kind, key, groupUniqArrayArray(aliases) AS aliases FROM (SELECT namespace, kind, key, aliases FROM loom.entity_records WHERE org = {org:String} AND hasAny(person_keys, {contact_keys:
 2cca0bb79079	SELECT org, qa_namespace AS namespace FROM loom.qa_rollup_days WHERE org IN {orgs:Array(String)} AND qa_namespace IN {namespaces:Array(String)} GROUP BY org, namespace
 2ccc34c21e68	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}
+2ce6b8e202c2	SELECT path, groupUniqArrayArray(symbol_ids) AS ids, groupUniqArrayArray(arrayIntersect( splitByRegexp(?, content), {words:Array(String)} )) AS said FROM loom.code_chunks FINAL WHERE org = {org:String
 2ce769809cb4	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, toString(evidence_id)) AS memory_key, toUInt64(toUnixTimestamp64Nano(toDateTime64(created_at, ?))) AS version, ? AS value_json,
 2ce7b42d7d24	SELECT r.memory_key AS memory_key, r.rid AS rid, greatest(r.label_set_id, if(w.found, w.label_set_id, ?)) AS label_set_id, arrayDistinct(arrayConcat(r.reach_removed, if(w.found, w.reach_removed, [])))
 2cf2198051ea	SELECT count() AS n FROM loom.knowledge_sources WHERE org = {org:String} AND owner_subject = {owner:String} AND (source_kind = ? OR kind = ? OR credential_mode = ?) AND toUnixTimestamp(created_at) < {

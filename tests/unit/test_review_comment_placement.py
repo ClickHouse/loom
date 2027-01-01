@@ -21,6 +21,7 @@ from server.code.app.index.pr_reviews import reviews_for
 from server.code.domain.extract.chunker import chunk_file
 from server.code.store.index import CodeRepo
 from server.code.store.pr_reviews_rows import review_rows
+from server.core.ch import sequential_reads_active
 from server.embedding.embedder import served_model_label
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -1292,3 +1293,262 @@ async def test_a_later_page_that_fails_keeps_the_pages_already_read(
     index.review_comments_for = review_comments_for  # type: ignore[method-assign]
     rows = await packs._reviews_for(index, "o", "n", ["a.py", "b.py"], exclude_pr=0)
     assert [r["symbol"] for r in rows] == ["a::f", "a::g"]
+
+
+@pytest.mark.parametrize(
+    ("page", "gone"), [(1, 0), (1000, 999)], ids=["one-row-pages", "default-pages"]
+)
+async def test_the_pack_reads_on_while_a_shown_path_names_no_definition(
+    monkeypatch: pytest.MonkeyPatch, page: int, gone: int
+) -> None:
+    """The newest comment is on the file, so the path has its line after one page; the
+    comment that names a definition of it is a page further."""
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", page)
+    deleted = (
+        "INSERT INTO loom.code_pr_reviews (org, namespace, pr_number, comment_id, path, line, "
+        "symbol, symbol_id, author, body, comment_created_at) SELECT 'o', 'n', 10 + number, "
+        "10 + number, 'a.py', 40, concat('a::gone', toString(number)), "
+        "concat('a::gone', toString(number)), 'ana', "
+        f"'{BODY}', toDateTime('2020-01-01 00:00:00') + 10 + number FROM numbers({gone})"
+    )
+    repo = _reviews_table(
+        _file("a.py"),
+        _chunk("a.py", "def kept(): ..."),
+        _symbol("a.py", "a::kept", 1, 9),
+        _stored(1, "a.py", "a::kept"),
+        *([deleted] if gone else []),
+        _stored(5000, "a.py", ""),
+    )
+    rows = await packs._reviews_for(repo, "o", "n", ["a.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == ["- a.py:a::kept"]
+
+
+def _paged(index: _Index, *pages: list[dict[str, Any]]) -> list[int]:
+    """`index` answering its review comments from `pages`, the last one again past them;
+    the offsets asked for."""
+    asked: list[int] = []
+
+    async def review_comments_for(*_: Any, offset: int = 0, limit: int = 0, **__: Any) -> Any:
+        asked.append(offset // limit)
+        return list(pages[min(offset // limit, len(pages) - 1)])[:limit]
+
+    index.review_comments_for = review_comments_for  # type: ignore[method-assign]
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("lengths", "asked"),
+    [
+        ([2, 2, 2, 2, 2, 2], [0, 1, 2, 3, 4]),
+        ([2, 1], [0, 1]),
+        ([2, 0], [0, 1]),
+    ],
+    ids=["five-pages-at-most", "a-short-page-ends", "an-empty-page-ends"],
+)
+async def test_a_path_with_no_named_comment_is_read_for_a_bounded_number_of_pages(
+    monkeypatch: pytest.MonkeyPatch, lengths: list[int], asked: list[int]
+) -> None:
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 2)
+    index = _Index({"a.py": True}, [])
+    # the comment on the file, then one definition a row, each since removed
+    gone = (_row(99 - i, "a.py", f"a::gone{i}") for i in range(sum(lengths) - 1))
+    rows = iter([_row(100, "a.py", ""), *gone])
+    got = _paged(index, *([next(rows) for _ in range(n)] for n in lengths))
+    assert await _lines(index) == ["- a.py #100, @ana)"]
+    assert got == asked
+
+
+async def test_the_reading_ends_once_each_shown_path_names_a_definition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = [f"p{i}.py" for i in range(6)]
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 6)
+    index = _Index({p: True for p in paths}, [(p, "f", 1, 9) for p in paths])
+    first = [_row(9 - i, p, "f") for i, p in enumerate(paths[:5])] + [_row(1, "p5.py", "")]
+    asked = _paged(index, first)
+    rows = await packs._reviews_for(index, "o", "n", paths, exclude_pr=0)
+    assert len(packs.render_review_lines(rows)) == 5 and asked == [0]
+
+
+async def test_a_later_page_names_a_shown_path_and_leaves_the_order_of_the_five(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = [f"p{i}.py" for i in range(6)]
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 6)
+    defs = [(p, "f", 1, 9) for p in paths] + [(p, "g", 10, 19) for p in paths]
+    index = _Index({p: True for p in paths}, defs)
+    first = [_row(20, "p0.py", "")] + [_row(19 - i, p, "f") for i, p in enumerate(paths[1:])]
+    later = [_row(3, "p5.py", "g"), _row(2, "p1.py", "g"), _row(1, "p0.py", "f")]
+    asked = _paged(index, first, later)
+    rows = await packs._reviews_for(index, "o", "n", paths, exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == [
+        "- p0.py:f",
+        "- p1.py:f",
+        "- p2.py:f",
+        "- p3.py:f",
+        "- p4.py:f",
+    ]
+    assert asked == [0, 1]
+
+
+async def test_a_path_not_read_yet_is_read_on_for_though_every_line_so_far_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 2)
+    defs = [("a.py", "f", 1, 9), ("a.py", "h", 10, 19), ("b.py", "g", 1, 9)]
+    index = _Index({"a.py": True, "b.py": True}, defs)
+    asked = _paged(index, [_row(3, "a.py", "f"), _row(2, "a.py", "h")], [_row(1, "b.py", "g")])
+    rows = await packs._reviews_for(index, "o", "n", ["a.py", "b.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == [
+        "- a.py:f",
+        "- b.py:g",
+    ]
+    assert asked == [0, 1]
+
+
+async def test_a_page_not_read_for_one_path_does_not_hide_the_next_paths_comment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The definitions of `a.py` are past the read's bound; those of `b.py` are not."""
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 2)
+    index = _Index({"a.py": True, "b.py": True}, [("b.py", "g", 1, 9)])
+    rows_of = index.functions_for_paths
+
+    async def functions_for_paths(org: str, ns: str, paths: list[str], **kw: Any) -> Any:
+        if "a.py" in paths:
+            raise RuntimeError("too many definitions")
+        return await rows_of(org, ns, paths, **kw)
+
+    index.functions_for_paths = functions_for_paths  # type: ignore[method-assign]
+    asked = _paged(
+        index, [_row(3, "a.py", "a::f"), _row(2, "a.py", "a::h")], [_row(1, "b.py", "g")]
+    )
+    rows = await packs._reviews_for(index, "o", "n", ["a.py", "b.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == [
+        "- a.py",
+        "- b.py:g",
+    ]
+    assert asked == [0, 1]
+
+
+async def test_a_line_left_on_its_path_takes_a_name_from_a_page_read_for_another_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first page is not read; `b.py` still needs a line, and the page after it names
+    a definition of `a.py`."""
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 1)
+    defs = [("a.py", "f", 1, 9), ("a.py", "h", 10, 19), ("b.py", "g", 1, 9)]
+    index = _Index({"a.py": True, "b.py": True}, defs)
+    rows_of = index.functions_for_paths
+    reads: list[list[str]] = []
+
+    async def functions_for_paths(org: str, ns: str, paths: list[str], **kw: Any) -> Any:
+        reads.append(paths)
+        if len(reads) == 1:
+            raise RuntimeError("the first page is not read")
+        return await rows_of(org, ns, paths, **kw)
+
+    index.functions_for_paths = functions_for_paths  # type: ignore[method-assign]
+    pages = [_row(3, "a.py", "f")], [_row(2, "b.py", "g")], [_row(1, "a.py", "h")]
+    asked = _paged(index, *pages)
+    rows = await packs._reviews_for(index, "o", "n", ["a.py", "b.py"], exclude_pr=0)
+    assert [line.split(" — ")[0] for line in packs.render_review_lines(rows)] == [
+        "- a.py:h",
+        "- b.py:g",
+    ]
+    assert asked == [0, 1, 2]
+
+
+async def test_a_page_not_read_ends_the_reading_once_every_path_has_its_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A further page could only change what the line says (its definition, excerpt, pull
+    request and author), and none is read for that after a page the index could not be
+    read for."""
+    monkeypatch.setattr(packs, "_REVIEW_ROWS", 1)
+    index = _Index({"a.py": True}, [])
+    index.broken = True
+    asked = _paged(index, [_row(2, "a.py", "a::f")], [_row(1, "a.py", "a::g")])
+    assert await _lines(index) == ["- a.py #2, @ana)"]
+    assert asked == [0]
+
+
+class _Lagging(_Index):
+    """A replica behind the ingest, which removed `a::removed`: a plain read of the one
+    kind `late` names still finds it, and a sequential read never does."""
+
+    def __init__(self, late: str) -> None:
+        super().__init__({"a.py": True}, [], [_row(1, "a.py", "a::removed")])
+        self.late = late
+        self.sequential: dict[str, bool] = {}
+
+    def _stale(self, kind: str) -> bool:
+        self.sequential[kind] = sequential_reads_active()
+        return self.late == kind and not sequential_reads_active()
+
+    async def review_comments_for(
+        self, org: str, ns: str, paths: list[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        # the history sync writes the comments, not the pass that builds the pack
+        self.comments_sequential = sequential_reads_active()
+        return await super().review_comments_for(org, ns, paths)
+
+    async def paths_indexed(self, org: str, ns: str, paths: list[str]) -> dict[str, bool]:
+        # a lagging file row is live; once the delete is seen the file is gone
+        stale = self._stale("file")
+        return {"a.py": stale or self.late != "file"}
+
+    async def functions_for_paths(
+        self, org: str, ns: str, paths: list[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        stale = self._stale("rows") or (self.late == "file" and not sequential_reads_active())
+        return [{"path": "a.py", "symbol_id": "a::removed"}] if stale else []
+
+    async def definitions_held(
+        self, org: str, ns: str, paths: list[str], *_: Any
+    ) -> dict[str, tuple[set[str], set[str]]]:
+        stale = self._stale("chunks")
+        return {"a.py": ({"a::removed"}, {"removed"}) if stale else (set(), set())}
+
+
+@pytest.mark.parametrize("late", ["file", "rows", "chunks"])
+async def test_the_pack_built_after_the_ingest_reads_with_sequential_consistency(
+    late: str,
+) -> None:
+    for after_ingest, shown in ((True, []), (False, ["- a.py:a::removed"])):
+        index = _Lagging(late)
+        rows = await packs._reviews_for(
+            index, "o", "n", ["a.py"], exclude_pr=0, after_ingest=after_ingest
+        )
+        assert [x.split(" — ")[0] for x in packs.render_review_lines(rows)] == shown
+        assert index.sequential and set(index.sequential.values()) == {after_ingest}
+        assert index.comments_sequential is False
+
+
+@pytest.mark.parametrize("after_ingest", [True, False])
+async def test_the_pack_builder_hands_the_review_section_the_consistency_asked_for(
+    monkeypatch: pytest.MonkeyPatch, after_ingest: bool
+) -> None:
+    got: list[bool] = []
+
+    async def reviews(*_: Any, **kw: Any) -> list[dict[str, Any]]:
+        got.append(kw["after_ingest"])
+        return []
+
+    class _NoRows:
+        async def query_all(self, *a: Any, **k: Any) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(packs, "_reviews_for", reviews)
+    await packs.build_pr_pack(
+        CodeRepo(_NoRows()),  # type: ignore[arg-type]
+        "o",
+        "n",
+        pr_number=7,
+        title="t",
+        commit_sha="c" * 40,
+        changed_paths=["a.py"],
+        changed_symbols=[],
+        **({"after_ingest": True} if after_ingest else {}),
+    )
+    assert got == [after_ingest]

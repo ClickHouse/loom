@@ -132,6 +132,7 @@ async def build_pr_pack(
     changed_symbols: list[dict[str, Any]],  # qualified_name/signature/path rows
     unlisted_files: int = 0,
     token_budget: int = _DEFAULT_BUDGET_TOKENS,
+    after_ingest: bool = False,
 ) -> str:
     """Render the pack for one merged PR. All reads bounded; every section
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
@@ -142,7 +143,8 @@ async def build_pr_pack(
     build joins its elements a character `str.splitlines` ends a line at is written as its
     escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
     stripped at its ends before the join, so whitespace at the end of a title is left
-    out."""
+    out. `after_ingest` says the caller has just written the index: the review section
+    then reads it with sequential consistency."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"
@@ -199,7 +201,9 @@ async def build_pr_pack(
 
     # What human reviewers said on these exact files in earlier PRs — the
     # repeated feedback that never made it into an instructions file.
-    reviews = await _reviews_for(repo, org, ns, changed_paths, exclude_pr=pr_number)
+    reviews = await _reviews_for(
+        repo, org, ns, changed_paths, exclude_pr=pr_number, after_ingest=after_ingest
+    )
     if reviews:
         lines += ["", SECTION_HEADERS["reviews"]]
         lines.extend(render_review_lines(reviews))
@@ -482,13 +486,19 @@ async def _co_change_gaps(
 
 
 # not a setting: the newest comment of each commented definition of a pack's files, a page
-# at a time while definitions since gone fill it
+# at a time while definitions since gone fill it or a line it shows names none
 _REVIEW_ROWS = 1000
 _REVIEW_PAGES = 5
 
 
 async def _reviews_for(
-    repo: CodeRepo, org: str, ns: str, changed_paths: list[str], *, exclude_pr: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    changed_paths: list[str],
+    *,
+    exclude_pr: int,
+    after_ingest: bool = False,
 ) -> list[dict[str, Any]]:
     if not changed_paths:
         return []
@@ -505,11 +515,17 @@ async def _reviews_for(
                 offset=page * _REVIEW_ROWS,
                 newest_per_definition=True,
             )
-            kept += await at_head(repo, org, ns, rows)
-            # the section shows one comment a path, five at most
-            if len(rows) < _REVIEW_ROWS or len({r["path"] for r in kept}) >= min(
-                5, len(set(paths))
-            ):
+            placed, read = await at_head(repo, org, ns, rows, after_ingest=after_ingest)
+            kept += placed
+            # the section shows one comment a path, five at most: the newest that names a
+            # definition, else the newest. With every path it can show seen, a further
+            # page only changes what a line says (definition, excerpt, pull request and
+            # author): one is read while a line names none, and not after a page the
+            # index could not be read for
+            shown = list(dict.fromkeys(str(r["path"]) for r in kept))[:5]
+            named = {str(r["path"]) for r in kept if r.get("symbol")}
+            full = len(shown) >= min(5, len(set(paths)))
+            if len(rows) < _REVIEW_ROWS or (full and (not read or named.issuperset(shown))):
                 break
     except Exception:  # noqa: BLE001 — a pack section degrades to the pages read, or absence
         pass

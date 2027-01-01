@@ -28,6 +28,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from typing import Any
 
 from server.code.app.index import gitrepo, mirrors
@@ -38,6 +39,7 @@ from server.code.domain.extract.lane_tree import MAX_SIGNATURE
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.store.pr_reviews_rows import ReviewComment
+from server.core.ch import own_write_reads
 from server.embedding.embedder import served_model_label
 from server.observability import degradations
 from server.settings import settings
@@ -173,46 +175,52 @@ def _unnumbered_id(symbol: Any) -> str:
 
 
 async def at_head(
-    repo: Any, org: str, ns: str, comments: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+    repo: Any, org: str, ns: str, comments: list[dict[str, Any]], *, after_ingest: bool = False
+) -> tuple[list[dict[str, Any]], bool]:
     """`comments` as the indexed head reads them, in their order. One keeps its
     definition's name where a symbol row or a chunk of its file has that id, and a
     definition shows its first comment. Every comment of a deleted file is left out, and one
     whose definition's name the file's text no longer has. Any other names its path
-    alone."""
+    alone. The flag is False where the index could not be read for these comments: each
+    then stands on its path. With `after_ingest` the caller has just written the index, and
+    a replica behind that write still holds what it removed, so the file, symbol and chunk
+    reads ask for sequential consistency (on a self-hosted cluster that waits for quorum
+    inserts only)."""
     if not comments:
-        return comments
+        return comments, True
+    reads = own_write_reads if after_ingest else nullcontext
     placed = [c for c in comments if c.get("symbol")]
     try:
-        indexed = await repo.paths_indexed(
-            org, ns, list(dict.fromkeys(str(c["path"]) for c in comments))
-        )
-        live = [p for p in dict.fromkeys(str(c["path"]) for c in placed) if indexed.get(p)]
-        held = {
-            (str(r["path"]), str(r["symbol_id"]))
-            for r in await _definition_rows(repo, org, ns, live)
-        }
-        # the chunks are kept per path, which the rows are not
-        missing = [
-            c
-            for c in placed
-            if indexed.get(str(c["path"]))
-            and (str(c["path"]), str(c.get("symbol_id") or "")) not in held
-        ]
-        chunks = (
-            await repo.definitions_held(
-                org,
-                ns,
-                sorted({str(c["path"]) for c in missing}),
-                sorted({_word(c) for c in missing}),
-                served_model_label(settings.embedding_model),
+        with reads():
+            indexed = await repo.paths_indexed(
+                org, ns, list(dict.fromkeys(str(c["path"]) for c in comments))
             )
-            if missing
-            else {}
-        )
+            live = [p for p in dict.fromkeys(str(c["path"]) for c in placed) if indexed.get(p)]
+            held = {
+                (str(r["path"]), str(r["symbol_id"]))
+                for r in await _definition_rows(repo, org, ns, live)
+            }
+            # the chunks are kept per path, which the rows are not
+            missing = [
+                c
+                for c in placed
+                if indexed.get(str(c["path"]))
+                and (str(c["path"]), str(c.get("symbol_id") or "")) not in held
+            ]
+            chunks = (
+                await repo.definitions_held(
+                    org,
+                    ns,
+                    sorted({str(c["path"]) for c in missing}),
+                    sorted({_word(c) for c in missing}),
+                    served_model_label(settings.embedding_model),
+                )
+                if missing
+                else {}
+            )
     except Exception as e:  # noqa: BLE001 — an unread index drops no comment
         degradations.partial("code_index", "pr_reviews_unplaced", e)
-        return [{**c, "symbol": ""} for c in comments]
+        return [{**c, "symbol": ""} for c in comments], False
     out: list[dict[str, Any]] = []
     taken: set[tuple[str, str]] = set()
     for c in comments:
@@ -231,7 +239,7 @@ async def at_head(
         # a file with no chunk gives no text to prove the name gone from
         elif not (path in chunks and word and word not in said):
             out.append({**c, "symbol": ""})
-    return out
+    return out, True
 
 
 def _word(comment: Mapping[str, Any]) -> str:

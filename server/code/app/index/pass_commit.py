@@ -197,6 +197,7 @@ async def _ingest_commit(
             changed_paths=changed_paths,
             changed_symbols=files.changed_symbols + kept_symbols,
             unlisted_files=earlier_files + len(files.kept_files) - len(listed),
+            after_ingest=True,
         )
         await repo.insert_rows(
             "code_context_packs",
