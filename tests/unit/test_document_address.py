@@ -1,7 +1,10 @@
 """`sources.document_address` and `document_addresses_in`: a value a person pastes (a
 Drive or Slack link, another form of an address) resolved to the one stored document
 of the namespace it names, live or a tombstone in its restore window. The keyed head
-read and the team-id read are faked; every call is recorded."""
+read and the team-id read are faked; every call is recorded. With them, how the label
+check of a read that answers from a deleted head (`documents.label_hidden` and
+`known_uris`) judges the tombstone a labelled write leaves when it moves a document
+into the derived shadow."""
 
 from __future__ import annotations
 
@@ -129,10 +132,9 @@ async def test_a_form_the_caller_s_labels_hide_holds_nothing(
     scope does not hold resolves or keeps a later form from resolving; when values whose
     forms are hidden are read in other statements than values whose forms hold nothing;
     or when a call with no scope leaves a row out or sends the label read. The rows are
-    judged by the real label read (`documents.label_hidden`) over one faked keyed read,
-    which finds nothing in the derived shadow."""
+    judged by the real label read (`documents.label_hidden`) over one faked keyed read."""
     rows: dict[str, list[str]] = {}  # address: the removal entries of its newest row
-    sent: list[tuple[str, tuple[str, ...], list[str]]] = []
+    sent: list[tuple[tuple[str, ...], list[str]]] = []
 
     async def newest(
         org: str,
@@ -143,12 +145,12 @@ async def test_a_form_the_caller_s_labels_hide_holds_nothing(
         columns: tuple[str, ...] = (),
         own_write: bool = False,
     ) -> dict[str, dict[str, Any]]:
-        assert (org, namespace) in {(ORG, NS), (ORG, naming.shadow_of(NS))}
-        sent.append((namespace, tuple(columns), sorted(uris)))
+        assert (org, namespace) == (ORG, NS)
+        sent.append((tuple(columns), sorted(uris)))
         return {
             u: {"source_uri": u, "version": 1, "superseded_at": None, "reach_removed": rows[u]}
             for u in uris
-            if u in rows and namespace == NS
+            if u in rows
         }
 
     async def teams(org: str, namespace: str) -> tuple[str, ...]:
@@ -167,8 +169,7 @@ async def test_a_form_the_caller_s_labels_hide_holds_nothing(
     assert nothing == {PERMALINK: None, EDIT: None}
     rows.update({THREAD: [LAPSED], DAY: [LAPSED], EDIT: [LAPSED]})
     assert await resolved(hiding) == (nothing, read_on_nothing)
-    # the heads, then the labels of every form under the namespace and its shadow
-    assert [r[0] for r in read_on_nothing] == [NS, NS, naming.shadow_of(NS)]
+    assert len(read_on_nothing) == 2  # the heads, then the labels of every form
     rows[DAY] = []  # the thread hidden, its day not: the permalink names the day
     assert (await resolved(hiding))[0] == {PERMALINK: DAY, EDIT: None}
     found, read = await resolved(None)
@@ -278,6 +279,8 @@ _LIVE = {**_PLAIN, "superseded_at": None}
 _GONE = {**_PLAIN, "superseded_at": datetime(2030, 1, 1)}
 _SHADOW_LIVE = {**_LIVE, "version": 2, "label_set_id": MOVED_SET}
 _SHADOW_GONE = {**_GONE, "version": 2, "label_set_id": MOVED_SET}
+# Another person's kept version of the document, in a set the caller does not read.
+_KEPT = {**_SHADOW_LIVE, "input_namespaces": [label_scope.kept_entry("someone@acme.test")]}
 
 
 @pytest.mark.parametrize(
@@ -289,6 +292,9 @@ _SHADOW_GONE = {**_GONE, "version": 2, "label_set_id": MOVED_SET}
         (_LIVE, _SHADOW_LIVE, False),  # a shared document beside a kept version
         ({**_GONE, "version": 3}, _SHADOW_GONE, False),  # moved back, then deleted
         ({**_LIVE, "reach_removed": [LAPSED]}, None, True),  # a removal the caller lacks
+        # moved, its tombstone carrying a removal the caller lacks, into a set it reads
+        ({**_GONE, "reach_removed": [LAPSED]}, {**_SHADOW_LIVE, "label_set_id": OTHER_SET}, True),
+        (_GONE, _KEPT, False),  # deleted while another person kept a version
         (_GONE, None, False),  # deleted under the namespace
         (None, None, False),  # never held anything
     ],
@@ -299,6 +305,8 @@ _SHADOW_GONE = {**_GONE, "version": 2, "label_set_id": MOVED_SET}
         "kept beside shared",
         "moved back then deleted",
         "removal entry",
+        "moved with a removal entry",
+        "kept by another person",
         "deleted",
         "nothing",
     ],
@@ -309,17 +317,19 @@ async def test_label_hidden_judges_a_tombstone_by_the_shadow_row_that_outranks_i
     under_shadow: dict[str, Any] | None,
     hidden: bool,
 ) -> None:
-    """Fails when `documents.label_hidden` with `moved` judges a source of the namespace
-    otherwise than by its newest row there and by its rows under both names, live ones
-    first (`label_scope.judged_rows`), each hiding it; or when the statements it sends
-    depend on what the names hold. Without `moved` it judges the namespace's row alone."""
+    """Fails when `documents.label_hidden` with `deleted_heads` judges a source of the
+    namespace otherwise than by its newest row there and by its rows under both names, live
+    ones first (`label_scope.judged_rows`), each hiding it, where another person's kept
+    version the condition leaves out decides nothing; or when the statements it sends
+    depend on what the names hold. Without `deleted_heads` it judges the namespace's row
+    alone."""
     rows, sent = _moved_world(monkeypatch)
     if under_target is not None:
         rows[(NS, EDIT)] = under_target
     if under_shadow is not None:
         rows[(SHADOW, EDIT)] = under_shadow
     scope = LabelScope(targets=(NS,), unheld={NS: (LAPSED,)}, shadows={SHADOW: (OTHER_SET,)})
-    found = await documents_repo.label_hidden(ORG, NS, [EDIT], scope=scope, moved=True)
+    found = await documents_repo.label_hidden(ORG, NS, [EDIT], scope=scope, deleted_heads=True)
     assert found == ({EDIT} if hidden else set())
     assert sent == [("labels", NS, [EDIT]), ("labels", SHADOW, [EDIT])]
     sent.clear()
@@ -330,13 +340,13 @@ async def test_label_hidden_judges_a_tombstone_by_the_shadow_row_that_outranks_i
     assert sent == [("labels", NS, [EDIT])]
 
 
-async def test_an_org_with_no_labelled_row_sends_no_label_read_for_a_scope_that_keeps_every_row(
+async def test_an_org_with_no_labelled_row_sends_no_read_of_the_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `label_hidden` with `moved` reads either name in an org that holds no
-    labelled row, under a scope that leaves no row of the namespace out: no shadow row can
-    outrank a tombstone there, and the namespace's rows are all kept. A scope that leaves
-    rows out still reads both names."""
+    """Fails when `label_hidden` with `deleted_heads` reads either name in an org that holds
+    no labelled row, under a scope that leaves no row of the namespace out, or reads the
+    derived shadow there under a scope that leaves rows out: no labelled write moved a
+    document into the shadow, and the namespace's own rows decide."""
     rows, sent = _moved_world(monkeypatch)
 
     async def none_possible(org: str) -> bool:
@@ -345,8 +355,51 @@ async def test_an_org_with_no_labelled_row_sends_no_label_read_for_a_scope_that_
     monkeypatch.setattr(label_scope, "_labels_possible", none_possible)
     rows[(NS, EDIT)] = _GONE
     keeps = LabelScope(targets=(NS,))
-    assert await documents_repo.label_hidden(ORG, NS, [EDIT], scope=keeps, moved=True) == set()
+    assert (
+        await documents_repo.label_hidden(ORG, NS, [EDIT], scope=keeps, deleted_heads=True) == set()
+    )
     assert sent == []
     leaves = LabelScope(targets=(NS,), unheld={NS: (LAPSED,)})
-    assert await documents_repo.label_hidden(ORG, NS, [EDIT], scope=leaves, moved=True) == set()
-    assert sent == [("labels", NS, [EDIT]), ("labels", SHADOW, [EDIT])]
+    assert (
+        await documents_repo.label_hidden(ORG, NS, [EDIT], scope=leaves, deleted_heads=True)
+        == set()
+    )
+    assert sent == [("labels", NS, [EDIT])]
+
+
+@pytest.mark.parametrize("name", ["acl-" + "0" * 24, "crs-" + "0" * 24], ids=["mirror", "code"])
+async def test_a_reserved_name_is_judged_by_its_own_row_alone(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when `label_hidden` with `deleted_heads` reads a second name for a mirror or a
+    code store: no labelled write moves a document out of one, so its own row decides, as
+    without the flag."""
+    rows, sent = _moved_world(monkeypatch)
+    rows[(name, EDIT)] = {**_GONE, "reach_removed": [LAPSED]}
+    scope = LabelScope(targets=(name,), unheld={name: (LAPSED,)})
+    hidden = await documents_repo.label_hidden(ORG, name, [EDIT], scope=scope, deleted_heads=True)
+    assert (hidden, sent) == ({EDIT}, [("labels", name, [EDIT])])
+
+
+@pytest.mark.parametrize("reads_set", [False, True], ids=["set unread", "set read"])
+async def test_a_count_of_known_documents_does_not_know_one_a_labelled_write_moved_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, reads_set: bool
+) -> None:
+    """Fails when `documents.known_uris`, whose callers count deleted documents too, knows
+    an address by the tombstone a labelled write left under the namespace when it moved
+    the document into the derived shadow under a set the caller does not read, where an
+    address that never held a document is unknown, or when the reads differ between the
+    two. A caller who reads the set knows the address."""
+    rows, sent = _moved_world(monkeypatch)
+    sets = (OTHER_SET, MOVED_SET) if reads_set else (OTHER_SET,)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: sets})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    never = await documents_repo.known_uris(ORG, NS, [EDIT]), list(sent)
+    sent.clear()
+    _move(rows, EDIT)
+    moved = await documents_repo.known_uris(ORG, NS, [EDIT]), list(sent)
+    assert (never[0], moved[0]) == (set(), {EDIT} if reads_set else set())
+    assert moved[1] == never[1] == [("labels", NS, [EDIT]), ("labels", SHADOW, [EDIT])]

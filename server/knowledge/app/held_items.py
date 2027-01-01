@@ -355,8 +355,8 @@ async def _admitted_item(
     read its document; an unknown id, one of a copy a read withholds, one of a document
     whose newest row, a deleted one included, the caller's label scope leaves out or whose
     tombstone a row the scope leaves out in the derived shadow outranks
-    (`documents.label_hidden` with `moved`) and one of a copy the caller may not read answer
-    alike.
+    (`documents.label_hidden` with `deleted_heads`) and one of a copy the caller may not
+    read answer alike.
     The row is read by its id whatever the caller may read of its document, so the
     request's store figures are held back first by the caller's scope and the org
     (`documents.judged_scope`): neither `Server-Timing` nor the ledger row carries a
@@ -379,7 +379,7 @@ async def _admitted_item(
         raise missing
     uri = str(row["source_uri"])
     if await copy_freshness.hidden(src.org, home, uri) or await documents_repo.label_hidden(
-        src.org, home, [uri], scope=scope, moved=True
+        src.org, home, [uri], scope=scope, deleted_heads=True
     ):
         raise missing
     plan = await _plan(src)
