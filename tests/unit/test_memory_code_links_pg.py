@@ -191,11 +191,17 @@ async def test_queued_and_backfill_heads_are_read_from_postgres_by_key(
     assert fake.transactions == 2  # every head read is durable
 
 
+def _columns(sql: str) -> set[str]:
+    select = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
+    return {c.split(" AS ")[-1].strip() for c in select.split(",")}
+
+
 def test_a_postgres_head_has_the_columns_of_the_clickhouse_head_read() -> None:
-    select = store._HEADS.split("SELECT", 1)[1].split("FROM", 1)[0]
-    columns = {c.split(" AS ")[-1].strip() for c in select.split(",")}
-    head = store._pg_head(store.pg_memory.decode_head(_head("o", _mid(1))))
-    assert set(head) == columns
+    stored = store.pg_memory.decode_head(_head("o", _mid(1)))
+    assert set(store._pg_head(stored)) == _columns(store._HEADS)
+    # the heads of ids (`memory_heads`, `memory_heads_in`) carry the trace too
+    traced = store._pg_head(stored, store._TRACED_FIELDS)
+    assert set(traced) == _columns(store._TRACED_HEADS) == _columns(store._HEADS) | {"source_trace"}
 
 
 @pytest.mark.asyncio

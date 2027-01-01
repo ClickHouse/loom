@@ -51,7 +51,6 @@ MARKED_HEAD_KEYS = (
     "valid_to",
     "invalid_at",
     "temporal_anchor",
-    "source_trace",
 )
 
 
@@ -90,7 +89,6 @@ def marked_head(
         "valid_to": None,
         "invalid_at": None,
         "temporal_anchor": None,
-        "source_trace": "",
     }
     return head | fields
 

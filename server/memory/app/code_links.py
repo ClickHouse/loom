@@ -38,7 +38,7 @@ from server.code.domain.anchor import (
 from server.code.domain.anchor_rows import FileRead
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.state import StateEntry
-from server.core import org_registry, pg
+from server.core import naming, org_registry, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.leases import Lease, cluster_lease
@@ -180,8 +180,8 @@ def _moved(heads: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, str]]:
 @dataclass
 class _Sorted:
     """One org's memories as `_sort_out` sorts them: those to link, by code namespace; the
-    links that no longer hold; and those that may take copies of their id's links under
-    the other name of their namespace, each with its code namespace and those copies
+    links that no longer hold; and the rows of a derived shadow that may take copies of
+    their id's links in its target, each with its code namespace and those copies
     (`_copied_across`)."""
 
     org: str
@@ -196,12 +196,12 @@ class _Sorted:
     def settle(
         self, moved: Collection[tuple[str, str, str]]
     ) -> tuple[list[LinkRow], list[dict[str, Any]]]:
-        """The copies of the memories of `across` that moved, whose rows under the other
-        name are all `moved` (`_moved`), and those memories. A move tombstones the old
-        name's row with `labels.SUPERSEDED_TRACE` as it writes the new one. A memory beside
-        another row of its id under the other name, live or deleted, holds a code state of
-        its own: a shared row and a person's kept version of it, either one deleted in the
-        batch that wrote the other. It goes to `todo`, to be linked anew, as does one
+        """The copies of the memories of `across` that moved, whose rows in the target are
+        all `moved` (`_moved`), and those memories. A move tombstones the old name's row
+        with `labels.SUPERSEDED_TRACE` as it writes the new one. A memory beside another
+        row of its id in the target, live or deleted, holds a code state of its own: a
+        person's kept version beside the shared row, or written with the shared row's text
+        in the batch that deleted it. It goes to `todo`, to be linked anew, as does one
         whose id holds no head there."""
         copies: list[LinkRow] = []
         copied: list[dict[str, Any]] = []
@@ -248,17 +248,21 @@ def _sort_out(
 def _copied_across(
     memory: dict[str, Any], existing: Mapping[StoredAt, list[LinkRow]]
 ) -> list[LinkRow]:
-    """The links of `memory`, which holds none under its name, copied from the other name
-    of its namespace (`store.other_name`) when every live link its id holds there was made
-    from the same inputs. A pass writes them only for a row moved there with its text, a
-    labelled restatement or a declassification, whose row under the old name is the
-    version the move left (`_Sorted.settle`): the copies say what the old links say of the
-    code. Each keeps its state, baseline, `changed_since` and changed callees; the pass of
-    the row left behind drops the old ones. Each takes a fresh version, as a link made here
-    does, so it outlasts a tombstone of an earlier copy at its own key, and the pass reads
-    the row again after the insert, as it reads a row it links. Inserted under no lease,
-    each is left uncovered, so the follow engine checks it at the head it was not checked
-    at."""
+    """The links of `memory`, a row of a derived shadow that holds none under its name,
+    copied from its target when every live link its id holds there was made from the same
+    inputs. A pass writes them only for a row moved into the shadow with its text, a
+    labelled restatement, whose row in the target is the version the move left
+    (`_Sorted.settle`): the copies say what the old links say of the code. A row of the
+    target takes none: one that comes from the shadow, by a declassification, a restore
+    over a move its caller was not served or `namespace.restore`, is linked anew, since
+    the shadow row's code state would reach every reader of the target. Each copy keeps
+    its state, baseline, `changed_since` and changed callees; the pass of the row left
+    behind drops the old ones. Each takes a fresh version, as a link made here does, so it
+    outlasts a tombstone of an earlier copy at its own key, and the pass reads the row
+    again after the insert, as it reads a row it links. Inserted under no lease, each is
+    left uncovered, so the follow engine checks it at the head it was not checked at."""
+    if not naming.is_shadow(str(memory["namespace"])):
+        return []
     there = existing.get(store.other_name(store.stored_at(memory)), [])
     if not there or any(a["inputs_hash"] != memory["inputs"] for a in there):
         return []
