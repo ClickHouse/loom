@@ -14,7 +14,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError, ReadTimeoutError
+from botocore.exceptions import (
+    ClientError,
+    ConnectionClosedError,
+    EndpointConnectionError,
+    ProxyConnectionError,
+    ReadTimeoutError,
+    SSLError,
+)
 from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.cli import doctor
@@ -1029,12 +1036,6 @@ async def test_a_keeper_that_does_not_read_its_ids_back_stops_the_drop(world: _W
             _lease_store_down(pg.PostgresUnavailableError("Postgres did not answer")),
             "the backups of shard 9",
         ),
-        # The bucket the backups are in, past its read timeout.
-        (
-            "forget_backups",
-            ReadTimeoutError(endpoint_url="https://backups.example/"),
-            "the backups of shard 9",
-        ),
     ],
 )
 async def test_a_dedicated_shard_that_cannot_answer_at_its_drop_waits(
@@ -1061,19 +1062,30 @@ async def test_a_dedicated_shard_that_cannot_answer_at_its_drop_waits(
     assert ("drop_database", "acme-wh", "acme_db") in world.calls
 
 
+_BUCKET = "https://backups.example/"
+
+
 @pytest.mark.parametrize(
     "failure",
     [
         ClientError({"Error": {"Code": "AccessDenied", "Message": "Access Denied"}}, "ListObjects"),
         RuntimeError("the backup store kept 1 object(s) of shard 9"),
+        # botocore's TLS, proxy and timeout errors are OSErrors, which `store_wide` reads as
+        # a dropped connection; its refused or unresolved connect is not.
+        SSLError(endpoint_url=_BUCKET, error="certificate verify failed"),
+        ProxyConnectionError(proxy_url="http://proxy.example:3128", error="refused"),
+        ReadTimeoutError(endpoint_url=_BUCKET),
+        EndpointConnectionError(endpoint_url=_BUCKET),
+        ConnectionClosedError(endpoint_url=_BUCKET),
     ],
 )
-async def test_a_dedicated_shards_backups_that_refuse_their_deletion_fail_the_step_naming_them(
+async def test_a_dedicated_shards_backups_whose_bucket_fails_fail_the_step_naming_them(
     world: _World, failure: Exception, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when the deletion of a dedicated shard's backups that the bucket refuses is
-    taken for a wait, or when its log line names the warehouse's service, which an operator
-    would then check in place of the bucket."""
+    """Fails when a failure of the bucket a dedicated shard's backups are in is taken for a
+    wait: a bucket's TLS or proxy configuration that every pass meets again would keep the
+    deletion waiting for good, never stuck. Or when its log line names the warehouse's
+    service, which an operator would then check in place of the bucket."""
     world.fails["forget_backups"] = failure
     with caplog.at_level("WARNING", logger=odc.log.name):
         with pytest.raises(type(failure)):

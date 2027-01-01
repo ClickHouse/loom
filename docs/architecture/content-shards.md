@@ -2485,13 +2485,15 @@ and Loom Lite have no content shard:
    Keeper lost, too many queries, a busy pool). The next pass repeats the step: ids kept
    already are not written again, and the drop is `IF EXISTS`. Any other failure, at the
    connect or after it, fails the step and counts a round: a login or a grant a service
-   refuses, a cluster name it does not define, or a database drop past the client's cut for
-   a DDL statement. The deletion records the dedicated warehouses, `dropped_at`, and
-   `backups_expire_at`, by when every backup that held the org's rows has expired: the
-   longest of two `content_backup_window_days` where Loom backs shards up and each of those
-   Cloud services' backup period and retention together. Then `content_directory.forget_org`
-   deletes the org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
-   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
+   refuses, a cluster name it does not define, a database drop past the client's cut for a
+   DDL statement, or any failure of the bucket the backups are in, which the step never
+   waits for, a timeout or a connection it cannot open among them. The deletion records the
+   dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that
+   held the org's rows has expired: the longest of two `content_backup_window_days` where
+   Loom backs shards up and each of those Cloud services' backup period and retention
+   together. Then `content_directory.forget_org` deletes the org's lease rows,
+   `content_moves` rows, `content_namespaces` rows, dedicated `content_shards` rows, the
+   warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
