@@ -2170,6 +2170,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
   or `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **Code state.** The code state of the hits a search annotates, a session start lists and
+  `memory.ask` grounds is judged on the authority's heads: the ids of the memories served at
+  the hits' identities (`pg_memory.served_ids_at`), under the request's label scope, and the
+  heads of those that hold a link (`pg_memory.served_heads_at`), inside its read scope too,
+  each key one lookup through the primary key. ClickHouse answers the links alone
+  (`code_links.live_links`), so a hit shows its link state once the link worker has written
+  its links, whether or not its row's delivery has landed, and none once the authority holds
+  its delete. A failed read of either store is noted in `degraded` and leaves the hits no
+  link state but `unlinked`, for one whose text names a file.
 - **No index on `row`.** No index of `memory_current` reads `row`, so a write that changes
   only `row` and the typed columns no index keys is a heap-only update.
   `063_drop_memory_current_newest_live.sql` drops the index `021` built on the live heads'

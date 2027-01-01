@@ -2970,12 +2970,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "and never its client secret; for the org's admins."
     ),
     "org.sso.delete": (
-        "Remove one of the org's OIDC sign-in connections; a platform admin, or an org "
-        "admin on a token of their own, may call it."
+        "Remove one of the org's OIDC sign-in connections; an org admin on a token of their "
+        "own may call it."
     ),
     "org.sso.set": (
-        "Create or change one of the org's OIDC sign-in connections; a platform admin, or "
-        "an org admin on a token of their own, may call it."
+        "Create or change one of the org's OIDC sign-in connections; an org admin on a token "
+        "of their own may call it."
     ),
     "admin.users": (
         "The org's users, each with their namespace grants, last activity and whether they "
