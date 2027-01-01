@@ -2823,6 +2823,10 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # The rows of the keys' other name, where a labelled write stored a decision, which
     # the purge and the cascade read.
     await decision_purge.heads_under_other_name([("acme", "team", "agent-x", "u1", "s1", "k")])
+    # What a whole delete takes from the history of a row a person keeps there, read from
+    # what only its purge deletes: the decision's records, any status, and its memory
+    # versions under the namespace's name.
+    await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
     # tell whether it landed.

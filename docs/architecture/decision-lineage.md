@@ -640,16 +640,21 @@ behind the row beside keeps that row alone, unless a provider's terms took a sou
 from its history only the memory versions that state a text the plan takes, the row's own
 text kept in either stage form, the words the person stands behind (`_redact_kept_there`).
 A delete tombstones the head alone, and before its purge that row's history loses the
-memory versions that state the text of any version of the decision, or that of a memory
-version that held one under the namespace's name, the row's own text kept alike
-(`_redact_kept_whole`); while such a version is left, the purge waits and the key keeps
-its mark, so a later pass redacts and purges it. The purge then takes the namespace's name
-alone, as the expiry's does ([re-derivation](#re-derivation)), the key's records there
-with it, so `memory.history` lists no decision version for the row kept in the shadow.
-That purge also writes every edge of the key `deleted`, so the row kept in the shadow
-leaves the cascade for good: no later removal of a document it cites reaches it. With no
-one behind the row beside, or under a provider's terms, a delete tombstones both rows and
-its purge takes both names ([the decision purge](#the-decision-purge)).
+memory versions that state the text of any of the decision's records, in either stage
+form, or that of any of its memory versions under the namespace's name, the row's own text
+kept alike (`_redact_kept_whole`). Those are read from what only the purge deletes
+(`decision_purge.stated_by_key`: the records whatever their status, since the head's
+tombstone closes the active record, and the memory versions), so a later pass reads them
+as the first did. While such a version is left, or a read or the redaction fails, the
+purge waits and the key keeps its mark, so a later pass redacts and purges it; a version
+refused as the row's live head ends the wait, as in a plan's redaction. The purge then
+takes the namespace's name alone, as the expiry's does ([re-derivation](#re-derivation)),
+the key's records there with it, so `memory.history` lists no decision version for the row
+kept in the shadow. That purge also writes every edge of the key `deleted`, so the row
+kept in the shadow leaves the cascade for good: no later removal of a document it cites
+reaches it. With no one behind the row beside, or under a provider's terms, a delete
+tombstones both rows and its purge takes both names ([the decision
+purge](#the-decision-purge)).
 
 A privacy plan that purges, strips or scrubs takes under the shadow's name the texts of
 the versions it purges or strips (stripped for their remaining sources to state again),
