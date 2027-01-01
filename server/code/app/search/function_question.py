@@ -21,12 +21,13 @@ from server.settings import settings
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
 _OTHER_SUBJECT = re.compile(
     r"\b(?:which|what|list|identify|name|show)\s+(?:(?:other|class|public|private|the)\s+){0,2}"
-    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+"
-    # "What returns f(x)?" asks for a caller. "What returns from f(x)?"
-    # asks about f itself. Require the call as the object of the verb.
-    r"|\b(?:what|which)\s+(?:else\s+)?"
+    r"(?:functions?|methods?|components?|routines?|handlers?|wrappers?)\s+\w+",
+    re.I,
+)
+_WRAPPED = re.compile(
+    r"\b(?:what|which)\s+(?:else\s+)?"
     r"(?:wraps|returns|delegates\s+to|forwards\s+(?:\w+\s+)?to)\s+"
-    r"['\x60\"]?(?:\w+(?:\.|::|->))*\w+\s*\(",
+    r"['`\"]?(?:\w+(?:\.|::|->))*(\w+)\b",
     re.I,
 )
 _LOOKUP = re.compile(
@@ -84,10 +85,16 @@ def excerpt_question(query: str) -> str | None:
     return question
 
 
+def asks_for_wrapper(text: str, name: str) -> bool:
+    # "What returns f?" names the callee as the object of the verb.
+    # "What returns from f?" asks about f itself.
+    return any(m[1].casefold() == name.casefold() for m in _WRAPPED.finditer(text))
+
+
 def _asks_for_its_callers(text: str) -> bool:
     # The setup can name the method while a later request uses a pronoun.
     intent = re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
-    return asks_for_named_callers(intent, "it")
+    return asks_for_named_callers(intent, "it") or asks_for_wrapper(intent, "it")
 
 
 def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int | None:
@@ -329,7 +336,7 @@ def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
             continue
         name = bare_name(unnumbered(unit.symbol))
         if unit.unit_id in ids:
-            if name and asks_for_named_callers(query, name):
+            if name and (asks_for_named_callers(query, name) or asks_for_wrapper(query, name)):
                 return False
         elif name in mentioned:
             return False
@@ -410,6 +417,7 @@ def called_body(
         or is_test_unit_path(unit.path)
         or _asks_for_its_callers(query)
         or asks_for_named_callers(query, name)
+        or asks_for_wrapper(query, name)
     ):
         return None
     return index if _call_context(query, page, qualified=qualified) else None
