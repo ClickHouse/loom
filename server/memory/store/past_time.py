@@ -1241,7 +1241,8 @@ class _Reduced:
     # namespace without the versions the request may not read.
     named: str
     # The test that the condition admits the version that decides at the bound, judged
-    # over every version (`_admitted`); '' under a scope with nothing to leave out.
+    # over every version the statement reads (`_admitted`); '' under a scope with nothing
+    # to leave out.
     admitted: str
 
 
@@ -1379,15 +1380,11 @@ def scope_reduction(
     if after is not None:
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
-    # Another person's kept version is no version of the key, as a read by key reads it.
     unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
     where += unkept + _UNFENCED
     heads = _reduced(query, world, params, _READABLE if label.reads_labels else "")
     selected = f",\n               {heads.admitted} AS admitted" if heads.admitted else ""
     kept = " AND admitted" if heads.admitted else ""
-    # Under a label-reading scope each name's versions are read by the names alone, less
-    # another person's kept versions, so `admitted` judges the versions the rule judges,
-    # and the head and its rows are those the condition admits.
     names = "/*key*/" if heads.admitted else "/*label*/"
     ever_high, never_high, written_by = "", "", _BEGUN_BY_UNTIL
     head = query.head
@@ -1661,9 +1658,6 @@ def _with_hidden_keys(
     never_high = ""
     if query.head is not None and not keeps_high(query.head.tag_filter):
         never_high = f" AND {_NEVER_HIGH}"
-    # The grouping reads what the naming statement reads: the names alone less another
-    # person's kept versions, which a read by key and the fence (`fenced_and`) leave out
-    # too, so none of them decides, labels a key `high` or flags it consolidated.
     unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
     # A head the head check answers for before the label check, under its name's
     # readable newest version (`held`, 0 for none).
@@ -1675,7 +1669,7 @@ def _with_hidden_keys(
     # What a read by key ranks each name's answer by (`app.past_time._picked`): the newest
     # version at or below the bound the request may read there (`at_bound`, 0 for none),
     # and what decides there (`_decides`).
-    decides = _decides(listed, params, unkept)
+    decides = _decides(listed, params)
     # The keys no name passes where a name's readable versions alone pass, of those
     # holding a hidden counted version, with each name's readable newest version and
     # newest delete, and `Head.consolidated`: those one of whose heads answers, judged
@@ -1750,10 +1744,10 @@ def _with_hidden_keys(
         """
 
 
-def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
+def _decides(listed: Listed, params: dict[str, Any]) -> str:
     """The select-list columns that say what decides a key at the record bound under one
-    name, of the versions a read by key reads there, another person's kept version left
-    out by `unkept` (an `AND` clause), as that read judges it (`app.past_time.judge`):
+    name, of the versions a read by key reads there, which the statement reads, as that
+    read judges it (`app.past_time.judge`):
     `decides_here` is 2 for a version the label condition admits that the read finds, 1
     for one the condition does not admit, for which the read drops the name, and 0
     otherwise: a delete or no version, a version whose life the retention window
@@ -1761,7 +1755,7 @@ def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
     read answers without finding, past its expiry at the bound or, about the world time
     of `listed`, of a status it does not serve then (`LIVE_STATUSES`) or ended by then.
     Its parameters are set in `params`, the window's by the caller. They are aggregates
-    over the versions of a key under one name.
+    over the versions of a key under one name, beside the select's `admitted` (`_reduced`).
 
     Each test is of the newest counted version there, whose tests `newest_here` holds one
     bit each. The window removes a life whole and an earlier life was first written
@@ -1780,7 +1774,7 @@ def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
         tests.append(
             "toUInt64(toUnixTimestamp(created_at)) + {w_days:UInt64} * 86400 <= {now_s:UInt64}"
         )
-    starts = "0" if listed.world is None else _starts_by(listed.world, params, unkept)
+    starts = "0" if listed.world is None else _starts_by(listed.world, params, "")
     if starts != "0":
         ended = "valid_to IS NOT NULL"
         if starts != "1":
@@ -1792,14 +1786,13 @@ def _decides(listed: Listed, params: dict[str, Any], unkept: str) -> str:
         found += f" AND NOT {unserved}" if starts == "1" else f" AND NOT ({starts} AND {unserved})"
     gone = " OR bitTest(newest_here, 1)" if listed.window_days is not None else ""
     live = (
-        f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL{unkept})"
-        f" > maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL{unkept})"
+        f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL)"
+        f" > maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL)"
     )
-    admitted = _admitted(listed.world, params, unkept)
     bits = " + ".join(f"{1 << i} * ({test})" for i, test in enumerate(tests))
     return (
-        f"argMaxIf(toUInt8({bits}), version, {_COUNTED}{unkept}) AS newest_here,\n"
-        f"multiIf(NOT ({live}){gone}, 0, NOT ({admitted}), 1, {found}, 2, 0) AS decides_here"
+        f"argMaxIf(toUInt8({bits}), version, {_COUNTED}) AS newest_here,\n"
+        f"multiIf(NOT ({live}){gone}, 0, NOT admitted, 1, {found}, 2, 0) AS decides_here"
     )
 
 

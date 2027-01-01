@@ -3063,13 +3063,14 @@ The other labelled tables follow the same placement:
   `memory.list` at a past time (`past_time.scope_reduction`) reduces each name a key is
   held under apart and tests the whole condition on each version too, and names a key only
   when, under some name, the condition admits a version of it that may decide at the
-  bound. It reads the versions a read by key reads, another person's kept version left out
-  (`label_scope.unkept_and`), so such a version decides nothing there and leaves no key out
-  as `high`. With `known_as_of` alone that is the name's head then. With `as_of` it is the
+  bound. With `known_as_of` alone that is the name's head then. With `as_of` it is the
   head too when every row of the head version starts by the world time, to the second (its
   stated start, else its temporal anchor, else the key's first write), and for every world
   time past the end of a `DateTime` column; otherwise, and for every world time before
-  1970, it is any live version not below the name's last delete then. A bounded correction
+  1970, it is any live version not below the name's last delete then. It reads the
+  versions a read by key reads, another person's kept version left out
+  (`label_scope.unkept_and`), so such a version decides nothing there and leaves no key out
+  as `high`. A bounded correction
   does not change which: `memory.amend` writes the copy above it with a start no earlier
   than the span's end, and writes both in one microsecond. Where rows share a version, one
   the condition admits is enough, and the head the statement tests under a name, whether
@@ -3126,7 +3127,8 @@ The other labelled tables follow the same placement:
   so, and that namespace counts the key so. With `known_as_of` alone and a tag filter that
   names a people tag the statement follows the naming statement, which names no key with a
   `high` version under a name under such a filter: it reads no such key, whether that
-  version is hidden or not, so the page counts the key in no gap, though a read by key,
+  version is hidden or not, but for another person's kept version, so the page counts the
+  key in no gap, though a read by key,
   which takes no tag filter, can answer `pending` for it. The statement returns only a key
   one of whose heads the check answers for, and its limit takes every head of the last key
   it returns. Under a user erasure the fence drops such a key when a consolidation wrote a
@@ -3136,7 +3138,8 @@ The other labelled tables follow the same placement:
   readable one, so the page then counts the key in no gap where that namespace counts it.
   The statement runs with the query condition cache off, since it reads the rows the
   condition refuses to find these keys. Only a key with a hidden version counted at the
-  bound can be such a key, so the statement groups by name and key those keys alone, found
+  bound, other than another person's kept version, can be such a key, so the statement
+  groups by name and key those keys alone, found
   in the partitions written by the settle window after the bound. It reads the history's
   range three times, the second time only the granules of those keys where the range holds
   at most 10,000 of them, the third time only those partitions, and the heads twice: the
@@ -3165,8 +3168,9 @@ The other labelled tables follow the same placement:
   judges the key by the list's own rule, which serves the list's statuses about either
   time and tests no expiry, so where the two find different versions under a name, such as
   one past its expiry at the bound, they can pick different names. Under a tag filter that
-  names a people tag, a key whose `high` version is a hidden one counts in no gap, where
-  that namespace names the key and counts it. Under a per-item scope the statement keeps
+  names a people tag, a key whose `high` version is a hidden one, but for another person's
+  kept version, counts in no gap, where that namespace names the key and counts it. Under
+  a per-item scope the statement keeps
   each head by its label columns (`keeps`) before the page picks the one a read by key
   serves today, where that namespace's page judges the key by its newest readable version
   at the bound (`lists`), which differ when the key's label set changed between the two. A
@@ -3259,15 +3263,17 @@ The other labelled tables follow the same placement:
   `memory.changes` and `namespace.history_coverage` leave out the rows of the shadow's
   kept sets the request does not read (`label_scope.unkept_and`) where they read a key's
   versions by the names alone and group them: in the versions, the bounds, the search's
-  as-of set, the change aggregate, the ladder a run's items are read as served by, the
-  holder a read with the `*` agent or a widened read takes, and the keys the fence of a
-  user erasure drops for a version a consolidation wrote, as the read by key judges that
-  fence over the versions it read. The reads that test the whole condition on each row
-  (the list's reduction, the history the list's heads are checked against, the start of
-  retained history, the change read's narrow pass, heads and span end) leave such a
-  version out already. Among the versions they group, such a reader gets the answer a
-  namespace that never held the kept version gives: it is no delete, bound, change,
-  `high` version, ladder rung, holder, as-of head or fenced key. A head is not among
+  as-of set, the list's naming statement (its reduction) and the grouping of the keys it
+  leaves out for a hidden version in `past_time.heads_behind`, the change aggregate, the
+  ladder a run's items are read as served by, the holder a read with the `*` agent or a
+  widened read takes, and the keys the fence of a user erasure drops for a version a
+  consolidation wrote, as the read by key judges that fence over the versions it read.
+  The reads that test the whole condition on each row (the history the list's heads are
+  checked against, the start of retained history, the change read's narrow pass, heads
+  and span end) leave such a version out already. Among the versions they group, such a
+  reader gets the answer a namespace that never held the kept version gives: it is no
+  delete, bound, change, `high` version, named key, ladder rung, holder, as-of head or
+  fenced key. A head is not among
   them: a key's head under a name is its newest row there, read under the whole condition
   as above, so where it is another person's kept version the head is hidden and that name
   adds nothing to the key. A key held under that name alone then answers as one that

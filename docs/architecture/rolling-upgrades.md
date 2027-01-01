@@ -38504,25 +38504,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1438. **A list of memory at a past time names its keys from the versions a read by key
       reads, another person's kept version left out** (no migration, no setting, no wire
       field; `past_time.scope_reduction`, `past_time.heads_behind`). For a caller who
-      reads a set of the derived shadow, N's statement that names a page's keys, and its
-      statement's grouping of the keys a page leaves out for a hidden version, leave out
-      the rows of the kept sets the caller does not read before they group
-      (`label_scope.unkept_and`), as a read by key and a search at a past time do. N-1
-      judged whether the version that decides at the record time is one the caller may
-      read over every version under the name, that kept version too, and whether a key is
-      `high` under a tag filter that names a people tag over them too. So a key whose
-      version the caller may read decides below another person's kept version, or whose
-      only `high` version under a name is another person's kept version, is left off an
-      N-1 page, counted in a gap only where the head a read by key serves today answers
-      `pending` or `not_retained` and in none otherwise, and named and judged on N, which
-      lists it where a namespace without that version lists it. While both builds serve,
-      one list's pages can list and count such a key differently, and a cursor holds a key
-      position both builds read alike. N's naming statement binds two parameters more,
-      reads the same rows and bytes, and holds about 7% less memory; the heads statement
-      reads the same rows and bytes and holds about 40% less memory (measured in the
-      change). The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      reads a set of the derived shadow, N's statement that names a page's keys, and the
+      grouping that finds the keys a page leaves out for a hidden version in the statement
+      that reads a page's heads, leave out the rows of the kept sets the caller does not
+      read before they group (`label_scope.unkept_and`), as a read by key and a search at
+      a past time do. N-1 judged whether the version that decides at the record time is
+      one the caller may read over every version under the name, that kept version too,
+      and under a tag filter that names a people tag whether a key is `high` over them
+      too. So on N-1 a key whose version the caller may read decides below another
+      person's kept version is left off a page, and counted in a gap only where the head a
+      read by key serves today answers `pending` or `not_retained`; and under such a
+      filter a key whose only `high` version under a name is another person's kept version
+      is left off a page and counted in no gap. N names and judges both, and lists each
+      where a namespace without that version lists it. While both builds serve, one list's
+      pages can list and count such a key differently, and a cursor holds a key position
+      both builds read alike. N's naming statement reads the same rows and bytes and holds
+      about 7% less memory, and the heads statement reads the same rows and bytes and
+      holds about 40% less memory (measured in the change). N's naming statement binds the
+      term's parameters, which the heads statement bound already: for a shadow whose sets
+      were loaded whole, or a capped one under the Postgres memory authority, the shadow's
+      name and the kept sets the caller does not read (`uk_shadow`, `uk_sets`, with more
+      parameters past one form field of sets); for a capped shadow under the ClickHouse
+      authority, `uk_shadow`, `uk_org`, `uk_p`, `uk_k`, `uk_i` and the admit rule's
+      parameters, with a subquery of `loom.label_sets FINAL`. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_past_time_search_hidden_versions.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

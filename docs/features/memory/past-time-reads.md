@@ -365,16 +365,16 @@ says to narrow it with a prefix, an agent, a user or a session.
 
 The statement that names the keys names one only when, under some name the key is held
 under (the namespace or its derived shadow), the caller's labels let it read a version
-that may decide at the time asked. It reads the versions a read of the key reads, so
-another person's kept version is none of them: it decides nothing, and under a tag
-filter that names a people tag its `high` leaves no key out. With `known_as_of` alone
-that is the newest version under that name then. With `as_of` it is that version too
-when it starts by the world time; otherwise, and for any world time before 1970, any
-live version not below that name's last delete counts. A key it leaves out costs a page
-no statement, as in a namespace that never held it, though the statement's rows and bytes
-read still include its versions. A key whose versions are all hidden from the caller,
-with a readable newest version the history lacks, adds a `pending` gap, as it does where
-those versions were
+that may decide at the time asked. With `known_as_of` alone that is the newest version
+under that name then. With `as_of` it is that version too when it starts by the world
+time; otherwise, and for any world time before 1970, any live version not below that
+name's last delete counts. It reads the versions a read of the key reads, so another
+person's kept version is none of them: it decides nothing, and under a tag filter that
+names a people tag its `high` leaves no key out. A key it leaves out costs a page no
+statement, as in a
+namespace that never held it, though the statement's rows and bytes read still include its
+versions. A key whose versions are all hidden from the caller, with a readable newest
+version the history lacks, adds a `pending` gap, as it does where those versions were
 never written. So does a key the statement leaves out for a hidden version that decides
 then under one name, which its readable versions there alone would have named, where no
 other name names the key, when the row a read of the key serves today (of the key's rows
@@ -400,7 +400,8 @@ then drops the key, and so does the list when a hidden version decides, where th
 namespace counts the key; a key whose versions are all hidden still adds `pending`. With
 `known_as_of` alone and a tag filter that names a people tag, the count of such a key
 follows the statement, which names no key with a `high` version under such a filter: a key
-with a `high` version, hidden or not, counts in no gap, though a read of it by its key,
+with a `high` version, hidden or not, but for another person's kept version, counts in no
+gap, though a read of it by its key,
 which takes no tag filter, can answer `pending`, and where that `high` version is hidden,
 a namespace without it names the key and counts it. The other counts that can still differ
 from that namespace's are listed under [reading labelled
