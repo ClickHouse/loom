@@ -447,7 +447,7 @@ async def _recorded_pass(
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED
         if work is not None and outcome == codes.OUTCOME_OK:
-            walked = await _walk(org, namespace, began)
+            walked = await _walk(org, namespace, began, started_s)
             outcome = (walked.ended if walked else "") or outcome
         if (
             work is not None
@@ -474,8 +474,8 @@ async def _recorded_pass(
             if work is not None:
                 work.opinions, work.unanswered = [], []
     except Exception:
-        failed = _metadata(codes.OUTCOME_ERROR, {}, {}, began, mode=mode)
-        await run.close_pass(row, failed=True, metadata=failed, duration_ms=failed["duration_ms"])
+        errored = _metadata(codes.OUTCOME_ERROR, {}, {}, began, mode=mode)
+        await run.close_pass(row, failed=True, metadata=errored, duration_ms=errored["duration_ms"])
         raise
     # Only a pass that ended `ok` or at its time bound: an erasure may have deleted what
     # the reports counted, and a mode set to `off` withdraws the namespace's consent.
@@ -585,12 +585,16 @@ async def _store_counts(
     return True
 
 
-async def _walk(org: str, namespace: str, began: float) -> curator_questions.Walk | None:
+async def _walk(
+    org: str, namespace: str, began: float, started_s: int
+) -> curator_questions.Walk | None:
     """The question walk of an `assist` pass that counted every section and finished
-    its model step. None for a walk that did not run or raised: the failure is noted,
-    the pass keeps its counts and opinions, and its row counts no question."""
+    its model step, over the report window of the UTC day the pass started. None for a
+    walk that did not run or raised: the failure is noted, the pass keeps its counts and
+    opinions, and its row counts no question."""
     try:
-        return await curator_questions.walk(org, namespace, began)
+        day = datetime.fromtimestamp(started_s, UTC).date()
+        return await curator_questions.walk(org, namespace, began, day=day)
     except Exception as e:  # noqa: BLE001 — a failed walk must not lose the counts and opinions
         log.warning("curator: question walk failed in %s/%s: %s", org, namespace, type(e).__name__)
         pass_context.note_failure(e, "questions")

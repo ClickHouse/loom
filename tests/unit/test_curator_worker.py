@@ -15,7 +15,7 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -385,7 +385,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             s: (0, w.unavailable[s]) if s in w.unavailable else (COUNTS[s], "") for s in sections
         }
 
-    async def no_walk(org: str, namespace: str, began: float) -> None:
+    async def no_walk(org: str, namespace: str, began: float, day: date) -> None:
         # The question walk of an `assist` pass has its own tests
         # (tests/unit/test_curator_questions.py), which put it back.
         return None
@@ -719,6 +719,60 @@ async def test_a_pass_reads_the_same_whatever_another_orgs_work_in_its_tick_took
 
 
 @pytest.mark.asyncio
+async def test_dueness_is_judged_at_the_ticks_start(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that falls due while the tick serves another org's request waits for
+    the next tick. Judged at the clock after that request, whether the namespace runs in
+    this tick, and so its start, would say how long the request ran."""
+    world.modes = {"edge": "findings"}
+    world.ledger.plant("edge", DAY - 50)  # due 50 s after the tick's start
+
+    async def waiting(opted: list[dict[str, str]]) -> list[tuple[str, str]]:
+        return [("b", "slow")]
+
+    async def request(org: str, namespace: str) -> tuple[int, int]:
+        world.clock.advance(100.0)
+        return 1, 0
+
+    monkeypatch.setattr(worker, "_waiting", waiting)
+    monkeypatch.setattr(worker, "_request", request)
+    done = await worker.run_pass()
+    assert (done["requests"], done["due"], done["passes"]) == (1, 0, 0)
+    world.clock.advance(200.0)
+    done = await worker.run_pass()
+    assert (done["due"], done["passes"]) == (1, 1)
+    assert world.ledger.passes("edge")[-1]["run_id"] == pass_run_id(NOW + 300)
+
+
+@pytest.mark.asyncio
+async def test_the_question_walk_reads_the_day_its_pass_started(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick that starts before UTC midnight reaches a namespace after it. A walk that
+    read the clock's day would pick its report window, and the questions the row counts,
+    by how long the tick's earlier work ran."""
+    days: list[tuple[str, date | None]] = []
+
+    async def walk(org: str, namespace: str, began: float, day: date | None = None) -> None:
+        days.append((namespace, day))
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        return curator_opinions.ModelWork()
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    started = (NOW // DAY + 1) * DAY - 10
+    world.clock.advance(started - NOW)
+    # `a-first` counts for 25 s, into the next UTC day, before `b-asks` runs.
+    world.modes = {"a-first": "findings", "b-asks": "assist"}
+    world.step_s = 5.0
+    assert (await worker.run_pass())["passes"] == 2
+    assert world.clock.t > started + 10
+    assert days == [("b-asks", datetime.fromtimestamp(started, UTC).date())]
+
+
+@pytest.mark.asyncio
 async def test_a_section_that_cannot_be_computed_stores_its_code_and_no_count(
     world: _World,
 ) -> None:
@@ -964,14 +1018,22 @@ async def test_a_failed_read_closes_the_pass_as_failed_and_the_tick_goes_on(
     world: _World,
 ) -> None:
     """A row left active would be closed as abandoned and the pass repeated every tick;
-    a raised error would leave the namespaces after it without their pass."""
-    world.modes = {"broken": "findings", "fine": "findings"}
+    a raised error would leave the namespaces after it without their pass. A row closed
+    at the clock would count the 200 s of the pass before it."""
+    world.modes = {"ahead": "findings", "broken": "findings", "fine": "findings"}
     world.failing = {"broken"}
+    world.step_s = 1.0
+    world.before_step = lambda namespace: world.clock.advance(99.0 if namespace == "ahead" else 0)
     done = await worker.run_pass()
-    assert (done["failed"], done["passes"]) == (1, 1)
+    assert (done["failed"], done["passes"]) == (1, 2)
     (broken,) = world.ledger.passes("broken")
     assert (broken["status"], broken["metadata"]["outcome"]) == ("failed", "error")
     assert broken["metadata"]["counts"] == {}
+    # It ran its one failed step, 1 s, from the tick's start.
+    assert broken["run_id"] == pass_run_id(NOW)
+    assert broken["duration_ms"] == broken["metadata"]["duration_ms"] == 1000
+    start = datetime.fromtimestamp(NOW, UTC).replace(tzinfo=None)
+    assert broken["completed_at"] == start + timedelta(seconds=1)
     assert world.ledger.passes("fine")[0]["metadata"]["outcome"] == "ok"
     # The failed pass is the namespace's pass of this cadence.
     world.clock.advance(300)
@@ -1147,7 +1209,8 @@ async def test_a_planted_pass_shaped_row_changes_nothing(
 
 def _row(namespace: str, at_s: int = NOW, **changed: Any) -> dict[str, Any]:
     """The row a pass of `namespace` that started at `at_s` stores when every report
-    answered, with `changed` in place of its values. `computed_at` is the wall clock."""
+    answered, with `changed` in place of its values. `computed_at` is on the pass's own
+    time: its start plus the time it had run."""
     return {
         "org": ORG,
         "namespace": namespace,
@@ -1163,7 +1226,7 @@ def _row(namespace: str, at_s: int = NOW, **changed: Any) -> dict[str, Any]:
 
 
 def _stored(world: _World) -> list[dict[str, Any]]:
-    """The stored rows without `computed_at`, which is the wall clock of the pass."""
+    """The stored rows without `computed_at`, which is on the pass's own time."""
     assert all(isinstance(r["computed_at"], datetime) for r in world.stored)
     return [{k: v for k, v in r.items() if k != "computed_at"} for r in world.stored]
 
@@ -1383,8 +1446,12 @@ async def test_a_pass_that_did_not_reach_the_reports_stores_a_row_with_all_skipp
     outcomes = [world.ledger.passes(ns)[0]["metadata"]["outcome"] for ns in ("late", "slow")]
     assert outcomes == ["ok", "time_bound"]
     assert world.reported == []
-    # Both passes start at the tick's start, though `slow` ran after `late`.
+    # Both passes start at the tick's start, though `slow` ran after `late`, and each
+    # stores its counts on its own time: the start and the 30 s and 150 s it had run.
     assert _stored(world) == [_row("late", **_NOTHING_RAN), _row("slow", **_NOTHING_RAN)]
+    start = datetime.fromtimestamp(NOW, UTC).replace(tzinfo=None)
+    ran = [r["computed_at"] - start for r in world.stored]
+    assert ran == [timedelta(seconds=30), timedelta(seconds=150)]
     for ns in ("late", "slow"):
         assert world.ledger.passes(ns)[0]["metadata"]["findings_stored"] is True
 
@@ -2103,6 +2170,9 @@ def test_the_queued_age_is_the_tick_plus_the_supervisors_bound() -> None:
     assert codes.REQUEST_QUEUED_SECONDS == tick + deadline == 1200
     # A request taken at the last second a tick may start one still closes in the tick.
     assert codes.TICK_START_SECONDS + codes.PASS_SECONDS < deadline
+    # A pass's start is its tick's, and the supervisor cuts the tick at its deadline: no
+    # live pass row is older than that.
+    assert codes.PASS_DEAD_SECONDS > deadline
 
 
 @pytest.mark.asyncio
@@ -2214,7 +2284,7 @@ async def test_the_pass_row_holds_no_report_id_or_text(
     ]
     asked = [curator_questions.of_report(report) for report in reports]
 
-    async def walk(org: str, namespace: str, began: float) -> curator_questions.Walk:
+    async def walk(org: str, namespace: str, began: float, day: date) -> curator_questions.Walk:
         # A walk that found every report draftable, and a draft step that decided each.
         walked = curator_questions.Walk(
             decided=[(question.hash, codes.QUESTION_DRAFTABLE) for question in asked],

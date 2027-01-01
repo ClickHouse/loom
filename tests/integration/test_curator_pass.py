@@ -45,7 +45,6 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import math
 import time
@@ -1997,10 +1996,14 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
     for problem in problems:
         await _report(org, team, problem)
-    day = datetime.now(UTC).date()
-    monkeypatch.setattr(
-        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
-    )
+    # One day for both passes: a run that crosses midnight between them would read
+    # another day's window.
+    pinned = datetime.now(UTC).date()
+
+    def walk(org_id: str, namespace: str, began: float, **_: Any) -> Any:
+        return curator_questions.walk(org_id, namespace, began, day=pinned)
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
 
     def calls() -> int:
         return model.asked(case["problem"])

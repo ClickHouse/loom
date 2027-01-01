@@ -35574,11 +35574,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1336. **A curator pass starts at its tick's start** (no migration, no setting, no stored
+1346. **A curator pass starts at its tick's start** (no migration, no setting, no stored
       form, no wire field; `curator._tick`, `run.close_pass`, `PASS_DEAD_SECONDS`). N
       reads the clock once at the start of a tick, before its requests and passes, and
       every pass of the tick takes that second as its start: its `run_id`, its row's
-      `started_at`, the day and version of its finding counts and the erasures it reads.
+      `started_at`, the day and version of its finding counts, the day whose report window
+      its question walk reads, and the erasures it reads; N-1's walk reads the clock's day.
       N closes a pass row at the start plus the time the pass ran, a dead row at the start
       of the pass that follows it, and stores `computed_at` on the same time. N-1 takes a
       pass's start from the clock after the tick's earlier work and closes its row at the
