@@ -503,7 +503,12 @@ async def write_contrast_reflection(
 ) -> str:
     """One `reflection` memory per contrasted failed session, through the
     normal memory.set path (blacklist, embedding, provenance) under the
-    session's identity. Returns the memory_key."""
+    session's identity. Returns the memory_key. The pass runs in no request:
+    the proposal is judged in the label scope of no principal
+    (`namespace_labels.unattended_loader`), beside only the rows every reader
+    of the namespace reads."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
     from server.memory.app.write import handle_memory_set
 
     key = f"{REFLECTION_KEY_PREFIX}{neg_session}"
@@ -517,7 +522,10 @@ async def write_contrast_reflection(
     }
     from server.memory.domain.provenance import pipeline_actor
 
-    with pipeline_actor("process:session_contrast"):
+    with (
+        pipeline_actor("process:session_contrast"),
+        label_scope.judged_as(namespace_labels.unattended_loader()),
+    ):
         await handle_memory_set(
             MemorySetInput(
                 org=org,

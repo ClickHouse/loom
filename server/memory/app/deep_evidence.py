@@ -50,6 +50,7 @@ from typing import Any, Final
 
 from server.code.domain.spread import spread_in_order
 from server.core import label_scope, request_work
+from server.core.ch import decision_reads, sequential_reads
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.source_corpus import LostCorpus
@@ -507,13 +508,16 @@ async def _joined_under(
     """The links of the memories `hits` name, stored under `name`, joined to their turns
     (`join_links_to_evidence`), with the keys of the records that cite each memory
     (`memory_terms`). The links are read under the names `named_memories.link_names`
-    gives, and each link's turn under the names `named_memories.link_turns` gives it."""
+    gives, and each link's turn under the names `named_memories.link_turns` gives it. The
+    links read is sequential with the decision settings (`apart_turns.retire_links`;
+    docs/architecture/labels.md)."""
     base: dict[str, Any] = {"org": search_input.org, "linked": link_names(name)}
     in_scope = scope_and(read_scope, base)
     params = {**base, "ns": name}
     by_key, by_id, cited = memory_terms(hits, search_input, params)
     links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, params)
-    links = await client.query_all(links_sql, params=params)
+    with sequential_reads(), decision_reads():
+        links = await client.query_all(links_sql, params=params)
     pairs = sorted({turn for r in links if r.get("evidence_id") for turn in _turns_of(r)})
     evidence = (
         await client.query_all(_evidence_sql(in_scope), params={**base, "pairs": pairs})
@@ -552,17 +556,17 @@ async def fetch_raw_evidence(
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(namespace, memory_key, evidence_id)` by
-    `LIMIT 1 BY`, the memory and tombstone filters outside), then the evidence rows the
-    links name (a read of `memory_evidence` by `(namespace, evidence_id)`, latest version
-    per pair, tombstone outside; the 256-row granules keep the read to the rows asked
-    for). The join is done here, and rows are ranked per memory with scoped support types
-    first and a real span before a (0,0) one, then oldest first — the order a one-statement
-    FINAL JOIN FINAL gives, so the caps below see the same rows. The row cap bounds the
-    rows that can open, those of every name together, a row of each memory in turn
-    (`spread_in_order`), so a memory of many links leaves the others a share. The character
-    caps, per memory and in total, which both count a turn as the block the turns render to
-    holds it, are applied in Python (`_bounded_turns`) so the statements stay simple and
-    the caps are exact.
+    `LIMIT 1 BY`, the memory and tombstone filters outside, at sequential consistency with
+    the decision settings), then the evidence rows the links name (a read of
+    `memory_evidence` by `(namespace, evidence_id)`, latest version per pair, tombstone
+    outside; the 256-row granules keep the read to the rows asked for). The join is done
+    here, and rows are ranked per memory with scoped support types first and a real span
+    before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
+    gives, so the caps below see the same rows. The row cap bounds the rows that can open,
+    those of every name together, a row of each memory in turn (`spread_in_order`), so a
+    memory of many links leaves the others a share. The character caps, per memory and in
+    total, which both count a turn as the block the turns render to holds it, are applied
+    in Python (`_bounded_turns`) so the statements stay simple and the caps are exact.
     """
 
     org, namespace = search_input.org, search_input.namespace

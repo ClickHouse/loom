@@ -673,6 +673,48 @@ _STATEMENTS: list[Any] = [
         for marked in (False, True)
         for name, scope in (("shadow", _SHADOW_READ), ("removals-unread", _REMOVALS_UNREAD))
     ),
+    *(
+        pytest.param(
+            lambda parked=parked: pg_memory.unpublished(
+                "o",
+                ["n", "n~derived"],
+                pg_memory.SEARCHED,
+                marked=True,
+                scope=_REMOVALS_UNREAD,
+                parked=parked,
+            ),
+            id=f"unpublished-parked-{parked}",
+        )
+        for parked in ("heads", "history")
+    ),
+    *(
+        pytest.param(
+            lambda marked=marked: pg_memory.unpublished_any(
+                "o", ["n", "n~derived"], pg_memory.SEARCHED, marked=marked, parked=marked
+            ),
+            id=f"unpublished-any-{marked}",
+        )
+        for marked in (False, True)
+    ),
+    *(
+        pytest.param(
+            lambda kind=kind: pg_memory.parked_among("o", "n", [4, 5], pg_memory.SEARCHED, kind),
+            id=f"parked-among-{kind}",
+        )
+        for kind in ("heads", "history")
+    ),
+    *(
+        pytest.param(
+            lambda tables=tables: pg_memory.other_sets_unpublished(
+                "o", "n~derived", {1, 2}, tables
+            ),
+            id=f"other-sets-unpublished-{name}",
+        )
+        for name, tables in (
+            ("key", {"loom.memory"}),
+            ("chunk", {"loom.memory", "loom.memory_chunks"}),
+        )
+    ),
 ]
 
 
@@ -690,7 +732,12 @@ async def test_a_marker_or_wait_statement_names_every_value_it_binds_and_no_othe
         sent.append((sql, args))
         return []
 
+    async def fetchval(sql: str, *args: Any) -> bool:
+        sent.append((sql, args))
+        return False
+
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
     monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
     await call()
     assert sent

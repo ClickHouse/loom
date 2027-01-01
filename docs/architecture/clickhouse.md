@@ -5189,7 +5189,12 @@ requests](memory-architecture.md#change-requests)), the document bucket's walk a
 erasure, a skill save's compare-and-set and per-namespace bounds ([skill
 packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
 publish another replica acknowledged decides what `skill.get` serves; [skill
-packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
+packages](skills.md#reading-team-skills)), the retirement of a memory's links to the turns
+a capture stored beside it in a derived shadow and the reads of those links by
+`memory.evidence`, `memory.ask`'s deep pass and search's source passages, which judge a
+link in the same statement by the memory's newest version in `loom.memory` and serve it
+only when they see that version and every retirement acknowledged before it, under either
+authority ([labels](labels.md#outcomes)), the order of a namespace's vector index resets
 and the state read of a write an erasure overtook ([the state
 table](#the-index-row-is-written-first); under the Postgres authority that state is
 Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
@@ -5212,15 +5217,17 @@ read-your-writes window
 ([conversation state](storage-layout.md#conversation-state)). They hold exactly on
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
-`loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
+`loom doctor`'s `replica_consistency` line warns while `loom.task_events`,
 `loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
-`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
-`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
-Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
-check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer. Nor does a text write's settle: on such a cluster it asks every
-replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
-the write's chunks when one does not answer.
+`loom.skill_reviews`, `loom.memory_change_requests`, `loom.memory`,
+`loom.memory_belief_sources` or `loom.audit_log`, under the ClickHouse authority
+`loom.auth_attempts`, `loom.signing_keys`, `loom.tasks` or `loom.chunk_vector_state`, and
+under the Postgres authority `loom.memory_code_link_queue`, `loom.code_index_state` or
+`loom.conversation_states`, has more than one. A save's tombstone check does not rest on
+this: on such a cluster it asks every replica and refuses the save when one does not
+answer. Nor does a text write's settle: on such a cluster it asks every replica
+`LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps the
+write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
@@ -5498,8 +5505,19 @@ dependents), the pages that copy an erasure's refusals into a restored Postgres
 (`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
 refusal cache loads, the pattern a remove or a sweep finds by id and the regexes of the
 scope an add is capped by, `server/memory/store/blacklist.py`), the keyed revision lookup
-of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
+of a memory update resend, the reads that decide which of a memory's links to the turns a
+capture stored beside it in a derived shadow are retired (the links
+`apart_turns.retire_links` reads, and the heads that `evidence.unlink_moved`,
+`projection_failures._retry_apart_links`, a restore's `snapshot_rows.ShadowHeads.read`, a
+rollback's `namespace_rollback._reinstated` and a copy rule's `copy_ops.copy_heads` read,
+Postgres statements under the Postgres authority, where a capture and the repair also read
+ClickHouse's head versions of those rows before they link them) and the reads of those
+links that decide which turns `memory.evidence`, `memory.ask`'s deep pass and search's
+source passages serve
+(`evidence_reads._belief_links`, `deep_evidence._joined_under`,
+`payload._source_passages`), each ClickHouse statement at sequential consistency
+([labels](labels.md#outcomes)), the read of the instance transfers' org index a reconcile
+after a Postgres restore ends a transfer by, the byte step of a user's erasure
 (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
 own originals and whose counts decide which originals and rows are deleted, and the reads
 of the keys by which four steps of a user's erasure delete the cached answers and

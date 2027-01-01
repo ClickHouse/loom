@@ -154,7 +154,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         found = [state["heads"][k] for k in keys if k in state["heads"]]
         return [h for h in found if h.sensitivity != "high"]
 
-    async def admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def admit(org: str, namespaces: list[str], *, owed: int, **_kw: object) -> bool:
         from server.memory.store import pg_memory
 
         assert (org, namespaces, owed) == ("o", ["n"], pg_memory.MEMORY_ROW)

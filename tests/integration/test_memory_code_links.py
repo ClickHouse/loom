@@ -430,7 +430,7 @@ async def test_code_read_checks_the_served_memory_against_the_link(env, monkeypa
     await _pass()
     listing = MemoryForFileInput(org=ORG, namespace=MEM, path=reader, extra_namespaces=[TRUNK])
     old_links = await for_file._linked(listing, reader, [MEM, TRUNK])
-    assert old_links and old_links[mid][0]["qualified_name"].endswith("fetch_page")
+    assert old_links and old_links[MEM, mid][0]["qualified_name"].endswith("fetch_page")
     rewritten = await handle_memory_update_by_id(
         MemoryUpdateByIdInput(org=ORG, memory_id=mid, value="`Reader.read_rows` keeps the limit.")
     )

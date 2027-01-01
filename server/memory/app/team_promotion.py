@@ -72,7 +72,8 @@ async def _supported(org: str, namespace: str, rows: list[Any], ch: Any) -> set[
 
 async def _groups(org: str, namespace: str, hashes: list[str], ch: Any) -> dict[str, list[str]]:
     if pg.enabled():
-        # A parked delivery may hold another copy that rules out publication.
+        # A parked delivery may hold another copy that rules out publication. Every copy
+        # decides, whoever reads it, so every revision is waited for.
         await pg_validation.admit_review_rows(org, [namespace])
     return await proposals.promotion_groups(ch, org, namespace, hashes)
 
