@@ -685,6 +685,7 @@ async def place_imported(
             out = ranked.copy()
             out[i] = unit.model_copy(update={"score": ranked[i].score})
             out[j] = ranked[i].model_copy(update={"score": unit.score})
+            st.imported_id = unit.unit_id
             prior = st.result.score_explanation_extra
             st.result.score_explanation_extra = (
                 f"{prior}, public_import" if prior else "public_import"

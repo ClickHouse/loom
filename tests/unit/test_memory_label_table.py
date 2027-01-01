@@ -191,7 +191,7 @@ HANDED: dict[str, str] = {
     "server.memory.app.instructions_plan:read_heads": "loom.memory",
     "server.memory.app.instructions_plan:read_moved": "loom.memory",
     "server.memory.app.labelled_list:_memory_heads": "loom.memory",
-    "server.memory.app.past_time:judge": "loom.memory_versions",
+    "server.memory.app.past_time:_admits": "loom.memory_versions",
     "server.memory.store.past_time:rows_today": "loom.memory",
     "server.memory.store.upstream_reads:_ladder": "loom.memory_versions",
     "server.memory.store.upstream_reads:pg_head_versions": "loom.memory",

@@ -370,21 +370,15 @@ async def _label_judged(
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """The rows of `uris`, of `namespace`, that the label condition keeps, with their label
     columns, and apart the addresses whose newest row a label hides from the reader
-    (`documents.label_judged`), a read per form field's worth of them. A check that fails
+    (`documents.label_judged`, a read per form field's worth of them). A check that fails
     keeps no row, hides every one of `uris` and marks the answer the server's, as a check
     that could not be verified does: a replacer it could not judge may be one a label
     hides, whose failed read must leave the page's links served and no `degraded` entry."""
-    kept: dict[str, dict[str, Any]] = {}
-    hidden: set[str] = set()
     try:
-        for part in ch_params.chunks(uris):
-            rows, out = await documents.label_judged(org, namespace, part, deleted_heads=True)
-            kept |= rows
-            hidden |= out
+        return await documents.label_judged(org, namespace, uris, deleted_heads=True)
     except Exception:  # noqa: BLE001 — a replacer no check judged is hidden, never fails the page
         fail_closed.note_answered_unverified()
         return {}, set(uris)
-    return kept, hidden
 
 
 def _chosen(
