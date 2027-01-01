@@ -270,8 +270,9 @@ async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[
     """The rows of `target` and its shadow that carry each of `entries` in
     `reach_removed`, in one statement over every counted table: the head rows
     (`LABELLED_TABLES`), whose dependent rows go with them, or, for an entry no head
-    carries, the other rows that do (the module's docstring lists them). An entry no row carries is absent. Raises when the count fails or runs
-    past its time: nothing is left half counted."""
+    carries, the other rows that do (the module's docstring lists them). An entry no row
+    carries is absent. Raises when the count fails or runs past its time: nothing is left
+    half counted."""
     wanted = sorted(set(entries))
     if not wanted:
         return {}
