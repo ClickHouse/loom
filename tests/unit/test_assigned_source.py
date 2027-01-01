@@ -21,12 +21,7 @@ import pytest
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
-from server.core.errors import (
-    LoomServerError,
-    ValidationError,
-    classified,
-    handler_failure_detail,
-)
+from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsShareAgentInput
 from server.identity.app import agent_shares
@@ -1032,9 +1027,9 @@ def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Regis
     assert registry.written == [] and registry.leases == []
 
 
-@pytest.mark.parametrize("code", ["SOURCE_EXISTS", "SOURCE_QUOTA"])
+@pytest.mark.parametrize("read", ["get_source", "active_count"])
 def test_a_preview_beside_the_assignment_that_makes_the_source_describes_the_source(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch, code: str
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     """Fails when a preview that read no source, and then finds the name taken, or the
     namespace full, by the assignment that landed in between, is refused as if another
@@ -1043,11 +1038,17 @@ def test_a_preview_beside_the_assignment_that_makes_the_source_describes_the_sou
     (row,) = registry.written
     del registry.rows[row.name]
 
-    async def landed(org: str, namespace: str, name: str, **_: Any) -> None:
-        registry.rows[row.name] = row
-        raise ValidationError("the assignment landed", code=code)
+    # The assignment takes the namespace's last place: after the preview's first read of the
+    # name, or between the name check and the count.
+    monkeypatch.setattr(settings, "knowledge_sources_max_per_namespace", 1)
+    real = getattr(registry, read)
 
-    monkeypatch.setattr(source_ops, "_require_free", landed)
+    async def landed(*args: Any, **kw: Any) -> Any:
+        answer = await real(*args, **kw)
+        registry.rows[row.name] = row
+        return 1 if read == "active_count" else answer
+
+    monkeypatch.setattr(source_ops.store, read, landed)
     out = _preview()
     assert (out.source_id, out.created, out.changed) == (row.source_id, False, False)
     assert registry.written == [row]
