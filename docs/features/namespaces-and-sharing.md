@@ -2332,7 +2332,8 @@ built from changed ([living documents](./living-documents.md#the-stale-list)). A
 whose open parts are all back to the text the section was written against is not listed.
 Only the marks of the namespace's own documents that your labels let you read are counted
 and listed: a document that carries a removal you do not hold is left out as if it held
-no mark, and so is every document carrying a removal when your removals could not be read.
+no mark, and when your removals could not be read, so is every document carrying a removal
+entry you do not hold.
 A labelled document's marks, stored in the namespace's derived shadow, are listed by the
 stale list of `knowledge.list`, not here. Viewers whose labels read the same documents are
 listed the same sections, the oldest mark first. Each one is an entry:

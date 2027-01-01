@@ -17,8 +17,10 @@ folds the rows and bytes each read into the request.
 A defect these fail on: a count, a worklist entry, a `Server-Timing` or a ledger row that
 tells a namespace holding a document hidden from the caller, with an open mark, from one
 that holds none: a document under the namespace's name carrying a removal the caller does
-not hold, one carrying any removal where the removals could not be read, or another label
-set's document in the derived shadow.
+not hold, one carrying, while the removals are unread, an entry whose holder the caller
+does not hold, or another label set's document in the derived shadow. Also: a row's
+`open_marks` that counts a withheld document's mark, which its drafts count leaves out,
+or a count over more names than one form field that drops a piece.
 """
 
 from __future__ import annotations
@@ -42,6 +44,8 @@ from server.identity.api.models import _MineEntry
 from server.identity.app import namespace_membership
 from server.knowledge.app import copy_freshness
 from server.knowledge.app import worklist as knowledge_worklist
+from server.knowledge.domain.assigned_source import COPY_ADDRESSES
+from server.knowledge.store import document_marks
 from server.memory.domain.worklist import Caller
 from server.observability import degradations
 from server.observability.event_args import request_work_columns
@@ -317,3 +321,86 @@ async def test_a_list_mine_row_whose_label_state_is_unread_carries_no_count(
     answered = await _review_counts(world([SERVED]), monkeypatch)
     assert answered.answer == (None, None)
     assert any("review_counts_unread" in str(note) for note in answered.degraded)
+
+
+@pytest.mark.document_drafts
+async def test_a_readable_shadow_documents_mark_is_counted_by_neither_read(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both reads count the marks under the namespace's own name alone: a document of the
+    shadow's label set 1, which the scope reads, takes no place of the worklist's count or
+    entries, nor of a row's `open_marks` or the store's counts, which name no shadow."""
+    scope_of(HIDING["reads a set"][0])
+    path = world([SERVED, (SHADOW, "r.md", 1, ())])
+    listed = await _listed(path, 10, monkeypatch)
+    assert listed.answer[:2] == (1, False)
+    assert [e.target_key for e in listed.answer[2]] == ["a.md"]
+    counted = await _answered(
+        lambda: document_marks.namespace_open_counts(ORG, [NS]), path, monkeypatch
+    )
+    assert counted.answer == {NS: 1}
+    row = await _review_counts(path, monkeypatch)
+    assert row.answer == (0, 1)
+
+
+async def test_names_past_one_form_field_are_counted_a_piece_at_a_time_and_merged(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`namespace_open_counts` over more names than one form field carries loads the
+    scope of each piece and sends one statement for it, and merges their counts: each
+    namespace counts the marks its piece's scope serves."""
+    last = "zeta"
+    names = [NS, *(f"u{i:03d}" + "x" * 200 for i in range(200)), last]
+    pieces = list(label_scope.pieces(names))
+    assert len(pieces) == 2 and NS in pieces[0] and last in pieces[1]
+    scope_of(LabelScope(targets=None, unheld={NS: ("other",), last: ("other",)}, org=ORG))
+    loaded: list[tuple[str, ...] | None] = []
+    load = label_scope._loader
+    assert load is not None
+
+    async def recorded(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loaded.append(targets)
+        return await load(org, targets)
+
+    monkeypatch.setattr(label_scope, "_loader", recorded)
+    docs: list[Doc] = [
+        SERVED,
+        (NS, "d.md", 0, ("other",)),
+        (last, "b.md", 0, ()),
+        (last, "e.md", 0, ("other",)),
+    ]
+    counted = await _answered(
+        lambda: document_marks.namespace_open_counts(ORG, names), world(docs), monkeypatch
+    )
+    assert counted.answer == {NS: 1, last: 1}
+    assert loaded == [tuple(piece) for piece in pieces]
+    assert len(counted.held) == len(pieces)
+
+
+@pytest.mark.document_drafts
+async def test_a_list_mine_rows_open_marks_count_no_withheld_document(
+    world: Callable[[Sequence[Doc]], Path],
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row's `open_marks` leaves out a withheld document's marks, as its drafts count
+    leaves out the document: both counts take the one withhold read of the row's
+    namespaces. Here the copy stamps of the namespace could not be read, so every copy
+    address there is withheld."""
+    scope_of(LabelScope(targets=(NS,)))
+    path = world([SERVED, (NS, f"{COPY_ADDRESSES}wiki/p.md", 0, ())])
+    assert (await _review_counts(path, monkeypatch)).answer == (0, 2)
+    reads: list[list[str]] = []
+
+    async def unread_stamps(org: str, namespaces: Any, **_: Any) -> copy_freshness.Withheld:
+        reads.append(list(namespaces))
+        return copy_freshness.Withheld(unread=frozenset({NS}))
+
+    monkeypatch.setattr(copy_freshness, "withheld", unread_stamps)
+    held = await _review_counts(path, monkeypatch)
+    assert held.answer == (0, 1)
+    assert reads == [[NS]]

@@ -858,18 +858,22 @@ async def event_namespaces_page(
 
 
 async def namespace_open_counts(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """namespace -> its open marks a person can act on (no tombstone, not of returned
-    parts alone) on the documents the request is served (`_alarming`), for those of
-    `namespaces` that hold one: one grouped read over prefixes of the open table's key per
-    piece of the names a form field carries (`label_scope.pieces`), under that piece's
-    scope."""
+    parts alone) on the documents `exclude` keeps and the request is served (`_alarming`),
+    for those of `namespaces` that hold one: one grouped read over prefixes of the open
+    table's key per piece of the names a form field carries (`label_scope.pieces`), under
+    that piece's scope."""
     client = ch or _default_client()
     out: dict[str, int] = {}
     for piece in label_scope.pieces(namespaces):
         params: dict[str, Any] = {"org": org, "n": len(piece)}
-        served = await _alarming(org, piece, params)
+        served = await _alarming(org, piece, params, exclude)
         rows = await client.query_all(
             f"SELECT namespace, count() AS marks {served} GROUP BY namespace LIMIT {{n:UInt32}}",
             params,

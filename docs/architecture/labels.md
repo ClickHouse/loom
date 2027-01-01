@@ -1750,11 +1750,11 @@ row asked with `include_review_counts` counts them as `open_marks`
 only where the request's condition admits its document, as the stale page does
 (`document_marks._served_open_set`), over the targets' own rows (`label_scope.without_shadows`),
 since a worklist entry is addressed in the namespace and a row's drafts are counted under its own
-name: a document carrying a removal the caller does not hold, or any removal where the removals
-could not be read, takes no place of the count or the page. Each loads its scope through
-`request_work.decided_scope`, one statement per piece of the names one form field carries for the
-list's rows (`label_scope.pieces`), and label state that cannot be read fails the read: the
-worklist answers the kind as unavailable, and the list answers the row's counts as null. A
+name: a document carrying a removal the caller does not hold, or, while the removals are unread,
+any entry whose holder it does not hold, takes no place of the count or the page. Each loads its
+scope through `request_work.decided_scope`, one statement per piece of the names one form field
+carries for the list's rows (`label_scope.pieces`), and label state that cannot be read fails the
+read: the worklist answers the kind as unavailable, and the list answers the row's counts as null. A
 stewardship item's `open_marks` (`document_marks.open_counts`) and the weekly reminder's
 `stale_sections` (`open_summary`) count the marks under the namespace's own name whole: the first
 counts only the addresses whose head there the caller is served, an item the scope hides being
