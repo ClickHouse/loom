@@ -4,29 +4,32 @@ one shard runs out of buckets, the neighbour orgs' namespaces changed to the sam
 before the load; the deal writes each document's index and line offset once to the file of
 its namespace and bucket, and hashes the bytes it read, which a resume checks; the buckets
 go largest first to the loader with the fewest documents; a loader's share of each mark and
-at H2 its caps; a bucket's record counts a batch written once every batch before it landed;
-a bucket resumes only when its live documents lie within its record; each mark runs once
-every loader with a share reported it or is done; each loader in a process of its own, one
-that exits without a word stopping the load and one whose starter is gone exiting; a loader
-counts what landed, writes again what may not have, then the rest, its copies in the
-neighbour orgs too, and leaves out a capped namespace's documents past its cap; at H2 the
-buckets deal the documents each namespace writes, from a sample's chunks a document; a real
-document chunked as its batch is drawn and embedded only when the load wants it; a loader
-records its loop's lag p99 and its peak RSS, and stops once a wake comes half the Postgres
-statement timeout late; the loaders' figures add up as the legs read them; a deal that fails
-leaves no file; a resume with an erasure leg whose masking pass started is refused; and the
-load deals its buckets over the loaders, a resume keeps the deal, and a load that ended is
-read back, from figures saved whole, with no loader. Fakes stand in for the services: no
-server."""
+at H2 its caps; a bucket's record counts a batch written once every batch before it landed,
+and is saved in a thread of its own, a batch's documents drawn once its records say it was
+sent; a bucket resumes only when its live documents lie within its record; each mark runs
+once every loader with a share reported it or is done; each loader in a process of its own,
+one that exits without a word stopping the load and one whose starter is gone exiting, and
+keeping its malloc arenas few however many of its threads allocate; a loader counts what
+landed, writes again what may not have, then the rest, its copies in the neighbour orgs too,
+and leaves out a capped namespace's documents past its cap; at H2 the buckets deal the
+documents each namespace writes, from a sample's chunks a document; a real document chunked
+as its batch is drawn and embedded only when the load wants it; a loader records its loop's
+lag p99 and its peak RSS, and stops once a wake comes half the Postgres statement timeout
+late; the loaders' figures add up as the legs read them; a deal that fails leaves no file; a
+resume with an erasure leg whose masking pass started is refused; and the load deals its
+buckets over the loaders, a resume keeps the deal, and a load that ended is read back, from
+figures saved whole, with no loader. Fakes stand in for the services: no server."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
 import multiprocessing
 import os
+import platform
 import signal
 import sys
 import threading
@@ -52,6 +55,8 @@ from server.embedding import content as content_embedding
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import vector_training
 from server.settings import settings
+from tests._inner_run import run_inner
+from tests.unit._docs_tables import ROOT
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.test_bench_content_scale_hosted import (
     READY,
@@ -292,14 +297,21 @@ async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load
 ) -> None:
     embedder = TokenEmbedder(limit=64, dim=8)
     asked: list[str] = []
-    embed_many = embedder.embed_many
+    events: list[str] = []
+    embed_many, saved_whole = embedder.embed_many, loaders.saved_whole
 
     async def recorded(texts: list[str]) -> list[list[float]]:
         asked.extend(texts)
+        events.append("embedded")
         return await embed_many(texts)
+
+    def saved(path: Path, text: str) -> None:
+        events.append("saved")
+        saved_whole(path, text)
 
     monkeypatch.setattr(embedder, "embed_many", recorded)
     monkeypatch.setattr(content_embedding, "content_embedder", lambda model: embedder)
+    monkeypatch.setattr(loaders, "saved_whole", saved)
     words = ["held out query", "first document", "second document", "third document"]
     rows = [{"text": w, "path": f"repo/d{i}/f.md"} for i, w in enumerate(words)]
     path = Path(_texts(tmp_path, *rows))
@@ -309,24 +321,33 @@ async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load
     loaders.deal_texts(path, 0, 3, entries, folder, 0)
     keys = sorted({(load.namespace_of(i), 0) for i in (1, 2, 3)})
     job = _job(folder, entries, keys, spec=None, texts=str(path), model="m", batch=3)
-    progress = {k: loaders.Progress(folder, k) for k in keys}
     streams = {k: loaders.dealt_pairs(folder, k) for k in keys}
+    told: list[int] = []
 
-    with loaders.reading(job) as reader:
+    def landed() -> None:
+        told.append(sum(loaders.read_record(folder, k).written for k in keys))
+
+    records = loaders.Records(folder, keys)
+    with loaders.reading(job) as reader, contextlib.closing(records):
         assert isinstance(reader, loaders.Texts)
         # The second document is left out: never chunked, embedded or recorded as sent.
         batches = list(
-            loaders._job_batches(job, reader, streams, progress, lambda: None, lambda i: i != 2)
+            loaders._job_batches(job, reader, streams, records, landed, lambda i: i != 2)
         )
         assert [b.chunks for b in batches] == [[(1, ["first document"]), (3, ["third document"])]]
-        assert asked == []  # embedded only once its documents are awaited
+        assert events == []  # saved as sent and embedded once its documents are awaited
         docs = await batches[0].documents()
+        # Each of its buckets' records saved as sent before anything of it was embedded.
+        assert events.index("embedded") == events.count("saved") == len(keys)
+        assert sum(loaders.read_record(folder, k).sent for k in keys) == 2
+        await batches[0].landed()
 
     assert asked == ["first document", "third document"]
     assert [(d.index, d.directory) for d in docs] == [(1, "repo/d1"), (3, "repo/d3")]
     want = corpus.unit(np.asarray([unit_vector("first document", 8)], dtype=np.float32))
     assert np.allclose(docs[0].vectors, want)
-    assert sum(p.record.sent for p in progress.values()) == 2
+    # The batch is told as landed once its records say so.
+    assert told == [2]
 
 
 async def test_a_reader_counts_each_documents_chunks_as_its_batch_draws_them() -> None:
@@ -368,24 +389,43 @@ def test_at_h2_a_loaders_cap_is_its_share_of_a_full_shard_rounded_up() -> None:
 
 
 # --- a bucket's record --------------------------------------------------------------------
-def test_a_buckets_record_counts_a_batch_written_once_every_batch_before_it_landed(
-    tmp_path,
+async def test_a_buckets_record_counts_a_batch_written_once_every_batch_before_it_landed(
+    tmp_path, monkeypatch
 ) -> None:
     key = (FIXED, 1)
-    progress = loaders.Progress(tmp_path, key)
-    first, second = progress.send(3, 7), progress.send(2, 4)
-    assert loaders.read_record(tmp_path, key) == loaders.Record(written=0, rows=0, sent=5)
+    threads: set[int] = set()
+    saved_whole = loaders.saved_whole
 
-    progress.land(second)  # a write may still hold the first batch
-    assert loaders.read_record(tmp_path, key) == loaders.Record(0, 0, 5)
-    progress.land(first)
-    assert loaders.read_record(tmp_path, key) == loaders.Record(5, 11, 5)
+    def saved(path: Path, text: str) -> None:
+        threads.add(threading.get_ident())
+        saved_whole(path, text)
 
-    # A batch sent and never known to land, then written again by the next loader.
-    loaders.Progress(tmp_path, key).send(2, 3)
-    again = loaders.Progress(tmp_path, key)
-    assert again.record == loaders.Record(5, 11, 7)
-    again.caught_up(3)
+    monkeypatch.setattr(loaders, "saved_whole", saved)
+    with contextlib.closing(loaders.Records(tmp_path, [key])) as records:
+        progress = records.buckets[key]
+        first, second = progress.send(3, 7), progress.send(2, 4)
+        assert loaders.read_record(tmp_path, key) == loaders.Record()  # saved once asked
+        await records.save([key])
+        assert loaders.read_record(tmp_path, key) == loaders.Record(written=0, rows=0, sent=5)
+
+        progress.land(second)  # a write may still hold the first batch
+        await records.save([key])
+        assert loaders.read_record(tmp_path, key) == loaders.Record(0, 0, 5)
+        progress.land(first)
+        await records.save([key])
+        assert loaders.read_record(tmp_path, key) == loaders.Record(5, 11, 5)
+
+        # A batch sent and never known to land.
+        progress.send(2, 3)
+        await records.save([key])
+    # Each save ran in a thread of its own: the loop never waits on the disk.
+    assert len(threads) == 1 and threading.get_ident() not in threads
+
+    # The next loader writes it again.
+    with contextlib.closing(loaders.Records(tmp_path, [key])) as again:
+        assert again.buckets[key].record == loaders.Record(5, 11, 7)
+        again.buckets[key].caught_up(3)
+        await again.save([key])
     assert loaders.read_record(tmp_path, key) == loaders.Record(7, 14, 7)
     assert [p.name for p in tmp_path.iterdir()] == [loaders.record_path(tmp_path, key).name]
     assert loaders.read_record(tmp_path, (FIXED, 2)) == loaders.Record()
@@ -556,6 +596,68 @@ def test_a_loader_exits_once_the_process_that_started_it_is_killed() -> None:
     while _running(loader) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _running(loader)
+
+
+# A loader process whose work starts 30 threads that each allocate, as its embedding and
+# writer threads do, then counts the process's glibc malloc arenas, a heap each in
+# `malloc_info`'s report. "uncapped" leaves the arenas as glibc sets them.
+_ARENAS = """
+import ctypes, queue, sys, threading
+from pathlib import Path
+from bench import content_scale_loaders as loaders
+
+def arenas():
+    libc = ctypes.CDLL("libc.so.6")
+    libc.fopen.restype = ctypes.c_void_p
+    libc.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    libc.malloc_info.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    libc.fclose.argtypes = [ctypes.c_void_p]
+    f = libc.fopen(sys.argv[2].encode(), b"w")
+    libc.malloc_info(0, f)
+    libc.fclose(f)
+    return Path(sys.argv[2]).read_text().count("<heap nr=")
+
+async def work(*_):
+    allocated = threading.Barrier(31)
+    def allocate():
+        kept = [bytearray(32 * 1024) for _ in range(8)]
+        allocated.wait()
+        allocated.wait()
+    threads = [threading.Thread(target=allocate) for _ in range(30)]
+    for t in threads:
+        t.start()
+    allocated.wait()
+    n = arenas()
+    allocated.wait()
+    for t in threads:
+        t.join()
+    return {"arenas": n}
+
+if sys.argv[1] == "uncapped":
+    loaders.fewer_arenas = lambda: None
+loaders._loader = work
+job = loaders.Job(
+    number=0, buckets=(), entries={}, total=0, folder="", batch=1, in_flight=1,
+    training_wait=0,
+)
+reports = queue.Queue()
+loaders.loader_process(job, configured={}, reports=reports, go=None, chunks=None)
+print(reports.get()[2]["arenas"])
+"""
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="counts glibc's malloc arenas")
+def test_a_loader_keeps_its_malloc_arenas_few_however_many_of_its_threads_allocate(
+    tmp_path,
+) -> None:
+    def arenas(case: str) -> int:
+        argv = [sys.executable, "-c", _ARENAS, case, str(tmp_path / f"{case}.xml")]
+        done = run_inner(argv, cwd=ROOT)
+        assert done.returncode == 0, done.stderr
+        return int(done.stdout.split()[-1])
+
+    # glibc gives each allocating thread an arena of its own, up to eight a core.
+    assert arenas("capped") <= loaders.ARENAS < arenas("uncapped")
 
 
 def _write(log: list[tuple[Any, ...]], kind: str) -> Any:

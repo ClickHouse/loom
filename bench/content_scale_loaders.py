@@ -10,10 +10,11 @@ go to the loaders largest first, each to the loader with the fewest documents so
 (`assigned`). Each loader writes its buckets' documents in the corpus's order as
 `content_scale_hosted.load_corpus` writes them, reading a real document's line at its
 offset and embedding its own batches, and keeps a record for each bucket of the documents
-it sent and of those that landed (`Progress`). Where each namespace has a shard of its own
-(H2), a loader takes no more of a namespace's documents once its batches hold its share of
-a full shard's rows (`caps`). A loader copies each document among the load's first
-`--neighbour-documents` into each neighbour org.
+it sent and of those that landed, saved in a thread so its loop never waits on the disk
+(`Records`). Where each namespace has a shard of its own (H2), a loader takes no more of a
+namespace's documents once its batches hold its share of a full shard's rows (`caps`). A
+loader copies each document among the load's first `--neighbour-documents` into each
+neighbour org.
 
 A growth, org or sweep mark is a barrier (`barriers`): each loader holding documents of the
 first namespace stops at its share of the mark once its writes drained and lets go of the
@@ -55,6 +56,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.sharedctypes import Synchronized
@@ -182,14 +184,14 @@ def busiest(sizes: Mapping[BucketKey, int], loaders: int) -> int:
     return max(sum(sizes[k] for k in keys) for keys in assigned(sizes, loaders))
 
 
-def to_write(rung: str, documents: int, chunks_a_document: float) -> dict[str, int]:
+def to_write(rung: str, documents: int, chunks_each: float) -> dict[str, int]:
     """Each namespace's documents a load of the corpus's first `documents` writes: each one
     dealt to it, or where each namespace has a shard of its own, at most those whose chunks,
-    `chunks_a_document` each, fill a full shard's rows (`caps`)."""
+    `chunks_each` a document, fill a full shard's rows (`caps`)."""
     dealt = hosted.dealt(documents)
-    if hosted.SHARDS[rung] == 1 or not chunks_a_document:
+    if hosted.SHARDS[rung] == 1 or not chunks_each:
         return dict(dealt)
-    full = math.ceil(gates.FULL_SHARD_ROWS / chunks_a_document)
+    full = math.ceil(gates.FULL_SHARD_ROWS / chunks_each)
     return {ns: min(n, full) for ns, n in dealt.items()}
 
 
@@ -396,9 +398,9 @@ class _Sent:
 
 
 class Progress:
-    """A bucket's record as its batches are sent and land, saved at each change: `sent`
-    moves as a batch is sent, and `written` and `rows` as it lands once every batch sent
-    before it has too, so the record never counts a document a write may still hold."""
+    """A bucket's record as its batches are sent and land: `sent` moves as a batch is sent,
+    and `written` and `rows` as it lands once every batch sent before it has too, so the
+    record never counts a document a write may still hold. `Records` saves it."""
 
     def __init__(self, folder: Path, key: BucketKey) -> None:
         self.path = record_path(folder, key)
@@ -409,7 +411,6 @@ class Progress:
         self.record.sent += documents
         sent = _Sent(self.record.sent, rows)
         self.open.append(sent)
-        self.save()
         return sent
 
     def land(self, sent: _Sent) -> None:
@@ -417,17 +418,36 @@ class Progress:
         while self.open and self.open[0].landed:
             done = self.open.pop(0)
             self.record.written, self.record.rows = done.end, self.record.rows + done.rows
-        self.save()
 
     def caught_up(self, rows: int) -> None:
         """The documents sent before this process took the bucket, written now."""
         self.record.written, self.record.rows = self.record.sent, self.record.rows + rows
-        self.save()
 
-    def save(self) -> None:
-        """The record saved whole (`saved_whole`): after a crash the file holds the last
-        record saved, never an older one that sent fewer documents than may have landed."""
-        saved_whole(self.path, json.dumps(asdict(self.record)))
+
+class Records:
+    """A loader's buckets' records (`Progress`), each saved whole (`saved_whole`) as it
+    stands when its save is asked for, in a thread of their own one save after another: the
+    loop never waits on the disk, and a file ends with the last record asked for. A batch's
+    documents are written once its records say it was sent, so after a crash a record never
+    sent fewer documents than may have landed."""
+
+    def __init__(self, folder: Path, keys: Iterable[BucketKey]) -> None:
+        self.buckets = {key: Progress(folder, key) for key in keys}
+        self.disk = ThreadPoolExecutor(1)
+
+    async def save(self, keys: Iterable[BucketKey]) -> None:
+        """The records of `keys` saved as they stand now."""
+        progress = [self.buckets[k] for k in keys]
+        texts = [(p.path, json.dumps(asdict(p.record))) for p in progress]
+        await asyncio.get_running_loop().run_in_executor(self.disk, _saved_each, texts)
+
+    def close(self) -> None:
+        self.disk.shutdown()
+
+
+def _saved_each(texts: Sequence[tuple[Path, str]]) -> None:
+    for path, text in texts:
+        saved_whole(path, text)
 
 
 def saved_whole(path: Path, text: str) -> None:
@@ -541,9 +561,19 @@ def reading(job: Job) -> Iterator[Reader]:
         yield Texts(f, job)
 
 
-def _landed(sent: Sequence[tuple[Progress, _Sent]], told: Callable[[], None]) -> None:
-    for progress, one in sent:
-        progress.land(one)
+async def _sent_first(
+    records: Records, keys: Iterable[BucketKey], batch: hosted.Batch
+) -> list[corpus.Document]:
+    await records.save(keys)
+    return await batch.documents()
+
+
+async def _landed(
+    records: Records, sent: Mapping[BucketKey, _Sent], told: Callable[[], None]
+) -> None:
+    for key, one in sent.items():
+        records.buckets[key].land(one)
+    await records.save(sent)
     told()
 
 
@@ -551,13 +581,14 @@ def _job_batches(
     job: Job,
     reader: Reader,
     streams: Mapping[BucketKey, Iterator[Pair]],
-    progress: Mapping[BucketKey, Progress],
+    records: Records,
     told: Callable[[], None],
     wanted: hosted.Wanted,
 ) -> Iterator[hosted.Batch]:
     """The job's buckets' documents left to write, in the corpus's order, those the load
     wants alone (`wanted`), `--batch` at a time, each batch's recorded as sent as it is
-    drawn and as written once it landed, when `told` is called."""
+    drawn, saved before its documents are drawn, and as written once it landed, saved
+    before `told` is called."""
     merged = heapq.merge(*(zip(s, itertools.repeat(key)) for key, s in streams.items()))
     while taken := list(itertools.islice(merged, job.batch)):
         if not (kept := [(pair, key) for pair, key in taken if wanted(pair[0])]):
@@ -567,8 +598,12 @@ def _job_batches(
         rows: dict[BucketKey, list[int]] = defaultdict(list)
         for (i, _), key in kept:
             rows[key].append(len(chunks[i]))
-        sent = [(progress[key], progress[key].send(len(n), sum(n))) for key, n in rows.items()]
-        yield replace(batch, landed=functools.partial(_landed, sent, told))
+        sent = {key: records.buckets[key].send(len(n), sum(n)) for key, n in rows.items()}
+        yield replace(
+            batch,
+            documents=functools.partial(_sent_first, records, list(sent), batch),
+            landed=functools.partial(_landed, records, sent, told),
+        )
 
 
 async def let_trainer_go(entry: content_directory.Entry) -> None:
@@ -629,15 +664,14 @@ async def load_buckets(
     namespace's trainer bucket is let go if this process holds it, for the coordinator's
     checkpoint, and `at_mark` runs with the mark's number and the namespace's rows."""
     folder = Path(job.folder)
-    progress = {key: Progress(folder, key) for key in job.buckets}
     streams = {key: dealt_pairs(folder, key) for key in job.buckets}
     args = argparse.Namespace(in_flight=job.in_flight)
-    with reading(job) as reader:
+    with reading(job) as reader, contextlib.closing(Records(folder, job.buckets)) as records:
 
         def landed() -> None:
             told(sum(run.rows.values()))
 
-        batches = functools.partial(_job_batches, job, reader, streams, progress, landed)
+        batches = functools.partial(_job_batches, job, reader, streams, records, landed)
         name = fits.SELF_HOSTED if job.spec is None else fits.GENERATOR
         source = hosted.Source(name, [])
         run = hosted.Run(
@@ -652,8 +686,10 @@ async def load_buckets(
         )
         counted, again = 0, load.Loaded()
         for key, stream in streams.items():
-            n, got = await _caught_up(job, reader, run, key[0], stream, progress[key].record)
-            progress[key].caught_up(got.chunks)
+            progress = records.buckets[key]
+            n, got = await _caught_up(job, reader, run, key[0], stream, progress.record)
+            progress.caught_up(got.chunks)
+            await records.save([key])
             counted += n
             again.add(got)
         landed()

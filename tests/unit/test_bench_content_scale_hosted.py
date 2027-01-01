@@ -90,6 +90,7 @@ from server.knowledge.store import vector_codes
 from server.llm import embedding_route
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit._content_scale import generator_batches
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.test_bench_content_scale_gates import passing_model
 
@@ -106,18 +107,6 @@ def cloud_key(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, f"{name.lower()}-value")
     monkeypatch.setattr(pg, "enabled", lambda: True)
-
-
-def generator_batches(spec: corpus.Spec, total: int, batch: int) -> hosted.Batches:
-    """The generator's first `total` documents, `batch` at a time, those the load wants
-    alone: a feed for `hosted.load_corpus` as a loader's (`content_scale_loaders`)."""
-
-    def batches(wanted: hosted.Wanted) -> Iterator[hosted.Batch]:
-        for docs in corpus.batches(spec, total, batch):
-            if kept := [d for d in docs if wanted(d.index)]:
-                yield hosted.generator_batch(kept)
-
-    return batches
 
 
 FEED = generator_batches(SPEC, 40, 8)
@@ -374,10 +363,18 @@ def test_a_loaders_writes_in_flight_hold_its_loop_under_half_the_postgres_timeou
     assert [hosted.in_flight_for(s) for s in cpu] == [5, 2, 1, 8, 8]
 
 
+@pytest.mark.parametrize("neighbours", [0, max(gates.NEIGHBOUR_COUNTS)])
 async def test_with_no_in_flight_the_first_batch_writes_alone_and_its_cpu_sets_the_rest(
-    monkeypatch,
+    monkeypatch, neighbours
 ) -> None:
     run = _run(in_flight=None)
+    # The first batch copied into each neighbour org, one org after another: its copies'
+    # CPU is no part of what one batch holds the loop for.
+    run.copy_below = 1
+    run.neighbours = {
+        load.neighbour(k): {ns: SimpleNamespace(namespace=ns) for ns in load.NAMESPACES}
+        for k in range(1, neighbours + 1)
+    }
     batches, log = _sources([[(i, 1)] for i in (0, 1, 2, 10, 11, 12, 20)])
     running: list[int] = []
     most: list[int] = []
@@ -407,9 +404,9 @@ async def test_with_no_in_flight_the_first_batch_writes_alone_and_its_cpu_sets_t
 
     loaded = await hosted.load_corpus(run, batches, (), at_mark)
 
-    assert loaded["documents"] == 7
+    assert loaded["documents"] == 7 and sum(run.mirrored.values()) == neighbours
     [cpu] = measured
-    assert cpu >= 0.02 and loaded["batch_cpu_s"] == cpu and loaded["in_flight"] == 3
+    assert 0.02 <= cpu < 0.04 and loaded["batch_cpu_s"] == cpu and loaded["in_flight"] == 3
     # The second batch is drawn once the first landed; three write at once after it.
     assert log.index("wrote 0") < log.index("batch 1")
     assert most[0] == 1 and max(most) == 3

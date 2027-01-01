@@ -378,15 +378,19 @@ def legs(args: argparse.Namespace) -> tuple[str, ...]:
 Wanted = Callable[[int], bool]  # whether the load still wants the document of an index
 
 
+async def _nothing() -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class Batch:
     """A batch of the corpus: each document's index and chunks, `documents`, which gives
     the documents with their vectors, embedded only when it is awaited, and `landed`,
-    called once its writes are done."""
+    awaited once its writes are done."""
 
     chunks: list[tuple[int, list[str]]]
     documents: Callable[[], Awaitable[list[corpus.Document]]]
-    landed: Callable[[], None] = lambda: None
+    landed: Callable[[], Awaitable[None]] = _nothing
 
     def rows(self, namespace: str) -> int:
         """The chunks of the batch's documents that `namespace` holds."""
@@ -972,16 +976,18 @@ async def load_corpus(
     each batch's namespaces at once, the next batch drawn and embedded while those write,
     and each of index below `Run.copy_below` into each neighbour org's namespace of the same
     name. With no `--in-flight`, the first batch is written alone and the CPU it took of the
-    loop's thread sets how many go at once after it (`in_flight_for`): a content write
-    builds its batch on the loop. Once the batches sent take the first namespace's rows past
-    each of `marks`, the writes in flight drain and `at_mark` runs with the mark, the load
-    waiting; a mark the load never reaches is left out. A namespace takes no documents once
-    the batches sent hold its cap's rows (`Run.caps`), and those left out are counted. The
-    cap counts the ladder's own rows: the neighbours' copies of a namespace are on its shard
-    beside them."""
+    loop's thread, its copies' left out, sets how many go at once after it
+    (`in_flight_for`): a content write builds its batch on the loop, and a batch's copies
+    are written one org after another after it. Once the batches sent take the first
+    namespace's rows past each of `marks`, the writes in flight drain and `at_mark` runs
+    with the mark, the load waiting; a mark the load never reaches is left out. A namespace
+    takes no documents once the batches sent hold its cap's rows (`Run.caps`), and those
+    left out are counted. The cap counts the ladder's own rows: the neighbours' copies of a
+    namespace are on its shard beside them."""
     pending = sorted(marks)
     in_flight: int | None = run.args.in_flight
     batch_cpu_s: float | None = None
+    copies_cpu_s = 0.0  # the loop's CPU while a batch's copies were written
     done, started = load.Loaded(), time.monotonic()
     shown = started
     # Each namespace's rows in the batches sent, from the rows the run holds already: a
@@ -1001,7 +1007,7 @@ async def load_corpus(
     drawn = batches(wanted)
 
     async def write(batch: Batch) -> None:
-        nonlocal shown
+        nonlocal shown, copies_cpu_s
         docs = await batch.documents()
         by = _by_namespace(docs)
         found = await asyncio.gather(
@@ -1013,8 +1019,10 @@ async def load_corpus(
             for d in written:
                 run.count(ns, d.index, d.directory, len(d.texts))
         run.chunks = done.chunks
+        cpu = time.thread_time()
         await mirror(run, [d for d in docs if d.index < run.copy_below])
-        batch.landed()
+        copies_cpu_s += time.thread_time() - cpu
+        await batch.landed()
         done.seconds = time.monotonic() - started
         if time.monotonic() - shown > PROGRESS_S:
             shown = time.monotonic()
@@ -1033,11 +1041,15 @@ async def load_corpus(
                 return
         ended = True
 
+    def own_cpu() -> float:
+        """The loop's CPU so far, the copies' left out."""
+        return time.thread_time() - copies_cpu_s
+
     while not ended:
-        cpu = time.thread_time()
+        cpu = own_cpu()
         await load.bounded(writes(), in_flight or 1)
         if in_flight is None and not ended:
-            batch_cpu_s = time.thread_time() - cpu
+            batch_cpu_s = own_cpu() - cpu
             in_flight = in_flight_for(batch_cpu_s)
         while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))

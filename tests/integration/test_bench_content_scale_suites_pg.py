@@ -32,7 +32,7 @@ from server.settings import settings
 from tests.integration._content_shards import Shards, _org_ids_apart, writer_shards
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
-from tests.unit.test_bench_content_scale_hosted import generator_batches
+from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
 

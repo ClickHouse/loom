@@ -2819,9 +2819,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   loader's loop, and a Postgres statement waiting on the loop past `pg_statement_timeout_ms`
   fails as if Postgres did not answer. With no `--in-flight`, a loader writes its first
   batch alone and then keeps as many in flight as that batch's CPU on the loop fits in half
-  the timeout, at least one and at most eight. Each loader wakes its loop every 50 ms and
-  stops the run, naming the lag, once a wake comes half the timeout late: lower `--batch` or
-  `--in-flight`.
+  the timeout, at least one and at most eight; the CPU of its copies into the neighbour
+  orgs, written one org after another, is left out. Each loader wakes its loop every 50 ms
+  and stops the run, naming the lag, once a wake comes half the timeout late: lower
+  `--batch` or `--in-flight`.
 - On 10^4 long web pages of about 10.6 windows each, with the fake embedder, a loader spends
   about 104 ms of CPU a document (`cpu_s_a_document`), 15 ms of it the embedder's, and about
   90 ms on its loop, so a batch's CPU fits half the default 5-second timeout at about 25
@@ -2846,21 +2847,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   offset, writes its buckets' documents in the corpus's order as described above, embeds its
   own batches as text stored in the ladder's org, so the org's `content` embedding route
   carries them, and keeps a record for each bucket of the documents it sent and those that
-  landed, flushed to the disk at each change. At rung `H2` a loader takes no more of a
-  namespace's documents once its batches hold its share of a full shard's rows, as its share
-  of the namespace's documents, and copies each of the load's first `--neighbour-documents`
-  into each neighbour org. A checkpoint of the first namespace is a barrier: each loader
-  that holds documents of it stops at its share of the mark once its writes drained, and
-  lets go of the bucket whose writer trains the slice; the run takes that bucket, measures
-  the point, lets it go again, and then lets the loaders go on. The results record the deal
-  (the digest and length of the bytes of `--texts` it read, or the generator's spec, the
-  documents, queries, seed and services, each namespace's buckets and each bucket's
-  documents) and the loaders' CPU seconds a document they wrote afresh (`cpu_s_a_document`),
-  and for each loader its writes in flight, its loop's lag p99 (`lag_p99_s`) and its peak
-  RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved whole in the
-  deal folder (`loaded.json`), with the load's window from its deal to its end. A fresh run
-  refuses a `--deal-dir` that holds an earlier run's files: remove it or name another; a
-  deal that fails removes the files it wrote.
+  landed, flushed to the disk at each change in a thread, so its loop never waits on the
+  disk; a batch is written once its records say it was sent. At rung `H2` a loader takes no
+  more of a namespace's documents once its batches hold its share of a full shard's rows, as
+  its share of the namespace's documents, and copies each of the load's first
+  `--neighbour-documents` into each neighbour org. A checkpoint of the first namespace is a
+  barrier: each loader that holds documents of it stops at its share of the mark once its
+  writes drained, and lets go of the bucket whose writer trains the slice; the run takes
+  that bucket, measures the point, lets it go again, and then lets the loaders go on. The
+  results record the deal (the digest and length of the bytes of `--texts` it read, or the
+  generator's spec, the documents, queries, seed and services, each namespace's buckets and
+  each bucket's documents) and the loaders' CPU seconds a document they wrote afresh
+  (`cpu_s_a_document`), and for each loader its writes in flight, its loop's lag p99
+  (`lag_p99_s`) and its peak RSS (`peak_rss_mb`). Once every loader is done, the load's
+  figures are saved whole in the deal folder (`loaded.json`), with the load's window from
+  its deal to its end. A fresh run refuses a `--deal-dir` that holds an earlier run's files:
+  remove it or name another; a deal that fails removes the files it wrote.
 - A loader exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
   before `--resume`, or a loader finds its bucket still held.

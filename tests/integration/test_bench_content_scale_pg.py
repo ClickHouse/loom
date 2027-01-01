@@ -98,7 +98,7 @@ from tests.integration._content_shards import Shards, settle_term_changes, write
 from tests.integration._resources import unique_org
 from tests.integration.test_content_writers_pg import _namespace
 from tests.integration.test_vector_training_pg import _train
-from tests.unit.test_bench_content_scale_hosted import generator_batches
+from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
 
@@ -592,9 +592,8 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A loader's peak RSS after 4,000 documents within 20% of its peak after 800, each load
-    in a loader of its own: nothing is kept for a document once its batch lands, and the
-    memory a batch freed is used again (`loaders.fewer_arenas`). Five times the documents,
-    as many as the test's ClickHouse holds the rows of."""
+    in a loader of its own: nothing is kept for a document once its batch lands. Five times
+    the documents, as many as the test's ClickHouse holds the rows of."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rss"))
     monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
     monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
