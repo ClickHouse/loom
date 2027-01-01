@@ -36221,7 +36221,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mcp_worker_setup_link.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1366. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
+1367. **A guarded `knowledge.update_metadata` and a guarded `knowledge.bulk_add` entry
       below a head ClickHouse does not hold say so in their `note`** (no migration, no
       setting, no stored form; the answer field `note` of a `knowledge.bulk_add` entry's
       outcome; `writes._edit_under_claim`, `writes._entry_settled`,
