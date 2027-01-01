@@ -36838,7 +36838,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_decision_strata_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1384. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
+1386. **A delete, a write and `knowledge.inspect` read a moved document's tombstone as no
       document for a caller who does not read the moved row** (no migration, no setting,
       no wire field; no stored row changes shape; `documents.moved_away`,
       `documents.moved_and`, `documents.judges_deleted_heads`). On N, where the caller is
