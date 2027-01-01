@@ -37805,6 +37805,101 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       drafts by their address again. `tests/unit/test_draft_reads_own_label.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1415. **`knowledge.inspect` counts a source once, by the document row its caller is
+      served, and leaves out a moved document's tombstone while the moved row waits on
+      its publication** (no migration, no setting, no wire field; no stored row changes
+      shape; `inspect._per_source`, `documents._moved_unpublished`). On N the job reads
+      behind `knowledge.inspect`'s ingestion figures, its sources without a document and
+      a listed document's jobs, and `namespace.tune`'s format-unavailable sources, join a
+      source's jobs to the one document row the caller is served at its address. N-1
+      joins them to every row the caller reads there: a reader of the set at a moved
+      address, or a person whose kept version stands beside the shared document, is
+      answered each such source twice in the counts and the listed jobs, and may find it
+      among the sources without a document or the format-unavailable ones by the row it
+      is not served. Under the Postgres authority N also judges the addresses whose head
+      under the derived shadow is owed to ClickHouse by the committed heads, once a
+      request and as private work, and leaves a moved document's tombstone out where a
+      caller who does not read the moved row finds the address empty; N-1 counts that
+      tombstone as a deleted document until the moved row reaches ClickHouse. While
+      Postgres does not answer, or more than 1,000 heads of the derived shadow wait on
+      their publication, in an org that may hold labelled rows, N names the sections
+      that judge such a tombstone in `skipped`, and N-1 answers them from ClickHouse.
+      Where the caller reads one row at each address, no moved row waits on its
+      publication and Postgres answers, both builds answer the same. Rows either build
+      wrote stay as written, so a rollback needs no step.
+      `tests/unit/test_knowledge_inspect_sql.py` and
+      `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1416. **An erasure step is recorded once every replica has applied its deletes, and a
+      saga's census waits for every replica** (no migration, no setting, no stored form, no
+      wire field; `mutations.wait_for_mutation`, `find_pending_mutation`, `latest_mutation`
+      and `wait_for_saga_done` through `mutations.replica_cluster`, `ch.marked_mutations`,
+      `saga_steps.every_replica_done`, `saga_steps.pass_cut`, `mutations.ReplicaUnreachable`,
+      `mutations.WaitCut`, `org_scope.delete_running` and `count_orgs`,
+      `steps_index_vectors.EVERY_REPLICA`).
+      N reads every replica's `system.mutations` for a step's mutation, its probe before a
+      send included, and counts the mutation done once each replica lists it done, with a
+      failure any of them reports. Every mutation of rows N sends inside a saga carries the
+      saga's mark, and before the census, a released hold's residue read and a reconcile's
+      census, a speaker erasure's replay included, N waits, for up to
+      `saga_steps.CENSUS_WAIT_S`, until no command carrying it is pending on any replica of
+      any table. Inside a worker pass each of N's waits for a mutation ends a minute before
+      the pass's deadline, or at a released hold's leg's share of the pass. A step run again
+      that counts no row on the replica it reads still holds the census while another
+      replica runs the first run's delete. An erasure's partition drop lists the table's
+      partitions on every replica and waits for every active replica, and for no inactive
+      one; an org deletion's check for
+      a delete still running asks every replica and counts one a replica does not list yet
+      as running, and its count of `loom.namespaces` reads every replica; the retention and
+      patch-fold workers count a mutation they find by `latest_mutation` done the same way,
+      leaving out a replica that does not answer, which still counts against its being
+      done. Under N a replica that does not answer an erasure's read, a partition drop an
+      inactive replica leaves unfinished, or a wait its pass cut, gives the saga's attempt
+      back, and a replica that refuses the read or a wait that runs out its own limit
+      counts it; the recovery pass starts no saga in its last minute. N-1
+      reads the replica its statement reaches, so on a self-hosted replicated cluster a
+      step N-1 runs can be recorded, and its saga completed, while another replica has not
+      applied the step's mutation and serves the rows to a read it reaches, until that
+      replica applies it. N finds a command N-1 sent that some replica still runs and
+      waits for it rather than sending another, and its census waits for the commands N-1
+      tagged with the saga; a statement N-1 sent with `mutations_sync = 2` carries no mark,
+      and a step N-1 recorded is not waited for again. On ClickHouse Cloud every replica
+      lists the one shared command, and N's reads ask every replica of the cluster, where
+      N-1 asks one. On one server both builds answer alike. A rollback needs no step.
+      `tests/unit/test_erasure_mutation_wait.py`, `tests/unit/test_erasure_chunk_vectors.py`,
+      `tests/unit/test_restore_reconcile.py` and `tests/unit/test_org_deletion.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1417. **Over MCP and for the assistant, each column's name and every non-blank string of
+      the rows of a query result are fenced** (no migration, no setting, no wire field;
+      `QUERY_CELL_LABEL`, `QUERY_COLUMN_LABEL` and `_query_result` in
+      `server/memory/domain/prompt_fence.py`). A query result is the table that names each
+      column as an object, its `name` beside its type: the answer of `insights.query` and
+      of `knowledge.query`, each entry of `knowledge.synthesize`'s `calculations`, and the
+      `result` of a composite read's `query` part in a `live.query` answer. In the text
+      block of an MCP reply, in `structuredContent` for a client whose model reads it, and
+      in each tool result the assistant's model reads, N fences each column's `name` and
+      every non-blank string of such a table's `rows`, each string of a list or a mapping
+      a cell holds among them, the mapping's keys too, and serves a column's other fields,
+      numbers, booleans and nulls as written. A table of that shape with no row is read
+      the same way, whatever op answers it, and N's MCP reply keeps the empty `rows` of
+      one below the top of an answer, which N-1's leaves out. A name is fenced exactly as
+      written but for text shaped like a fence marker. The rows, their order and `row_ids`
+      are the same on both builds, and so is the HTTP reply, which neither build fences.
+      Under an MCP reply budget N measures the reply with those names and cells fenced
+      and, of the rows that fit as the op answers them, keeps the most whose reply fits,
+      so a `knowledge.query` page or a cut `insights.query` answer of N can hold fewer
+      rows than one of N-1 under the same budget, or a few more, and a composite read's
+      entry can leave out a part's result that N-1 keeps; the `next` of a
+      `knowledge.query` page names the row it reads on from the same way on both builds,
+      so either build reads on from the other's page. Nothing is stored and no field is
+      added or removed: the fence is applied when the reply is written. So during the
+      upgrade the same call holds those markers or not by the build that serves it. A
+      rollback needs no step. `tests/unit/test_untrusted_fence.py` and
+      `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

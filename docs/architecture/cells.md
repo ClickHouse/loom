@@ -2999,9 +2999,12 @@ another org.
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
   the document bucket, the external backends), the org's usage meter totals, kept in the
   record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
-  org's partition instead, one statement an org
-  ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
+  the table's last one runs on any replica, each waited for within the pass until every
+  replica lists it done, as an erasure step waits. A replicated `loom.namespaces`
+  partitioned by org loses each org's partition instead, one statement an org
+  ([why](clickhouse.md#deletes-and-mutations)). That drop answers before any replica has
+  run it, so the worker counts `loom.namespaces` on every replica, before the drop and at
+  the count, and a replica that does not answer fails the pass. The content writers' [batch
   logs](content-writers.md#the-batch-log) take theirs by the content ids the deletions
   recorded at the content key step. While a `loom authority migrate` pre-copy exists, each
   org is then deleted from its Postgres too, refusals included

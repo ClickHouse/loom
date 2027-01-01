@@ -206,7 +206,7 @@ async def _focus_window(
             route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
         ):
             return ranked
-        related = place_related(st, ranked, query, duplicates)
+        related = await place_related(st, ranked, query, duplicates)
         if related is ranked:
             return ranked
         return await place_registration(repo, org, ns, st, related, query)

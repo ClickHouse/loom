@@ -3187,8 +3187,10 @@ class ErasureSettings(BaseModel):
     # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
-    # mutations_sync=0, polled in system.mutations); past it the saga fails
-    # naming the mutation.
+    # mutations_sync=0, polled in system.mutations until every replica lists it
+    # done); past it the saga fails naming the mutation. A wait inside a worker pass
+    # ends a minute before the worker pass's deadline at the latest, without counting
+    # the attempt, so in the erasure recovery worker a value over about 840 has no effect.
     erasure_mutation_wait_s: int = 3600
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.

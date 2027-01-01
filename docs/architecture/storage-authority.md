@@ -3928,7 +3928,17 @@ is counted in `skipped` (`documents.projection: …`). When the deliveries read,
 comparison or the listing check gets no answer, the first to do so adds
 `documents.projection: POSTGRES_UNAVAILABLE: …` (covering the memory sections too,
 which then do not wait), and Postgres is not asked again in the call; the job sections
-say so under their own name when their jobs were not compared. An owed or parked
+say so under their own name when their jobs were not compared. In an org that may hold
+labelled rows, the sections that judge a moved document's tombstone (the totals by
+format and scheme, the retired versions, the chunks, the job sections, the longer
+addresses and the one document's report) read the derived shadow's owed heads too, at
+most 1,000 (`documents._moved_unpublished`, [labels](labels.md)). While Postgres does
+not answer, found by them or by an earlier read of the call
+(`documents.authority_unanswered`), each that has no list of the moved addresses yet
+fails and is named in `skipped` with the class of the failure rather than answering
+from ClickHouse, and so are `namespace.tune`'s `documents.population` and
+`extractor.jobs`. When more than 1,000 of the shadow's heads wait on their publication,
+each of those sections is named `section: ShadowOwedTooMany`. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
 kept only while `get_many_by_uris`, read in the namespace that stores the row (the

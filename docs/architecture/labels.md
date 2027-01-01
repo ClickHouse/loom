@@ -6029,7 +6029,43 @@ judged-rows rule as a term of the read), and `namespace.tune` reads the sources 
 format no extractor takes through the same term. Both hold the request's store figures
 back first in an org that may hold a labelled row, since the term reads the shadow's rows
 whatever label they carry. A reader of the set is answered as before, and an org that
-holds no labelled row sends none of these reads.
+holds no labelled row sends none of these reads. The job reads judge a source by the one
+document row its caller is served at the address, the newest live one, else the newest
+deleted one (`inspect._per_source`), so a source counts once for a caller who reads a row
+under both names there: a reader of the set, who reads the tombstone and the moved row,
+and a person who reads their kept version beside the shared document.
+
+Under the Postgres authority the two rows of a move reach ClickHouse apart: when the
+write's own publication fails, the tombstone's can land first, and the moved row waits
+for the delivery worker. Until it lands, the term also leaves the tombstone out where the
+writes' judgement finds the address empty: `documents.moved_away`, which reads the
+committed heads beside ClickHouse's rows, run over the addresses whose head under the
+derived shadow is owed to ClickHouse (`documents._moved_unpublished`, reading at most
+`documents.MAX_SHADOW_OWED` of them, 1,000, with `documents.heads_owed_in`, or for the
+report of one document the head at its address, `documents.heads_owed_at`). Past that
+bound every read of the request that takes the term fails with `ShadowOwedTooMany`, as a
+speaker erasure stops at the same bound: a part of the owed heads could leave a moved
+document's tombstone counted. The addresses found are bound in as many parameters as
+they take (`ch_params.one_of_unfolded`), narrowed as the read is, so a backlog of the
+shadow's publication stays within what one form field carries and a read of a few
+addresses reads no other's rows. Under the ClickHouse authority a write lands before it
+answers, so no moved row waits and the term binds no list: the deployment decides it,
+never a row. The read runs once a request, as private work, since which addresses it
+judges follows the shadow's heads whatever label they carry. When the authority does not
+answer it, or another read of the request found it not answering first
+(`documents.authority_unanswered`, which `knowledge.inspect` calls when its read of the
+namespace's commits, its job comparison or its listing check finds Postgres not
+answering), every later read of the request that has no list yet fails with an error of
+that class, without asking the authority again, and `knowledge.inspect` names each such
+section in `skipped`. The request's duration and its failure path still follow whether
+owed heads of the shadow exist, as `_confirm`'s reads do: a busy pool there adds
+`skipped` entries, and a ClickHouse store that is down fails the request. Past the bound,
+the failed sections tell that more than 1,000 of the shadow's heads wait, whatever label
+they carry. While the tombstone's own commit waits on its publication, the reads count
+the document the move replaced as live, as after any delete not yet published, and
+`skipped` counts that commit. A reader of the set counts the tombstone as deleted while
+the moved row waits, with nothing in `skipped`, which counts the commits of the
+namespace and none of its derived shadow's.
 
 A legal hold op loads the caller's label scope of its namespace before it reads a
 document or writes, its store figures held back first where the org may hold a labelled
