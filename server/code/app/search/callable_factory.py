@@ -109,15 +109,19 @@ def _exported(entry: str, owner: str, name: str, tree: ast.Module) -> bool:
     )
 
 
-def _loads_module(tree: ast.Module, scope: list[ast.AST], module: str) -> bool:
+def _loads_module(
+    path: str, tree: ast.Module, scope: list[ast.AST], module: str, trees: dict[str, ast.Module]
+) -> bool:
     """An initializer can expose the submodule, or leave it to the loader."""
     bindings = binding_counts(scope)
     count = bindings[module]
-    if not count:
-        return True
     # A package hook can intercept the relative import before the loader runs.
     if bindings["__getattr__"]:
-        return False
+        from server.code.app.search.lazy_module import loads_submodule
+
+        return not count and loads_submodule(path, tree, module, trees)
+    if not count:
+        return True
     return count == 1 and any(
         isinstance(stmt, ast.ImportFrom)
         and stmt.level == 1
@@ -127,14 +131,19 @@ def _loads_module(tree: ast.Module, scope: list[ast.AST], module: str) -> bool:
     )
 
 
-def _declares(tree: ast.Module, unit: CodeUnit, source: str) -> bool:
+def _declares(trees: dict[str, ast.Module], unit: CodeUnit, source: str) -> bool:
     """Match a top-level factory or an explicitly declared call method, including its span."""
     _, name, *method = unit.symbol.split("::")
-    body = tree.body
+    body = trees[unit.path].body
     if method:
         classes = [n for n in body if isinstance(n, ast.ClassDef) and n.name == name]
         if len(classes) != 1 or classes[0].keywords or classes[0].bases or method != ["__call__"]:
             return False
+        if classes[0].decorator_list:
+            from server.code.app.search.record_decorator import builds_record
+
+            if not builds_record(classes[0], unit.path, trees):
+                return False
         body = classes[0].body
         scope = py_member_reads._binding_nodes(ast.Module(body=body, type_ignores=[]))
         counts = binding_counts(scope)
@@ -203,8 +212,9 @@ class _Factory:
         owners = {unit.symbol.split("::")[1] for unit in self.methods}
         module_name = owner.rpartition(".")[2]
         names = {name, "__call__", module_name, *owners}
+        trees = {path: ast.parse(text) for path, text in texts.items()}
         for path, text in texts.items():
-            tree = ast.parse(text)
+            tree = trees[path]
             scope = py_member_reads._binding_nodes(tree)
             if _changes_export(
                 tree, names - {"__call__"}, bindings=scope, related=True
@@ -225,13 +235,14 @@ class _Factory:
             if py_member_reads._global_rebindings(children) & (names | {"__all__"}):
                 return None
             if path.endswith("/__init__.py"):
-                if not _loads_module(tree, scope, module_name):
+                if not _loads_module(path, tree, scope, module_name, trees):
                     return None
                 continue
             definitions = py_member_reads._definitions(scope, module, children)
             for unit in [self.root, *self.methods]:
                 if unit.path == path and (
-                    unit.symbol.split("::")[1] not in definitions or not _declares(tree, unit, text)
+                    unit.symbol.split("::")[1] not in definitions
+                    or not _declares(trees, unit, text)
                 ):
                     return None
             if path != source:
@@ -379,8 +390,14 @@ async def place_factory(
     displaced = (old for new, old in enumerate(order) if old < new and old < _FIRST_PAGE)
     # The qualified call names the factory, not a function with the same
     # spelling in another module. Protect other names in the surrounding text.
-    mentioned = set(re.findall(r"\w+", _CALL.sub(" ", query, 1).casefold()))
+    rest = _CALL.sub(" ", " ".join(query.split()), 1).casefold()
+    mentioned = set(re.findall(r"\w+", rest))
     if any(bare_name(ranked[i].symbol).casefold() in mentioned for i in displaced):
+        return ranked
+    # A leader named in the question needs its own body. A noun in the
+    # preceding setup can describe the input without naming that function.
+    questions = " ".join(s for s in re.split(r"(?<=[.?!])\s+", rest) if s.endswith("?"))
+    if index and bare_name(ranked[0].symbol).casefold() in re.findall(r"\w+", questions):
         return ranked
     plan = _sources(_Factory(entry, root, methods))
     if await _ranked_export(repo, org, ns, st, plan) != root.symbol:

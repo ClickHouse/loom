@@ -53,9 +53,9 @@ def _sources() -> dict[str, str]:
         "src/stream/__init__.py": "from . import filters\n",
         _API: "from ._many import Sequence\n__all__ = ['wrap']\n"
         + _FUNC
-        + "@record\nclass Guard:\n"
+        + "\nclass Guard:\n"
         + _OUTER,
-        _HELPER: "@record\nclass Sequence:\n" + _INNER,
+        _HELPER: "\nclass Sequence:\n" + _INNER,
     }
 
 
@@ -126,6 +126,72 @@ async def test_an_unrelated_instance_can_store_its_own_callback(
 
 
 @pytest.mark.parametrize(
+    "declaration, verified",
+    [
+        ("from dataclasses import dataclass\n@dataclass(frozen=True)", True),
+        ("from dataclasses import dataclass\n@dataclass", True),
+        ("from other import dataclass\n@dataclass", False),
+        ("from dataclasses import dataclass\ndataclass = replace\n@dataclass", False),
+        ("from dataclasses import dataclass\n@redirect\n@dataclass", False),
+    ],
+)
+async def test_decorators_must_leave_the_declared_call_method_available(
+    monkeypatch: pytest.MonkeyPatch, declaration: str, verified: bool
+) -> None:
+    texts, rows = _sources(), _rows()
+    texts[_HELPER] = declaration + texts[_HELPER]
+    rows[-1].start_line += declaration.count("\n")
+    rows[-1].end_line += declaration.count("\n")
+    after = await _window(_state(), rows, _QUERY, repo=_index(monkeypatch, texts))
+    assert (after[3].unit_id == "Sequence::__call__") is verified
+
+
+@pytest.mark.parametrize("mode", ["builder", "dual", "different_input", "redirect", "reassigned"])
+async def test_a_record_builder_must_take_the_declared_class(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    texts, rows = _sources(), _rows()
+    factory = (
+        "def record(target=None, repr=True, init=True, slots=False):\n"
+        "    def apply(cls):\n"
+        "        build = Builder(cls, slots=slots)\n"
+        "        return build.build_class()\n"
+        "    return apply\n"
+    )
+    if mode == "dual":
+        factory = factory.replace(
+            "    return apply\n",
+            "    if target is None:\n        return apply\n    return apply(target)\n",
+        )
+    if mode == "different_input":
+        factory = factory.replace("Builder(cls", "Builder(other")
+    if mode == "redirect":
+        factory = factory.replace("return apply", "return alternate")
+    if mode == "reassigned":
+        factory += "record = alternate\n"
+    decorator = "@record(slots=True)"
+    texts[_HELPER] = factory + decorator + texts[_HELPER]
+    rows[-1].start_line += factory.count("\n")
+    rows[-1].end_line += factory.count("\n")
+    texts[_API] = (
+        texts[_API]
+        .replace("import Sequence", "import Sequence, record")
+        .replace("\n\nclass Guard:", "\n" + decorator + "\nclass Guard:")
+    )
+    after = await _window(_state(), rows, _QUERY, repo=_index(monkeypatch, texts))
+    assert (after[3].unit_id == "Sequence::__call__") is (mode in {"builder", "dual"})
+
+
+async def test_a_word_in_the_setup_can_describe_an_input_instead_of_the_leading_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _rows()
+    query = "I use pipes.filters.wrap(values) on a dispatch. What happens with empty input?"
+    after = await _window(_state(), rows, query, repo=_index(monkeypatch, _sources()))
+    assert after[3].unit_id == "Sequence::__call__"
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "unrelated",
@@ -152,6 +218,11 @@ async def test_an_unrelated_instance_can_store_its_own_callback(
         "lost_wildcard",
         "remove_export",
         "redirect_module",
+        "unbound_redirect",
+        "unbound_assignment",
+        "redirect_decorator",
+        "unknown_decorator",
+        "redirect_decorator_call",
         "global_call",
         "custom_new",
         "method_alias",
@@ -216,6 +287,16 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
         texts["src/pipes/__init__.py"] = (
             "def __getattr__(name): return alternate\nfrom . import filters\n"
         )
+    if case == "unbound_redirect":
+        texts["src/pipes/__init__.py"] = "def __getattr__(name): return alternate\n"
+    if case == "unbound_assignment":
+        texts["src/pipes/__init__.py"] = "__getattr__ = lambda name: alternate\n"
+    if case == "redirect_decorator":
+        texts[_HELPER] = "@(lambda cls: tuple)" + texts[_HELPER]
+    if case == "unknown_decorator":
+        texts[_HELPER] = "@redirect" + texts[_HELPER]
+    if case == "redirect_decorator_call":
+        texts[_HELPER] = "@redirect(slots=True)" + texts[_HELPER]
     if case in {"global_call", "custom_new"}:
         extra = (
             "    global __call__\n"
@@ -255,6 +336,7 @@ async def test_a_missing_ambiguous_or_stale_binding_keeps_the_ordinary_order(
         "What does an empty input produce in wrap(items)?",
         "How does the finish method handle pipes.filters.wrap(items) and commit?",
         "I use pipes.filters.wrap(values). What does the start method do?",
+        "I use pipes.filters.wrap(values). What does the dispatch method do?",
         "How does pipes.filters.wrap(values) work? What calls it?",
         "How does pipes.filters.wrap(values) work? Which functions change values?",
         "Which callers supply a value to pipes.filters.wrap(items)?",

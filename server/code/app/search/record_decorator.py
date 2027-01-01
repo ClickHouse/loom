@@ -1,0 +1,137 @@
+"""Recognize class decorators that build records from the declared class."""
+
+from __future__ import annotations
+
+import ast
+
+from server.code.app.search.python_bindings import binding_counts
+from server.code.domain.extract import py_member_reads
+
+
+def _unique(tree: ast.Module, name: str) -> bool:
+    scope = py_member_reads._binding_nodes(tree)
+    return binding_counts(n for n in scope if not isinstance(n, ast.arg))[name] == 1 and not any(
+        isinstance(n, ast.Global) and name in n.names for n in ast.walk(tree)
+    )
+
+
+def _builds_class(fn: ast.FunctionDef) -> bool:
+    """The wrapper must return a class built from its parameter, never another receiver."""
+    if fn.decorator_list or len(fn.args.args) != 1 or fn.args.posonlyargs:
+        return False
+    cls = fn.args.args[0].arg
+    returns = [n for n in ast.walk(fn) if isinstance(n, ast.Return)]
+    if returns != fn.body[-1:]:
+        return False
+    match returns[0].value:
+        case ast.Call(
+            func=ast.Attribute(value=ast.Name(id=builder), attr="build_class"), args=[], keywords=[]
+        ):
+            pass
+        case _:
+            return False
+    bindings = binding_counts(ast.walk(fn))
+    if bindings[cls] != 1 or bindings[builder] != 1:
+        return False
+    return any(
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Name)
+        and stmt.targets[0].id == builder
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name)
+        and bool(stmt.value.args)
+        and isinstance(stmt.value.args[0], ast.Name)
+        and stmt.value.args[0].id == cls
+        for stmt in fn.body
+    )
+
+
+def _builder_factory(fn: ast.FunctionDef, options: set[str]) -> bool:
+    params = {p.arg for p in fn.args.args + fn.args.kwonlyargs}
+    if fn.decorator_list or not {"slots", "repr", "init", *options} <= params:
+        return False
+    wrappers = [n for n in fn.body if isinstance(n, ast.FunctionDef)]
+    if len(wrappers) != 1 or not _builds_class(wrappers[0]):
+        return False
+    name = wrappers[0].name
+    scope = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+    if binding_counts(scope)[name] != 1:
+        return False
+    returned = [n for n in scope if isinstance(n, ast.Return)]
+    if len(returned) == 1:
+        value = returned[0].value
+        return returned[0] is fn.body[-1] and isinstance(value, ast.Name) and value.id == name
+    # A decorator that works with or without options returns the wrapper
+    # when its optional class argument is omitted.
+    match fn.body[-2:]:
+        case [
+            ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=arg), ops=[ast.Is()], comparators=[ast.Constant(value=None)]
+                ),
+                body=[ast.Return(value=ast.Name(id=wrap))],
+                orelse=[],
+            ),
+            ast.Return(
+                value=ast.Call(func=ast.Name(id=call), args=[ast.Name(id=source)], keywords=[])
+            ),
+        ]:
+            return (
+                len(returned) == 2
+                and wrap == name == call
+                and source == arg
+                and bool(fn.args.args)
+                and arg == fn.args.args[0].arg
+                and not fn.args.posonlyargs
+                and len(fn.args.defaults) == len(fn.args.args)
+                and isinstance(fn.args.defaults[0], ast.Constant)
+                and fn.args.defaults[0].value is None
+                and arg not in options
+                and not binding_counts(scope)[arg]
+            )
+    return False
+
+
+def builds_record(cls: ast.ClassDef, path: str, trees: dict[str, ast.Module]) -> bool:
+    """A class decorator can replace the declared receiver before the factory runs."""
+    if len(cls.decorator_list) != 1:
+        return False
+    decorator = cls.decorator_list[0]
+    options: set[str] = set()
+    if isinstance(decorator, ast.Call):
+        if decorator.args:
+            return False
+        for kw in decorator.keywords:
+            if (
+                not kw.arg
+                or not isinstance(kw.value, ast.Constant)
+                or not isinstance(kw.value.value, bool)
+            ):
+                return False
+            options.add(kw.arg)
+        decorator = decorator.func
+    if not isinstance(decorator, ast.Name) or not _unique(trees[path], decorator.id):
+        return False
+    name, tree = decorator.id, trees[path]
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.ImportFrom) or not any(
+            a.name == name and not a.asname for a in stmt.names
+        ):
+            continue
+        if stmt.lineno >= cls.lineno:
+            return False
+        if not stmt.level:
+            return stmt.module == "dataclasses" and name == "dataclass"
+        sibling = f"{path.rpartition('/')[0]}/{stmt.module}.py"
+        if stmt.level != 1 or sibling not in trees or not _unique(trees[sibling], name):
+            return False
+        tree = trees[sibling]
+        break
+    return bool(options) and any(
+        isinstance(n, ast.FunctionDef)
+        and n.name == name
+        and (tree is not trees[path] or n.lineno < cls.lineno)
+        and _builder_factory(n, options)
+        for n in tree.body
+    )
