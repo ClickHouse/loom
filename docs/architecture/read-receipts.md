@@ -2718,7 +2718,8 @@ removed answer answers as missing.
   served; `broad_readers`: the readers of every memory key of a namespace, past its limit
   counting a key only where the request is served a live row at it, and `row_readers`:
   the readers of each row the request is served under some of those keys, by the receipts
-  of its own versions, for the `pin` section of `curator.status`) and
+  of its own versions, search documents and texts, for the `pin` section of
+  `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers, and
   `knowledge.grep`'s), `server/code/app/read_receipts.py` (the code reads':

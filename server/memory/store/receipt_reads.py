@@ -359,18 +359,24 @@ _SERVED_KEYS = """
 # The readers, the sessions and the days of the recall reads since `since` of each live row
 # under some keys of the namespace whose status is one of `statuses` and that the label
 # condition admits. A key is held once by each agent, user and session that wrote it, and a
-# receipt names the key and the version the answer carried: each receipt counts for the row
-# whose version it names, matched in the history by the row's identity, key and memory id,
-# and a receipt of any other row under the key counts for none. So a row the request does
-# not read, such as one that carries a removal the caller does not hold, adds none of its
-# readers to a row the request reads under the same key, and the condition judges each
-# version too, so a version that carried a removal the caller does not hold adds none of
-# its readers to the row's. A receipt with no version (a passage of a row, or a key two
-# rows answered together) names no row. A receipt is filed under an ordinary name alone, so
-# the condition is that of the namespace's own rows (`label_scope.without_shadows`): a
-# person's kept version in the derived shadow shares the shared row's identity and memory
-# id, and is not that row. The receipts are point ranges of the sort key, one a key; the
-# rows and their versions are read by the namespace's names.
+# receipt names the key and the revision the read held, as `read_receipts` matches two
+# receipts: by the content hash where the receipt has one, and by the version of the
+# stored row the read held, which for a search hit is the row's search document's
+# (`loom.memory_embeddings`), one a metadata copy sets above every version the history
+# holds. So a receipt counts for a row when its version is one of the row's versions or
+# search documents, or its hash one of the row's versions' hashes: a hit of a shared copy
+# and a read of the row and its search document in one op (version 0) are matched by their
+# hash alone. Each version and each search document is judged by its own label columns, so
+# a row the request does not read, or a version or document that carried a removal the
+# caller does not hold, adds none of its readers to a row the request reads under the same
+# key, except through a receipt of the same content: two rows of one text under one key are
+# one revision to a receipt matched by its hash. A receipt with neither (a passage of a
+# row, or a key two rows answered together) names no row. A receipt is filed under an
+# ordinary name alone, so the condition is that of the namespace's own rows
+# (`label_scope.without_shadows`). A search document names no memory id, so it stands for
+# the live row of its identity; a version counts only under the live row's id. The
+# receipts are point ranges of the sort key, one a key; the rows, their versions and their
+# search documents are read by the namespace's names and the keys' skip indexes.
 _ROW_READERS_SQL = """
     SELECT toString(v.memory_id) AS id, v.agent AS agent, v.user_id AS user_id,
            v.session_id AS session_id, v.memory_key AS memory_key,
@@ -378,21 +384,40 @@ _ROW_READERS_SQL = """
            uniqExactIf((r.reader, r.session_id), r.session_id != '-') AS sessions,
            uniqExact(r.day) AS days
     FROM (
-        SELECT agent, user_id, session_id, memory_key, memory_id, version
-        FROM loom.memory_versions
-        WHERE org = {org:String} AND /*label*/
-          AND (agent, user_id, session_id, memory_key, memory_id) IN (
-              SELECT agent, user_id, session_id, memory_key, memory_id FROM loom.memory FINAL
-              WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
-                AND status IN {statuses:Array(String)} AND memory_key IN {keys:Array(String)})
-    ) AS v
-    INNER JOIN (
-        SELECT item_key, version, {reader} AS reader, session_id, toDate(ts, 'UTC') AS day
+        SELECT item_key, version, nullIf(content_sha256, '') AS sha, {reader} AS reader,
+               session_id, toDate(ts, 'UTC') AS day
         FROM loom.read_receipts
         WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
           AND item_key IN {keys:Array(String)} AND ts >= {since:DateTime}
-          AND operation IN {recall_ops:Array(String)} AND {served} AND version != 0
-    ) AS r ON r.item_key = v.memory_key AND r.version = v.version
+          AND operation IN {recall_ops:Array(String)} AND {served}
+          AND (version != 0 OR content_sha256 != '')
+    ) AS r
+    INNER JOIN (
+        SELECT h.memory_id AS memory_id, h.agent AS agent, h.user_id AS user_id,
+               h.session_id AS session_id, h.memory_key AS memory_key,
+               s.version AS version, s.sha AS sha
+        FROM (
+            SELECT agent, user_id, session_id, memory_key, memory_id FROM loom.memory FINAL
+            WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
+              AND status IN {statuses:Array(String)} AND memory_key IN {keys:Array(String)}
+        ) AS h
+        INNER JOIN (
+            SELECT agent, user_id, session_id, memory_key, memory_id, version,
+                   nullIf(content_sha256, '') AS sha, 1 AS stored
+            FROM loom.memory_versions
+            WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
+            UNION ALL
+            SELECT agent, user_id, session_id, memory_key, toUUIDOrZero(''), version,
+                   nullIf(content_sha256, ''), 0
+            FROM loom.memory_embeddings
+            WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
+        ) AS s
+          ON s.agent = h.agent AND s.user_id = h.user_id AND s.session_id = h.session_id
+         AND s.memory_key = h.memory_key
+        WHERE s.stored = 0 OR s.memory_id = h.memory_id
+    ) AS v
+      ON (r.item_key = v.memory_key AND r.version = v.version)
+      OR (r.item_key = v.memory_key AND r.sha = v.sha)
     GROUP BY v.memory_id, v.agent, v.user_id, v.session_id, v.memory_key
     HAVING readers >= {min_readers:UInt32} OR days >= {min_days:UInt32}
     LIMIT {lim:UInt32}
@@ -789,11 +814,13 @@ async def row_readers(
     `statuses`, that `label`, the request's scope of the namespace, admits and that at
     least `min_readers` readers read since `since` or that were read on at least `min_days`
     UTC dates since then, as `broad_readers` counts a key: each with its memory id as `id`,
-    its identity and key, `readers`, `sessions` and `days`. A read counts for the one row
-    whose version its receipt names (`_ROW_READERS_SQL`), so no count depends on a row
-    `label` leaves out. At most `limit` rows a slice of `keys`; no keys, no statement. The
-    statement reads the receipts of every row under the keys and the rows under the
-    namespace's names, so the request's store figures are held back by `label` first
+    its identity and key, `readers`, `sessions` and `days`. A read counts for the row whose
+    version or search document its receipt names, or one of whose versions holds its hash,
+    each judged by `label` (`_ROW_READERS_SQL`), so no count depends on a row `label`
+    leaves out, past one that holds the same text. At most `limit` rows a slice of `keys`;
+    no keys, no statement. The statement reads the receipts of every row under the keys
+    and the rows, versions and search documents under the namespace's names, so the
+    request's store figures are held back by `label` first
     (`request_work.withhold_store_parts_under`). Each statement is refused past
     `ROWS_MAX_ROWS` rows or `BREADTH_MAX_SECONDS` seconds, which rows the caller is not
     served count toward, as they do for `broad_readers`."""

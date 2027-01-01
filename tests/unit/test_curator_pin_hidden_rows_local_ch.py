@@ -1,7 +1,8 @@
 """The `pin` section of `curator.status` against a world with a row its caller's labels
 hide under the same key as a row the caller reads, and the same world without the hidden
-row, on clickhouse-local. A read receipt counts for the one row whose version it names,
-and only when the caller reads that row, so the section answers the same in both."""
+row, on clickhouse-local. A read receipt counts for the row whose version, search document
+or content it names, and only when the caller reads that row and that version or
+document, so the section answers the same in both."""
 
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ from server.core.label_scope import LabelScope
 from server.memory.app import curator_status, receipt_reads
 from server.memory.store import curator as curator_store
 from server.memory.store import receipt_reads as receipt_store
+from server.memory.store.rows import reemit_version, version_over
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -27,12 +29,18 @@ SHADOW = naming.shadow_of(NS)
 ENTRY = "elsewhere#1:exclude"
 LABEL_SET = 7
 SHOWN, HIDDEN = (str(uuid.UUID(int=i)) for i in (1, 2))
-TEXT = "c" * 64
+TEXT, OTHER_TEXT = "c" * 64, "d" * 64
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value, "
     "status, content_sha256, version, reach_removed, label_set_id"
 )
+_DOCUMENT_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, version, content_sha256, "
+    "reach_removed, label_set_id, embedding, memory_key_embedding"
+)
+# A vector at the codec's declared width, which every stored document holds.
+_VECTOR = "arrayWithConstant(3072, toBFloat16(0.1))"
 
 
 def _reader(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
@@ -50,13 +58,24 @@ def _row(
     namespace: str = NS,
     removed: bool = False,
     label_set: int = 0,
+    sha: str = TEXT,
 ) -> str:
     """One version of the key `k` under the identity `agent`, as a VALUES tuple of
     `_COLUMNS`."""
     reach = f"['{ENTRY}']" if removed else "[]"
     return (
         f"('{ORG}', '{namespace}', '{agent}', '-', '-', 'k', '{memory_id}', 'fact', 'v', "
-        f"'active', '{TEXT}', {version}, {reach}, {label_set})"
+        f"'active', '{sha}', {version}, {reach}, {label_set})"
+    )
+
+
+def _document(agent: str, version: int, *, removed: bool = False, sha: str = TEXT) -> str:
+    """A search document of the key `k` under the identity `agent`, as a VALUES tuple of
+    `_DOCUMENT_COLUMNS`."""
+    reach = f"['{ENTRY}']" if removed else "[]"
+    return (
+        f"('{ORG}', '{NS}', '{agent}', '-', '-', 'k', {version}, '{sha}', {reach}, 0, "
+        f"{_VECTOR}, {_VECTOR})"
     )
 
 
@@ -74,6 +93,7 @@ async def _world(
         tmp_path,
         ddl("memory"),
         ddl("memory_versions"),
+        *EMBEDDINGS,
         ddl("read_receipts"),
         ddl("memory_served_daily"),
     )
@@ -117,26 +137,48 @@ async def _world(
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
 
-async def _history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipts: list[tuple[str, int]]
+async def _store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    heads: list[str],
+    versions: list[str],
+    documents: list[str],
+    receipts: list[tuple[str, int, str]],
 ) -> None:
-    """A namespace whose row `SHOWN` is at version 11, whose version 10 carried the removal
-    entry, and the recall reads of `receipts` (reader, version)."""
-    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"), ddl("read_receipts"))
-    head = _row(SHOWN, agent="a", version=11)
-    versions = [_row(SHOWN, agent="a", version=10, removed=True), head]
-    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {head}")
+    """A namespace that holds the live rows `heads`, the history `versions`, the search
+    documents `documents` and the recall reads of `receipts` (reader, version, hash)."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        *EMBEDDINGS,
+        ddl("read_receipts"),
+    )
+    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(heads)}")
     await ch.execute(f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {', '.join(versions)}")
+    if documents:
+        await ch.execute(
+            f"INSERT INTO loom.memory_embeddings ({_DOCUMENT_COLUMNS}) VALUES {', '.join(documents)}"
+        )
     values = ", ".join(
-        f"(now(), '{ORG}', '{NS}', 'memory', 'k', {v}, 'memory.search', '{who}', '{who}')"
-        for who, v in receipts
+        f"(now(), '{ORG}', '{NS}', 'memory', 'k', {v}, '{sha}', 'memory.search', '{who}', '{who}')"
+        for who, v, sha in receipts
     )
     await ch.execute(
-        "INSERT INTO loom.read_receipts "
-        "(ts, org, namespace, kind, item_key, version, operation, actor, user_id) "
-        f"VALUES {values}"
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version, "
+        f"content_sha256, operation, actor, user_id) VALUES {values}"
     )
     monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+
+
+async def _counted(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> list[tuple[str, int]]:
+    """The readers `row_readers` counts for each row of the key `k` under `scope`."""
+    _reader(monkeypatch, scope)
+    rows = await receipt_reads.row_readers(
+        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    )
+    return sorted((str(r["id"]), int(r["readers"])) for r in rows)
 
 
 def _listed(section: Any) -> list[tuple[str, int, int | None, int | None]]:
@@ -190,21 +232,85 @@ async def test_a_reader_of_every_row_counts_each_row_by_its_own_receipts(
     assert _listed(section) == [(HIDDEN, 3, None, None), (SHOWN, 0, 3, 0)]
 
 
+UNHELD = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
+
+
 async def test_a_version_the_caller_may_not_read_adds_none_of_its_readers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The caller reads `SHOWN` at its head, and not its older version, which carried a
     removal entry the caller does not hold. Fails when every version of a row the caller
     reads counts: the older version's reader then joins the row's three."""
-    _reader(monkeypatch, LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}))
-    await _history(tmp_path, monkeypatch, [("r1", 10), ("r2", 11), ("r3", 11), ("r4", 11)])
-    rows = await receipt_reads.row_readers(
-        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    head = _row(SHOWN, agent="a", version=11)
+    await _store(
+        tmp_path,
+        monkeypatch,
+        heads=[head],
+        versions=[_row(SHOWN, agent="a", version=10, removed=True), head],
+        documents=[],
+        receipts=[("r1", 10, ""), ("r2", 11, ""), ("r3", 11, ""), ("r4", 11, "")],
     )
-    assert [(r["id"], r["readers"], r["days"]) for r in rows] == [(SHOWN, 3, 1)]
+    assert await _counted(monkeypatch, UNHELD) == [(SHOWN, 3)]
     # A reader of every version counts all four.
-    _reader(monkeypatch, LabelScope(targets=(NS,)))
-    rows = await receipt_reads.row_readers(
-        ORG, NS, ["k"], window_days=7, min_readers=3, min_days=3, limit=5, statuses=["active"]
+    assert await _counted(monkeypatch, LabelScope(targets=(NS,))) == [(SHOWN, 4)]
+
+
+async def test_a_search_hit_after_a_metadata_copy_counts_for_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search hit names its row's search document. The entity extractor's copy re-emits
+    the document one above the version it read (`reemit_version`) and lifts the row over
+    its head (`version_over`), so the document sits at a version the history never holds.
+    Fails when a receipt is matched by the row's versions alone: the three readers of the
+    copied document then count for no row. The hidden row's document carries the removal
+    entry, and its readers count for neither row."""
+    written, hidden_written = 1_000, 2_000
+    head = _row(SHOWN, agent="a", version=version_over(written))
+    hidden = _row(HIDDEN, agent="b", version=hidden_written, removed=True, sha=OTHER_TEXT)
+    document = reemit_version({"version": written})
+    hidden_document = reemit_version({"version": hidden_written})
+    await _store(
+        tmp_path,
+        monkeypatch,
+        heads=[head, hidden],
+        versions=[_row(SHOWN, agent="a", version=written), head, hidden],
+        documents=[
+            _document("a", written),
+            _document("a", document),
+            _document("b", hidden_document, removed=True, sha=OTHER_TEXT),
+        ],
+        receipts=[
+            *((who, document, "") for who in ("r1", "r2", "r3")),
+            *((who, hidden_document, "") for who in ("r4", "r5", "r6")),
+        ],
     )
-    assert [(r["id"], r["readers"], r["days"]) for r in rows] == [(SHOWN, 4, 1)]
+    assert await _counted(monkeypatch, UNHELD) == [(SHOWN, 3)]
+    assert await _counted(monkeypatch, LabelScope(targets=(NS,))) == [(SHOWN, 3), (HIDDEN, 3)]
+
+
+async def test_a_receipt_matched_by_its_content_hash_counts_for_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that held the row and its search document at two versions names version 0
+    and the content hash, and a hit of the key's shared copy names the copy's version,
+    which no table here holds, and the hash of its text. Fails when receipts are matched by
+    version alone: none of the three counts. A receipt of the hidden row's text counts for
+    it alone, and one that names neither a version nor a hash counts for no row."""
+    shown = _row(SHOWN, agent="a", version=11)
+    hidden = _row(HIDDEN, agent="b", version=20, removed=True, sha=OTHER_TEXT)
+    await _store(
+        tmp_path,
+        monkeypatch,
+        heads=[shown, hidden],
+        versions=[shown, hidden],
+        documents=[],
+        receipts=[
+            ("r1", 0, TEXT),
+            ("r2", 0, TEXT),
+            ("r3", 777, TEXT),
+            *((who, 0, OTHER_TEXT) for who in ("r4", "r5", "r6")),
+            ("r7", 0, ""),
+        ],
+    )
+    assert await _counted(monkeypatch, UNHELD) == [(SHOWN, 3)]
+    assert await _counted(monkeypatch, LabelScope(targets=(NS,))) == [(SHOWN, 3), (HIDDEN, 3)]

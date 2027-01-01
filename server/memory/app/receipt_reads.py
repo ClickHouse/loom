@@ -200,8 +200,9 @@ async def row_readers(
     readers were served in the last `window_days` UTC dates, today among them, or that
     were served on at least `min_days` of those dates, at most `limit` a slice of the keys:
     each with its memory id as `id`, its identity and key, `readers`, `sessions` and
-    `days`. A recall read counts for the one row whose version its receipt names, so a
-    row the scope leaves out adds no reader to one it admits under the same key."""
+    `days`. A recall read counts for the row whose version or search document its receipt
+    names, or one of whose versions holds its hash, so a row the scope leaves out adds no
+    reader to one it admits under the same key unless the two hold the same text."""
     return await receipt_reads.row_readers(
         org,
         namespace,

@@ -517,6 +517,26 @@ async def test_no_finding_count_reaches_an_inbox_some_of_whose_readers_miss_a_ro
     assert counted.brief("team")["waiting"] == {**ZEROS, "findings_not_stored": 0}
 
 
+async def test_past_the_removals_bound_the_turn_posts_and_sends_no_finding_number(
+    counted: Counted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org past `label_removals_max`, whose scope hides every row that
+    carries an entry though it read them all, skips its turns as an unread list does, or
+    when a critical finding reaches the brief while that scope hides a row."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, summary_unread=True)
+
+    monkeypatch.setattr(namespace_labels, "unattended_loader", lambda: load)
+    await counted.land.add("team", OVERDUE)
+    counted.worker_on = True
+    counted.findings["team"] = _stored(
+        {"audit.exact_key_store": 9000}, {"audit.exact_key_store": "critical"}
+    )
+    assert (await counted.land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert counted.brief("team")["waiting"] == {**ZEROS, "findings_not_stored": 0}
+
+
 async def test_a_row_older_than_two_cadences_is_not_read_and_the_task_says_findings_are_not_stored(
     counted: Counted,
 ) -> None:

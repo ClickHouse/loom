@@ -1430,8 +1430,10 @@ The curator's failed-run keys and its read of the read record (`curator.failed_k
 only where the request's label scope admits a live row under it with a status the section
 lists, so no scan cap moves with a key that only a row the caller is not served holds.
 The `pin` section then counts the readers of each row it admits under the keys the read
-record returned, by the receipts of that row's versions (`receipt_reads.row_readers`), so a
-row the caller is not served adds none of its readers to a row under the same key.
+record returned, by the receipts of that row's versions, search documents and texts, each
+version and document judged by its own label columns (`receipt_reads.row_readers`), so a
+row the caller is not served adds none of its readers to a row under the same key unless
+it holds the same text.
 They hold the figures back by the same scope before their first statement.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`

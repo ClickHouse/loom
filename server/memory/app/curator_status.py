@@ -869,8 +869,8 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     in them, that are served facts now and not pinned: a proposal, a rejected or a
     deleted fact is no candidate. Most days first, then most readers, then by id. The
     days come from the served-read log and the readers from the read record, each read
-    counted for the one row whose version its receipt names, and only for a row the
-    caller reads (`_broad_rows`). With the read record not counted, the section lists the
+    counted for the row whose revision its receipt names, and only for a row the caller
+    reads (`_broad_rows`). With the read record not counted, the section lists the
     facts of the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
     served, counted = await asyncio.gather(
@@ -925,8 +925,10 @@ async def _broad_rows(
     counted over every row's receipts under it (`broad_readers`), and then the rows the
     caller reads under them (`row_readers`), each counting the receipts of its own
     versions alone, held to the same rule: a key two rows hold counts for each by its own
-    receipts, and a row the caller's labels hide adds none of its readers to another. An
-    id two rows the caller reads hold takes the counts of the one read most. A deployment
+    receipts, and a row the caller's labels hide adds none of its readers to another.
+    Those rows are the namespace's own, so a person's kept version in the shadow takes no
+    readers. An id held at two keys there, as a restored copy holds it, keeps one row's
+    counts, and the revision read leaves such a fact out (`ambiguous_id`). A deployment
     that switched receipts off chose it, so that case sends no statement and notes
     nothing."""
     if not settings.read_receipts_enabled:
@@ -958,13 +960,9 @@ async def _broad_rows(
         return None
     if len(rows) > cap:
         return None
-    rows.sort(key=lambda r: (-int(r["readers"]), str(r["id"]), key_in_namespace(r)))
-    counted: dict[str, tuple[int, int, KeyInNamespace]] = {}
-    for r in rows:
-        counted.setdefault(
-            str(r["id"]), (int(r["readers"]), int(r["sessions"]), key_in_namespace(r))
-        )
-    return counted
+    return {
+        str(r["id"]): (int(r["readers"]), int(r["sessions"]), key_in_namespace(r)) for r in rows
+    }
 
 
 async def _pinned(
