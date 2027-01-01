@@ -399,7 +399,9 @@ checkout, where a relative entry would find a file the repository committed.
 the workspace packages' `exports` (dist → src) into each consumer's
 `tsconfig.json` (backups beside them; `--restore` puts them back, those a killed run left
 too, and replaces no config a run did not write; it leaves one a run of an earlier release
-patched, which records no backup: check that one out again; a config that is a
+patched, which records no backup: check that one out again; a config edited since a run
+patched it is the project's own again, which neither a restore nor a later run replaces
+without a backup, and the restore names it and leaves both files; a config that is a
 link is replaced for the run, and the file it leads to is not written; a file of the
 project's own named `<config>.scip-bak` is kept, and so is a backup no patched config
 records, as a run killed before it rewrote the config leaves one) — or build the

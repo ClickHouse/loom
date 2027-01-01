@@ -21,13 +21,12 @@ it under its token; the upload records parts under a lease of its own, kept in
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.code.domain.index.compiler_tiers import watermark_key_for
-from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id
+from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id, upload_of
 from server.code.store.index import scip_objects, upload_jobs
 from server.core import jobs, pg
 
@@ -44,7 +43,7 @@ VALUES ($1, $2, $3, $4, $4, $4, $5::jsonb, 'infinity',
 ON CONFLICT (org, id) DO UPDATE SET updated_at = clock_timestamp(),
     fenced_until = GREATEST(j.fenced_until, EXCLUDED.fenced_until)
 WHERE j.kind = $3 AND j.namespace = $4 AND j.state <> 'cancelled'
-RETURNING j.state, j.payload
+RETURNING j.payload
 """
 _LOCK = (
     "SELECT state, attempts, payload FROM loom.jobs WHERE org = $1 AND id = $2 AND kind = $3 "
@@ -59,13 +58,6 @@ INSERT INTO loom.job_part_hashes (org, job_id, seq, payload_hash, bytes, put_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (org, job_id, seq) DO UPDATE
     SET payload_hash = EXCLUDED.payload_hash, bytes = EXCLUDED.bytes, put_id = EXCLUDED.put_id
-"""
-# The parts a smaller `total_parts` leaves out of the batch.
-_DROP_FROM = """
-WITH gone AS (
-    DELETE FROM loom.job_part_hashes WHERE org = $1 AND job_id = $2 AND seq >= $3
-    RETURNING bytes)
-SELECT count(*) AS parts, coalesce(sum(bytes), 0) AS bytes FROM gone
 """
 # The counts, and for a ready job its due time: at its creation once complete, so the
 # claim keeps the order the batches were created in, else never. A running job's
@@ -210,17 +202,13 @@ class OverCap(Exception):
     """The part would take its batch past `code_scip_max_batch_bytes`."""
 
 
-class BatchRuns(Exception):
-    """The part is of an upload of another commit or part count than the one the job's run
-    applies now."""
+class OtherUpload(Exception):
+    """The part is of another upload than its job's (`upload_of`), whose payload this
+    holds."""
 
-
-class OtherTier(Exception):
-    """The part's producer names another tier than its job's, `producer`."""
-
-    def __init__(self, producer: str) -> None:
-        super().__init__(producer)
-        self.producer = producer
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__(payload["batch_id"])
+        self.payload = payload
 
 
 def _id(batch_id: str, namespace: str) -> UUID:
@@ -234,26 +222,20 @@ async def begin_part(
     (`upload_jobs`), and return the job's payload; None when an erasure has cancelled it
     (or another kind holds its id). A job created here keeps its parts under the bucket
     prefix `parts_at`, or in ClickHouse for None, and every later part of it goes there.
-    BatchRuns, before the part is stored, while a run applies the job as another commit or
-    part count."""
+    `OtherUpload`, before the part is stored, where the job holds another upload."""
     placed = (
         {"parts_in": "bucket", "parts_at": parts_at} if parts_at else {"parts_in": "clickhouse"}
     )
     new = batch.fields() | placed | {"received": 0, "bytes": 0, "handed_back": 0}
     lease_s = float(upload_jobs.UPLOAD_LEASE_S)
     args = (org, _id(batch.batch_id, namespace), KIND, namespace, new, lease_s)
-    job = await pg.fetchrow(_BEGIN, *args)
-    if job is None:
+    held = await pg.fetchval(_BEGIN, *args)
+    if held is None:
         return None
-    payload = dict(job["payload"])
-    if job["state"] == "running" and _sent_as(payload) != (batch.commit_sha, batch.total_parts):
-        raise BatchRuns
+    payload = dict(held)
+    if upload_of(payload) != upload_of(batch.fields()):
+        raise OtherUpload(payload)
     return payload
-
-
-def _sent_as(payload: Mapping[str, Any]) -> tuple[str, int]:
-    """The commit and the part count of the upload a job's payload names."""
-    return payload["commit_sha"], int(payload["total_parts"])
 
 
 async def record_part(
@@ -268,62 +250,48 @@ async def record_part(
     cap: int,
 ) -> tuple[int, int] | None:
     """Record a part whose bytes have landed, under the job's row lock: its hash row with
-    the put that stored it in the bucket (None for ClickHouse), and the job's counts.
-    While the job is ready its batch fields follow the upload, as a pending batch's do
-    under the ClickHouse authority, and it falls due once complete. An ended job is ready
-    again for a part that replaces the one recorded, or is one of another commit or part
-    count: its run applied, or failed on, another upload than the part's. Such a part of a
-    job no run has ended starts its runs again: those the apply's cap counts read another
-    upload. One that repeats the part recorded does neither, except that a job that failed
-    for parts no longer stored (`gone`) is ready again with the last of them. Returns the
-    parts received and the batch's part count; None when the job is gone or cancelled.
-    BatchRuns while a run applies the job as another commit or part count, and OverCap when
-    the part would take the batch past `cap` bytes."""
+    the put that stored it in the bucket (None for ClickHouse), and the job's counts: a
+    ready job falls due once complete. An ended job is ready again for a part that replaces
+    the one recorded: its run applied, or failed on, other bytes than the part's. Such a
+    part of a job no run has ended starts its runs again: those the apply's cap counts read
+    other bytes. One that repeats the part recorded does neither, except that a job that
+    failed for parts no longer stored (`gone`) is ready again with the last of them. Returns
+    the parts received and the batch's part count; None when the job is gone or cancelled.
+    `OtherUpload` where a pod of the release before gave the job to another upload as the
+    part landed, and OverCap when the part would take the batch past `cap` bytes."""
     job = _id(batch.batch_id, namespace)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, org, job, KIND, namespace)
         if found is None or found["state"] == "cancelled":
             return None
         payload = dict(found["payload"])
-        held = str(payload.get("producer") or "")
-        if watermark_key_for(held) != watermark_key_for(batch.producer):
-            raise OtherTier(held)  # its recorded parts are read as the job's tier
+        if upload_of(payload) != upload_of(batch.fields()):
+            raise OtherUpload(payload)
         state = found["state"]
-        other = _sent_as(payload) != (batch.commit_sha, batch.total_parts)
-        if state == "running" and other:
-            raise BatchRuns
         recorded = await conn.fetchrow(_RECORDED, org, job, seq)
         replaces = recorded is not None and str(recorded["payload_hash"]) != payload_hash
         gone = payload.pop("gone", ())
         if left := [s for s in gone if s != seq]:
             payload["gone"] = left
         restored = state == "failed" and bool(gone) and not left
-        if replaces or other or restored:
+        if replaces or restored:
             if state in ("done", "failed"):
                 await conn.execute(_RETRY, org, job, KIND, namespace)
-                state, payload["handed_back"] = "ready", 0
+                payload["handed_back"] = 0
             else:
                 payload["handed_back"] = int(found["attempts"])
         payload["sent"] = int(payload.get("sent") or 0) + 1
-        if state == "ready":
-            if batch.total_parts < int(payload["total_parts"]):
-                dropped = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
-                payload["received"] -= int(dropped["parts"])
-                payload["bytes"] -= int(dropped["bytes"])
-            payload |= batch.fields()
-        total = int(payload["total_parts"])
-        if seq < total:
-            before = 0 if recorded is None else int(recorded["bytes"] or 0)
-            size_now = int(payload["bytes"]) - before + size
-            if size_now > cap:
-                raise OverCap
-            await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
-            payload["bytes"] = size_now
-            if recorded is None:
-                payload["received"] += 1
-        complete = int(payload["received"]) >= total
+        before = 0 if recorded is None else int(recorded["bytes"] or 0)
+        size_now = int(payload["bytes"]) - before + size
+        if size_now > cap:
+            raise OverCap
+        await conn.execute(_RECORD, org, job, seq, payload_hash, size, put_id)
+        payload["bytes"] = size_now
+        if recorded is None:
+            payload["received"] += 1
+        complete = int(payload["received"]) >= batch.total_parts
         await conn.execute(_SAVE, org, job, payload, complete)
-    return int(payload["received"]), total
+    return int(payload["received"]), batch.total_parts
 
 
 async def status(org: str, namespace: str, batch_id: str) -> Status | None:

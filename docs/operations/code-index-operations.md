@@ -3710,30 +3710,32 @@ host whose mirror holds the batch's commit, a deletion of a file whose fast-tier
 commit did not compile, as when a later commit restored it, keeps the file's rows, marked
 stale at the batch's commit, until a build that compiled its bytes applies it; where that
 read of the mirror fails, the batch waits for one that works before it retires any row
-of the round. Parts sent
-again under a pending batch's ID make another batch to the apply: before it applies them,
-it marks stale the files an earlier attempt of the batch wrote. The batch stays pending,
-and no watermark moves, where the record, read again after its parts, names another
-commit, part count or a producer of another tier, or where an upload replaced a part the
-apply read, until the watermark moves. So does one that no longer holds a part, until its
-uploader sends that part again. Parts that are no delta of the commit the record
-names apply nothing: the rest of an upload may follow them, so the batch fails only two
-minutes after its newest part. A batch whose record names no commit fails at once. Once a
-batch is applied or failed, a part that replaces one stored, or one of another commit or
-part count, makes it pending again, and the next pass applies what is stored then; a part
-that repeats the one stored, or that finds none stored, leaves it as it is. A part
-replaces one stored while any copy of it kept (7 days) holds other bytes, so one whose
-insert got no answer, sent again, makes the batch pending too. Under the Postgres
-authority a batch that no longer holds a part fails, naming it, and is pending again once
-every part it lacks is sent again. A run there does not fail the batch where an upload
-sent a part since the run took it: the batch stays pending, and the three runs it may take
-count from the last part that replaced one.
-There `code.scip_ingest` answers 503 to a part of another commit or part count than
-the batch a run is applying: send it again once that run has ended. Under either authority
-it refuses a part whose producer names another tier than the batch's: its parts name no
-producer. A batch's first part writes its record, naming its producer, before the part
-lands, under a claim on the batch's ID, so of two first uploads of one ID the later reads
-the earlier's record and is refused.
+of the round.
+
+A batch ID belongs to one upload: `code.scip_ingest` refuses a part whose commit, base,
+part count or producer's tier is not its batch's, which takes an ID of its own. A batch's
+first part writes its record, naming its upload, before the part lands, under a claim on
+the batch's ID, so of two first uploads of one ID the later reads the earlier's record and
+is refused. A part sent again with other bytes makes another batch to the apply: before it
+applies them, it marks stale the files an earlier attempt of the batch wrote. The batch
+stays pending, and no watermark moves, where the record, read again after its parts, names
+another upload, as an ingest pod of the release before can leave it, or where an upload
+replaced a part the apply read. The apply reads the stored parts again once its watermark
+has moved: where one was replaced as the move landed, it puts the watermark back and the
+batch stays pending, its files stale until the parts stored then apply. A reader can see
+the moved watermark for the length of that read. A part replaced after it is one of an
+applied batch. A batch that no longer holds a part stays pending too, until its uploader
+sends that part again. Parts that are no delta of the commit the record names apply
+nothing: the rest of an upload may follow them, so the batch fails only two minutes after
+its newest part. A batch whose record names no commit fails at once. Once a batch is
+applied or failed, a part that replaces one stored makes it pending again, and the next
+pass applies what is stored then; a part that repeats the one stored, or that finds none
+stored, leaves it as it is. A part replaces one stored while any copy of it kept (7 days)
+holds other bytes, so one whose insert got no answer, sent again, makes the batch pending
+too. Under the Postgres authority a batch that no longer holds a part fails, naming it,
+and is pending again once every part it lacks is sent again. A run there does not fail the
+batch where an upload sent a part since the run took it: the batch stays pending, and the
+three runs it may take count from the last part that replaced one.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

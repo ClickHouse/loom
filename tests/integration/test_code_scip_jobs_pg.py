@@ -234,6 +234,7 @@ async def _upload(
     ns: str = NS,
     org: str = ORG,
     commit: str = SHA,
+    base: str = "",
     producer: str = "",
 ) -> Any:
     if payload is None:
@@ -246,6 +247,7 @@ async def _upload(
             seq=seq,
             total_parts=total,
             commit_sha=commit,
+            base_sha=base,
             payload=payload,
             producer=producer,
         )
@@ -435,7 +437,7 @@ async def test_the_kinds_name_two_jobs_and_another_kinds_row_is_not_touched(
     assert ch.parts == [] and await _hashes(batch) == {}
 
 
-async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHouse) -> None:
+async def test_hash_rows_follow_reuploads(ch: _ClickHouse) -> None:
     batch = _batch()
     await _upload(batch, 0, total=3, payload="aa")
     size_one = len(str((await _job(batch))["payload"]))
@@ -445,31 +447,6 @@ async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHo
     job = await _job(batch)
     assert (job["payload"]["received"], job["payload"]["bytes"]) == (2, 6)
     assert len(str(job["payload"])) == size_one  # no map of parts: one size at any count
-
-    # A smaller part count drops the parts past it; a larger one keeps the counts.
-    done = await _upload(batch, 0, total=1, payload="aa")
-    assert (done.parts_received, done.total_parts, done.complete) == (1, 1, True)
-    assert await _hashes(batch) == {0: (_sha("aa"), 2)}
-    assert (await _job(batch))["payload"]["bytes"] == 2
-    # A re-upload with a larger part count takes the due job out of the claim's reach.
-    again = await _upload(batch, 0, total=2, payload="aa")
-    assert (again.parts_received, again.complete) == (1, False)
-    assert await _due(batch) == "infinity"
-    assert await _claim() == []
-
-    # While a run applies the batch, a part of another count is refused, to send again,
-    # before its bytes are stored.
-    await _upload(batch, 1, total=2, payload="dd")
-    (run,) = await _claim()
-    stored = len(ch.parts)
-    with pytest.raises(OverloadedError, match="is being applied"):
-        await _upload(batch, 2, total=3, payload="ee")
-    assert len(ch.parts) == stored
-    assert sorted(await _hashes(batch)) == [0, 1]
-    await jobs.complete(run)
-    late = await _upload(batch, 2, total=3, payload="ee")
-    assert (late.parts_received, late.total_parts, late.complete) == (3, 3, True)
-    assert (await _job(batch))["state"] == "ready"  # its run applied two parts
 
 
 async def test_a_part_of_another_tier_is_refused_and_leaves_the_job_as_it_is(
@@ -539,9 +516,6 @@ async def test_a_reupload_during_a_run_keeps_the_runs_lease_and_batch(ch: _Click
     _, (run,) = await jobs.claim(KIND, limit=1, lease_s=120)
     before = await _job(batch)
     for payload in ("{}", DELTA):
-        for other in ({"total": 3}, {"total": 1, "commit": "b" * 40}):
-            with pytest.raises(OverloadedError, match="is being applied"):
-                await _upload(batch, 0, payload=payload, **other)
         reply = await _upload(batch, 0, total=1, payload=payload)
         assert (reply.parts_received, reply.total_parts) == (1, 1)
         assert (await _hashes(batch))[0][0] == _sha(payload)
@@ -565,13 +539,13 @@ async def test_the_byte_cap_holds_before_the_job_and_at_the_record(
         await _upload(alone, 0, total=1, payload="x" * 11)
     assert ch.parts == [] and await _job(alone) is None  # no empty job left behind
 
-    # A re-upload that shrinks the batch is checked against the parts left in it.
-    shrunk = _batch()
+    # A re-upload is checked against the batch without the part it replaces.
+    resent = _batch()
     for seq in (0, 1):
-        await _upload(shrunk, seq, total=2, payload="s" * 5)
-    reply = await _upload(shrunk, 0, total=1, payload="t" * 6)
-    assert (reply.parts_received, reply.complete) == (1, True)
-    assert (await _job(shrunk))["payload"]["bytes"] == 6
+        await _upload(resent, seq, payload="s" * 5)
+    reply = await _upload(resent, 0, payload="t" * 5)
+    assert (reply.parts_received, reply.complete) == (2, True)
+    assert (await _job(resent))["payload"]["bytes"] == 10
 
     batch = _batch()
     ch.hold = asyncio.Event()
@@ -830,14 +804,13 @@ async def test_a_batch_sent_again_in_parts_applies_once_the_last_of_them_is_reco
 
 
 @pytest.mark.parametrize("ended", ["done", "failed"])
-@pytest.mark.parametrize("shape", ["the-other-half", "fewer-parts"])
 async def test_an_upload_an_ended_run_read_half_of_is_applied_once_it_is_whole(
-    ch: _ClickHouse, ended: str, shape: str
+    ch: _ClickHouse, ended: str
 ) -> None:
     """A run read the first new part of an upload that sends the batch again beside the old
-    second one, and ended the job, applied or failed, before the second came. That part, or
-    one of a smaller count, replaces what the run read: the job is ready again, and its
-    next run applies the upload whole. The same part sent once more changes nothing."""
+    second one, and ended the job, applied or failed, before the second came. That part
+    replaces what the run read: the job is ready again, and its next run applies the upload
+    whole. The same part sent once more changes nothing."""
     batch = _batch()
     for seq, payload in enumerate(_parts(2)):
         await _upload(batch, seq, payload=payload)
@@ -845,14 +818,13 @@ async def test_an_upload_an_ended_run_read_half_of_is_applied_once_it_is_whole(
     await _upload(batch, 0, payload=newer[:5])
     (run,) = await _claim()
     await (jobs.complete(run) if ended == "done" else jobs.fail(run, "VALIDATION_FAILED: x"))
-    seq, total, payload = (1, 2, newer[5:]) if shape == "the-other-half" else (0, 1, newer)
-    reply = await _upload(batch, seq, total=total, payload=payload)
-    assert (reply.parts_received, reply.total_parts, reply.complete) == (total, total, True)
+    reply = await _upload(batch, 1, payload=newer[5:])
+    assert (reply.parts_received, reply.total_parts, reply.complete) == (2, 2, True)
     job = await _job(batch)
     assert (job["state"], job["attempts"]) == ("ready", 0)
     assert (await _apply_pass()).batches_applied == 1
     assert [commit for _, _, commit in ch.states] == [SHA]
-    await _upload(batch, seq, total=total, payload=payload)
+    await _upload(batch, 1, payload=newer[5:])
     assert (await _job(batch))["state"] == "done"
 
 
@@ -875,50 +847,62 @@ async def test_a_part_recorded_after_the_run_that_missed_it_ended_makes_the_job_
     assert (await _apply_pass()).batches_applied == 1
 
 
-async def test_a_part_of_another_commit_makes_an_ended_job_ready(ch: _ClickHouse) -> None:
-    """The upload is sent again with the same bytes and the right commit, as after a run
-    that failed for the commit its record named."""
+@pytest.mark.parametrize("state", ["ready", "running", "done", "failed"])
+@pytest.mark.parametrize("other", ["commit", "base", "count"])
+async def test_a_part_of_another_upload_is_refused_whatever_the_jobs_state(
+    ch: _ClickHouse, other: str, state: str
+) -> None:
+    """A job's parts name neither their commit nor their base: a part of another upload
+    under its ID would complete with those the first one left. It is refused before it is
+    stored, and the job stays as it is."""
     batch = _batch()
-    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
-    assert (await _apply_pass()).batches_applied == 0
-    await pg.execute("UPDATE loom.jobs SET state = 'failed', finished_at = now()")
-    await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
-    assert (await _job(batch))["state"] == "failed"
-    await _upload(batch, 0, total=1, payload=DELTA)
-    job = await _job(batch)
-    assert (job["state"], job["payload"]["commit_sha"]) == ("ready", SHA)
-    assert (await _apply_pass()).batches_applied == 1
+    for seq, payload in enumerate(_parts(2)):
+        await _upload(batch, seq, payload=payload)
+    if state != "ready":
+        (run,) = await _claim()
+        if state != "running":
+            await (jobs.complete(run) if state == "done" else jobs.fail(run, "x"))
+    before, hashes, stored = await _job(batch), await _hashes(batch), len(ch.parts)
+    sent = {"commit": {"commit": "b" * 40}, "base": {"base": "b" * 40}, "count": {"total": 3}}
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, payload="{}", **sent[other])
+    assert (await _hashes(batch), len(ch.parts)) == (hashes, stored)
+    after = await _job(batch)
+    assert (after["state"], after["payload"]) == (before["state"], before["payload"])
 
 
-async def test_a_part_of_another_count_whose_batch_a_run_took_as_it_landed_is_refused(
+async def test_a_part_whose_job_another_upload_took_as_it_landed_is_refused(
     ch: _ClickHouse,
 ) -> None:
-    """The upload takes the ready job's lease and stores its part, and a run claims the job
-    before the part is recorded: the run read the upload's old fields."""
+    """A pod of the release before gives the job to another commit's upload once this part
+    is on its way: the part is not recorded as the other upload's."""
     batch = _batch()
-    await _upload(batch, 0, total=1, payload=DELTA)
+    await _upload(batch, 0)
     ch.hold, ch.held = asyncio.Event(), asyncio.Event()
-    upload = asyncio.create_task(_upload(batch, 1, total=2, payload="{}"))
+    upload = asyncio.create_task(_upload(batch, 1))
     await ch.held.wait()
-    (run,) = await _claim()
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = jsonb_set(payload, '{commit_sha}', to_jsonb($1::text))",
+        "b" * 40,
+    )
     ch.hold.set()
-    with pytest.raises(OverloadedError, match="is being applied"):
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
         await upload
     ch.hold = None
-    assert await _hashes(batch) == {0: (_sha(DELTA), len(DELTA))}
-    assert await pg_scip_jobs.complete(run, {0: _sha(DELTA)})
+    assert sorted(await _hashes(batch)) == [0]
 
 
-@pytest.mark.parametrize("when", ["applied", "moved"])
+@pytest.mark.parametrize("when", ["applied", "landing", "moved"])
 async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_run(
     ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     """An upload replaces the batch's part once its run applied the delta, before the move,
-    or once the move landed, before the job ends: the job is not done for the part the
-    upload replaced, and its next run reads the new one."""
+    between the run's last read of the parts and the move, or once the move landed, before
+    the job ends: the job is not done for the part the upload replaced, and its next run
+    reads the new one. A move that landed after the replacement is taken back."""
     batch, sent = _batch(), DELTA[:-1] + " }"
     await _upload(batch, 0, total=1, payload=DELTA)
-    complete = pg_scip_jobs.complete
+    complete, publish = pg_scip_jobs.complete, scip_apply._publish
 
     async def replace(*_: Any) -> None:
         await _upload(batch, 0, total=1, payload=sent)
@@ -927,16 +911,23 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
         await replace()
         return await complete(job, digests)
 
+    async def publishes(*args: Any, **kw: Any) -> bool:
+        await replace()
+        return await publish(*args, **kw)
+
     with monkeypatch.context() as patch:
         if when == "applied":
             patch.setattr(ch, "between", replace)
+        elif when == "landing":
+            patch.setattr(scip_apply, "_publish", publishes)
         else:
             patch.setattr(pg_scip_jobs, "complete", completes)
         result = await _apply_pass()
     assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
-    assert [s for s in ch.states if s[1] == "scip_commit"] == (
-        [] if when == "applied" else [(NS, "scip_commit", SHA)]
-    )
+    moves = {"applied": [], "landing": [SHA, ""], "moved": [SHA]}
+    assert [value for _, key, value in ch.states if key == "scip_commit"] == moves[when]
+    named = (ch.rows.get((NS, "scip_commit_applying")) or {}).get("value")
+    assert named == ("" if when == "moved" else batch)
     assert (await _hashes(batch))[0][0] == _sha(sent)
     await _lease_passed(batch)
     assert (await _apply_pass()).batches_applied == 1

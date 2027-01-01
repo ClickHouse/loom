@@ -17,7 +17,9 @@ the indexer is given — a backup `<name>.scip-bak` sits beside each, and
 `--restore` with the same arguments puts the originals back, those of an
 earlier run that was killed among them. A rewritten config records its
 backup's name and what it holds, so a restore replaces no other config and
-removes no other file. Where anything lies at that name already, the backup
+removes no other file, and a digest of itself: one edited since is the
+project's own, which a restore leaves as it is, its backup beside it, and a
+later run backs up before it writes over it. Where anything lies at that name already, the backup
 takes one of its own; the backup of a run killed before it rewrote the config,
 or whose rewritten config a checkout replaced, is recorded nowhere and stays.
 Each config is computed from the configs as the project wrote them,
@@ -589,27 +591,48 @@ _LINKS_FOLLOWED = 40
 
 
 # the key a patched config records its backup under, by name and by what it holds
-# (`_digest`), which the compiler reads past, as it does any key of a config it does not know
+# (`_digest`), and what it held itself as the pass wrote it, the digest of it there left
+# out (`_as_patched`); the compiler reads past it, as it does any key it does not know
 _BACKED_UP = "scipBackup"
 
 
-def _digest(path: Path) -> str:
+def _digest(path: Path, without: str = "") -> str:
     """A digest of what `path` holds as git records it: a link by its target, a file by its
-    bytes and whether it is executable. Raises `OSError` where neither lies there."""
+    bytes, those of `without` left out, and whether it is executable. Raises `OSError`
+    where neither lies there."""
     if path.is_symlink():
         held = b"120000 " + os.fsencode(os.readlink(path))
     else:
         mode = b"100755 " if path.stat().st_mode & 0o100 else b"100644 "
-        held = mode + path.read_bytes()
+        held = mode + path.read_bytes().replace(without.encode(), b"")
     return hashlib.sha256(held).hexdigest()
 
 
-def _holds(path: Path, digest: object) -> bool:
+def _holds(path: Path, digest: object, without: str = "") -> bool:
     """Whether a file or a link that holds `digest` (`_digest`) lies at `path`."""
     try:
-        return _digest(path) == digest
+        return _digest(path, without) == digest
     except OSError:
         return False
+
+
+def _record(tsconfig: Path) -> dict[str, Any] | None:
+    """What a pass recorded in the config at `tsconfig` (`_BACKED_UP`), edited since or not;
+    None for a link, and for a config that holds no record."""
+    if tsconfig.is_symlink():
+        return None
+    try:
+        cfg = _parse_tsconfig(tsconfig.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    record = (cfg or {}).get(_BACKED_UP)
+    return record if isinstance(record, dict) else None
+
+
+def _as_patched(tsconfig: Path, record: dict[str, Any]) -> bool:
+    """Whether the config at `tsconfig` is as the pass that left `record` in it wrote it."""
+    written = record.get("written")
+    return isinstance(written, str) and _holds(tsconfig, written, without=written)
 
 
 def _reserved(tsconfig: Path) -> Path:
@@ -630,15 +653,11 @@ def _original(tsconfig: Path) -> Path | None:
     """The backup of the config `_patch` wrote the one at `tsconfig` over, whichever pass
     did: the one the patched config names, where it holds what that config records
     (`_BACKED_UP`). None where the config at `tsconfig` is no patched one, such as a link,
-    or its backup is gone."""
-    if tsconfig.is_symlink():
+    or was edited since, which makes it the project's own, or its backup is gone."""
+    record = _record(tsconfig)
+    if record is None or not _as_patched(tsconfig, record):
         return None
-    try:
-        cfg = json.loads(tsconfig.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return None
-    record = cfg.get(_BACKED_UP) if isinstance(cfg, dict) else None
-    if not isinstance(record, dict) or not isinstance(name := record.get("name"), str):
+    if not isinstance(name := record.get("name"), str):
         return None
     if not re.fullmatch(rf"{re.escape(tsconfig.name)}\.(\w+\.)?scip-bak", name):  # `_reserved`
         return None
@@ -952,7 +971,10 @@ def _patch(
                 shutil.copy2(tsconfig, part, follow_symlinks=False)
                 backup = made = _reserved(tsconfig)
                 part.replace(backup)
-            cfg[_BACKED_UP] = {"name": backup.name, "digest": _digest(backup)}
+            record = {"name": backup.name, "digest": _digest(backup), "written": ""}
+            cfg[_BACKED_UP] = record
+            part.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+            record["written"] = _digest(part)
             part.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
             part.replace(tsconfig)
         except BaseException:
@@ -964,9 +986,15 @@ def _patch(
 
 def _restore(tsconfig: Path) -> bool:
     """Put the project's config back where the one at `tsconfig` is a patched one
-    (`_original`); whether it did. Any other stays as it is, as does whatever lies at a
-    backup's name that no patched config records, which could be the project's."""
+    (`_original`); whether it did. Any other stays as it is, one edited since it was patched
+    with a note, as does whatever lies at a backup's name that no patched config records,
+    which could be the project's."""
     if (backup := _original(tsconfig)) is None:
+        if (record := _record(tsconfig)) is not None and not _as_patched(tsconfig, record):
+            print(
+                f"skip {tsconfig}: changed since it was patched from {record.get('name')}",
+                file=sys.stderr,
+            )
         return False
     backup.replace(tsconfig)
     return True

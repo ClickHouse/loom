@@ -34,6 +34,7 @@ class FakeApplyRepo:
         self.fail_mark: set[str] = set()
         self.applying: dict[str, str] = {}  # the batch each tier's `applying_key` names
         self.applying_at: dict[str, str] = {}  # and the commit beside it
+        self.watermarks: dict[str, dict] = {}  # each watermark's row, as last written
 
     async def pending_scip_batches(self, **kw):
         self.polls.append(kw)
@@ -58,7 +59,7 @@ class FakeApplyRepo:
 
     async def get_state_entry(self, org, ns, key):
         if key not in self.applying:
-            return None
+            return self.watermarks.get(key)
         return {"value": self.applying[key], "detail": self.applying_at.get(key, "")}
 
     async def get_scip_batch(self, org, ns, batch_id):
@@ -79,3 +80,4 @@ class FakeApplyRepo:
             return
         self.states.append((ns, key, value))
         self.states_at.append((key, updated_at))
+        self.watermarks[key] = {"value": value, "detail": detail, "updated_at": updated_at}

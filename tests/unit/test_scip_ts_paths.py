@@ -150,6 +150,59 @@ def test_patch_then_restore_puts_every_tsconfig_back(tmp_path: Path) -> None:
     assert not (tmp_path / "web" / "tsconfig.json.scip-bak").exists()
 
 
+def _noemit(text: str) -> str:
+    cfg = json.loads(text)
+    cfg["compilerOptions"]["noEmit"] = True
+    return json.dumps(cfg, indent=2) + "\n"
+
+
+def _comment(text: str) -> str:
+    return text.replace("{", "{ // mine", 1)
+
+
+@pytest.mark.parametrize("then", ["restored", "patched-again", "patched-after-a-package-came"])
+@pytest.mark.parametrize(
+    "edit",
+    [_noemit, lambda text: text.rstrip("\n"), _comment],
+    ids=["option", "final-newline", "comment"],
+)
+def test_an_edit_made_after_a_patch_is_kept(
+    tmp_path: Path, edit: Callable[[str], str], then: str
+) -> None:
+    """The project's `web/tsconfig.json` is edited after a pass patched it: it is the
+    project's own again. A restore leaves it and the backup of the one before it, and says
+    so. A later pass does not write over it: where it has entries to add, it backs the
+    edited one up under a name of its own, and the restore gives that one back."""
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    backup = tmp_path / "web" / "tsconfig.json.scip-bak"
+    original = tsconfig.read_bytes()
+    _run(tmp_path)
+    tsconfig.write_text(edit(tsconfig.read_text()))
+    edited = tsconfig.read_bytes()
+
+    if then != "restored":
+        if then == "patched-after-a-package-came":
+            new = tmp_path / "packages" / "new"
+            (new / "src").mkdir(parents=True)
+            (new / "src" / "index.ts").write_text("export const y = 1;\n")
+            (new / "package.json").write_text(
+                json.dumps({"name": "@acme/new", "exports": "./dist/index.js"})
+            )
+        _run(tmp_path)
+        patched = json.loads(tsconfig.read_text()) if tsconfig.read_bytes() != edited else None
+        assert (patched is not None) == (then == "patched-after-a-package-came")
+        if patched is not None:
+            assert set(patched["compilerOptions"]["paths"]) == {"@acme/shared", "@acme/new"}
+            assert patched["compilerOptions"].get("noEmit") == (True if edit is _noemit else None)
+    out = _proc(tmp_path, "--restore")
+    assert tsconfig.read_bytes() == edited
+    assert [p.read_bytes() for p in (tmp_path / "web").glob("*.scip-bak")] == [original]
+    assert backup.read_bytes() == original
+    if then != "patched-after-a-package-came":
+        assert "web/tsconfig.json: changed since it was patched" in out.stderr
+
+
 def test_patch_keeps_inherited_paths_and_their_base(tmp_path: Path) -> None:
     _workspace(tmp_path)
     (tmp_path / "internal").mkdir()

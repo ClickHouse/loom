@@ -1,8 +1,8 @@
 """code.scip_ingest: one part of a chunked SCIP delta upload. Size, count and
 sequence bounds refuse before any write; a part lands with its sha256; the batch
 row is created pending, and written again only for a part that replaces one
-stored or is another upload's, once applied or failed too; completion counts
-distinct parts received. Where MCP serves the upload ops, a part is accepted
+stored, once applied or failed too; a part of another upload than the batch's is
+refused; completion counts distinct parts received. Where MCP serves the upload ops, a part is accepted
 only for a namespace with a repository entry."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pydantic import ValidationError as InputValidationError
 
 from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
+from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.store.index.scip_staging import StoredPart
 from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.settings import settings
@@ -58,6 +59,10 @@ class _Repo:
 
     async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len(self.parts)
+
+
+def _symbol(name: str) -> ScipSymbol:
+    return ScipSymbol(qualified_name=name, line_start=1, line_end=2)
 
 
 @pytest.fixture
@@ -104,22 +109,76 @@ def test_a_re_uploaded_part_counts_once(repo: _Repo) -> None:
     assert len(repo.upserts) == 1
 
 
+@pytest.mark.parametrize("status", ["pending", "applied", "failed"])
 @pytest.mark.parametrize(
     "other",
-    [{"total_parts": 3}, {"commit_sha": "b" * 40}, {"base_sha": "b" * 40}, {"payload": "{}"}],
-    ids=["count", "commit", "base", "bytes"],
+    [{"total_parts": 3}, {"commit_sha": "b" * 40}, {"base_sha": "b" * 40}],
+    ids=["count", "commit", "base"],
 )
-def test_a_pending_batch_follows_the_upload_that_sends_it_again(
-    repo: _Repo, other: dict[str, Any]
+def test_a_part_of_another_upload_is_refused_before_any_write(
+    repo: _Repo, other: dict[str, Any], status: str
 ) -> None:
+    """A batch's parts name neither their commit nor their base: a part of another upload
+    under its ID would complete with those the first one left."""
+    for seq in (0, 1):
+        _ingest(seq=seq, payload=f'{{"old": {seq}}}')
+    assert repo.batch is not None
+    repo.batch["status"] = status
+    stored, record = dict(repo.parts), dict(repo.batch)
+    repo.upserts.clear()
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        _ingest(seq=0, payload='{"new": 0}', **other)
+    assert (repo.parts, repo.batch, repo.upserts) == (stored, record, [])
+
+
+def test_a_fresh_commit_inherits_no_part_of_an_applied_batch(repo: _Repo) -> None:
+    """A delta of two files in two parts, cut before the second path, was applied. The first
+    part of another commit's, under the same ID, would read as a whole delta beside the
+    second part of the one applied."""
+
+    def parts(commit: str, tag: str) -> list[str]:
+        files = [ScipFile(path=p, symbols=[_symbol(f"{p}.{tag}")]) for p in ("a.ts", "b.ts")]
+        whole = ScipDelta(commit=commit, files=files).model_dump_json()
+        at = whole.index('"b.ts"')
+        return [whole[:at], whole[at:]]
+
+    for seq, payload in enumerate(old := parts(SHA, "old")):
+        _ingest(seq=seq, payload=payload)
+    assert repo.batch is not None
+    repo.batch["status"] = "applied"
+    newer = "b" * 40
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        _ingest(seq=0, payload=parts(newer, "new")[0], commit_sha=newer)
+    assert [repo.parts[seq][0] for seq in (0, 1)] == old
+    assert repo.batch["status"] == "applied" and repo.batch["commit_sha"] == SHA
+
+
+def test_a_part_whose_batch_another_upload_took_as_it_landed_is_refused(repo: _Repo) -> None:
+    """An ingest pod of the release before gives the batch's record to another commit's
+    upload between this part's read of the record and its landing: the part does not take
+    the record back, which would leave its batch the other upload's parts."""
+    _ingest(seq=0)
+    repo.upserts.clear()
+    insert = repo.insert_scip_part
+
+    async def lands(*args: Any, **kw: Any) -> None:
+        await insert(*args, **kw)
+        assert repo.batch is not None
+        repo.batch["commit_sha"] = "b" * 40
+
+    repo.insert_scip_part = lands  # type: ignore[method-assign]
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        _ingest(seq=1)
+    assert repo.upserts == []
+
+
+def test_a_pending_batch_is_recorded_again_for_a_part_of_other_bytes(repo: _Repo) -> None:
     """The batch keeps the time it was created at, and its record is the newest again, so an
     apply that read it before settles nothing."""
     _ingest(seq=0)
-    _ingest(seq=0, **other)
+    _ingest(seq=0, payload="{}")
     created, again = repo.upserts
-    assert (again["status"], again["created_at"]) == ("pending", "t0")
-    fields = {k: v for k, v in other.items() if k != "payload"}
-    assert again == {**created, **fields, "created_at": "t0"}
+    assert again == {**created, "created_at": "t0"}
 
 
 @pytest.mark.parametrize("status", ["applied", "failed"])
@@ -132,14 +191,14 @@ def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status
 
 @pytest.mark.parametrize("status", ["applied", "failed"])
 @pytest.mark.parametrize("settled", ["before", "while-it-lands"])
-@pytest.mark.parametrize("sent", ["other-bytes", "other-count", "other-commit", "the-same"])
+@pytest.mark.parametrize("sent", ["other-bytes", "the-same"])
 def test_a_settled_batch_is_pending_again_only_for_a_part_that_replaces_its_own(
     repo: _Repo, sent: str, settled: str, status: str
 ) -> None:
     """The apply settles the batch before the upload reads its record, or between that read
-    and the part's landing. A part of other bytes than the one stored, or of an upload of
-    another commit or part count, is not what the apply read: the batch is pending again. A
-    part that repeats the one stored, as a request sent again does, leaves it settled."""
+    and the part's landing. A part of other bytes than the one stored is not what the apply
+    read: the batch is pending again. A part that repeats the one stored, as a request sent
+    again does, leaves it settled."""
     _ingest(seq=1, payload="{}")
     repo.upserts.clear()
     done = {"status": status, "created_at": "t0", "total_parts": 2, "commit_sha": SHA}
@@ -152,12 +211,7 @@ def test_a_settled_batch_is_pending_again_only_for_a_part_that_replaces_its_own(
             repo.batch = done
 
     repo.insert_scip_part = lands  # type: ignore[method-assign]
-    _ingest(
-        seq=1,
-        payload='{"new": 1}' if sent == "other-bytes" else "{}",
-        total_parts=3 if sent == "other-count" else 2,
-        commit_sha="b" * 40 if sent == "other-commit" else SHA,
-    )
+    _ingest(seq=1, payload='{"new": 1}' if sent == "other-bytes" else "{}")
     if sent == "the-same":
         assert repo.batch == done and repo.upserts == []
         return
@@ -202,7 +256,13 @@ def test_a_part_of_another_tier_is_refused_before_any_write(
 ) -> None:
     """A batch's parts name no producer, so the apply reads them as the tier its record
     names: a part of another tier under its ID is refused."""
-    repo.batch = {"status": status, "created_at": "t0", "total_parts": 2, "producer": held}
+    repo.batch = {
+        "status": status,
+        "created_at": "t0",
+        "total_parts": 2,
+        "commit_sha": SHA,
+        "producer": held,
+    }
     with pytest.raises(ValidationError, match="takes a batch_id of its own"):
         _ingest(producer=sent)
     assert repo.parts == {} and repo.upserts == []
@@ -216,8 +276,8 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
         "commit_sha": SHA,
         "producer": "typescript",
     }
-    _ingest(producer="scip-typescript")
-    assert repo.upserts[-1]["producer"] == "scip-typescript"
+    assert _ingest(producer="scip-typescript").parts_received == 1
+    assert repo.upserts == [] and repo.batch["producer"] == "typescript"
 
 
 def test_a_part_that_lands_after_another_s_was_applied_makes_the_batch_pending(

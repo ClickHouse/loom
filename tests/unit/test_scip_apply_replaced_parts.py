@@ -1,12 +1,13 @@
 """An upload may send a pending batch's parts again under its ID while the apply worker has
 it. The worker moves no watermark and records nothing for parts replaced since it read
-them, its own record takes the version past the one it read, so an upload's record written
+them, a watermark it moved before it saw them goes back, its own record takes the version past the one it read, so an upload's record written
 since stays the newest, and a batch whose parts no apply takes fails even when its tier's
 `applying_key` names it, or the tier's later batches would wait for it until it expires."""
 
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +18,8 @@ from server.code.workers import scip_apply as w
 from server.core.errors import BackendUnavailableError
 from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
 
-_KEY = "scip_commit_py_applying"
+_WATERMARK = "scip_commit_py"
+_KEY = f"{_WATERMARK}_applying"
 
 
 class _VersionedRepo(FakeApplyRepo):
@@ -71,6 +73,59 @@ async def test_parts_replaced_while_they_applied_move_no_watermark(
     assert bool(repo.states) is not replaced
     assert repo.past == ([] if replaced else [("applied", 7)])
     assert repo.applying[_KEY] == ("b1" if replaced else "")  # a claim waits for its rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False], ids=["moved-before", "first-build"])
+@pytest.mark.parametrize("read", ["replaced", "unread"])
+async def test_parts_replaced_as_their_move_lands_take_the_watermark_back(
+    monkeypatch: pytest.MonkeyPatch, read: str, held: bool
+) -> None:
+    """An upload replaces the part after the apply's last read of it and before the
+    watermark moves, or the read after the move gets no answer. The watermark's row is put
+    back as it was, its time and detail too, the batch stays pending with its record as the
+    upload wrote it, and the tier's key still names the attempt, by which the next pass
+    marks what it wrote before it applies the parts stored then."""
+    repo = _VersionedRepo([pending_batch("code-x", "b1")], {"b1": _payload("old")})
+    before = {"value": "a" * 40, "detail": "its own", "updated_at": datetime(2026, 1, 1)}
+    if held:
+        repo.watermarks[_WATERMARK] = before
+    hashes, publish, applied, marked = repo.scip_part_hashes, w._publish, [], []
+
+    async def apply(_repo: Any, _org: str, _ns: str, delta: Any, **_kw: Any) -> Any:
+        applied.append([f.path for f in delta.files])
+        return SimpleNamespace(files=1, symbols_new=0, edges_new=0)
+
+    async def unanswered(_batches: Any) -> Any:
+        raise BackendUnavailableError("no answer")
+
+    async def publishes(*args: Any, **kw: Any) -> bool:
+        if read == "replaced":
+            repo.payloads["b1"], repo.version = _payload("new"), repo.version + 2
+        else:
+            monkeypatch.setattr(repo, "scip_part_hashes", unanswered)
+        return await publish(*args, **kw)
+
+    async def marks(_repo: Any, _org: str, _ns: str, _watermark: str, named: Any) -> None:
+        marked.append((named.batch_id, named.digest))
+
+    monkeypatch.setattr("server.code.app.index.entry_lock.mark_unmoved_rows", marks)
+    with monkeypatch.context() as patch:
+        patch.setattr(w, "_publish", publishes)
+        result = await _pass(monkeypatch, repo, apply)
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    cleared = {"value": "", "detail": "", "updated_at": None}
+    assert repo.watermarks[_WATERMARK] == (before if held else cleared)
+    assert (repo.past, repo.applying[_KEY]) == ([], "b1")
+    first = w.parts_digest([hashlib.sha256(_payload("old").encode()).hexdigest()])
+
+    monkeypatch.setattr(repo, "scip_part_hashes", hashes)
+    assert (await _pass(monkeypatch, repo, apply)).batches_applied == 1
+    assert repo.watermarks[_WATERMARK]["value"] == "c" * 40
+    assert (repo.past, repo.applying[_KEY]) == ([("applied", repo.version)], "")
+    replaced = read == "replaced"
+    assert applied == [["old.py"], ["new.py" if replaced else "old.py"]]
+    assert marked == ([("b1", first)] if replaced else [])
 
 
 @pytest.mark.asyncio

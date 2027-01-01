@@ -37871,9 +37871,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the next pass indexes in full; an N batch that finds the key so, or naming a batch
       still pending with every part in, marks them before it names itself, and gives the
       key up once it is recorded applied. An N batch whose parts differ from those the key
-      names it with (the key's detail holds their digest), as an upload sent again under
-      the same ID leaves it, marks the files the earlier attempt wrote the same way before
-      it names itself again. A key that names a batch whose record is another tier's
+      names it with (the key's detail holds their digest), as a part sent again with other
+      bytes leaves it, marks the files the earlier attempt wrote the same way before it
+      names itself again. A key that names a batch whose record is another tier's
       producer's, an upload sent under the ID since, reads as expired, unless the tier's
       watermark records the move of the attempt the key names: that attempt owes nothing,
       and the claim gives the key up. An N batch's move writes its ID and the digest of
@@ -37972,29 +37972,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1412. **A compiler batch applies only as its record names it** (no migration): N
       refuses a batch's parts that are a delta of another commit than its record names,
-      where N-1 applies them as that record's, and leaves a batch whose order it cannot read
-      pending, where N-1 applies it as not late. An N apply under the ClickHouse authority
-      leaves pending a batch whose record, read after its parts, names another commit, another
-      part count or another tier's producer, or whose stored parts are not those it read,
-      before it applies them and before it moves the watermark, where N-1 applies and records
-      the parts it read. It reads only the parts the record counts, where N-1 reads every part
-      stored under the ID, and holds a batch whose parts are no delta of the record's commit
-      for two minutes after its newest part before it fails it, named by the
-      tier's `_applying` key (rule 1410) or not,
-      where N-1 fails one it cannot read at once. Its applied or failed record takes one
-      version past the record it read, so a record an upload wrote meanwhile stays the newest,
-      where N-1's, at its host's clock, hides it. An N part that replaces one stored of an
-      applied or failed batch, or is one of another commit or part count, makes the batch
-      pending again, where N-1 stores it and leaves the batch as it is. An N part that
-      changes nothing of a pending batch writes no record, where N-1 writes the pending one
-      again after each part: one an N-1 pod writes while an N worker applies the batch has it
-      applied twice, and the watermark is back at its commit until the tier's next build. An
-      N `code.scip_ingest` refuses a part of another tier than its batch's, where N-1 takes
-      it: while N-1 ingest pods serve, such a part whose record has not landed when the N
-      apply reads it again is applied as the polled tier.
+      where N-1 applies them as that record's, and leaves a batch whose order it cannot
+      read pending, where N-1 applies it as not late. An N apply under the ClickHouse
+      authority leaves pending a batch whose record, read after its parts, names another
+      commit, another part count or another tier's producer, or whose stored parts are not
+      those it read, before it applies them, before it moves the watermark and once it
+      has: it then puts the watermark back. N-1 applies and records the parts it read. It
+      reads only the parts the record counts, where N-1 reads every part stored under the
+      ID, and holds a batch whose parts are no delta of the record's commit for two
+      minutes after its newest part before it fails it, named by the tier's `_applying`
+      key (rule 1410) or not, where N-1 fails one it cannot read at once. Its applied or
+      failed record takes one version past the record it read, so a record an upload wrote
+      meanwhile stays the newest, where N-1's, at its host's clock, hides it. An N part
+      that replaces one stored of an applied or failed batch makes the batch pending
+      again, where N-1 stores it and leaves the batch as it is. An N part that changes
+      nothing of a pending batch writes no record, where N-1 writes the pending one again
+      after each part: one an N-1 pod writes while an N worker applies the batch has it
+      applied twice, and the watermark is back at its commit until the tier's next build.
+      An N `code.scip_ingest` refuses a part whose commit, base, part count or producer's
+      tier is not its batch's, where N-1 takes it and gives a pending batch to the part's
+      upload, whose record N then holds the first upload's parts to. So while N-1 ingest
+      pods serve, two uploads under one ID can still mix, and a part of another tier whose
+      record has not landed when the N apply reads it again is applied as the polled tier.
       An N first part writes its batch's record before the part, under a claim on the ID,
-      which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store its
-      part under the record of another tier's first upload to an N pod.
+      which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store
+      its part under the record of another tier's first upload to an N pod.
       Under the Postgres authority a failing N run leaves the batch's job running where an
       upload recorded a part since the run's claim, and an N part that replaces one, or the
       last of those a failed N run found no longer stored, makes an ended job ready again.

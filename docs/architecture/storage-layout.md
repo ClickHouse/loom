@@ -620,22 +620,22 @@ table. Requirements, as the module meets them:
   with the store's answer; a run that fails while its tier's `<watermark>_applying` key
   names the batch runs again the same way, as does one whose parts read as no delta of the
   batch's commit, which an upload may be replacing. A run whose batch waits for its tier's
-  rows or its fence, that finds under the job's row lock that an upload has replaced a part
-  it applied, or that fails once an upload has sent any part since its claim, keeps the job
-  running under a 2-minute lease, a run the cap does not count, and a part that replaces one
-  starts the count again. While a run applies the batch, a part of another commit or part count is refused
-  with a 503, before it is stored unless the run began while it landed, and once the job
-  ended, a part that replaces the one recorded, or one of another commit or part count,
-  makes it ready again. So do the parts a failed run found no longer stored, once each is
-  sent again. A batch whose runs stopped three times before they ended fails
-  too. The batch's bytes are capped by `code_scip_max_batch_bytes`.
-  `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, as the batches'
-  TTL does under the ClickHouse authority, which keeps its tables, and then deletes the
-  prefix each deleted bucket job recorded. The first boot under the Postgres authority
-  carries the batches a ClickHouse-only build left pending or failed into jobs with their
-  creation time (`scip_boot.py`, a one-time step). The carry reads no payload, so their
-  hash rows have no size, and their apply sums those parts' bytes in ClickHouse before
-  reading any and fails a batch past the cap.
+  rows or its fence, that finds under the job's row lock that an upload has replaced a
+  part it applied, or that fails once an upload has sent any part since its claim, keeps
+  the job running under a 2-minute lease, a run the cap does not count, and a part that
+  replaces one starts the count again. A part of another upload than the job's (its
+  commit, base, part count or producer's tier) is refused before it is stored, in any
+  state of the job. Once the job ended, a part that replaces the one recorded makes it
+  ready again. So do the parts a failed run found no longer stored, once each is sent
+  again. A batch whose runs stopped three times before they ended fails too. The batch's
+  bytes are capped by `code_scip_max_batch_bytes`. `code_pg_retention_sweep` deletes the
+  jobs 30 days after their enqueue, as the batches' TTL does under the ClickHouse
+  authority, which keeps its tables, and then deletes the prefix each deleted bucket job
+  recorded. The first boot under the Postgres authority carries the batches a
+  ClickHouse-only build left pending or failed into jobs with their creation time
+  (`scip_boot.py`, a one-time step). The carry reads no payload, so their hash rows have
+  no size, and their apply sums those parts' bytes in ClickHouse before reading any and
+  fails a batch past the cap.
 - **Shipped indexes.** A `code.paths_ingest` batch is a job of kind `code_paths`
   (`server/code/store/index/pg_paths_jobs.py`), its id `uuid5(batch_id, "code_paths/<ns>")`,
   so it never meets a `code_scip` job of the same batch id, with the namespace as its serial

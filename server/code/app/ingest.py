@@ -11,7 +11,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -29,8 +29,7 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
-from server.code.domain.index.compiler_tiers import watermark_key_for
-from server.code.domain.index.scip_jobs import BATCH_STATUS
+from server.code.domain.index.scip_jobs import BATCH_STATUS, upload_of
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
 from server.code.store.index.scip_staging import ScipBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -381,22 +380,21 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         batch = await repo.get_scip_batch(org, ns, input.batch_id)
     if batch is None:
         batch = await _reserve_batch(repo, org, ns, input)
-    held = str(batch.get("producer") or "") if batch else input.producer
-    if watermark_key_for(held) != watermark_key_for(input.producer):
-        raise _other_tier(input, held)
+    _require_same_upload(input, batch)
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
-    # The batch is pending again, as this upload's, where what an apply has read of it, or
-    # reads now, may not be what the upload sends: its record is another upload's, or a
-    # stored copy of the part holds other bytes, the newest or not. A part whose insert got
-    # no answer is sent again, and the batch may have been settled on the copy before it.
-    # Any other part writes no record: one written for a part sent again, or while the batch
-    # applies, would have it applied twice, which takes its tier's watermark back to its
-    # commit. Both are read once the part is stored, as an apply may have settled the batch
-    # meanwhile, or another upload stored a part of its own.
+    # The batch is pending again where what an apply has read of it, or reads now, may not
+    # be what the upload sends: a stored copy of the part holds other bytes, the newest or
+    # not. A part whose insert got no answer is sent again, and the batch may have been
+    # settled on the copy before it. Any other part writes no record: one written for a part
+    # sent again, or while the batch applies, would have it applied twice, which takes its
+    # tier's watermark back to its commit. Both are read once the part is stored, as an
+    # apply may have settled the batch meanwhile, or an ingest of the release before given
+    # its record to another upload.
     with own_write_reads():
         batch = await repo.get_scip_batch(org, ns, input.batch_id)
+    _require_same_upload(input, batch)
     copies = await repo.stored_scip_part(org, ns, input.batch_id, input.seq)
-    if copies.hashes - {payload_hash} or _names_another_upload(batch, input):
+    if batch is None or copies.hashes - {payload_hash}:
         await _record_batch(repo, org, ns, input, batch)
     with own_write_reads():
         received = await repo.scip_parts_received(org, ns, input.batch_id, input.total_parts)
@@ -408,18 +406,11 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     )
 
 
-def _names_another_upload(batch: ScipBatch | None, input: CodeScipIngestInput) -> bool:
-    """Whether the batch's record, or none, is another upload's than the part's: of another
-    commit or part count, or, while the batch is pending, naming another base or producer."""
-    if batch is None:
-        return True
-    if (sha_text(batch["commit_sha"]), int(batch["total_parts"])) != (
-        input.commit_sha,
-        input.total_parts,
-    ):
-        return True
-    described = (sha_text(batch.get("base_sha")), str(batch.get("producer") or ""))
-    return batch["status"] == "pending" and described != (input.base_sha, input.producer)
+def _require_same_upload(input: CodeScipIngestInput, batch: Mapping[str, Any] | None) -> None:
+    """Refuse a part of another upload than its batch's (`upload_of`), None for a batch no
+    upload has created."""
+    if batch is not None and upload_of(batch) != upload_of(_batch_of(input).fields()):
+        raise _other_upload(input, batch)
 
 
 # not a setting: with `settle_writes` the block ends `rmt_carry.send_bound_s()` before the
@@ -437,11 +428,11 @@ async def _reserve_batch(
     """The batch's record as another upload created it, or None where this one did. A batch
     no upload has created yet gets its pending record, naming this upload's producer, before
     its first part lands, under a claim on its ID: of two first uploads of one ID the
-    first reserves the batch's tier, and the other reads that record under the claim and
+    first reserves the batch, and the other reads that record under the claim and
     is refused, as a job's row is created under the Postgres authority
-    (`pg_scip_jobs.begin_part`). A batch's parts name no producer: unreserved, the other's
+    (`pg_scip_jobs.begin_part`). A batch's parts name no upload: unreserved, the other's
     part could replace the first's under the record the first writes after its part, and
-    the apply would read it as the first's tier."""
+    the apply would read it as the first's."""
     name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
     async with leases.holding(name, ttl_s=_RESERVE_TTL_S, wait_s=5.0, settle_writes=True) as mine:
         if not mine:
@@ -474,13 +465,15 @@ async def _record_batch(
     )
 
 
-def _other_tier(input: CodeScipIngestInput, held: str) -> ValidationError:
-    """A part whose producer names another tier than its batch's, `held`: the batch's parts
-    name no producer, so the apply reads them as the tier its record names, and another
-    tier's parts under its ID would move that tier's watermark without their files."""
+def _other_upload(input: CodeScipIngestInput, batch: Mapping[str, Any]) -> ValidationError:
+    """A part of another upload than the one `batch`, its record or its job's payload,
+    names."""
+    held = upload_of(batch)
     return ValidationError(
-        f"scip batch {input.batch_id} holds an upload of {held or 'the C++ tier'}; a part of"
-        f" {input.producer or 'the C++ tier'} takes a batch_id of its own"
+        f"scip batch {input.batch_id} holds an upload of {batch.get('producer') or 'the C++ tier'}"
+        f" at commit {held.commit[:12] or '(none)'} from base {held.base[:12] or '(none)'} in"
+        f" {held.total_parts} part(s); a part of another producer, commit, base or part count"
+        " takes a batch_id of its own"
     )
 
 
@@ -501,14 +494,6 @@ def _batch_gone(batch_id: str) -> NotFoundError:
     )
 
 
-def _batch_runs(batch_id: str) -> OverloadedError:
-    return OverloadedError(
-        f"scip batch {batch_id} is being applied as another commit or part count;"
-        " send the part again once it has ended, or the upload under a batch_id of its own",
-        retry_after_s=30,
-    )
-
-
 async def _ingest_job(
     repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, payload_hash: str, size: int
 ) -> CodeScipIngestOutput:
@@ -522,8 +507,7 @@ async def _ingest_job(
     the lease's end and the insert bound deletes its object and is refused, as ClickHouse
     refuses a late insert. A refused upload leaves the job as it is: a concurrent upload's
     lease is on its row. The batch's bytes are checked against the cap when the part is
-    recorded, under the row lock, where a smaller part count has dropped the parts past
-    it."""
+    recorded, under the row lock."""
     batch = _batch_of(input)
     what = "the batch's parts"
     await erasing.refuse_erased(org, ns, what)
@@ -536,13 +520,10 @@ async def _ingest_job(
     started = time.monotonic()
     try:
         job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
-    except pg_scip_jobs.BatchRuns:
-        raise _batch_runs(input.batch_id) from None
+    except pg_scip_jobs.OtherUpload as e:
+        raise _other_upload(input, e.payload) from None
     if job is None:
         raise _batch_gone(input.batch_id)
-    held = str(job.get("producer") or "")
-    if watermark_key_for(held) != watermark_key_for(input.producer):
-        raise _other_tier(input, held)
     ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
     put_id: uuid.UUID | None = None
     with rmt_carry.under_lease(ends_at):
@@ -565,10 +546,8 @@ async def _ingest_job(
         )
     except pg_scip_jobs.OverCap:
         raise _over_cap(cap) from None
-    except pg_scip_jobs.OtherTier as e:
-        raise _other_tier(input, e.producer) from None
-    except pg_scip_jobs.BatchRuns:  # its run began after the part did
-        raise _batch_runs(input.batch_id) from None
+    except pg_scip_jobs.OtherUpload as e:
+        raise _other_upload(input, e.payload) from None
     if recorded is None:
         raise _batch_gone(input.batch_id)
     received, total = recorded

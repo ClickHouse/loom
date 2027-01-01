@@ -56,8 +56,8 @@ class CodeRefreshOutput(BaseModel):
 
 
 class CodeScipIngestInput(_CodeIdentity):
-    # The staging tables key on a UUID column: a malformed id is refused
-    # here, not by the insert. Dashed and bare-hex spellings both pass.
+    # The UUID every part of one upload is sent under: a part of another commit, base, part
+    # count or producer's tier is refused. Dashed and bare-hex spellings both pass.
     batch_id: str = Field(min_length=8, max_length=64, json_schema_extra={"format": "uuid"})
     # This part's position in the batch, 0-based (`0 <= seq < total_parts`).
     seq: int = Field(ge=0)

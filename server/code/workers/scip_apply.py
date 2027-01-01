@@ -45,7 +45,7 @@ from server.code.domain.index.compiler_tiers import (
     named_detail,
     watermark_key_for,
 )
-from server.code.domain.index.scip_jobs import KIND
+from server.code.domain.index.scip_jobs import KIND, upload_of
 from server.code.domain.index.state import MARKS_PAGE
 from server.core import jobs, org_registry, pg, rmt_carry
 from server.core.ch import LateSendError, own_write_reads
@@ -62,8 +62,9 @@ if TYPE_CHECKING:
 
     from server.code.app.index.entry_lock import NamedBatch
     from server.code.app.index.scip_delta import ScipApplyStats, ScipDelta
+    from server.code.domain.index.state import StateEntry
     from server.code.store.index import CodeRepo, pg_scip_jobs
-    from server.code.store.index.scip_staging import PendingScipBatch, ScipBatch, ScipPart
+    from server.code.store.index.scip_staging import PendingScipBatch, ScipPart
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
@@ -316,11 +317,12 @@ async def _as_recorded(
     """The batch with the version of its record, read after its parts, which the end of its
     apply writes its own record past (`upsert_scip_batch`'s `past`). None, the batch left
     as it is for a poll that reads the record and the parts together, when an upload sent
-    the batch again since the poll: the record names another commit, part count or tier
-    (the parts name no producer, so the apply would read another tier's as the polled
-    one's), or the parts stored are not those of `digest`. None too when either cannot be
-    read, or when the record is settled: a replica behind answered the poll, and the batch
-    applied again could take its tier's watermark back to its commit."""
+    the batch again since the poll: the parts stored are not those of `digest`, or the
+    record names another upload (`upload_of`), which an ingest of the release before takes
+    under the ID (the parts name no producer, so the apply would read another tier's as the
+    polled one's). None too when either cannot be read, or when the record is settled: a
+    replica behind answered the poll, and the batch applied again could take its tier's
+    watermark back to its commit."""
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         with own_write_reads():
@@ -334,7 +336,7 @@ async def _as_recorded(
         )
         return None
     settled = now is not None and str(now.get("status")) != "pending"
-    if stored != digest or settled or (now is not None and _sent_as(now) != _sent_as(batch)):
+    if stored != digest or settled or (now is not None and upload_of(now) != upload_of(batch)):
         logger.info(
             "code_scip_apply: batch %s waits: %s since the poll",
             batch["batch_id"],
@@ -344,13 +346,6 @@ async def _as_recorded(
     if now is None:
         return batch
     return cast("PendingScipBatch", {**batch, "version": now.get("version")})
-
-
-def _sent_as(batch: ScipBatch) -> tuple[str, int, str]:
-    """What an upload's record says of its parts: their commit, their count and the tier
-    their producer applies for."""
-    tier = watermark_key_for(str(batch.get("producer") or ""))
-    return sha_text(batch["commit_sha"]), int(batch["total_parts"]), tier
 
 
 def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
@@ -689,21 +684,21 @@ async def _apply_held(
     writes the entry's compiler rows between the two. None, the batch left pending, when a
     pass holds the rows, the lease store does not answer, the lease is lost before the batch
     is recorded applied, a read of the mirror it needs fails (`OrderUnread`), the parts
-    `stored` by then are not those of `digest`, as an upload replaced them, or were not
-    read (None), or the move is held. A batch whose base is not the commit its tier's
-    watermark holds marks the files of the window between that it does not list stale
-    (`window_unbuilt`). A batch of a commit its tier's watermark follows, or the later
-    commit a late batch's move kept in it, by the entry's mirror (`watermark_past`), is
-    late: its apply leaves the files a later build wrote, marked stale, and marks those it
-    writes that the window from its commit to the later one can move, but where the later
-    commit's build ran from its commit (`later_build_base`, `apply_delta`'s `late`). It
-    marks the window before its base only where that base follows its commit, as after a
-    push back (`window_unbuilt`). Its move takes the watermark back to its commit, from
-    which the tier's next build applies them again, keeping that later commit and the base
-    its build ran from (`moved_detail`), so another batch of its commit, or a run of this
-    one whose move landed, is late too. A move records the batch's own base there where its
-    build listed every file its window moved (`_listed_base`), which a late batch past it
-    reads.
+    `stored` by then, or once the watermark moved (`_publish`), are not those of `digest`,
+    as an upload replaced them, or were not read (None), or the move is held. A batch whose
+    base is not the commit its tier's watermark holds marks the files of the window between
+    that it does not list stale (`window_unbuilt`). A batch of a commit its tier's watermark
+    follows, or the later commit a late batch's move kept in it, by the entry's mirror
+    (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
+    stale, and marks those it writes that the window from its commit to the later one can
+    move, but where the later commit's build ran from its commit (`later_build_base`,
+    `apply_delta`'s `late`). It marks the window before its base only where that base
+    follows its commit, as after a push back (`window_unbuilt`). Its move takes the
+    watermark back to its commit, from which the tier's next build applies them again,
+    keeping that later commit and the base its build ran from (`moved_detail`), so another
+    batch of its commit, or a run of this one whose move landed, is late too. A move records
+    the batch's own base there where its build listed every file its window moved
+    (`_listed_base`), which a late batch past it reads.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
     nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
@@ -774,13 +769,8 @@ async def _apply_held(
                     late=later,
                     late_base=later_base,
                 )
-                if (now := await stored()) != digest:
-                    if now is not None:
-                        logger.info(
-                            "code_scip_apply: batch %s waits: an upload replaced its parts"
-                            " while they applied",
-                            batch["batch_id"],
-                        )
+                agreed = functools.partial(_stored_as_read, batch, digest, stored)
+                if not await agreed():
                     return None
                 async with leased():
                     await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
@@ -792,7 +782,14 @@ async def _apply_held(
                         past_base=later_base,
                     )
                     published = await _publish(
-                        repo, batch, delta, tier=tier, held_to=held_to, at=at, attempt=attempt
+                        repo,
+                        batch,
+                        delta,
+                        tier=tier,
+                        held_to=held_to,
+                        at=at,
+                        attempt=attempt,
+                        agreed=agreed,
                     )
             except (EntryLockLost, jobs.JobLost):
                 raise  # pending: a claim waits for it
@@ -815,6 +812,20 @@ async def _apply_held(
             raise  # a job's run counts it toward the cap (`_apply_job`)
         logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
+
+
+async def _stored_as_read(
+    batch: PendingScipBatch, digest: str, stored: Callable[[], Awaitable[str | None]]
+) -> bool:
+    """Whether the batch's parts stored now (`stored`) are those of `digest`, the ones its
+    apply read: False where an upload replaced one, and where they were not read (None)."""
+    now = await stored()
+    if now is not None and now != digest:
+        logger.info(
+            "code_scip_apply: batch %s waits: an upload replaced its parts while they applied",
+            batch["batch_id"],
+        )
+    return now == digest
 
 
 async def _named_before(
@@ -923,6 +934,7 @@ async def _publish(
     held_to: datetime | None,
     at: datetime | None,
     attempt: str,
+    agreed: Callable[[], Awaitable[bool]],
 ) -> bool:
     """Move the batch's producer's watermark, its detail `attempt` (`moved_detail`), and
     record the batch applied, under the ClickHouse authority (a job's end records it under
@@ -933,20 +945,28 @@ async def _publish(
     current and that hold bytes the batch's commit lacks are marked (`mark_uncovered`), and
     it is stamped `CLOCK_MARGIN` before the second it took the fence in, or at `at`, the
     delta's indexed_at (`watermark_time`), when that is earlier. A tier dated by indexed_at
-    (`INDEXED_AT_TIERS`) marks none and takes no fence, as its move reads no row: its
-    stamp alone reads a row the fast tier wrote for a later commit as stale. A Go batch
-    marks those files and the ones it does not hold (`_mark_unlisted`); then, inside the
-    fence again, it marks both of the rows stamped since it first took the fence, which
-    the first read may not have seen, and stamps the watermark `CLOCK_MARGIN` before the
-    second it took the fence in again. A native pass that read the watermark before the
-    batch moved it, to build or to restamp it, writes one version past what it read
-    (`read_watermark`, `restamp_current`), and the move, through `set_state` with no
-    `past`, lands one past the key's next version, so at least two past that row: the
-    batch's move stands. Its reads take the rows from `held_to`, the stamp the batch
-    read before its apply, when a restamp moved the stamp past it since
-    (`mark_uncovered`). False, the batch left pending, when it cannot take the fence or
-    its work in the fence runs past the fence's deadline, before or after the watermark
-    moved: each pass applies its delta again until one records it applied."""
+    (`INDEXED_AT_TIERS`) marks none and takes no fence, as its move reads no row: its stamp
+    alone reads a row the fast tier wrote for a later commit as stale. A Go batch marks
+    those files and the ones it does not hold (`_mark_unlisted`); then, inside the fence
+    again, it marks both of the rows stamped since it first took the fence, which the first
+    read may not have seen, and stamps the watermark `CLOCK_MARGIN` before the second it
+    took the fence in again. A native pass that read the watermark before the batch moved
+    it, to build or to restamp it, writes one version past what it read (`read_watermark`,
+    `restamp_current`), and the move, through `set_state` with no `past`, lands one past the
+    key's next version, so at least two past that row: the batch's move stands. Its reads
+    take the rows from `held_to`, the stamp the batch read before its apply, when a restamp
+    moved the stamp past it since (`mark_uncovered`).
+    The move stands only where the parts stored once it landed are the ones applied
+    (`agreed`): an upload may replace one after the apply last read them, and the watermark
+    would then vouch for rows of parts no longer stored, and for files only the new ones
+    list. Otherwise its row is put back as it was (`_take_back`): the tier's `applying_key`
+    still names the attempt, so the files it wrote read stale, and the next pass marks them.
+    A part that replaces one after that read finds the batch applied, and makes it pending
+    again.
+    False, the batch left pending, when it cannot take the fence, when its work in the fence
+    runs past the fence's deadline, before or after the watermark moved, or when its move
+    was taken back: each pass applies the parts stored then until one records them
+    applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import file_rows_fence
 
@@ -979,9 +999,13 @@ async def _publish(
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
-            await repo.set_state(
-                org, ns, watermark_key_for(producer), commit, detail=attempt, updated_at=holds_to
-            )
+            watermark = watermark_key_for(producer)
+            with own_write_reads():
+                before = await repo.get_state_entry(org, ns, watermark)
+            await repo.set_state(org, ns, watermark, commit, detail=attempt, updated_at=holds_to)
+            if not await agreed():
+                await _take_back(repo, org, ns, watermark, before)
+                return False
             if not pg.enabled():  # a job's end records it (`_apply_job`)
                 await repo.upsert_scip_batch(
                     org,
@@ -1006,6 +1030,20 @@ async def _publish(
         logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
         return False
     return True
+
+
+async def _take_back(
+    repo: CodeRepo, org: str, ns: str, watermark: str, before: StateEntry | None
+) -> None:
+    """Put `watermark`'s row back as it was before a batch's move: `before`, or unset for
+    none. Only the watermark of the batch's tier is written, under its rows lease, and past
+    the move's row, so a native pass that read either builds nothing from it
+    (`entry_lock.BuildSuperseded`)."""
+    if before is None:
+        await repo.set_state(org, ns, watermark, "")
+        return
+    value, detail, held_to = before["value"], before["detail"], before["updated_at"]
+    await repo.set_state(org, ns, watermark, value, detail=detail, updated_at=held_to)
 
 
 async def _mark_unlisted(
