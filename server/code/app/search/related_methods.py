@@ -16,6 +16,7 @@ from server.code.app.search.go_evidence import select_go
 from server.code.app.search.go_method_path import select_go_path
 from server.code.app.search.go_observations import select_go_observations
 from server.code.app.search.go_result import select_go_result
+from server.code.app.search.java_arguments import select_java_arguments
 from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
@@ -43,13 +44,14 @@ def _eligible(
     *,
     fixed: int | None = None,
     outline_parts: tuple[str, ...] = (),
+    named_outline: bool = False,
 ) -> bool:
     from server.code.app.search_fanout import FANOUT_MEMBER
 
     result = st.result
     if (
         not 1 < len(ranked) <= 3 * _POOL
-        or ranked[0].via != "both"
+        or (ranked[0].via != "both" and not named_outline)
         or result.route != "hybrid"
         or result.retrieval_risk != "low"
         or result.abstain
@@ -343,10 +345,31 @@ def place_java_context(
         return ranked
     query = " ".join(query.split())
     parts = _outline_declaration(ranked[0], duplicates)
-    if not _eligible(st, ranked, query, fixed=_FIRST_PAGE, outline_parts=parts):
+    ids = {str(r.get("chunk_id")) for r in st.definition_rows}
+    resolved = ranked[0].unit_id in ids and ranked[0].kind == "class_skeleton"
+    if not _eligible(
+        st,
+        ranked,
+        query,
+        fixed=_FIRST_PAGE,
+        outline_parts=parts,
+        named_outline=resolved and ranked[0].via == "lexical",
+    ):
         return ranked
-    ids = {str(r["chunk_id"]) for r in st.definition_rows}
     reserved = tuple(i for i, u in enumerate(ranked[:_FIRST_PAGE]) if u.unit_id in ids)
+    if resolved and (arguments := select_java_arguments(ranked, query, duplicates)):
+        trial, members = arguments
+        # Keep every alternative in its original slot, including the helper's overload.
+        symbols = {trial[i].symbol for i in members}
+        keep = reserved + tuple(
+            i for i, u in enumerate(ranked[:_POOL_KEEP]) if i not in members and u.symbol in symbols
+        )
+        order = _place(st, trial, query, [], members, reserved=keep)
+        if order is not trial:
+            st.group_question = query
+            return order
+    if ranked[0].via != "both":
+        return ranked
     if companions := select_java_companions(ranked, query, duplicates, reserved):
         trial, members = companions
         order = _place(st, trial, query, [], members, reserved=reserved)
