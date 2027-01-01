@@ -95,23 +95,40 @@ def test_the_called_method_and_its_iterator_follow_the_leader_in_call_order() ->
     assert rows == original
 
 
-@pytest.mark.parametrize("extra",["","header","method","constructor"])
+@pytest.mark.parametrize("extra", ["", "header", "method", "constructor"])
 def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
     rows = _signed()
-    rows[0].via="both"
-    st = _SearchState(CodeSearchResult(), {"named_definitions":1}, "m", None, False, "issue","hybrid", True,True, fusion_signals=True)
-    st.definition_rows=[{"chunk_id":rows[1].unit_id,"symbol_ids":["t"]}]
-    duplicates=[]
+    rows[0].via = "both"
+    st = _SearchState(
+        CodeSearchResult(),
+        {"named_definitions": 1},
+        "m",
+        None,
+        False,
+        "issue",
+        "hybrid",
+        True,
+        True,
+        fusion_signals=True,
+    )
+    st.definition_rows = [{"chunk_id": rows[1].unit_id, "symbol_ids": ["t"]}]
+    duplicates = []
     if extra:
-        dupe={"header":rows[1], "method":rows[-1],"constructor":_method("__init__",1,"    def __init__(self): pass",owner="SignedPacket")}[extra]
-        duplicates.append(dupe.model_copy(update={"unit_id":"hidden"}))
-    result=place_related(st,rows,_SETTING,duplicates)
+        dupe = {
+            "header": rows[1],
+            "method": rows[-1],
+            "constructor": _method(
+                "__init__", 1, "    def __init__(self): pass", owner="SignedPacket"
+            ),
+        }[extra]
+        duplicates.append(dupe.model_copy(update={"unit_id": "hidden"}))
+    result = place_related(st, rows, _SETTING, duplicates)
     if extra:
         assert result is rows
         assert not st.body_group
     else:
-        assert result[:3] == [rows[0],rows[1],rows[-1]]
-        assert st.body_group==(rows[0].unit_id,rows[-1].unit_id)
+        assert result[:3] == [rows[0], rows[1], rows[-1]]
+        assert st.body_group == (rows[0].unit_id, rows[-1].unit_id)
 
 
 def test_the_setting_selects_the_inherited_check_among_other_calls() -> None:
