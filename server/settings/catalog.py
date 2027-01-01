@@ -4150,8 +4150,10 @@ class KnowledgeSettings(BaseModel):
     # a pass rewrites a shard's masked rows out of its parts
     # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
     # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
-    # 720 hours. Read at each look.
-    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # 720 hours. The setting takes at most 336 hours, so two intervals and two days fit in
+    # the 30-day TTL of the masking runs' keys that the daily step reads once an interval:
+    # a shard whose step one pass missed loses none. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=336)
     # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
     # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
     content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
@@ -10210,6 +10212,11 @@ class StorageSettings(BaseModel):
     # Revisions per namespace ClickHouse may not hold yet that a memory.search scores
     # from Postgres beside its legs, in a namespace its caller's label scope reads whole;
     # a search of such a namespace with more waits for the publication of those not parked.
+    # Under a read scope narrowed to a user or a session only that user's or session's
+    # revisions count, and no more than 1000 of a kind: past 1000 owed deliveries, or
+    # markers on self-managed replicas, in the namespace, whoever's, the search waits until
+    # fewer are pending or answers 503 PROJECTION_BEHIND, and past 1000 parked deliveries
+    # it names writes_parked.
     pg_search_overlay_rows: int = Field(default=64, ge=1)
     # Vectors of this process's recent writes kept to rule out a commit landing
     # in another write's check without reading ClickHouse; at least 1.

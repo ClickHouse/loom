@@ -82,11 +82,11 @@ No memory table has a default TTL, and no sweep retires rows by age. [Retention]
 
 `expires_at` is when the row leaves reads, if a writer set `ttl_seconds` or an owner set a retention. Once it passes, `memory.get` answers `found: false`. The `memory_expiry_sweep` worker then applies `on_expire`:
 
-| `on_expire`           | Effect                                                                                    |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                               |
-| `demote`              | Expiry cleared. Confidence is scaled down.                                                |
-| `anonymize`           | The value is replaced by a marker and the embeddings are dropped. The row stays as proof. |
+| `on_expire`           | Effect                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tombstone` (default) | Tombstoned, with the 14-day restore window.                                                                                                                                    |
+| `demote`              | Expiry cleared. Confidence is scaled down.                                                                                                                                     |
+| `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof. |
 
 [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
 

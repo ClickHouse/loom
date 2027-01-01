@@ -1,5 +1,5 @@
-"""The run record's gate as each test starts it, for the unit and integration suites,
-which import the fixture into their conftests.
+"""The run record's gate as each test starts it, for the unit and integration suites, which
+import the fixture into their conftests.
 """
 
 from __future__ import annotations

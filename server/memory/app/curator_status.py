@@ -56,7 +56,6 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -100,7 +99,7 @@ from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.curator_citing import CitingFinding, stale_citing
 from server.memory.app.finding_evidence import revisions_for
-from server.memory.app.receipt_reads import broad_readers
+from server.memory.app.receipt_reads import broad_readers, row_readers
 from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
 from server.memory.domain.context_layout import (
@@ -869,12 +868,12 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     """The facts served on enough of the last days, and those served to enough readers
     in them, that are served facts now and not pinned: a proposal, a rejected or a
     deleted fact is no candidate. Most days first, then most readers, then by id. The
-    days come from the served-read log and the readers from the read record, which
-    names a key: a key one fact holds counts for that fact, and a key several facts hold
-    counts for none. With the read record not counted, the section lists the facts of
-    the day rule alone and says so in `partial`."""
+    days come from the served-read log and the readers from the read record, each read
+    counted for the row whose revision its receipt names, and only for a row the caller
+    reads (`_broad_rows`). With the read record not counted, the section lists the
+    facts of the day rule alone and says so in `partial`."""
     cap = store.SCAN_CAP
-    served, broad = await asyncio.gather(
+    served, counted = await asyncio.gather(
         store.served_days(
             org,
             ns,
@@ -883,11 +882,10 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
             statuses=SERVED_STATUSES,
             limit=cap + 1,
         ),
-        _broad_keys(org, ns, cap),
+        _broad_rows(org, ns, cap),
     )
     if len(served) > cap:
         return _Section(unavailable=codes.TOO_LARGE)
-    counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
     by_row = counted or {}
     wide = {i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS}
@@ -917,17 +915,40 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     )
 
 
-async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]] | None:
-    """The readers and sessions of each key the read record counts for the pin window,
-    by key; None when the record was not counted: receipts are off, the read failed or
-    was refused at its bound, or it holds more keys than `cap`. A deployment that
-    switched receipts off chose it, so that case sends no statement and notes nothing."""
+async def _broad_rows(
+    org: str, ns: str, cap: int
+) -> dict[str, tuple[int, int, KeyInNamespace]] | None:
+    """The readers and sessions the read record counts for the pin window of each served
+    row the caller reads, with the row's identity and key, by memory id; None when the
+    record was not counted: receipts are off, a read failed or was refused at its bound,
+    or the keys or the rows it counts are more than `cap`. The keys come first, each
+    counted over every row's receipts under it (`broad_readers`), and then the rows the
+    caller reads under them (`row_readers`), each counting the receipts of its own
+    versions alone, held to the same rule: a key two rows hold counts for each by its own
+    receipts, and a row the caller's labels hide adds none of its readers to another.
+    Those rows are the namespace's own, so a person's kept version in the shadow takes no
+    readers. An id held at two keys there, as a restored copy holds it, keeps one row's
+    counts, and the revision read leaves such a fact out (`ambiguous_id`). A deployment
+    that switched receipts off chose it, so that case sends no statement and notes
+    nothing."""
     if not settings.read_receipts_enabled:
         return None
     try:
-        rows = await broad_readers(
+        keys = await broad_readers(
             org,
             ns,
+            window_days=codes.PIN_WINDOW_DAYS,
+            min_readers=codes.PIN_MIN_READERS,
+            min_days=codes.PIN_MIN_DAYS,
+            limit=cap + 1,
+            statuses=SERVED_STATUSES,
+        )
+        if len(keys) > cap:
+            return None
+        rows = await row_readers(
+            org,
+            ns,
+            [str(k["item_key"]) for k in keys],
             window_days=codes.PIN_WINDOW_DAYS,
             min_readers=codes.PIN_MIN_READERS,
             min_days=codes.PIN_MIN_DAYS,
@@ -939,26 +960,8 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
         return None
     if len(rows) > cap:
         return None
-    return {str(r["item_key"]): (int(r["readers"]), int(r["sessions"])) for r in rows}
-
-
-async def _counted_rows(
-    org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
-) -> dict[str, tuple[int, int, KeyInNamespace]] | None:
-    """The readers and sessions of each served row whose key `broad` counts, by memory
-    id. A receipt names a key, and every identity that holds the key holds a fact under
-    it: only a key one fact holds is that fact's. A person's kept version holds the
-    shared row's identity and id under the shadow, so the two rows are one fact. None
-    when more than `cap` rows sit under the keys."""
-    rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
-    if len(rows) > cap:
-        return None
-    facts = {(str(r["id"]), key_in_namespace(r)): r for r in rows}
-    holders = Counter(str(r["memory_key"]) for r in facts.values())
     return {
-        str(r["id"]): (*broad[str(r["memory_key"])], key_in_namespace(r))
-        for r in facts.values()
-        if holders[str(r["memory_key"])] == 1
+        str(r["id"]): (int(r["readers"]), int(r["sessions"]), key_in_namespace(r)) for r in rows
     }
 
 

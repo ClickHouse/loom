@@ -275,7 +275,7 @@ class _World:
 
     # No document is stored unless the test has a `library`.
     async def count_assigned_copies(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+        self, org: str, namespace: str, source_id: str, *, besides: str = "", labels: Any = None
     ) -> int:
         return 0
 
@@ -2378,8 +2378,9 @@ class _Library:
     # -- the sources store's reads of the documents ------------------------------------
 
     async def count_assigned_copies(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+        self, org: str, namespace: str, source_id: str, *, besides: str = "", labels: Any = None
     ) -> int:
+        # No copy here carries a removal entry: a caller's scope leaves none out.
         return sum(uri != besides for uri in self.copies(source_id))
 
     def _partition(self, uri: str) -> str:
