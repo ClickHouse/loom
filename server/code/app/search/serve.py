@@ -9,6 +9,7 @@ from server.code.app import history as code_history
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_result import fit_private
+from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
@@ -215,6 +216,9 @@ async def _serve_page(
             elif len(group) == 3:
                 alternative = await factory_page(ranked[:top_k], group, token_budget, result.budget)
             if alternative:
+                result.units, result.tokens_returned = alternative
+        elif prefer and preferred is None and not group:
+            if alternative := fit_resolved_method(st, ranked, question, token_budget):
                 result.units, result.tokens_returned = alternative
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)

@@ -497,7 +497,17 @@ async def _name_leg(
     rows = [row for hit in hits(owned) for row in hit]
     rows += next((hit for hit in hits(bare) if hit), [])
     # two spellings of one definition (`save_base`, `Model.save_base`) take one place
-    return list({str(row["chunk_id"]): row for row in rows}.values())
+    rows = list({str(row["chunk_id"]): row for row in rows}.values())
+    # A trait method and an inherent method can share a scope. The chunk
+    # lookup keeps only the first declaration, even when both symbols matched.
+    if len(rows) == 1 and rows[0]["path"].endswith((".py", ".rs")):
+        row = rows[0]
+        matches = sum(
+            s["path"] == row["path"] and s["qualified_name"] == row["scope"] for s in symbols
+        )
+        if matches > 1:
+            return [dict(row, ambiguous_scope=True)]
+    return rows
 
 
 def _java_methods(

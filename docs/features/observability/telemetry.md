@@ -434,6 +434,13 @@ A `search.query` or `knowledge.search` row whose knowledge leg names a reranker 
 name is in the form the ledger holds a reranker's name, `out_rerank_endpoint` (the
 endpoint's configured name or the builtin with its model or alias, never a URL).
 
+A row of a request whose content search left words out of its lexical leg, the query's or a
+glossary definition's names', to keep a shard's candidate statement within the server's
+limits, carries `out_lexical_words_dropped`, how many, and `out_lexical_words_limit`, the
+limit that bound first (`ast`, `text`, `fields` or `value`), never a word ([the statement's
+size](../../architecture/content-shards.md#the-statements-size)). A marked row holds neither
+key.
+
 A request's `items`, the entries a call of any op sends as one list (the documents a
 `knowledge.get` reads, the rows of a bulk write or a push), is stored as its count,
 never the entries. A successful `knowledge.get` row of a call of several documents also
