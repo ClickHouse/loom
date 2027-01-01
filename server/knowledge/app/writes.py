@@ -5521,6 +5521,9 @@ class SourceBatch:
     # The entries a source under a rolling window derives at this write: a stored vector
     # is of a copy derived earlier, so each of their windows is embedded again.
     derived_anew: frozenset[str] = frozenset()
+    # Run with the addresses about to be stored, once every check passed and the entries
+    # are embedded, right before anything of them is stored: a raise stores nothing.
+    before_store: Callable[[Sequence[str]], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -6684,8 +6687,9 @@ async def _bulk_write(
     EmbedderInputTooLarge, and the model gateway's refusal of it, a wait apart, writes
     nothing and answers each entry to write `refused` with MODEL_CALL_REFUSED, and a call
     not sent for its endpoint is raised (ModelEndpointInsecure); each row stores its access
-    list and its extraction's marks; the inserts run inside `source.commit_guard()`; and the
-    entries of a commit whose rows are in answer `published`. A failure of the whole call
+    list and its extraction's marks; `source.before_store` runs right before anything is
+    stored; the inserts run inside `source.commit_guard()`; and the entries of a commit
+    whose rows are in answer `published`. A failure of the whole call
     (the turn's guard, a store, the provider, the org's documents limit) raises with nothing
     written. Without a `source`, each of those checks refuses the whole call."""
     _refuse_access_lists(input.entries)
@@ -6759,6 +6763,8 @@ async def _bulk_write(
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
     stored: list[_BulkStored] = []
     if writing or rebuilding or held:
+        if source is not None and source.before_store is not None:
+            await source.before_store([e.source_uri for e in (*writing, *rebuilding, *held)])
         stored = await _store_bulk(b, embedded, rebuilding, held)
     own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
     try:

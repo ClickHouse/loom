@@ -314,6 +314,7 @@ _PREFIX_LABELS: Final = (
     ("locked_by:", "lock holders"),
     ("actor:", "writers of others' memories"),
     ("source_trace:", "conflict resolvers"),
+    ("label_reached:", "rows the erased label reaches"),
 )
 
 
