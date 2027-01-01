@@ -28,14 +28,16 @@ from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
 from server.knowledge.app import content_cutover
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
-from server.knowledge.domain import segments
-from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain import content_postings, segments
+from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 from server.settings import settings
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
+KEY = doc_address("doc://a")
 
 
 def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
@@ -152,6 +154,39 @@ def test_a_hidden_passage_stays_hidden() -> None:
     ]
     spans = [(h.start, h.end) for s in cc.version_segments(both) for h in s.spans]
     assert spans == [(0, 3), (3, 8)]
+
+
+def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
+    """The copy indexes a live version as a write does: the postings, pairs and
+    `chunk_terms` rows of its segments under its group's index, a hidden chunk's rows with
+    its passage."""
+    secret = "the vault code"
+    text = f"quarterly numbers\n{secret}\n"
+    mark = ChunkMark("secret", passage_sha256(secret), 1)
+    chunks = _chunks(text)
+    chunks[1] = cc.OldChunk(1, chunks[1].text, start=chunks[1].start, mark=mark)
+    start = text.index(secret)
+    span = HiddenSpan(passage_sha256(secret), "secret", "", start, start + len(secret))
+    found = cc.version_segments(chunks, text, [span])
+    passage = found[1].hidden_passage
+    assert passage
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024)
+    content_cutover._index(out, KEY, 5, found, ["", ""], 3)
+    term_id = content_postings.term_id
+    assert {
+        (p["term"], p["content_version"], p["group_index"], p["hidden"], p["hidden_passage"])
+        for p in out.rows["pair_postings"]
+    } == {
+        (term_id("quarterly numbers"), 5, 3, 0, 0),
+        (term_id("the vault"), 5, 3, 1, passage),
+        (term_id("vault code"), 5, 3, 1, passage),
+    }
+    words = [content_postings.Posting(**p) for p in out.rows["postings"]]
+    assert {p.term for p in words} == {
+        content_postings.CORPUS_TERM,
+        *(term_id(w) for w in ("quarterly", "numbers", "the", "vault", "code")),
+    }
+    assert out.rows["chunk_terms"] == cb.chunk_terms(KEY, words)
 
 
 def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:

@@ -637,10 +637,11 @@ account** and **Disconnect** for the member's account on each
 ([document sources](knowledge.md#document-sources)). A profile an operator provisions
 takes the connection's ID and generation as the operator gave them, unless its worker
 enrolls no account, where the row says to ask the operator, and **Enroll connection**
-enrolls it; a refused enrollment is said in the dialog, which keeps what was typed. A
-connected account there, and the
-row menu of a source worker's registration for its owner, open **What this server
-supports**: eight lines that each read Yes, No or Not known
+enrolls it; a refused enrollment is said in the dialog, which keeps what was typed.
+After an enrollment whose answer did not arrive, the dialog reads the list again and
+the row shows what the list answers. A connected account there, and the row menu of a
+source worker's registration for its owner, open **What this server supports**: eight
+lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
 A connected account there also offers **Add a source** wherever the section offers it: a
 dialog names the source, takes how it is read and its resources, typed or picked from
@@ -704,7 +705,8 @@ the approval, the source and every other reader as they are. A dialog closes onl
 the server's `ok`, and a refusal does not say which check refused. A place that takes
 no new source leaves out **Read with my account…** and keeps the two unlinks. A paused
 source, and a source where team reads are off, state another reader rule, so their rows
-list none of the three, and `loom knowledge source worker-unlink` ends a link there
+list none of the three. A pause, and team reads being off, end no link, and
+`loom knowledge source worker-unlink` ends a link there
 ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources)).
 
 **Add a source** offers a third account, **A worker subject's connection**, listed

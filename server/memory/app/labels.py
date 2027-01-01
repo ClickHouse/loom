@@ -3682,10 +3682,11 @@ async def record_write(
 
 
 async def record_carried(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-    """`record_write` for a label a rename carries as its row's (`_carried_over`): its item
-    set, label set and removal entries are stored the same way, and its outcome is counted
-    nowhere, since no per-item read of the write settled it
-    (`loom.write.derived_from_mirror`)."""
+    """`record_write` for a stored label a write carries as it is: a rename's, as its row's
+    (`_carried_over`), and a decision move's, as a change request ask's it copies into the
+    other store of its collection (`decision_moves._carry_ask_labels`). Its item set, label
+    set and removal entries are stored the same way, and its outcome is counted nowhere,
+    since no per-item read of the write settled it (`loom.write.derived_from_mirror`)."""
     incarnation = await _fenced(org, target, label, with_set=True)
     if label.attributed:
         await record_items(org, label, counted=False)

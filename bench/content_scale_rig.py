@@ -291,7 +291,7 @@ def query_terms(text: str) -> list[str]:
 
 
 def term_counts(text: str) -> tuple[Counter[str], int]:
-    """A chunk's term counts and its length, as `content_postings.postings` counts them."""
+    """A chunk's term counts and its length, as `content_postings.posting_rows` counts them."""
     found = content_postings.words(text)
     return Counter(w for w in found if content_postings.is_term(w)), len(found)
 

@@ -3740,8 +3740,17 @@ write there under the row's memory id, held to the version the person read: a wr
 delete since, of the tags or the pin alone included, refuses it 503
 (`write._refuse_moved_revision`), which the accept answers as `MEMORY_MOVED` with the
 memory as it is now, or not found for a memory deleted since; a 503 over the version they
-read is passed on, for a resend to read again. What the requesting agent's run read is not
-in the label. `memory.apply_everywhere`, its undo included, writes the row's tags less or
+read is passed on, for a resend to read again. The text carries what the asking agent
+read too: `memory.suggest_change` stores with each ask the label the agent's own
+`memory.update_by_id` of the memory would take (`write.revision_label`), refused as that
+write is and stored before the ask as a write stores its label, and the accept joins the
+label of the last ask, whose text it writes, as a row the text was drawn from. An ask
+stored by a build that records no label is refused 422 `label_not_recorded`, and the
+agent asks again. A reader is shown a change, its count and its history, in
+`memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
+when their label scope admits every ask's label as it admits a row of that label in the
+memory's namespace; any other reader is answered as for a change that nobody asked for.
+`memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a
 `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
@@ -7137,9 +7146,12 @@ erasure (`user_key_pairs`), its census and search's evidence count key its links
 is no source of the session digest and, for a typed record, no `memory_records` row. A
 failed link is recorded for the projection repair under that shadow and under the user the
 fact is stored under, naming its memory id, the version the call stored and that version's
-`label_set_id` and `reach_removed`, so the retry links that row alone and the user's
-erasure finds the record (`extract.evidence._link_apart`). The retry reads the row's head
-from the authority (`heads_by_ids_for_write`: Postgres's under its authority, else
+`label_set_id` and `reach_removed`, and the turns the call links the row to, each with its
+support type and span, so the retry links that row alone, to those turns, and the user's
+erasure finds the record (`extract.evidence._link_apart`). A failure that names no turns
+for a row has the retry link it to every turn the failure names, under `extracted_from`
+with no span. The retry reads the row's head from the authority
+(`heads_by_ids_for_write`: Postgres's under its authority, else
 ClickHouse with sequential consistency and the decision settings) and links the row only
 while the head stands for that version (`labels.stands_for`,
 `projection_failures._retry_apart_links`): the version itself, or another under the same
@@ -7152,6 +7164,35 @@ call or an earlier attempt wrote them, under the key the failure recorded for it
 links nothing; with no row left standing the failure is given up (`version_changed`), and
 so is a failure that names no version (`version_unrecorded`). A read that finds the row
 behind its version, or ids not aligned with the failure's keys, leaves the failure open.
+Under the Postgres authority the retry links a standing row only once ClickHouse's head of
+its key is at the authority's version (`reads.clickhouse_head_versions`), and leaves the
+failure open while one is behind, as the retry of a capture's own rows waits for a row
+ClickHouse does not show yet: `memory.evidence`, the deep pass and source passages judge
+the links by ClickHouse's copy, and its older version, under the same id, may admit readers
+the stored version does not. A row whose delivery is parked keeps the failure open until an
+operator retries the delivery, a later write of its key is published or the row is deleted.
+The call itself holds back the same way. Under the Postgres authority its write can answer
+at its commit, before ClickHouse holds the rows it stored apart, so before it links them it
+reads ClickHouse's head of each row's key (`projection_failures.behind_clickhouse`). A key
+ClickHouse holds no row for counts as behind, since a kept version can share its id with a
+version at another identity. The call reads again for the rows still behind after
+`pg_memory.DUE_AFTER_S` (50 ms), when a write alone's delivery comes due, and after each of
+the next two lane passes, as the lanes pace them: `LOOM_PG_PUBLISH_INTERVAL_MS` apart
+(100 ms by default), never closer than `pg_lanes.MIN_PAUSE_S` (50 ms)
+(`extract.evidence._behind_once_due`). That is at most four reads whatever the setting,
+over 50 ms and two passes of sleep: 250 ms by default, 4.05 s at the setting's largest
+value, 2000. With `LOOM_PG_DELIVERY_ENABLED` off no lane publishes the rows, and the call
+does not wait. It links the rows ClickHouse holds by then and records the rest for the
+retry as a failed link is. Those reads and links run as private work, since which rows
+ClickHouse holds can turn on versions the capture may not be served.
+
+A row recorded that way serves none of its turns through `memory.evidence`, the deep pass
+or source passages until the retry links it. The `projection_repair` worker runs a pass
+every `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` (300 by default), and each process retries
+at most `LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS` (25) failures a pass, one at a time,
+shared with every other projection, so the row waits for the next pass, or longer when more
+failures are due. With `LOOM_PROJECTION_REPAIR_ENABLED` off, only an operator's retry
+(`ops.projection_failures.retry`) links it.
 
 Once its links are in, the call and the retry each read the row again the same way and
 retire their own links of a row whose head no longer stands for the version the call
@@ -7215,8 +7256,20 @@ later second than its tombstone opens, merged or not. A link written again in it
 tombstone's second stays closed until a merge keeps the row written last. Two live rows of
 one second tie, and until a merge keeps the one written last the turn opens for the memory
 of the row the read meets first (`named_memories.latest_links_sql`, read by
-`deep_evidence._links_sql`, `payload._source_links_sql` and `evidence_reads._belief_links`).
-The evidence support count that `memory.search` weighs in its confidence (`evidence_support` in
+`deep_evidence._links_sql`, `payload._source_links_sql` and
+`evidence_reads._belief_links`). The retirement lands before the write stores the fact, so
+these three read the links with sequential consistency and the decision settings, whatever
+`LOOM_CH_READ_YOUR_WRITES` says, and judge them in that same statement by the fact's
+newest version (ClickHouse's copy under the Postgres authority) under the caller's label
+condition: `memory.evidence` by the identity and key of the row it serves, whose head it
+reads in a statement of its own, and the deep pass and source passages by the rows their
+hits name (`named_memories.memories_sql`). A replica that trails the retirement would
+otherwise serve a retired link beside a version that admits more readers, and a head read
+that trails a revision under a label admitting fewer readers, such as a capture's that
+read another namespace (`labels.stored_label`), would serve that revision's links. A
+reader admitted to a version only by an open publication request is served none of its
+turns (`named_memories.fill_terms` leaves requested versions out). The evidence support
+count that `memory.search` weighs in its confidence (`evidence_support` in
 `calibration_explanation`) reads the same memories and links, in one statement: the live
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a
@@ -7231,7 +7284,10 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. The rows and bytes all three read grow with
+capture stored a link's turn changes no count. Neither this count nor `memory.backlinks`'s
+`evidence_count` (`evidence_support.key_support_count`) reads the links with sequential
+consistency or the decision settings: each serves no turn, and on a replica that trails a
+retirement it can count a retired link. The rows and bytes all three read grow with
 those other rows and their links, so each holds the request's store figures back by the
 scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
 memory send no statement. Every other read that serves a session's
@@ -9963,19 +10019,26 @@ reached version alone would serve an older one again. A draft held in another na
 whose label carries a removal of the erased name stays with its text, which that
 namespace's draft reads serve by the row of its document; its publish stores the removal
 of the erased incarnation, which no reader holds, so the published row is served to no
-reader, and a later erasure of the name reaches it. A skill, whose reads fold every act
-and hide the skill while one act is hidden, goes whole once the plan admits one of its
-acts and leaves none of those the erasure reaches. A key whose latest version the plan
-leaves keeps it: its admitted older versions go from ClickHouse, while a Postgres head
-keeps every revision, which the journal holds until its horizon drops them. Each such
-version carries an entry of the erased name's earlier incarnation, which no reader holds.
-A thread keeps its row: the row carries removals for its title alone, the one text it
-derives from its turns, while its metadata and run are the thread's own. So a reached
-thread's title is blanked with its removals (`steps_labels._untitle_threads`): under the
-ClickHouse authority a newer version with no title is written first, a page of threads at
-a time, then the reached versions go; under the Postgres authority the head is blanked in
-place, in pages, whose publication carries that version, and once every publication that
-may still send a titled version read before the blanking has passed its lease, the reached
+reader, and a later erasure of the name reaches it. A change request's ask goes as a row
+of its label (`steps_labels.requests_reached_where`): it is stored in its memory's
+namespace whatever its label, so a shadow's reach takes the target's asks whose label has
+a set, and a target's those whose label has none; a scoped plan counts those it leaves
+too. A decision move that copies an ask into the other store of its collection records the
+ask's label under that store before the copy, and the label of an ask filed while the copy
+ran, once the copy wrote it (`decision_moves._carry_ask_labels`), so the reach finds each
+copy at the target as it finds the ask. A skill, whose reads fold every act and hide the
+skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
+none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
+its admitted older versions go from ClickHouse, while a Postgres head keeps every
+revision, which the journal holds until its horizon drops them. Each such version carries
+an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
+its row: the row carries removals for its title alone, the one text it derives from its
+turns, while its metadata and run are the thread's own. So a reached thread's title is
+blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
+authority a newer version with no title is written first, a page of threads at a time,
+then the reached versions go; under the Postgres authority the head is blanked in place,
+in pages, whose publication carries that version, and once every publication that may
+still send a titled version read before the blanking has passed its lease, the reached
 versions of the projection go. The titler titles the thread again from the turns left if
 one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough
 of them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
@@ -10072,7 +10135,8 @@ which store the labels rows carry as they are, and a derivation (an embedding, a
 summary) that read a reached row before the step deleted it and copies the row's label.
 So the namespace's residue census reads the reached rows again as the step reads them and
 counts those the request's plan admits that are still stored (`label_reach.residue`): the
-rows of each table the step erases from (`steps_labels.count_reached`), the document
+rows of each table the step erases from and the change requests' asks it takes as rows of
+their label, read in a statement of their own (`steps_labels.count_reached`), the document
 versions at an address no hold covers, and under the Postgres authority the heads
 (`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
 erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
@@ -10139,11 +10203,13 @@ that also holds a version the plan does not take, such as a chunk of a set the p
 leaves. And it is a link held for retry (`projection_failures.held_link_turns`), every
 active failure of the evidence links of the shadow and of its target read before the links
 are: one of the target's own rows, whose retry links whatever row each of its keys then
-holds, and one of rows stored apart that names a memory that stays, whose retry links that
-memory. A memory stays while the authority holds it, a tombstoned one too, and the step
-does not take it: under the ClickHouse authority a row of `loom.memory` in its namespace
-under a key the step does not take (`steps_labels.staying_ids`), under the Postgres
-authority a head. One the authority no longer holds is gone, and the retry gives it up.
+holds, and one of rows stored apart whose retry links a memory that stays to that turn:
+the failure's recorded links name the turn for the memory, or record none for it, and the
+retry then links it to every turn the failure names. A memory stays while the authority
+holds it, a tombstoned one too, and the step does not take it: under the ClickHouse
+authority a row of `loom.memory` in its namespace under a key the step does not take
+(`steps_labels.staying_ids`), under the Postgres authority a head. One the authority no
+longer holds is gone, and the retry gives it up.
 
 Under the Postgres authority a memory stays while it has a head, whatever its ClickHouse
 copy says. The step deletes the heads of every namespace of the plan before it reads any
@@ -10204,8 +10270,9 @@ state its run recorded shows that no row of them could be hidden from the admin
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
 bot's form, in any case, under any spelling the directory ties to the user that their
 account alone holds (an entry declared under an address too), in both stores; a run's
-read of a person entry names that person among its `subjects`, so the same erasure
-reaches it. A run's item reads go with their mirror's namespace erasure, the user erasure
+read of a person entry names that person among its `subjects`, and a change request's ask
+carries the label of what its agent read, so the same erasure reaches both. A run's item
+reads go with their mirror's namespace erasure, the user erasure
 of a person they were read as or for, their session's erasure, and the person erasure of
 their namespace or mirror when they name its person by an address or chat member id that
 is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
@@ -10433,6 +10500,16 @@ in the derived shadow only once every live process runs it, and stores none of t
 ([outcomes](#outcomes)). `loom doctor --rollback-to` refuses a rollback below it while
 `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
 capture's raw-turn chunk there (`rollback_capture_turns`).
+
+A build before `change_requests.LABEL_MIGRATION` (migration 558) reads no change request
+ask's label, so it would show an ask's text to every reader of its memory and accept it
+under the deciding person's label alone: an ask whose label names a namespace, a removal
+or an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
+process runs it, and nothing is filed. An ask that build stored records no label, and its
+accept is refused 422 `label_not_recorded` ([revisions](#revisions)).
+`loom doctor --rollback-to` refuses a rollback below it while a change request, waiting or
+decided, holds an ask whose label names something (`rollback_change_request_labels`): a
+decision keeps its asks, so only a roll-forward clears the check.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

@@ -332,24 +332,33 @@ async def test_a_kept_versions_changed_code_ranks_no_lesson_of_its_shared_row(
 
 
 @pytest.mark.asyncio
-async def test_a_file_read_gives_a_kept_version_no_code_state_of_the_shared_row(
+async def test_a_file_read_gives_a_kept_version_its_own_code_state_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reader served the kept version alone finds it through its files. The file read
-    takes the links stored under the names it addresses (`for_paths` with `namespaces`):
-    the shared row's changed link is found, and the kept version's own link, stored under
-    the shadow, is not. The kept version shows no code state, whether the shared row's
-    link is stored or not."""
+    """A reader served the kept version alone, who reads its label set in the shadow,
+    finds it through its files. The file read takes the links stored under the names it
+    reads rows of (`for_paths` with `namespaces`, `label_scope.read_names`): the shared
+    row's changed link and the kept version's own link, stored under the shadow. The kept
+    version shows its own link's state, whether the shared row's link is stored or not.
+    The shadow's name indexes no repository, so the kept version is linked to `_CNS` by
+    its `repo:` tag, as the linking pass links it (`code_namespace_for`)."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from tests.unit.ch_fake import RecordingCH
 
     kept = f"{_CNS}~derived"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, shadows={kept: (1,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
     row = {
         **_SHARED,
         "namespace": kept,
         "memory_id": _MID,
         "memory_type": "semantic",
         "value": '"Reader.read buffers the whole file"',
-        "tags": [],
+        "tags": ["repo:a"],
         "files": _FILES,
         "confidence": 1.0,
         "pinned": 0,
@@ -375,18 +384,21 @@ async def test_a_file_read_gives_a_kept_version_no_code_state_of_the_shared_row(
     asked: list[list[str]] = []
 
     async def heads(org: str, memories: list[Any], *, scope: Any) -> list[dict[str, Any]]:
-        # the shared row's head holds: its links are current
+        # each row's head holds: its links are current
         return [
-            _head(dict(zip(_SHARED, m[:5], strict=True)), mid=m[5], tags=[], files=_FILES)
-            for m in memories
+            _head(dict(zip(_SHARED, m[:5], strict=True)), mid=m[5], files=_FILES) for m in memories
         ]
 
     async def readable(org: str, nss: set[str]) -> set[str]:
         return set(nss)
 
+    def repository(org: str, ns: str, tags: list[str]) -> str:
+        """The code namespace indexes `_CNS`; any other name takes it from a `repo:a` tag."""
+        return _CNS if ns == _CNS or "repo:a" in tags else ""
+
     monkeypatch.setattr(store, "heads_by_identity", heads)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: _CNS)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", repository)
     monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda org, ns: _CNS)
     request = MemoryForFileInput(org="o", namespace=_CNS, path="src/a.py", extra_namespaces=[_CNS])
 
@@ -399,9 +411,9 @@ async def test_a_file_read_gives_a_kept_version_no_code_state_of_the_shared_row(
         (only,) = (await mff.handle_memory_for_file(request)).hits
         return only.memory_key, only.code_state, only.code_moved
 
-    assert await hit([mine]) == ("k", "", [])
-    assert await hit([theirs, mine]) == ("k", "", [])
-    assert asked == [[_CNS], [_CNS]]
+    assert await hit([mine]) == ("k", "fresh", [])
+    assert await hit([theirs, mine]) == ("k", "fresh", [])
+    assert asked == [[_CNS, kept], [_CNS, kept]]
 
 
 @pytest.mark.asyncio

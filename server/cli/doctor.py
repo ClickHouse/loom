@@ -722,18 +722,21 @@ def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
 # Tables whose guarantees rest on a sequentially consistent read seeing every acknowledged
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
-# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
-# the single coverage ready event, the one decision that rejects of a change request sent
-# together record, the bucket walk and user erasure of document originals, and a knowledge
-# delete's read after a restore (under the Postgres authority also the read that confirms a
-# head ClickHouse does not hold, an erasure's read of the document ids it refuses afterwards
-# and the originals sweep's ClickHouse read after its read of the unpublished commits), a
-# skill save's compare-and-set and per-namespace bounds, the archive gate of a skill fetch
-# (an archive another replica acknowledged stops the fetch serving), and the order of a
+# idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres
+# row), the single coverage ready event, the one decision that rejects of a change request
+# sent together record, the bucket walk and user erasure of document originals, and a
+# knowledge delete's read after a restore (under the Postgres authority also the read that
+# confirms a head ClickHouse does not hold, an erasure's read of the document ids it
+# refuses afterwards and the originals sweep's ClickHouse read after its read of the
+# unpublished commits), a skill save's compare-and-set and per-namespace bounds, the
+# archive gate of a skill fetch (an archive another replica acknowledged stops the fetch
+# serving), the retirement of a memory's links to the turns a capture stored beside it and
+# the evidence reads of those links, which must see the memory's newest version and every
+# retirement acknowledged before it, under either authority, and the order of a
 # namespace's vector index resets and the state read of a write an erasure overtook. Under
-# the Postgres authority that state is Postgres's: the one sequential read of its ClickHouse
-# table left is the boot's copy, before any process serves, which waits for the replica it
-# reads.
+# the Postgres authority that state is Postgres's: the one sequential read of its
+# ClickHouse table left is the boot's copy, before any process serves, which waits for the
+# replica it reads.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -745,16 +748,18 @@ _SEQUENTIAL_TABLES = (
     "skills",
     "skill_reviews",
     "memory_change_requests",
+    "memory",
+    "memory_belief_sources",
     "chunk_vector_state",
     "audit_log",
 )
 _POSTGRES_HELD = ("auth_attempts", "signing_keys", "tasks", "chunk_vector_state")
-# Under the Postgres authority also the code-link worker's: its rescans of loom.memory,
-# its first pass's read of the queue's tail, and its read of its cursors, rescan entries
-# and first-pass marker, each of which must see every row acknowledged before it; and the
-# conversation reads of a message's saved state and tombstone after a write.
+# Under the Postgres authority also the code-link worker's: its rescans of loom.memory
+# (named above), its first pass's read of the queue's tail, and its read of its cursors,
+# rescan entries and first-pass marker, each of which must see every row acknowledged
+# before it; and the conversation reads of a message's saved state and tombstone after a
+# write.
 _SEQUENTIAL_TABLES_PG = (
-    "memory",
     "memory_code_link_queue",
     "code_index_state",
     "conversation_states",
@@ -762,15 +767,15 @@ _SEQUENTIAL_TABLES_PG = (
 
 
 def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
-    """The `replica_consistency` doctor line: WARN on a self-managed
-    ReplicatedMergeTree cluster with more than one replica of those tables. A
-    sequential read there waits only for inserts written with `insert_quorum`,
-    which Loom's async inserts cannot use, so a recount, a retire, a task.create
-    retry, a ready-event check, a second reject of a change request, the document
-    bucket's walk or user erasure, a knowledge delete's read after a restore, a
-    knowledge head's check, an erasure's evidence read, the originals sweep's read, a
-    skill save's compare-and-set and per-namespace bounds, a skill fetch's archive gate,
-    a vector index reset, the state read of a write an erasure overtook or an audit
+    """The `replica_consistency` doctor line: WARN on a self-managed ReplicatedMergeTree
+    cluster with more than one replica of those tables. A sequential read there waits
+    only for inserts written with `insert_quorum`, which Loom's async inserts cannot
+    use, so a recount, a retire, a task.create retry, a ready-event check, a second
+    reject of a change request, the document bucket's walk or user erasure, a knowledge
+    delete's read after a restore, a knowledge head's check, an erasure's evidence read,
+    the originals sweep's read, a memory's link retirement or evidence read, a skill
+    save's compare-and-set and per-namespace bounds, a skill fetch's archive gate, a
+    vector index reset, the state read of a write an erasure overtook or an audit
     verifier pass on one replica can miss another's write; under the Postgres authority
     so can the code-link worker's rescans and its reads of the queue's tail and of its
     cursors, which then leave a write unlinked until it is rewritten, and a conversation
@@ -812,7 +817,8 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         f"{tables}: {limits}a coverage ready event, a second reject of a change request, the "
         "document bucket's walk or user erasure, a knowledge delete's read after a restore, a "
         "knowledge head's check, an erasure's evidence read, the originals sweep's read, a "
-        "skill save's compare-and-set and per-namespace bounds, a skill fetch's archive "
+        "memory's link retirement or evidence read, a skill save's compare-and-set and "
+        "per-namespace bounds, a skill fetch's archive "
         f"gate{vector} or an audit verifier pass on one replica can miss another's "
         f"write{worker}. Send every Loom process to one replica.",
     )
