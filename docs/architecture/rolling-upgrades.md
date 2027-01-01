@@ -36619,7 +36619,114 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_write_unpublished_head.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1381. **A Go module the tier moved past without building** (no migration): N's
+1381. **A decision read takes an owner's or decision maker's name, person keys and group
+      from the ref only when the stored people-field match reads the same keys from the
+      ref's text** (no migration, setting or wire field; what a read serves of any other
+      ref differs by build, and nothing already stored is rewritten). The people read
+      (`decision_people.read_people`) parses a ref's text in Python and the stored
+      people-field match (`record_rewrites.ref_holds`) reads its `keys` with ClickHouse's
+      `JSONExtract`. N reads a ref only from a text the two read alike: a JSON object with
+      no member named twice, whose members are each a text or a list of texts, with no
+      unpaired surrogate in a member name or a text, parsed as stored, so with only the
+      spaces JSON allows around it. Every ref `decision.record`, a review and the
+      extractor write is such a text, as is a rewrite of one, and reads the same on both
+      builds. Any other ref, which a `memory.record.write` of the `decision` schema can
+      store, reads on N as a ref that is no JSON reads on both builds: the stored name,
+      with no person key and no group. Such a field serves no person address, a write of
+      the decision's row builds no people tag from it, and a per-item decision's owner
+      check judges no key of it. A correction in `decision.review` that writes the people
+      fields stores such a field as the build that takes it reads it: N the stored name
+      with no key and no group, N-1 the ref's own name, keys and group, with the plain
+      name the ref's. N-1 strips the text, parses it as Python's parser reads it, and
+      serves the ref's own name, the text entries of its last `keys` member and its group:
+      also of a text that names a member twice, holds a `NaN` or `Infinity` token, a
+      number, a boolean, a null, a nested value or an unpaired surrogate, or has a space
+      around it that JSON does not allow. N-1's read of a decision whose ref nests deeper
+      than the parser reads raises; N serves the stored name. While both serve, the name,
+      the address and the group served for such a field follow the build that served the
+      read, and the people tags of the decision's row follow the build that wrote it last:
+      a tag N-1 wrote stays until the decision's next write on N. N rewrites nothing
+      already stored and refuses no ref at a write; the stored match, the erasure's census
+      and its rewrite read a ref as before on both builds. A rollback needs no step.
+      `tests/unit/test_decision_people.py` and
+      `tests/unit/test_speaker_decisions_people.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1382. **A bare decision key's namespace hints walk past the holders they do not name** (no
+      migration, no setting, no stored form, no wire field;
+      `decision_targets.namespace_hints`, `pg_records.namespaces_holding`). N walks the
+      first 100 namespaces holding an active record at the key in name order, 4 at a time,
+      until it has named 3 or its deadline passes (5 s on, and under a source's claim 6 s
+      before the claim's block ends). Before the deadline a holder it does not name, one the
+      caller cannot reach or one with no live row at the key in the caller's read scope,
+      takes the place of none it names; past it, the time the walk spent on holders before a
+      readable one, of its key and of the keys walked before it, keeps it from naming that
+      one, and that time depends on records the caller cannot read, as the request's wall
+      time does. Under Postgres its lookup leaves out a mirror's, a code store's and a
+      derived shadow's heads and each head whose writer's memory head at the key carries a
+      removal the caller does not hold, as the ClickHouse lookup's label condition does. Its
+      walk runs with every note of its checks and reads apart (`id_namespace.apart_read`),
+      and each namespace it named is checked and read again without them, so the request
+      keeps only what the checks and reads of a namespace a hint names note: the checks a
+      repeat of the call must pass, the platform grants the call's audit rows name, the
+      audience cut, the mirror marks, the degraded reads and the mark of a check that could
+      not be verified. A holder whose check or read fails in the walk is left out, a check
+      or read under way at the deadline is cut and its holder not named, while a holder of
+      the same batch whose check and read finished is, and once the walk ends one line logs
+      the holders left out where diagnostics are public, with no request id; a failed
+      lookup, or a failed check or read of a namespace the walk named, fails the pass. N-1
+      here is a build with the rule _A bare decision key's namespace hints run apart from
+      the request_. It checks the first 10 holders, so 10 holders sorting before a namespace
+      the caller reads, fewer than 3 of them named, keep it from naming that one, and under
+      Postgres a shadow's head and a head the caller's labels hide are among them; it keeps
+      on the request what the check and the read of every holder it reached note, so those
+      notes and the call's ledger status can change with a record the caller cannot read;
+      and a failed check or read of any holder it reached fails its pass. While both builds
+      serve, the same get or write can show a hint under N that N-1 leaves out, and a replay
+      of a write N-1 answered can check a namespace its hints did not name. Both builds
+      count none of the pass in the request's figures. A rollback needs no step.
+      `tests/unit/test_decision_targets.py`,
+      `tests/unit/test_namespace_hints_store_figures.py` and `tests/unit/test_pg_records.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1383. **A rollback batch of a derived shadow whose write lands nothing writes back the
+      links it retired, and a rollback reads the shadow's history within the shadow's own
+      retention window** (no migration, setting or wire field;
+      `namespace_rollback._links_kept`, the identity handler's `_windows`). N retires the
+      links of a row a rollback puts back in the shadow before the batch's write (rule
+      1354), and `apart_turns.retire_links_of` returns the tombstones it wrote. When the
+      batch's write raised before it was sent, a ClickHouse insert refused inside its fences
+      or a Postgres commit refused with no answer lost, N writes live again, a second above
+      its tombstone, each link whose tombstone is still stored and whose id is that of the
+      live head the batch read under the tombstone's key (`apart_turns.restore_turn_links`),
+      then checks the links it wrote as a capture's (`evidence.unlink_moved`, rule 1355),
+      which retires them again beside a head written since that does not stand for the
+      version the batch read; a read, an insert or a check that fails retires the links to
+      the turns it names again, or records the repair where that fails
+      (`labels.retire_landed_rows`), and an insert sent and not answered, which may land
+      after that retirement reads, records the repair too. N writes none back while an
+      erasure of the org other than a session's is queued, running or due a retry
+      (`conflict_resolver.under_erasure`, read after the tombstones, right before the
+      insert), or for a write cancelled; a restoration started runs to its end, its check
+      included, through a cancellation (`shielded.to_its_end`). A restoration that fails is
+      logged, and the write's own error reaches the caller. N-1 writes none back: a batch it
+      refuses leaves retired the links it retired, and the memory's evidence loses those
+      turns, as before. Both builds' readers judge a link by its latest row, so a link N
+      writes back is served on both, and a later retirement on either build reads it as live
+      and retires it again.
+      Under the ClickHouse authority N reads the shadow's history within the shadow's
+      window, its org's default, else the table's (`retention_stamp.index_ttl_days`), where
+      N-1 reads it within the namespace's: while both serve, a plan for a namespace whose
+      window is shorter than the shadow's can list on N a shadow key that N-1 leaves, and
+      one for a namespace whose window is longer can leave on N a shadow key whose versions
+      past the shadow's window N-1 reads until a merge removes them. Under the Postgres
+      authority no memory window applies, and both builds read the same history. A process
+      answers by its own build. A rollback needs no step and no operator step is needed.
+      `tests/unit/test_rollback_shadow_links.py`, `tests/unit/test_rollback_plan.py` and
+      `tests/unit/test_namespace_rollback_window.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1384. **A Go module the tier moved past without building** (no migration): N's
       `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
       every such file of it when the window changed its own `go.mod` or `go.sum`, a
       `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -36627,7 +36734,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
       run from that base that builds the module ends the mark, also for a file whose change
       was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-      run's target lacks: the mark then becomes the target's revision mark (rule 1382), one
+      run's target lacks: the mark then becomes the target's revision mark (rule 1385), one
       an unbuilt mark may have replaced. N-1 reads
       the mark as in force, as it reads any non-empty one, and empties it when it applies
       the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -36658,7 +36765,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lacks or the batch's read of the builds' manifests passed 100,000 names before that
       build's. It takes and
       gives up the namespace's
-      file-rows fence (rule 1382) before its first read, then inside the fence reads the rows
+      file-rows fence (rule 1385) before its first read, then inside the fence reads the rows
       stamped since and writes the
       watermark, stamped two seconds before the second it took the fence in again. N-1's
       apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -36697,7 +36804,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       module it would run from a commit, or does not run: unless a run of the pass builds
       the module in full, the pass marks each file of the module with compiler rows
       (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-      a mark that stands there other than a revision mark (rule 1382), which the move can
+      a mark that stands there other than a revision mark (rule 1385), which the move can
       end, ends none of the module's marks after the move, and leaves the module owed in
       full past it. N also keeps each other entry another pass wrote there after its read:
       a module it does not name stays owed from that entry's base past its move unless a
@@ -36803,7 +36910,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 alone, until a window N runs that changes the file or that config, or N's next
       full run. The mixed-version gate does not check this rule.
 
-1382. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+1385. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
       compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
       row, no newer than the tier's watermark, was indexed at a commit the delta's commit
       does not contain, with a blob other than the file's there, by the entry's mirror
@@ -36818,7 +36925,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
       the mark, and so does a later N move that finds the row holding the bytes of the mark's
       commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-      1381), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+      1384), and so does an uploaded Go batch for a file of a module whose `go.mod` or
       `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
       it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
       changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

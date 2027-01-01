@@ -6042,6 +6042,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
+    # Which of the tombstones a refused rollback batch wrote are still stored, before it
+    # writes those links live again.
+    "rollback turn link restoration": lambda c: apart_turns.restore_turn_links(
+        "acme",
+        "team~derived",
+        [
+            {
+                "memory_key": "k",
+                "memory_id": "00000000-0000-4000-8000-00000000000a",
+                "evidence_id": "00000000-0000-4000-8000-00000000000b",
+                "created_at": datetime(2026, 1, 1, 0, 0, 1),
+                "tombstoned_at": datetime(2026, 1, 1),
+            }
+        ],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

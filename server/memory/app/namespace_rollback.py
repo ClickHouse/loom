@@ -3,14 +3,15 @@ and the writes that apply it (reinstated heads re-emitted through the version-ro
 removed keys tombstoned, one stub embedding row per touched key for the embedding worker).
 
 A rollback plans and applies the namespace and its derived shadow alike (`names`), each by
-its own history: a reinstated version is re-emitted with every column it carried, its
-label's entries, items and a person's kept entry included, so it is read by exactly the
-readers it was, and nothing of the caller's reads is added to it. An answer names a key of a
-name whose rows the caller may not read, or its hash, only where the caller's label scope
-admits its rows (`readable`): the row's label decides who reads it, not the caller's role on
-the namespace. A version put back in the shadow under a label that admits more readers than
-the head it replaces first loses its links to the turns a capture stored there
-(`apply_rollback`).
+its own history within its own retention window: a reinstated version is re-emitted with
+every column it carried, its label's entries, items and a person's kept entry included, so
+it is read by exactly the readers it was, and nothing of the caller's reads is added to it.
+An answer names a key of a name whose rows the caller may not read, or its hash, only where
+the caller's label scope admits its rows (`readable`): the row's label decides who reads it,
+not the caller's role on the namespace. A version put back in the shadow under a label that
+admits more readers than the head it replaces first loses its links to the turns a capture
+stored there (`apply_rollback`), and gets them back when its batch's write lands nothing
+(`_links_kept`).
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
@@ -50,7 +51,7 @@ from typing import Any, Final
 
 import server.memory.store as store
 from server.auth import namespace_labels
-from server.core import audit_label, label_scope, leases, naming, pg, request_work
+from server.core import audit_label, label_scope, leases, naming, pg, request_work, shielded
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, op_named
 from server.core.datetimes import naive_utc_now
@@ -63,12 +64,13 @@ from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.expire_reasons import is_sweep_tombstone
+from server.memory.domain.labels import label_ids
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import key_slices, pg_memory, protection_gate, refusals
+from server.memory.store import apart_turns, key_slices, pg_memory, protection_gate, refusals
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -212,19 +214,19 @@ async def _wait_apart(org: str, apart: Sequence[str]) -> None:
 
 
 async def earliest_version(
-    org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
+    org: str, namespace: str, *, windows: Mapping[str, int | None], now: datetime, ch: Any
 ) -> int:
     """Oldest version stamp the history retains of the namespace and its derived shadow that
     the caller reads: of a name it reads whole, every version stored under it, and of one
     whose rows it may not read (`leaves_out`), each version its label scope admits, read as
     private work; 0 when none is. A version the caller does not read bounds nothing it is
-    told. `retention_days` and `now` are those of `change_rows`: a version past the window
-    is not read."""
+    told. `windows` (each name's retention window) and `now` are those of `change_rows`: a
+    version past its name's window is not read."""
     now_s = int(now.timestamp())
-    window = {"retention_days": retention_days, "now_s": now_s, "ch": ch}
     found = []
     with _history_reads():
         for name in names(namespace):
+            window = {"retention_days": windows[name], "now_s": now_s, "ch": ch}
             if await leaves_out(org, name):
                 with _unseen():
                     found.append(await store.earliest_readable_version(org, name, **window))
@@ -285,10 +287,11 @@ async def change_rows(
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`), those
     that take no place in the bound last (`bounded`): the ones the namespace's protection
     keeps from the caller (`plan_rollback` counts them) and those no plan writes.
-    `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
-    instant the handler tested `as_of` against it: a version past the window at `now` is not
-    read, and a live key whose history it removed is not one of the keys, since the plan
-    would read it as written after `version_at` and remove it.
+    `retention_days` is the window in force on `namespace` (the namespace's
+    `app.past_time.window_days`, the shadow's own stamped window) and `now` the instant the
+    handler tested `as_of` against the namespace's: a version past the window at `now` is
+    not read, and a live key whose history it removed is not one of the keys, since the
+    plan would read it as written after `version_at` and remove it.
 
     Of a name whose rows the caller may not read (`leaves_out`), only the keys the caller
     sees change (`label_terms`, `store.LabelTerms`), so the bound, `protected` and the plan
@@ -654,7 +657,8 @@ async def apply_rollback(
     its id's links to the turns stored there retired before its batch is written, where a
     retirement that fails stops the rollback with the batch unwritten, and again once the
     batch's write was sent (`labels.links_retired`): a capture stored those turns beside a
-    later version, under the label that version carried.
+    later version, under the label that version carried. A batch whose write lands nothing
+    gives back the links of each head it would have written over (`_links_kept`).
 
     In the pass (`apart`, the keys the caller is not told of, `roll_back_apart`), and in
     the call of a name whose rows the caller may not read whole (`leaves_out`), each move is
@@ -774,16 +778,16 @@ async def apply_rollback(
             await _refuse_swept(batch, checked)
         # A version put back in the shadow under a label that leaves out an entry, a removal
         # or an item of the live head it replaces would serve the turns the head's links
-        # name to readers they were not read for (`labels.links_retired`). A deleted head
-        # keeps none: it serves no reader, and one an older build stored may read them wider.
-        # The judgement reads the items of label sets the caller's labels may leave out, so
-        # it is private work.
+        # name to readers they were not read for (`labels.links_retired`), until the batch's
+        # write lands nothing (`_links_kept`). A deleted head keeps none: it serves no reader,
+        # and one an older build stored may read them wider. The judgement reads the items of
+        # label sets the caller's labels may leave out, so it is private work.
         wider: list[dict[str, Any]] = []
         if shadow:
             with labels.privately(True):
                 judged = await labels.landings_wider([(p.head, p.row) for p in batch], ch=ch)
             wider = [p.row for p, w in zip(batch, judged, strict=True) if w]
-        async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
+        async with _links_kept(org, namespace, batch, wider, ch=ch) as landing:
             await _write(
                 batch,
                 ch=ch,
@@ -849,6 +853,117 @@ def _landed(
         applied.noted(*(row for p in batch for row in (p.row, p.head)))
 
     return count
+
+
+@contextlib.asynccontextmanager
+async def _links_kept(
+    org: str,
+    shadow: str,
+    batch: Sequence[_Planned],
+    wider: Sequence[Mapping[str, Any]],
+    *,
+    ch: Any,
+) -> AsyncIterator[labels.Landing]:
+    """`labels.links_retired` around the write of `batch` in `shadow`, which retires the
+    links of the ids of its rows `wider`, and gives those links back when the write raised
+    with nothing landed: on ClickHouse, refused before its insert was sent, and under
+    Postgres, a commit refused with no answer lost (the `Landing` not sent). The batch's
+    heads then stand as they were, each serving its id's links (`_links_back`). A write
+    cancelled keeps its links retired: no restoration starts. A restoration started runs to
+    its end (`shielded.to_its_end`), its recheck too, however often the batch is cancelled
+    meanwhile, and the cancellation goes up once it is done: each link it may have written
+    is rechecked, or retired again, and one its insert may still land is recorded for the
+    repair too (`_links_back`). A restoration that fails is logged, and the write's own
+    error goes up: the round that judges the batch again (`protection_gate.rejudged`) and a
+    refusal's held rows read it. The restoration depends on the labels of versions the
+    request may not be served, so it runs as private work (`labels.privately`), which its
+    task starts in."""
+    landing: labels.Landing | None = None
+    try:
+        async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
+            yield landing
+    except Exception:
+        if landing is not None and landing.retired and not landing.sent:
+            try:
+                with labels.privately(True):
+                    await shielded.to_its_end(
+                        _links_back(org, shadow, batch, landing.retired, ch=ch),
+                        name="namespace.rollback links back",
+                    )
+            except Exception as lost:  # noqa: BLE001 — the write's own refusal must reach the caller
+                log.warning(
+                    "namespace.rollback: the restoration of a refused batch's links failed: %s",
+                    error_summary(lost),
+                )
+        raise
+
+
+async def _links_back(
+    org: str,
+    shadow: str,
+    batch: Sequence[_Planned],
+    retired: Sequence[Mapping[str, Any]],
+    *,
+    ch: Any,
+) -> None:
+    """The links of `retired`, tombstones a batch's retirement wrote, made live again where
+    the batch's write landed nothing (`apart_turns.restore_turn_links`, which writes none
+    under an erasure of the org other than a session's): those of each live head the batch
+    read whose id a tombstone names under its key. A memory put back over a head of another
+    id, or over a deleted one, keeps its own retired: no head served them. The links written
+    are then judged as a capture's are (`evidence.unlink_moved`, at the authority): a head
+    written since that does not stand for the version read, such as a version under a label
+    admitting more readers, or a memory deleted or erased since, has them retired again, and
+    a writer's second retirement sees them (`labels.links_retired`). A restoration or
+    recheck that fails leaves no link known to stand, so the links to the turns it names are
+    retired again (`labels.retire_landed_rows`, `only` those turns: a capture's link to
+    another turn, of a head that stands, stays), and its error goes up. An insert sent and
+    not answered may land after that retirement reads, so it is recorded for the repair as
+    well, as a write not confirmed in is: past `LINKS_RETIRE_MARGIN_S` the repair retires
+    every link of the ids written by its bound, so a capture's link to another turn, written
+    after the batch's first retirement and by the margin past the record, is retired too. A
+    retirement that fails is recorded the same way. A read that fails has sent nothing, and
+    a recheck that fails follows an insert that answered: both take the retirement alone."""
+    from server.memory.app.evidence import unlink_moved
+
+    heads = {str(p.head.memory_id): p.head for p in batch if p.head.tombstoned_at is None}
+    back = [
+        r
+        for r in retired
+        if (head := heads.get(str(r["memory_id"]))) is not None
+        and head.memory_key == r["memory_key"]
+    ]
+    if not back:
+        return
+    read = {mid: heads[mid] for mid in sorted({str(r["memory_id"]) for r in back})}
+    turns = {str(r["evidence_id"]) for r in back}
+    linked = {mid: (h.memory_key, h.version, label_ids(h)) for mid, h in read.items()}
+    rows = [
+        {
+            "org": org,
+            "namespace": shadow,
+            "memory_key": h.memory_key,
+            "memory_id": mid,
+            "agent": h.agent,
+            "user_id": h.user_id,
+        }
+        for mid, h in read.items()
+    ]
+    restored = labels.Landing()
+    try:
+        if await apart_turns.restore_turn_links(org, shadow, back, on_send=restored.send, ch=ch):
+            restored.confirm()
+            await unlink_moved(org, shadow, linked, turns, ch=ch)
+    except Exception:
+        # Confirmed: no row can land later, the insert having answered or never been sent.
+        await labels.retire_landed_rows(
+            rows,
+            op="namespace.rollback",
+            confirmed=restored.confirmed or not restored.sent,
+            only=turns,
+            ch=ch,
+        )
+        raise
 
 
 async def _remove(
@@ -1159,7 +1274,7 @@ def roll_back_apart(
     *,
     as_of: datetime,
     memory_keys: list[str] | None,
-    retention_days: int | None,
+    windows: Mapping[str, int | None],
     now: datetime,
     applied_at: datetime,
     actor: str,
@@ -1169,12 +1284,13 @@ def roll_back_apart(
 ) -> None:
     """Once the call answered, roll back the keys whose head the caller's label scope leaves
     out of each name of `apart`, the names of `namespace` whose rows the caller may not read
-    whole (`leaves_out`), each by that name's own history, those that come into the caller's
-    reads among them, as their heads stood when the call was made (`now`). It first waits
-    for the publication of every revision of those names (`_wait_apart`), which the call did
-    not wait for. A key whose head the caller reads is the call's, its version then read or
-    not (`svc.plan_rollback`). The pass reads each name a range of `_PAGE` heads' keys
-    at a time in key order, each range's rows once, to the last key. One pass of a namespace
+    whole (`leaves_out`), each by that name's own history within its own retention window
+    (`windows`), those that come into the caller's reads among them, as their heads stood
+    when the call was made (`now`). It first waits for the publication of every revision of
+    those names (`_wait_apart`), which the call did not wait for. A key whose head the
+    caller reads is the call's, its version then read or not (`svc.plan_rollback`). The
+    pass reads each name a range of `_PAGE` heads' keys at a time in key order, each
+    range's rows once, to the last key. One pass of a namespace
     runs at a time on every replica. The pass of a call that named no key, `whole`, takes
     the namespace's mark as it is spawned; any pass writes nothing when the pass of a later
     such call was spawned first (`_one_pass`), and a running pass reads the mark before each
@@ -1196,7 +1312,7 @@ def roll_back_apart(
             version_at,
             as_of=as_of,
             memory_keys=memory_keys,
-            retention_days=retention_days,
+            windows=windows,
             now=now,
             applied_at=applied_at,
             actor=actor,
@@ -1242,7 +1358,7 @@ async def _roll_back_apart(
     *,
     as_of: datetime,
     memory_keys: list[str] | None,
-    retention_days: int | None,
+    windows: Mapping[str, int | None],
     now: datetime,
     applied_at: datetime,
     actor: str,
@@ -1311,7 +1427,7 @@ async def _roll_back_apart(
                             version_at,
                             memory_keys=memory_keys,
                             limit=_PAGE,
-                            retention_days=retention_days,
+                            retention_days=windows[name],
                             now=now,
                             ch=ch,
                             page=page,
