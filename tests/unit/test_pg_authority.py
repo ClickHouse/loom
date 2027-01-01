@@ -1779,6 +1779,51 @@ async def test_an_admission_waits_for_its_backlog_at_most_the_projection_wait(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", ["searchable", "confirmed"])
+async def test_an_admissions_last_pause_ends_at_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    """Fails when a wait for what ClickHouse is owed, or for its unconfirmed markers, sleeps
+    a whole pause past its deadline: a caller that caps the wait short of its own deadline
+    (`admit`'s `cap_s`) would have to leave that pause free for the wait to end on its own
+    and be recorded. The pauses double from 5 ms to 50 ms, and the last ends at the
+    deadline, on a clock only the waits read."""
+    from server.core import unconfirmed
+    from server.memory.app import pg_delivery
+
+    clock = [0.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    async def owed(*_: object, **__: object) -> list[str]:
+        return ["owed"]
+
+    async def delivered(*_: object, **__: object) -> int:
+        return 0
+
+    monkeypatch.setattr(pg_admission, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(
+        pg_admission, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    )
+    if wait == "searchable":
+        monkeypatch.setattr(pg_memory, "search_backlog", owed)
+        monkeypatch.setattr(pg_delivery, "deliver_namespace", delivered)
+        waiting = pg_admission.wait_searchable("o", "n", 3, deadline=0.1)
+    else:
+        monkeypatch.setattr(unconfirmed, "captured", owed)
+        monkeypatch.setattr(pg_admission._confirms, "run", owed)
+        listing = unconfirmed.Listing("c", False, {})
+        waiting = pg_admission.wait_confirmed("o", ["n"], 5, {}, listing, deadline=0.1)
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await waiting
+    assert slept[:4] == pytest.approx([0.005, 0.01, 0.02, 0.04])
+    assert sum(slept) == pytest.approx(0.1)
+
+
+@pytest.mark.asyncio
 async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -8619,7 +8664,7 @@ async def test_a_report_waits_once_for_the_projection_and_reads_sequentially(
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8638,7 +8683,7 @@ async def test_nested_reads_wait_for_each_new_namespace(monkeypatch: pytest.Monk
 
     calls: list[tuple[str, list[str]]] = []
 
-    async def admit(org: str, namespaces: list[str]) -> bool:
+    async def admit(org: str, namespaces: list[str], **_: object) -> bool:
         calls.append((org, list(namespaces)))
         return True
 
@@ -8662,7 +8707,7 @@ async def test_a_report_whose_caller_found_postgres_down_does_not_wait_again(
     from server.core.ch import sequential_reads_active
     from server.memory.app.search import pg_validation
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise AssertionError("no wait against a Postgres found down")
 
     monkeypatch.setattr(pg_validation, "admit", admit)
@@ -8693,7 +8738,7 @@ async def test_a_report_without_a_skip_fails_on_an_unpublished_projection(
         "busy": pg.PgPoolBusyError("busy"),
     }[unpublished]
 
-    async def admit(*_: object) -> bool:
+    async def admit(*_: object, **__: object) -> bool:
         raise error
 
     monkeypatch.setattr(pg_validation, "admit", admit)

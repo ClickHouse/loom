@@ -9,7 +9,7 @@ the vector-search SQL lives in the search service.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, pairwise
@@ -1061,7 +1061,7 @@ async def live_inputs(
     rows = await ch.query_all(
         _LIVE_INPUTS_SQL,
         params={**params, "n": len(source_uris)},
-        external_data=ExternalData(**column_file("listed", "source_uri", source_uris)),
+        external_data=ExternalData(**ch_params.column_file("listed", "source_uri", source_uris)),
     )
     return {str(r["source_uri"]): [str(d) for d in r["inputs"]] for r in rows}
 
@@ -1395,14 +1395,3 @@ async def insert_chunks(
         settings=mirrored_insert_settings(),
     )
     return len(rows)
-
-
-def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
-    """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
-    lines, so a value of any bytes travels whole."""
-    return {
-        "file_name": name,
-        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
-        "fmt": "JSONEachRow",
-        "structure": [f"{column} String"],
-    }
