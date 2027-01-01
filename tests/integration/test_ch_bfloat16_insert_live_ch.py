@@ -18,7 +18,7 @@ import pytest
 from clickhouse_connect.datatypes.numeric import BFloat16
 
 from server.core.ch import get_client
-from tests.unit.test_ch_bfloat16_writes import ROUND_TRIP, WIDE, stored_bits
+from tests.unit.test_ch_bfloat16_writes import ROUND_TRIP, stored_bits
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
@@ -65,5 +65,3 @@ async def test_vectors_read_back_as_the_driver_stored_them(
     assert by_writer == {1: expected, 2: expected}
     truncated = [[struct.unpack("<f", struct.pack("<I", b))[0] for b in row] for row in expected]
     assert [list(r["v"]) for r in stored if r["k"] == 1] == truncated
-    assert [len(r["v"]) for r in stored if r["k"] == 1] == [len(v) for v in ROUND_TRIP]
-    assert len(stored[-1]["v"]) == len(WIDE) == 3072

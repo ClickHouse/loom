@@ -72,12 +72,16 @@ _FLOATS: dict[str, list[list[Any]]] = {
     "long double": [[_LONG - np.longdouble(2) ** -60, 0.5]],
 }
 
+# A float64 NaN with the quiet bit clear: numpy's cast to Float32 sets the invalid flag.
+_SIGNALLING_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000001))[0]
+
 _OTHERS: dict[str, tuple[str, list[list[Any]]]] = {
     "None first": ("Array(BFloat16)", [[None, 1.0]]),
     "None inside": ("Array(BFloat16)", [[1.0, None]]),
     "str first": ("Array(BFloat16)", [["1.5", 1.0]]),
     "str inside": ("Array(BFloat16)", [[1.0, "1.5"]]),
     "NaN": ("Array(BFloat16)", [[1.0, float("nan")]]),
+    "signalling NaN": ("Array(BFloat16)", [[1.0, _SIGNALLING_NAN]]),
     "infinities": ("Array(BFloat16)", [[float("inf"), -float("inf")]]),
     "past Float32": ("Array(BFloat16)", [[1.0, 3.5e38]]),
     "rounds to infinity": ("Array(BFloat16)", [[3.4028235677973366e38]]),
@@ -157,6 +161,9 @@ def test_the_numpy_writer_is_for_the_locked_driver_release() -> None:
     assert list(inspect.signature(own).parameters) == ["self", "column", "dest", "ctx"], upgrade
 
 
+# The cases below turn warnings into errors, so a numpy warning shows as an outcome the
+# driver's writer does not have.
+@pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("rows", _FLOATS.values(), ids=_FLOATS.keys())
 def test_a_column_of_floats_is_written_as_the_driver_writes_it(rows: list[list[Any]]) -> None:
     written = _written(rows)
@@ -164,6 +171,7 @@ def test_a_column_of_floats_is_written_as_the_driver_writes_it(rows: list[list[A
     assert written == _reference(rows)
 
 
+@pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize(("type_name", "rows"), _OTHERS.values(), ids=_OTHERS.keys())
 def test_any_other_column_is_left_to_the_driver(type_name: str, rows: list[list[Any]]) -> None:
     own = _driver_writer()
