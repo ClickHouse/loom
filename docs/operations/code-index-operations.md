@@ -2636,7 +2636,9 @@ authority also sweeps those of the entries another pod owns ([entry shards](#ent
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
 merges the small packs its fetches write and leaves the large one, under the same room
-check as the gc (without room it logs a warning and tries again next round). The
+check as the gc (without room it logs a warning and tries again next round). A gc or
+repack still running after `LOOM_CODE_MIRROR_GC_TIMEOUT_S` (4 hours by default), or when
+its pass is cancelled, is killed with every git process it started. The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage

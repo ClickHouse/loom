@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -518,3 +519,47 @@ async def test_the_checkout_gc_removes_a_stale_lock_first_and_holds_the_checkout
     (world.git_dir / "loom-gc-at").unlink()
     await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)  # outside a pass
     assert runs == [("gc", False, True)] and packed.exists()
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    while not check():  # noqa: ASYNC110 — other processes change it
+        await asyncio.sleep(0.05)
+
+
+def _free(lock: Path) -> bool:
+    fd = try_lock(str(lock))
+    if fd is not None:
+        os.close(fd)
+    return fd is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["timeout", "cancel"])
+async def test_a_checkout_gc_ended_early_ends_the_repack_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """`git gc` forks the repack that writes the packs, and the repack inherits the
+    checkout's lock: a gc ended at its timeout or by a cancelled pass takes the repack
+    with it, so the checkout is free once the pass lets go of the lock."""
+    bin_dir, started, lock = tmp_path / "bin", tmp_path / "repack-started", tmp_path / "lock"
+    bin_dir.mkdir()
+    fake_gc = bin_dir / "git"
+    fake_gc.write_text("#!/bin/sh\nsh -c 'touch \"$STARTED\"; exec sleep 30' &\nwait\n")
+    fake_gc.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "STARTED": str(started)}
+    monkeypatch.setattr(mirrors.gitrepo, "auth_env", lambda: env)
+    monkeypatch.setattr(settings, "code_mirror_gc_timeout_s", 3 if end == "timeout" else 60)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        gc = asyncio.create_task(mirrors._low_priority_git(str(tmp_path), "gc", hold=(fd,)))
+        await asyncio.wait_for(_until(started.exists), timeout=10)
+        if end == "timeout":
+            assert await gc == -1
+        else:
+            gc.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await gc
+    finally:
+        os.close(fd)
+    await asyncio.wait_for(_until(lambda: _free(lock)), timeout=5)
