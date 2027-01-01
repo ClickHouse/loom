@@ -158,6 +158,11 @@ async def test_duplicate_helpers_and_ambiguous_names_keep_the_order(query: str) 
     ("query", "index", "before", "after"),
     [
         (_OPTION, 2, '"format"', '"size"'),
+        (_OPTION, 2, "if key ==", "if value =="),
+        (_OPTION, 2, "options.items()", "defaults.items()"),
+        (_OPTION, 2, "in options.items():", "in options.items():\n        key = value"),
+        (_OPTION, 1, "_render(self.parts, options)", "_render(self.parts, {})"),
+        (_OPTION, 1, "_render(self.parts, options)", "_render(options, self.parts)"),
         (_OPTION, 2, "_format(parts, value)", "_format(parts, _extra(value))"),
         (_OPTION, 2, "parts, options", "parts, options, _format=None"),
         (_OPTION, 1, "_render", "self._render"),
@@ -219,6 +224,65 @@ async def test_only_an_input_key_can_select_a_mapping_branch(query: str) -> None
     rows, state = _rows(_OPTION)
     assert await place_related(state, rows, query, []) is rows
     assert not state.body_group
+
+
+@pytest.mark.parametrize("change", ["value", "other", "modified", "replaced", "removed"])
+async def test_the_default_handler_stays_on_page_one_without_a_key_binding(change: str) -> None:
+    rows, st = _rows(_OPTION)
+    rows[4] = _unit("_raw", "def _raw(parts): return parts\n", 48)
+    if change == "value":
+        rows[2].body = rows[2].body.replace("if key", "if value")
+    elif change == "other":
+        rows[1].body = rows[1].body.replace("self.parts, options", "self.parts, {}")
+    elif change == "modified":
+        rows[2].body = rows[2].body.replace("for key", "options.clear()\n    for key")
+        rows[2].end_line += 1
+    else:
+        write = "options = {}" if change == "replaced" else 'del options["format"]'
+        rows[1].body = rows[1].body.replace("return", f"{write}\n        return")
+        rows[1].end_line += 1
+    assert (await place_related(st, rows, _OPTION, []))[4] is rows[4]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("change", ["none", "unrelated", "reset", "value", "rebound", "hidden"])
+async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: str) -> None:
+    rows, st = _rows(_OPTION)
+    source = (
+        "    def encode(self, options):\n"
+        "        config = {}\n"
+        "        config |= options\n"
+        "        if 'format' in config:\n"
+        "            config['format'] = config['format'].strip()\n"
+        "        return _render(self.parts, _normalize(config))\n"
+    )
+    dispatcher = (
+        "def _render(parts, options):\n"
+        "    name = parts.key\n"
+        "    value = _lookup(options, name)\n"
+        "    if name == 'format':\n"
+        "        return _format(parts, value)\n"
+        "    return _raw(parts)\n"
+    )
+    lookup = "def _lookup(data, key):\n    return data[key]\n"
+    if change == "unrelated":
+        source = source.replace("_normalize(config)", "_normalize({})")
+    elif change == "reset":
+        source = source.replace("return", "config = {}\n        return")
+    elif change == "value":
+        lookup = lookup.replace("data[key]", "data['other']")
+    elif change == "rebound":
+        dispatcher = dispatcher.replace("if name", "name = value\n    if name")
+    rows[1] = _unit("Packet::encode", source, 10)
+    rows[2] = _unit("_render", dispatcher, 30)
+    rows[3] = _unit("_lookup", lookup, 40)
+    hidden = [rows[3].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
+    result = await place_related(st, rows, _OPTION, hidden)
+    if change == "none":
+        assert result[3].unit_id == "_format"
+    else:
+        assert result is rows
+        assert not st.body_group
 
 
 async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:

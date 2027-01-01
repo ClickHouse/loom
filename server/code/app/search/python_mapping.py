@@ -1,0 +1,185 @@
+"""Link a literal mapping argument to the key a Python dispatcher compares."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Callable
+
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.python_bindings import binding_counts
+
+
+def _input(fn: ast.FunctionDef, query: str) -> tuple[str, str] | None:
+    calls = re.findall(rf"\b{re.escape(fn.name)}\s*(\([^()]*\))", query)
+    if len(calls) != 1 or len(calls[0]) > MAX_BODY_CHARS:
+        return None
+    try:
+        expr = ast.parse(fn.name + calls[0], mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if not isinstance(expr, ast.Call) or len(expr.keywords) + len(expr.args) != 1:
+        return None
+    args = fn.args
+    if expr.keywords:
+        param = expr.keywords[0].arg
+        if not param or param not in {a.arg for a in (*args.args, *args.kwonlyargs)}:
+            return None
+        value = expr.keywords[0].value
+    else:
+        positional = [a.arg for a in (*args.posonlyargs, *args.args) if a.arg != "self"]
+        if not positional:
+            return None
+        param, value = positional[0], expr.args[0]
+    # Nested literals and **kwargs cannot establish the outer key.
+    if param != "self" and binding_counts(ast.walk(fn))[param] == 1:
+        match value:
+            case ast.Dict(keys=[ast.Constant(value=str(key))]):
+                return param, key
+    return None
+
+
+def _merged(fn: ast.FunctionDef, source: str, target: str, key: str) -> bool:
+    # A method can merge options into defaults and normalize the same key
+    # before passing the mapping on. Require both operations in the source.
+    merged = 0
+    reads: list[int] = []
+    writes: list[int] = []
+    for node in ast.walk(fn):
+        match node:
+            case ast.AugAssign(
+                target=ast.Name(id=name), op=ast.BitOr(), value=ast.Name(id=value)
+            ) if name == target and value == source:
+                if merged:
+                    return False
+                merged = node.lineno
+            case ast.Subscript(
+                value=ast.Name(id=name), slice=ast.Constant(value=item), ctx=ast.Load()
+            ) if name == target and item == key:
+                reads.append(node.lineno)
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == target:
+                writes.append(node.lineno)
+    return bool(merged and max(reads, default=0) > merged and max(writes, default=0) == merged)
+
+
+def _modified(fn: ast.FunctionDef, param: str) -> bool:
+    for node in ast.walk(fn):
+        match node:
+            case ast.Subscript(value=ast.Name(id=name), ctx=ast.Store() | ast.Del()) if (
+                name == param
+            ):
+                return True
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method)) if (
+                name == param and method not in {"items", "get", "keys", "values"}
+            ):
+                return True
+    return False
+
+
+def _argument(
+    fn: ast.FunctionDef, call: ast.Call, dispatch: ast.FunctionDef, param: str, key: str
+) -> str:
+    args = (*dispatch.args.posonlyargs, *dispatch.args.args)
+    if (
+        call.keywords
+        or len(call.args) > len(args)
+        or any(isinstance(a, ast.Starred) for a in call.args)
+    ):
+        return ""
+    found: list[str] = []
+    for arg, expr in zip(args, call.args, strict=False):
+        match expr:
+            case ast.Name(id=name) if name == param:
+                found.append(arg.arg)
+            case ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=name)], keywords=[]) if (
+                helper.startswith("_") and arg.arg == param and _merged(fn, param, name, key)
+            ):
+                found.append(arg.arg)
+    if (
+        len(found) != 1
+        or binding_counts(ast.walk(dispatch))[found[0]] != 1
+        or _modified(fn, param)
+        or _modified(dispatch, found[0])
+    ):
+        return ""
+    return found[0]
+
+
+def _lookup(fn: ast.FunctionDef) -> bool:
+    args = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
+    returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return)]
+    match returns:
+        case [ast.Subscript(value=ast.Name(id=source), slice=ast.Name(id=key))]:
+            counts = binding_counts(ast.walk(fn))
+            return args == [source, key] and counts[source] == counts[key] == 1
+    return False
+
+
+def _comparisons(
+    dispatch: ast.FunctionDef, mapping: str, resolve: Callable[[str], ast.FunctionDef | None]
+) -> set[tuple[str, ast.If]]:
+    # Restrict loop keys to the loop body. A lookup can instead bind the
+    # key through a helper returning mapping[key].
+    keys: set[tuple[str, ast.If]] = set()
+    counts = binding_counts(ast.walk(dispatch))
+    tests = [s for s in ast.walk(dispatch) if isinstance(s, ast.If)]
+    stores = [
+        s for s in ast.walk(dispatch) if isinstance(s, ast.Name) and not isinstance(s.ctx, ast.Load)
+    ]
+    for node in ast.walk(dispatch):
+        match node:
+            case ast.For(
+                target=ast.Tuple(elts=[ast.Name(id=k), ast.Name()]),
+                iter=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=m), attr="items"), args=[], keywords=[]
+                ),
+            ) if m == mapping and counts[k] == 1:
+                keys.update((k, stmt) for stmt in node.body if isinstance(stmt, ast.If))
+            case ast.Call(
+                func=ast.Name(id=name), args=[ast.Name(id=m), ast.Name(id=k)], keywords=[]
+            ) if (
+                m == mapping
+                and not counts[name]
+                and name.startswith("_")
+                and (fn := resolve(name))
+                and _lookup(fn)
+            ):
+                keys.update(
+                    (k, stmt)
+                    for stmt in tests
+                    if stmt.lineno > node.lineno
+                    and not any(
+                        s.id == k and node.lineno <= s.lineno <= stmt.lineno for s in stores
+                    )
+                )
+    return keys
+
+
+def mapping_helpers(
+    fn: ast.FunctionDef,
+    query: str,
+    call: ast.Call,
+    dispatch: ast.FunctionDef,
+    resolve: Callable[[str], ast.FunctionDef | None],
+) -> set[str]:
+    arg = _input(fn, query)
+    if not arg or not (mapping := _argument(fn, call, dispatch, *arg)):
+        return set()
+    keys = _comparisons(dispatch, mapping, resolve)
+    names: set[str] = set()
+    for key, node in keys:
+        match node:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=name), ops=[ast.Eq()], comparators=[ast.Constant(value=value)]
+                )
+            ) if value == arg[1] and name == key:
+                names.update(
+                    n.func.id
+                    for stmt in node.body
+                    for n in ast.walk(stmt)
+                    if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Name)
+                    and n.func.id.startswith("_")
+                )
+    return names

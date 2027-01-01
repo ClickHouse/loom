@@ -7,12 +7,12 @@ import re
 from dataclasses import dataclass
 
 from server.code.app.search.constructors import _initializer
-from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.python_bindings import (
     binding_counts,
     namespace_access,
     writes_attribute,
 )
+from server.code.app.search.python_mapping import mapping_helpers
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
@@ -54,36 +54,13 @@ def _callee(ranked: list[CodeUnit], caller: CodeUnit, symbol: str) -> int | None
     return None
 
 
-def _mapping_keys(fn: ast.FunctionDef, query: str) -> set[str]:
-    # A value, a nested key and a word quoted in the surrounding prose
-    # cannot identify the outer dispatch key.
-    calls = re.findall(rf"\b{re.escape(fn.name)}\s*(\([^()]*\))", query)
-    if len(calls) != 1 or len(calls[0]) > MAX_BODY_CHARS:
-        return set()
-    try:
-        expr = ast.parse(fn.name + calls[0], mode="eval").body
-    except (SyntaxError, ValueError, RecursionError):
-        return set()
-    if not isinstance(expr, ast.Call) or len(expr.keywords) + len(expr.args) != 1:
-        return set()
-    if expr.keywords:
-        keyword = expr.keywords[0]
-        if keyword.arg not in {a.arg for a in (*fn.args.args, *fn.args.kwonlyargs)}:
-            return set()
-        value = keyword.value
-    else:
-        value = expr.args[0]
-    if not isinstance(value, ast.Dict):
-        return set()
-    keys = {k.value for k in value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
-    return keys if len(keys) == len(value.keys) else set()
-
-
-def _literal_branch(ranked: list[CodeUnit], query: str, start: int) -> tuple[int, ...]:
+def _literal_branch(
+    ranked: list[CodeUnit], query: str, start: int, hidden: list[CodeUnit]
+) -> tuple[int, ...]:
     """Follow a returned function into the branch for a literal mapping key."""
     caller = ranked[start]
     module = caller.symbol.partition("::")[0]
-    if not (fn := _function(caller)) or not (literals := _mapping_keys(fn, query)):
+    if not (fn := _function(caller)):
         return ()
     returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return)]
     if len(returns) != 1 or not isinstance(call := returns[0], ast.Call):
@@ -93,22 +70,19 @@ def _literal_branch(ranked: list[CodeUnit], query: str, start: int) -> tuple[int
     middle = _callee(ranked, caller, f"{module}::{call.func.id}")
     if middle is None or middle >= _FIRST_PAGE or not (dispatch := _function(ranked[middle])):
         return ()
-    names: set[str] = set()
-    for node in ast.walk(dispatch):
-        match node:
-            case ast.If(
-                test=ast.Compare(
-                    left=ast.Name(), ops=[ast.Eq()], comparators=[ast.Constant(value=value)]
-                )
-            ) if value in literals:
-                names.update(
-                    n.func.id
-                    for stmt in node.body
-                    for n in ast.walk(stmt)
-                    if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name)
-                    and n.func.id.startswith("_")
-                )
+
+    def resolve(name: str) -> ast.FunctionDef | None:
+        symbol = f"{module}::{name}"
+        matches = [
+            u
+            for u in (*ranked, *hidden)
+            if u.path == caller.path and unnumbered(u.symbol) == symbol
+        ]
+        if len(matches) != 1 or matches[0].symbol != symbol:
+            return None
+        return _function(matches[0])
+
+    names = mapping_helpers(fn, query, call, dispatch, resolve)
     if len(names) != 1:
         return ()
     target = names.pop()
@@ -266,7 +240,7 @@ def select_python_branch(
     if len(pins) == 1 and pins[0] < 2:
         if called_names(query) != {bare_name(ranked[pins[0]].symbol)}:
             return None
-        members = _literal_branch(ranked, query, pins[0])
+        members = _literal_branch(ranked, query, pins[0], hidden)
     elif pins == [0, 1] and "@" in query:
         # The caller and its flag check can fit even when the decorator only fits as a card.
         entry = 0 if production_source(ranked[0]) else 1
