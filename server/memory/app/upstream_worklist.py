@@ -406,9 +406,25 @@ async def dependents_total(
     org: str, namespace: str, key: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> int:
     """The counted edges into `key` whose `from_key` holds a live row inside `scope`: the
-    edges into the key, read through `ch`, then the versions at their source keys, with no
-    kind state, which whether a row is live does not read."""
-    edges = [e for e in await operator_edges.edges_into(org, namespace, [key], ch=ch) if counted(e)]
+    edges into the key, read through `ch` (`counted_edges_into`), then the versions at
+    their source keys (`held_dependents`)."""
+    edges = await counted_edges_into(org, namespace, key, ch=ch)
+    return await held_dependents(org, namespace, edges, scope=scope)
+
+
+async def counted_edges_into(
+    org: str, namespace: str, key: str, *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The counted edges into `key`, read through `ch`, whatever holds their source keys."""
+    return [e for e in await operator_edges.edges_into(org, namespace, [key], ch=ch) if counted(e)]
+
+
+async def held_dependents(
+    org: str, namespace: str, edges: Sequence[Edge], *, scope: ReadFilters
+) -> int:
+    """How many of `edges` come out of a key that holds a live row inside `scope`: the
+    versions at their source keys, with no kind state, which whether a row is live does
+    not read. No edges, no read."""
     if not edges:
         return 0
     versions, _ = await upstream_reads.ladder_versions(

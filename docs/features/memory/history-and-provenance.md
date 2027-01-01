@@ -798,8 +798,8 @@ recorded, was deleted or is out of reach.
   counts none of a deleted memory or of another row of the key the caller does not read.
   With `dependents_only` it reads `dependents_total` alone, how many memories rest on the
   key, and leaves every list empty. A key held only by rows the caller does not read
-  answers, in either form, as a key no row holds: `found` false, nothing listed or
-  counted, and after the key check the statements such a key sends.
+  answers, in either form, as a key nothing names: `found` false, nothing listed or
+  counted, and, besides the key check, the statements such a key sends.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.

@@ -31,7 +31,7 @@ from server.core import (
     pg,
     request_work,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -102,7 +102,11 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.search.evidence_support import key_support_count
-from server.memory.app.upstream_worklist import dependents_total
+from server.memory.app.upstream_worklist import (
+    counted_edges_into,
+    dependents_total,
+    held_dependents,
+)
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import (
     SCHEMA_NAME,
@@ -387,7 +391,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     answered as one nothing names, `found` false and nothing listed or counted, after the
     reads of such a key: each read sends its statements through a client that finds nothing
     (`_FindsNothing`), so none reads on from a row it found, and the statements sent after
-    the key check are those of a key no row holds. Each list of links reads on past the
+    the key check are those of a key nothing names. Each list of links reads on past the
     links it leaves out, the two side by side (`filled_pages.filled`). The evidence count
     counts the distinct turns named by the live links of the live memories at the key the
     request is served, and none of another row of the key
@@ -397,7 +401,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     request, the item values of the titled ones). Like memory.export_evidence it reads the
     whole namespace: a request bound below it is refused, by the transports first
     (`read_scope.honours_read_scope`). With `dependents_only` it reads the key check and
-    then `dependents_total` alone, through the same client."""
+    the count alone (`_dependents_alone`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
@@ -405,18 +409,15 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
         )
+    if input.dependents_only:
+        return MemoryBacklinksOutput(
+            memory_key=input.memory_key, dependents_total=await _dependents_alone(input)
+        )
     ch: _CHClient = _get_client()
     # A key the caller is not served is answered as one nothing names, whatever it holds:
     # its lists and counts would tell of it, and so would an answer that stopped here.
     if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
         ch = _FindsNothing(ch)
-    if input.dependents_only:
-        return MemoryBacklinksOutput(
-            memory_key=input.memory_key,
-            dependents_total=await dependents_total(
-                input.org, input.namespace, input.memory_key, scope=request_scope(), ch=ch
-            ),
-        )
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
 
@@ -536,7 +537,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
 class _FindsNothing:
     """`ch` as the reads of `memory.backlinks` take it for a key the request is not served:
     each statement goes out as it would and finds no row, so each read goes on as for a key
-    no row holds, and none reads on from a row it found (the other ends of its links, a
+    nothing names, and none reads on from a row it found (the other ends of its links, a
     digest's sources, the sharing memories' classes, a dependent's versions, a resting
     document's heads). A write goes out as it is."""
 
@@ -557,6 +558,21 @@ class _FindsNothing:
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *args: Any, **kw: Any) -> None:
         await self._ch.insert(table, rows, *args, **kw)
+
+
+async def _dependents_alone(input: MemoryBacklinksInput) -> int:
+    """`dependents_total` of `memory.backlinks` with nothing else read: the key check and
+    the edges into the key side by side, then the versions at the edges' source keys for a
+    key the caller is served. A key it is not is counted 0, as the whole answer counts it,
+    and the edges read for it are dropped, so the statements sent are those of a key
+    nothing names, whose edges read finds none."""
+    unserved, edges = await gather_pair_or_cancel(
+        unserved_ends(input.org, input.namespace, [input.memory_key]),
+        counted_edges_into(input.org, input.namespace, input.memory_key),
+    )
+    if input.memory_key in unserved:
+        return 0
+    return await held_dependents(input.org, input.namespace, edges, scope=request_scope())
 
 
 def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:

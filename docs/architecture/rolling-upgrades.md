@@ -36268,22 +36268,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the two-world cases of each reader's own tests check N's side; the mixed-version
       gate does not check this rule.
 
-1369. **`memory.backlinks` sends the reads of a key no row holds for a key its caller is
-      not served, with `dependents_only` too** (no migration, no setting, no stored form,
-      no wire field; `curation.handle_memory_backlinks`, `curation._FindsNothing`,
-      `upstream_worklist.dependents_total`, `resting_documents.resting_documents`). Both
-      builds answer such a key as one nothing names: `found` false, nothing listed or
-      counted, and a `dependents_total` of 0. After the key check N sends every read of the
-      answer through a client that finds no row, so the statements it sends after the key
-      check are those of a key no row holds: up to seven reads, eight for a decision key,
-      and with `dependents_only` the edges into the key alone, never the versions at their
-      source keys. N-1 stops the whole answer after the key check and ignores
-      `dependents_only`, as rule 12 says. The key check itself is the same on both builds.
-      While both serve, the statements a request sends, its time and its compute follow the
-      build that served it, so a replica of N-1 still tells a key held only by rows the
-      caller cannot read from one no row holds by those channels. A rollback needs no step.
-      `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the mixed-version
-      gate does not check this rule.
+1369. **`memory.backlinks` sends the reads of a key nothing names for a key its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `curation.handle_memory_backlinks`, `curation._FindsNothing`,
+      `curation._dependents_alone`, `upstream_worklist.dependents_total`,
+      `resting_documents.resting_documents`). Both builds answer such a key as one nothing
+      names: `found` false, nothing listed or counted, and a `dependents_total` of 0. After
+      the key check N sends every read of the answer through a client that finds no row, so
+      the statements it sends after the key check are those of a key nothing names: up to
+      seven reads, eight for a decision key. With `dependents_only` N reads the edges into
+      the key beside the key check and, for such a key, drops them, never reading the
+      versions at their source keys. N-1 stops the whole answer after the key check and
+      ignores `dependents_only`, as rule 12 says. The key check itself is the same on both
+      builds. While both serve, the statements a request sends, its time and its compute
+      follow the build that served it, so a replica of N-1 still tells a key held only by
+      rows the caller cannot read from one nothing names by those channels. A rollback
+      needs no step. `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
