@@ -20,6 +20,7 @@ from bench import content_scale_gates as gates
 from bench import embedder_cost
 from bench.content_scale_fit import PlanningLine
 from server.knowledge.app import shard_reads
+from server.knowledge.domain.content_postings import LAST_TERM, recount_steps
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -242,12 +243,12 @@ def passing_results() -> dict[str, Any]:
 
 # The pooled shard's restore, run as the runbook says: its 3 h less its recount's 4,800 s
 # leave 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36
-# vCPU at 250,000 a thread.
+# vCPU at 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range.
 POOLED = {
     "chunks": 1e9,
-    "namespaces": 1000,
-    "largest_namespace_chunks": 1e6,
-    "range_postings": 1e7,
+    "namespaces": 10_000,
+    "largest_namespace_postings": 7.4e6,
+    "range_postings": 5e7,
     "concurrency": 8,
     "serving_s": 3 * 3600.0,
     "recount_s": 4800.0,
@@ -1376,7 +1377,7 @@ def _pooled_checks(results: dict[str, Any]) -> dict[str, gates.Check]:
 @pytest.mark.parametrize(
     ("recount_s", "verdict", "then"),
     [
-        (8404.0, "fail", f"more of the recount's ranges at once: {gates.RANGE_LEVERS}"),
+        (8404.0, "fail", f"more of the recount's statements at once: {gates.RECOUNT_LEVER}"),
         (8399.0, "pass", ""),
     ],
 )
@@ -1391,7 +1392,7 @@ def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_neede
     check = {c.name: c for c in found.checks}[POOLED_SERVING]
     assert (check.verdict, found.verdict) == (verdict, verdict)
     assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
-    assert gates.RANGE_LEVERS.startswith("a lower knowledge_content_recount_range_postings")
+    assert gates.RECOUNT_LEVER.startswith("a higher knowledge_content_recount_now_concurrency")
     assert check.detail == (
         f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
         f"{7.4e10 / recount_s:,.0f} postings a second against 8,809,524 needed: its "
@@ -1463,21 +1464,29 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures() -> Non
     assert check == gates.Check(
         POOLED_SETUP_CHECK,
         "pass",
-        "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
-        "10,000,000 postings, 8 at once, on 64 vCPU",
+        "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
+        "of 50,000,000 postings, 8 at once, on 64 vCPU",
     )
 
 
-@pytest.mark.parametrize(
-    ("chunks", "largest"),
-    [(1.000_004e9, 1_002_900), (1.000_004e9, 1_081_081)],
-)
-def test_a_pooled_shard_loaded_a_document_at_a_time_passes(chunks, largest) -> None:
-    """Namespaces filled whole documents at a time end a few chunks past 10^6: a namespace
-    passes while its word postings, 74 a chunk, fill no more than its 8 ranges of 10^7."""
+def test_a_pooled_shard_loaded_a_document_at_a_time_passes() -> None:
+    """Namespaces filled whole documents at a time end a few chunks past 10^5, and the
+    shard a few past 10^9: the check bounds a namespace's word postings, not its chunks."""
     results = passing_results()
-    results["restore"]["pooled"] |= {"chunks": chunks, "largest_namespace_chunks": largest}
+    results["restore"]["pooled"] |= {"chunks": 1.000_04e9, "largest_namespace_postings": 7.43e6}
 
+    assert _pooled_checks(results)[POOLED_SETUP_CHECK].verdict == "pass"
+
+
+def test_a_pooled_namespace_of_one_full_range_passes() -> None:
+    """The bound is the recount's own: a namespace of 5 x 10^7 word postings is one range
+    of the default 5 x 10^7, and one posting more is two, and fails below."""
+    bound, width = gates.POOLED_NAMESPACE_POSTINGS, gates.POOLED_RUN["range_postings"]
+    ranges = [len(recount_steps(n, {}, width, 0, LAST_TERM)) for n in (bound, bound + 1)]
+    results = passing_results()
+    results["restore"]["pooled"]["largest_namespace_postings"] = bound
+
+    assert ranges == [1, 2]
     assert _pooled_checks(results)[POOLED_SETUP_CHECK].verdict == "pass"
 
 
@@ -1485,39 +1494,39 @@ def test_a_pooled_shard_loaded_a_document_at_a_time_passes(chunks, largest) -> N
     ("change", "figures"),
     [
         (
-            {"namespaces": 1, "largest_namespace_chunks": 1e9},
-            "1,000,000,000 chunks in 1 namespace of at most 1,000,000,000 chunks, ranges of "
-            "10,000,000 postings, 8 at once, on 64 vCPU",
+            {"namespaces": 1, "largest_namespace_postings": 7.4e10},
+            "1,000,000,000 chunks in 1 namespace of at most 74,000,000,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
-            {"largest_namespace_chunks": 1e9},
-            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000,000 chunks, ranges "
-            "of 10,000,000 postings, 8 at once, on 64 vCPU",
+            {"largest_namespace_postings": 7.3e10},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 73,000,000,000 word "
+            "postings, ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
-            {"chunks": 1.000_004e9, "largest_namespace_chunks": 1_081_082},
-            "1,000,004,000 chunks in 1,000 namespaces of at most 1,081,082 chunks, ranges of "
-            "10,000,000 postings, 8 at once, on 64 vCPU",
+            {"largest_namespace_postings": 50_000_001},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 50,000,001 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
-            {"range_postings": 5e7},
-            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
-            "50,000,000 postings, 8 at once, on 64 vCPU",
+            {"namespaces": 1000, "largest_namespace_postings": 7.4e7, "range_postings": 1e7},
+            "1,000,000,000 chunks in 1,000 namespaces of at most 74,000,000 word postings, "
+            "ranges of 10,000,000 postings, 8 at once, on 64 vCPU",
         ),
         (
             {"concurrency": 1},
-            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
-            "10,000,000 postings, 1 at once, on 64 vCPU",
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 1 at once, on 64 vCPU",
         ),
         (
             {"recount_vcpu": 16},
-            "1,000,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
-            "10,000,000 postings, 8 at once, on 16 vCPU",
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, on 16 vCPU",
         ),
         (
             {"chunks": 5e8},
-            "500,000,000 chunks in 1,000 namespaces of at most 1,000,000 chunks, ranges of "
-            "10,000,000 postings, 8 at once, on 64 vCPU",
+            "500,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
+            "of 50,000,000 postings, 8 at once, on 64 vCPU",
         ),
     ],
 )
@@ -1525,11 +1534,11 @@ def test_a_pooled_shard_loaded_a_document_at_a_time_passes(chunks, largest) -> N
 def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
     change, figures, recount_s
 ) -> None:
-    """H2's one-namespace shard, one namespace of nearly all the chunks beside 999 small
-    ones, a namespace one chunk past the 8 ranges' fill, the default ranges, one range at a
-    time, a recount short of the runbook's vCPU or half a shard: the layout or the compute,
-    not the runbook's procedure, would decide the verdict. Late or in time, its one remedy
-    is the run done again as the runbook says."""
+    """H2's one-namespace shard, one namespace of nearly all the postings beside 9,999 small
+    ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
+    one statement at a time, a recount short of the runbook's vCPU or half a shard: the
+    layout or the compute, not the runbook's procedure, would decide the verdict. Late or in
+    time, its one remedy is the run done again as the runbook says."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
@@ -1539,9 +1548,9 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
     assert checks[POOLED_SETUP_CHECK] == gates.Check(
         POOLED_SETUP_CHECK,
         "fail",
-        f"{figures}, where the runbook says 1,000,000,000 chunks or more in 1,000 namespaces "
-        "of at most 1,081,081 chunks, ranges of 10,000,000 postings, 8 at once, on 64 vCPU or "
-        "more",
+        f"{figures}, where the runbook says 1,000,000,000 chunks or more in 10,000 namespaces "
+        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, on 64 "
+        "vCPU or more",
     )
     assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
         [POOLED_SERVING] if recount_s > 8400 else []
@@ -2436,7 +2445,7 @@ MOVE_REMEDIES = (
             {"split_pause_s": 3601.0},
             "a split's write pause",
             "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
-            "its move run with knowledge_content_recount_now_concurrency at 8",
+            "its move run with knowledge_content_recount_now_concurrency at its default 8",
         ),
         (
             {"split_erasures_unfinished": 1},

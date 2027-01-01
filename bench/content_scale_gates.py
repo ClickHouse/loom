@@ -42,7 +42,7 @@ import numpy as np
 
 from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
-from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS, KnowledgeSettings
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
 Results = Mapping[str, Any]
@@ -229,31 +229,31 @@ VARIANTS = ("idle threads", "busy threads")
 NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim org meets
 ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
 RESTORE_SERVING_S = 4 * 3600.0
+_RECOUNT = KnowledgeSettings.model_fields
 # The pooled shard the restore gate judges, restored as the runbook says: a full shard's
-# rows in namespaces of about 10^6 chunks, with the recount settings that give each 8
-# ranges, on the runbook's writer replicas.
-POOLED_RUN = {"namespaces": 1000, "range_postings": 10**7, "concurrency": 8}
-CHUNK_WORD_POSTINGS = 74  # a chunk's word postings on average, the ones `term_df` counts
-# The largest namespace the layout allows: the chunks whose word postings fill `concurrency`
-# ranges, so it still reads all its ranges at once. A namespace loaded whole documents at a
-# time ends a few chunks past or short of 10^6.
-POOLED_NAMESPACE_CHUNKS = (
-    POOLED_RUN["concurrency"] * POOLED_RUN["range_postings"] // CHUNK_WORD_POSTINGS
-)
+# rows in namespaces of 10^5 chunks, at the recount's default settings, on the runbook's
+# writer replicas. Each namespace is one range, so its recount gains only from the restore's
+# namespaces at once.
+POOLED_RUN = {
+    "namespaces": 10**4,
+    "range_postings": _RECOUNT["knowledge_content_recount_range_postings"].default,
+    "concurrency": _RECOUNT["knowledge_content_recount_now_concurrency"].default,
+}
+# The most word postings a namespace may hold: its recount reads them in ranges of
+# `range_postings` (`recount_steps`), so up to this many it is one range.
+POOLED_NAMESPACE_POSTINGS = POOLED_RUN["range_postings"]
 RECOVERY_VCPU = 64  # the runbook's writer replicas for a recount, 2 x 32 vCPU, in all
 POOLED_RUNBOOK = (
     f"{FULL_SHARD_ROWS:,} chunks or more in {POOLED_RUN['namespaces']:,} namespaces of at "
-    f"most {POOLED_NAMESPACE_CHUNKS:,} chunks, ranges of {POOLED_RUN['range_postings']:,} "
-    f"postings, {POOLED_RUN['concurrency']} at once, on {RECOVERY_VCPU} vCPU or more"
+    f"most {POOLED_NAMESPACE_POSTINGS:,} word postings, ranges of "
+    f"{POOLED_RUN['range_postings']:,} postings, {POOLED_RUN['concurrency']} at once, on "
+    f"{RECOVERY_VCPU} vCPU or more"
 )
 POOLED_AGAIN = "the pooled shard restored again as the runbook says"
 RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
-# What runs more of a restore's recount statements at once: a namespace's recount reads
-# only its own ranges, and a pooled shard's namespaces come back one after another.
-RANGE_LEVERS = (
-    "a lower knowledge_content_recount_range_postings, so each namespace of the pooled shard "
-    "holds more ranges, and knowledge_content_recount_now_concurrency at least as many"
-)
+# What runs more of a restore's recount statements at once: the setting bounds them across
+# the namespaces it brings back, whose other steps take the same slots.
+RECOUNT_LEVER = "a higher knowledge_content_recount_now_concurrency on the same vCPU"
 # A pooled shard's steps besides its recount: the copy, then each namespace's own.
 POOLED_STEPS = (
     "its copy, and each namespace's replay, holds, masking, bitmaps, settle, counts and term "
@@ -1957,7 +1957,7 @@ POOLED_FIGURES = (
     "recount_vcpu",
     "recount_thread_postings_per_s",
 )
-POOLED_SETUP = ("chunks", "largest_namespace_chunks", "recount_vcpu", *POOLED_RUN)
+POOLED_SETUP = ("chunks", "largest_namespace_postings", "recount_vcpu", *POOLED_RUN)
 
 
 def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
@@ -1966,9 +1966,9 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
     its remedies. Its detail sets its recount's rate beside the rate its word postings need
     in what its other steps, its `serving_s` less its `recount_s`, leave of the bound, and
     the vCPU in all that rate takes at the measured rate a thread. A run set up otherwise is
-    to be run again. A late shard's remedy names the part that overran: more ranges at once
-    when the vCPU the recount ran on give the needed rate, and otherwise the other steps,
-    which no recount on the runbook's compute makes up for."""
+    to be run again. A late shard's remedy names the part that overran: more statements at
+    once when the vCPU the recount ran on give the needed rate, and otherwise the other
+    steps, which no recount on the runbook's compute makes up for."""
     run = _pooled_run(pooled)
     name = "a full pooled shard serving again"
     if any(not pooled.get(k) for k in POOLED_FIGURES):
@@ -1999,7 +1999,7 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
     elif check.verdict == "pass":
         then = []
     elif needed_vcpu <= vcpu:
-        then = [f"more of the recount's ranges at once: {RANGE_LEVERS}", RESTORE_FITS]
+        then = [f"more of the recount's statements at once: {RECOUNT_LEVER}", RESTORE_FITS]
     else:
         steps = f"{other_s:,.0f} s of {RESTORE_SERVING_S:,.0f} s: {POOLED_STEPS}"
         then = [f"find which of the pooled shard's other steps run long, {steps}", RESTORE_FITS]
@@ -2008,9 +2008,9 @@ def _pooled_shard(pooled: Mapping[str, Any]) -> tuple[list[Check], list[str]]:
 
 def _pooled_run(pooled: Mapping[str, Any]) -> Check:
     """The pooled shard's chunks at least a full shard's, none of its namespaces over
-    `POOLED_NAMESPACE_CHUNKS`, its recount on `RECOVERY_VCPU` or more, and its namespaces
-    and recount settings `POOLED_RUN`'s: run another way, the layout or the compute would
-    decide its serving check."""
+    `POOLED_NAMESPACE_POSTINGS` word postings, its recount on `RECOVERY_VCPU` or more, and
+    its namespaces and recount settings `POOLED_RUN`'s: run another way, the layout or the
+    compute would decide its serving check."""
     name = "a pooled shard restored as the runbook says"
     if any(not pooled.get(k) for k in POOLED_SETUP):
         return _missing(name)
@@ -2018,13 +2018,13 @@ def _pooled_run(pooled: Mapping[str, Any]) -> Check:
     detail = (
         f"{pooled['chunks']:,.0f} chunks in {namespaces:,.0f} "
         f"namespace{'' if namespaces == 1 else 's'} of at most "
-        f"{pooled['largest_namespace_chunks']:,.0f} chunks, ranges of "
+        f"{pooled['largest_namespace_postings']:,.0f} word postings, ranges of "
         f"{pooled['range_postings']:,.0f} postings, {pooled['concurrency']:,.0f} at once, on "
         f"{pooled['recount_vcpu']:g} vCPU"
     )
     ok = (
         pooled["chunks"] >= FULL_SHARD_ROWS
-        and pooled["largest_namespace_chunks"] <= POOLED_NAMESPACE_CHUNKS
+        and pooled["largest_namespace_postings"] <= POOLED_NAMESPACE_POSTINGS
         and pooled["recount_vcpu"] >= RECOVERY_VCPU
         and all(pooled[k] == v for k, v in POOLED_RUN.items())
     )
@@ -2114,7 +2114,7 @@ def moves(results: Results, model: Model) -> GateResult:
     if split_pause.verdict == "fail":
         then.append(
             "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
-            "its move run with knowledge_content_recount_now_concurrency at 8"
+            "its move run with knowledge_content_recount_now_concurrency at its default 8"
         )
     if erasures.verdict == "fail":
         then.append("find why an erasure during the split's pause did not finish")
