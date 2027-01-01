@@ -37640,23 +37640,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       write nothing. No operator step is needed and a rollback needs none.
       `tests/unit/test_search_overlay.py` checks N's side; the mixed-version gate does not
       check this rule.
-1411. **Under the Postgres authority a `memory.search` under a narrowed read scope
-      overlays and waits for its caller's user's or session's writes alone** (no
-      migration, no setting, no wire field; no stored row changes shape). On N a search by
-      a caller whose read scope is `own_user` or `own_session` counts toward
-      `LOOM_PG_SEARCH_OVERLAY_ROWS` only the deliveries of revisions whose journal rows lie
-      inside that scope, overlays and confirms only their markers, waits past the cap for
-      those revisions alone (`pg_validation.admit_readable`, which also takes the read scope
-      for a namespace the label scope may leave out), and names `writes_parked` only for a
-      parked live head inside it ([search](storage-authority.md#search)). N-1 counts every
-      delivery of the namespace, waits at its barrier for every revision past the cap and
-      names another user's parked head, so whether such a search overlays or waits, how
-      long, whether it reads sequentially and whether it names `writes_parked` can follow
-      another user's or session's write. While both builds serve, the same search can be
-      overlaid by an N replica and held by an N-1 replica. N's extra statements read the
-      tables N-1 reads, run as private work and write nothing. No operator step is needed
-      and a rollback needs none. `tests/unit/test_search_overlay_read_scope.py` checks N's
-      side; the mixed-version gate does not check this rule.
 
 1411. **`namespace.worklist` and `namespace.list_mine` count an open mark only on a document
       their caller's labels serve** (no migration, no setting, no stored form, no wire
@@ -37847,6 +37830,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_inspect_sql.py` and
       `tests/unit/test_inspect_moved_address.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1416. **Under the Postgres authority a `memory.search` under a narrowed read scope
+      overlays and waits for its caller's user's or session's writes alone** (no
+      migration, no setting, no wire field; no stored row changes shape). On N a search by
+      a caller whose read scope is `own_user` or `own_session` counts toward
+      `LOOM_PG_SEARCH_OVERLAY_ROWS` only the deliveries of revisions whose journal rows lie
+      inside that scope, overlays and confirms only their markers, waits past the cap for
+      those revisions alone (`pg_validation.admit_readable`, which also takes the read scope
+      for a namespace the label scope may leave out), and names `writes_parked` only for a
+      parked live head inside it ([search](storage-authority.md#search)). N-1 counts every
+      delivery of the namespace, waits at its barrier for every revision past the cap and
+      names another user's parked head, so whether such a search overlays or waits, how
+      long, whether it reads sequentially and whether it names `writes_parked` can follow
+      another user's or session's write. While both builds serve, the same search can be
+      overlaid by an N replica and held by an N-1 replica. N's extra statements read the
+      tables N-1 reads, run as private work and write nothing. No operator step is needed
+      and a rollback needs none. `tests/unit/test_search_overlay_read_scope.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
