@@ -1,0 +1,100 @@
+"""Fit a resolved method before spending the page on its own type outline."""
+
+from __future__ import annotations
+
+import re
+
+from server.code.app.search.definitions import _MAX_NAMES
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.related_methods import _eligible
+from server.code.app.search.rust_evidence import _scope_matches
+from server.code.app.search.state import _FIRST_PAGE, _SearchState
+from server.code.domain.anchor import bare_name
+from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.idents import spelled_names
+from server.code.domain.index.test_conventions import is_test_unit_path
+from server.code.domain.units import CodeUnit, budget_units
+
+
+def _qualified(method: CodeUnit, query: str) -> bool:
+    """Require an explicit owner, including when the question omits parentheses."""
+    parts, _ = spelled_names(query, _MAX_NAMES + 1)
+    name = bare_name(method.symbol)
+    if len(parts) > _MAX_NAMES or not name.isidentifier():
+        return False
+    paths = [p for p in parts if len(p) > 1 and p[-1] == name]
+    if not paths:
+        return False
+    owner = method.symbol.rpartition("::")[0]
+    for path in paths:
+        if path[-2] != bare_name(owner):
+            return False
+        if method.path.endswith(".rs"):
+            if not _scope_matches(list(path[:-2]), method):
+                return False
+        elif re.split(r"\.|::", method.symbol)[-len(path) :] != list(path):
+            return False
+    return True
+
+
+def _subject(query: str, page: list[CodeUnit]) -> bool:
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+
+    method = page[1]
+    if (
+        not query.endswith("?")
+        or not asks_for_implementation(query)
+        or not asks_for_behavior_source(query)
+        or not _qualified(method, query)
+    ):
+        return False
+    # A method name can also be a verb in a question about the result.
+    # Only count explicitly spelled references when checking other methods.
+    request = " ".join(s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?"))
+    parts, _ = spelled_names(request, _MAX_NAMES)
+    other = {bare_name(u.symbol) for u in page[2:] if u.kind == "function"}
+    return not any(p[-1] in other for p in parts) and group_subject(
+        request, page[:2], (method.unit_id,)
+    )
+
+
+def fit_resolved_method(
+    st: _SearchState, ranked: list[CodeUnit], question: str, token_budget: int
+) -> tuple[list[CodeUnit], int] | None:
+    served = st.result.units
+    if (
+        not 2 <= len(served) <= _FIRST_PAGE
+        or served[0].kind != "class_skeleton"
+        or not served[0].body
+        or not served[1].elided
+        or len(st.definition_rows) != 1
+    ):
+        return None
+    query = " ".join(question.split())
+    outline, method = ranked[:2]
+    if (
+        len(query) > MAX_BODY_CHARS
+        or method.kind != "function"
+        or not method.path.endswith((".py", ".rs"))
+        or method.path != outline.path
+        or not outline.symbol
+        or method.symbol.rpartition("::")[0] != outline.symbol
+        or not method.unit_id
+        or method.unit_id != str(st.definition_rows[0].get("chunk_id"))
+        or not method.body
+        or method.elided
+        or method.granularity != "unit"
+        or method.body.startswith(continuation_prefixes())
+        or _noise_path(method.path, prose=True)
+        or is_test_unit_path(method.path)
+        or not _eligible(st, ranked, query)
+        or not _subject(query, served)
+    ):
+        return None
+    # Keep the rest of the page exactly as delivered. Spare space from
+    # the outline need not pay for unrelated bodies that missed the cut.
+    units, cost = budget_units([outline, method, *served[2:]], token_budget, preferred_body=1)
+    if len(units) == len(served) and units[1].body and units[2:] == served[2:]:
+        return units, cost
+    return None
