@@ -52,7 +52,7 @@ def names_memory(hit: Any) -> bool:
 def memory_name(hit: Any, namespace: str = "") -> tuple[str, ...]:
     """How a hit that `names_memory` names it, its namespace first: by identity and key, or
     for a typed record by the id it cites, else by its writer's row of its key, less the
-    agent of a writer that named none."""
+    agent of a writer that named none. A name by key ends in the key."""
     row = hit_row_key(hit, namespace)
     if names_row(hit):
         return row

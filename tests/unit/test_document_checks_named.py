@@ -81,7 +81,7 @@ async def test_a_report_of_a_left_out_document_asks_once_and_answers_no_place(
     named = Named("a.md")
     out = await _run(named, ["derived_from_gone"], source_uri="a.md")
     assert named.asked == [["a.md"]]
-    assert [f.count for f in out.findings] == [0] and "gone_sources" not in world.calls
+    assert [f.count for f in out.findings] == [0] and "derived_sources" not in world.calls
 
 
 async def test_an_inspection_reads_the_tags_once_for_a_list(

@@ -269,8 +269,8 @@ async def _shown(org: str, ns: str, refs: str, params: dict[str, Any]) -> tuple[
     if not label.leaves_out(ns):
         return "", ""
     if label.shadows_only:
-        # fail closed: no request's scope reads the shadows alone, and one would read no
-        # row of `ns` itself, so no ref of it
+        # fail closed: `ns` is a derived shadow's own name, whose scope is its target's
+        # shadow alone, and the refs of its rows are not judged by their label sets here
         return " AND 0", ""
     bare = label_scope.without_shadows(label)
     names = label_scope.key_sql(bare, params, table="loom.memory")

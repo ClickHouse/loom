@@ -559,7 +559,8 @@ _REQUESTED = label_scope.RequestedRow("m", 5, "0" * 64, "a")
         ({"own_only": {"a~derived": frozenset({5})}}, {"b"}),
         ({"requested": {"a~derived": (_REQUESTED,)}}, {"b"}),
         ({"summary_unread": True}, set()),
-        ({"shadows_only": True}, set()),
+        ({"shadows_only": frozenset({"a", "b"})}, set()),
+        ({"shadows_only": frozenset({"a"})}, {"b"}),
     ],
 )
 def test_a_target_reads_plain_where_no_term_of_its_own_narrows_it(
@@ -645,6 +646,73 @@ def test_admits_keeps_the_rows_the_condition_keeps(
     ]
     assert [int(r["i"]) for r in got] == expected
     assert not re.search(r"'[a-z]#", condition)
+
+
+# Rows of every name, set and removal beside a scope over `q` and `t` that reads `t` through
+# its shadow alone: set 5 is readable in both shadows, set 9 in neither.
+_REMOVAL = "r#0:public"
+_PARTIAL_ROWS = [
+    (ns, label, removed)
+    for ns in ("q", "q~derived", "t", "t~derived", "c")
+    for label in (5, 9)
+    for removed in ([], [_REMOVAL])
+]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse-local")
+@pytest.mark.parametrize(
+    "unheld",
+    [{}, {"q": (_REMOVAL,), "t": (_REMOVAL,)}, {"t": (_REMOVAL,)}],
+    ids=["one_group", "one_group_with_removal", "two_groups"],
+)
+def test_a_target_read_through_its_shadow_alone_renders_as_admits_keeps(
+    unheld: dict[str, tuple[str, ...]],
+) -> None:
+    """A scope over `q` and `t` that reads `q` whole and `t` through its readable shadow
+    alone (`shadows_only`), the two in one removal group or each in its own: the ClickHouse
+    condition keeps exactly the rows `admits` keeps, and `key_sql`, `read_names` and the
+    names `pg_namespaces` binds are the names of those rows. Fails when a renderer reads
+    `t`'s own rows, leaves out `q`'s or drops `t`'s shadow."""
+    scope = LabelScope(
+        ("q", "t"),
+        unheld=unheld,
+        shadows={"q~derived": (5,), "t~derived": (5,)},
+        shadows_only=frozenset({"t"}),
+    )
+    kept = [
+        i
+        for i, (ns, label, removed) in enumerate(_PARTIAL_ROWS)
+        if label_scope.admits(
+            {"namespace": ns, "label_set_id": label, "reach_removed": removed}, scope
+        )
+    ]
+    names = {_PARTIAL_ROWS[i][0] for i in kept}
+    assert names == {"q", "q~derived", "t~derived"}
+    params: dict[str, Any] = {}
+    condition = label_scope.namespaces_sql(scope, params)
+    values = ", ".join(
+        f"({i}, {json.dumps(ns)}, {label}, {json.dumps(removed)})".replace('"', "'")
+        for i, (ns, label, removed) in enumerate(_PARTIAL_ROWS)
+    )
+    got = clickhouse_local.run(
+        [
+            "CREATE TABLE loom.t (i UInt32, namespace String, label_set_id UInt64,"
+            " reach_removed Array(String)) ENGINE = Memory",
+            f"INSERT INTO loom.t VALUES {values}",
+        ],
+        f"SELECT i FROM loom.t WHERE {condition} ORDER BY i",
+        params,
+    )
+    assert [int(r["i"]) for r in got] == kept
+    keys: dict[str, Any] = {}
+    label_scope.key_sql(scope, keys)
+    assert sorted(keys["lk_n"]) == sorted(label_scope.read_names(scope)) == sorted(names)
+    args: list[Any] = []
+    label_scope.pg_namespaces(scope, label_scope.binder(args), row="")
+    bound = [a for a in args if isinstance(a, str)]
+    bound += [n for a in args if isinstance(a, list) for n in a if isinstance(n, str)]
+    assert sorted(n for n in bound if n != _REMOVAL) == sorted(names)
+    assert bound.count(_REMOVAL) == len(set(unheld.values()))
 
 
 # The property past the bound and on a capped shadow: the shadow's term reads its sets in a

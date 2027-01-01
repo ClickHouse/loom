@@ -778,12 +778,11 @@ async def test_a_unit_c1_keeps_changing_in_the_last_pass_lifts_the_run(
 
 
 @pytest.mark.asyncio
-async def test_the_last_pass_flushes_c1_with_no_status_rows(
+async def test_the_last_pass_flushes_c1_on_every_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the flush takes the server's default 'throw': the error of a replica that
-    does not finish comes after the others' rows, mid-body, and the client sends the flush
-    again, waiting twice the server's DDL bound."""
+    """Fails when the last pass flushes the async insert queue of one server of C1 only, or
+    names settings of its own: `execute` gives an ON CLUSTER statement its output mode."""
     sent: list[tuple[str, Any]] = []
 
     class _C1:
@@ -795,7 +794,7 @@ async def test_the_last_pass_flushes_c1_with_no_status_rows(
     run.cells = _cells_of(source_ch=_C1())
     await apply.last_pass(run)
     flush = "SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER c"
-    assert sent == [(flush, {"distributed_ddl_output_mode": "none"})]
+    assert sent == [(flush, None)]
 
 
 class _Flipped(_Router):

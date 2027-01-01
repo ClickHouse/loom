@@ -153,8 +153,10 @@ async def content_ranked(
     The stack's read is semantic alone, so the search ranks by its vector leg alone: no
     lexical or glossary leg runs, and a passage with no vector is not served. The search
     checks each passage's head, so what it answers is served (`pg_serving.served_search`
-    reads the heads of main's chunks). No path calls it until the content tier's cutover
-    routes the stack's read here."""
+    reads the heads of main's chunks). The summary reads the coverage's `unembedded` entry
+    in a hybrid search's words ("searched by its words alone"), which do not describe this
+    read: it reads no term. No path calls it until the content tier's cutover routes the
+    stack's read here."""
     answer = await content_search.search(
         org,
         [namespace],

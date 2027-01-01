@@ -1074,8 +1074,8 @@ async def plant(payload: Mapping[str, Any]) -> None:
 
 async def _shard_case(payload: Mapping[str, Any], cases: ShardCases) -> dict[str, Any]:
     """The case `payload["case"]` of `cases` (case -> its invariant and its run) on the
-    shards `payload["shards"]` names (container name -> port), registered once, with the
-    cell's ClickHouse connected for the rows a case writes there."""
+    shards `payload["shards"]` names (deployment.py `shard_targets`), registered once, with
+    the cell's ClickHouse connected for the rows a case writes there."""
     from scripts.gates.testsupport.fault_gate.directory_cases import register_shards
     from server.core import ch, pg
 
@@ -1083,7 +1083,7 @@ async def _shard_case(payload: Mapping[str, Any], cases: ShardCases) -> dict[str
     client = ch.get_client()
     await client.connect()
     try:
-        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
+        shards = await register_shards(payload["shards"])
         return {"invariant": invariant, "problems": await case(shards)}
     finally:
         await ch.disconnect_content_shard_clients()
@@ -1123,7 +1123,7 @@ async def backups(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     from server.core import ch, pg
 
     try:
-        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
+        shards = await register_shards(payload["shards"])
         return await shard_backups.look(shards, payload["over"])
     finally:
         await ch.disconnect_content_shard_clients()
