@@ -2376,15 +2376,22 @@ The other labelled tables follow the same placement:
   each read of records limited by the request's schema and key filters. Under the
   Postgres authority ClickHouse's copy of the writers' rows trails their commits, so such
   a request first waits at the namespace's delivery barrier, and answers 503
-  `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
-  namespace reads the conflict rows alone and keeps its figures: no conflict row carries
-  a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes. The conflict read also leaves out the records of a user an
-  unfinished erasure names, and under an unfinished erasure of a person's words whose
-  decisions reach the namespace the decision extractor's, under any condition: while the
-  erasure ledger holds such an erasure, the statement judges both records of every row
-  the same way, those records left out
-  ([typed records](../features/memory/writing.md#typed-records)). A record query at a past
+  `PROJECTION_BEHIND` past the wait. The conflict read also leaves out the records of a
+  user an unfinished erasure names, and under an unfinished erasure of a person's words
+  whose decisions reach the namespace the decision extractor's, under any condition:
+  while the erasure ledger holds such an erasure, the statement judges both records of
+  every row the same way, those records left out
+  ([typed records](../features/memory/writing.md#typed-records)). That statement reads
+  the namespace's records, so the request's store figures are held back before it is
+  sent, by the scope and the org as a read at keys holds them
+  (`record_admission.admit_fenced_conflicts`,
+  `request_work.withhold_store_parts_under`): always under a condition that reads a
+  label column, and under the plain filter in an org that may hold a labelled row, since
+  a merged granule at the edge of the namespace's records can hold records of its derived
+  shadow sorted beside them. A request whose condition leaves out no row of the
+  namespace, while the ledger holds no such erasure, reads the conflict rows alone and
+  keeps its figures: no conflict row carries a label or is stored in a derived shadow, so
+  every viewer of the namespace reads every row that read takes. A record query at a past
   time leaves the same records out in its statement, before its `LIMIT`, so its page and
   `truncated` hold none of them either
   ([typed records and definitions](../features/memory/past-time-reads.md#typed-records-and-definitions)).

@@ -2890,6 +2890,24 @@ async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
 
 
+async def _run_list_orders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """run.list's page in each order, for a caller served the curator passes' figures and
+    for one not served them, whose order by duration sorts a pass as 0."""
+    from server.tasks.store import runs as runs_store
+
+    await runs_store.list_runs(
+        ch,
+        ORG,
+        NS,
+        where=[runs_store.NOT_A_REQUEST],
+        params={},
+        limit=50,
+        offset=0,
+        order_by=c["order_by"],
+        pass_figures=c["pass_figures"],
+    )
+
+
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import session_briefs
 
@@ -5820,6 +5838,16 @@ def cases() -> list[Case]:
             {},
             # The count reads its one row; the page and the heads are empty.
             rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
+        )
+    )
+    from server.tasks.store.runs import LIST_ORDERS
+
+    out.append(
+        Case(
+            "runs.list_orders",
+            "server.tasks.store.runs",
+            _run_list_orders,
+            {"order_by": tuple(LIST_ORDERS), "pass_figures": (True, False)},
         )
     )
     out.append(

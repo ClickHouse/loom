@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import spelled
 from server.core.errors import LoomServerError
 from server.core.hashing import served_content_sha256
 from server.erasure.store import steps_ledgers
@@ -93,7 +94,7 @@ def _clauses(mutation: str, person_columns: tuple[str, ...]) -> dict[str, _Claus
         assert kept == column, assignment
         named = [p for p in person_columns if f"lowerUTF8({p}))" in predicate]
         assert len(named) == 1, f"{column}: its predicate names no one person column"
-        reads = f"has({{spellings:Array(String)}}, lowerUTF8({named[0]}))"
+        reads = spelled(named[0])
         conditions = [c for c in predicate.replace(reads, "").split(" AND ") if c.strip()]
         unknown = [c for c in conditions if c.strip() not in _CONDITIONS]
         assert not unknown, f"{column}: teach this test the condition {unknown}"

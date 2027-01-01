@@ -35757,6 +35757,58 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_gap_check_label_scope.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1352. **A `memory.record.conflicts` statement that the erasure fence sends over the
+      records holds the request's store figures back** (no migration, setting, stored
+      form or wire field; `record_admission.admit_fenced_conflicts`). While the erasure
+      ledger names a user or holds an erasure of a person's words whose decisions reach
+      the namespace, the conflict statement judges both records of every row by reading
+      the namespace's records. Before it sends that statement, N holds the request's
+      store figures back by its scope (`request_work.withhold_store_parts_under`): always
+      under a scope whose condition reads a label column, and under the plain filter in
+      an org that may hold a labelled row, so its `Server-Timing` carries no `ch` part
+      and its ledger row no `out_ch_*`. N-1 holds them back only under a scope that
+      leaves out rows of the namespace, so while both serve, the figures N-1 reports for
+      such a request grow with a record of the namespace's derived shadow sorted beside
+      its records. A request whose condition leaves out no row of the namespace, while
+      the ledger holds no such erasure, reads the conflict rows alone and keeps its
+      figures. Both builds answer the same body, send the same statements and write the
+      same rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1353. **`run.get` and `run.list` serve a curator pass row's figures only to a caller whose
+      labels hide no row of the namespace** (no migration, no setting, no stored form; one
+      wire field added, `counts_withheld` on a run row, absent unless true;
+      `run_privacy.decide_pass_figures`, `run_privacy.withhold_pass_figures`,
+      `curator.pass_figures_served`, `runs.list_runs`). From build N, `run.get` and
+      `run.list` withhold a pass row's figures, so rule 1321's "serve a pass row as before
+      on both builds" holds for N-1 alone. N decides from the request's label scope,
+      before it reads the ledger, whether it keeps every row of the namespace and of its
+      derived shadow, the rule `curator.status` applies to the newest pass (rule 1321):
+      `run.list` on every call, `run.get` when the id has a pass's shape. A request with
+      no caller is served the figures. To any other caller, one whose label state cannot
+      be read included, N serves a pass row with `completed_at` "", `duration_ms` 0,
+      `metadata` holding only `mode` and `counts_withheld: true`, answers `run.get`'s
+      `elapsed_seconds` 0, sorts the pass as 0 ms in `duration_desc` and `duration_asc`,
+      and holds back the answer's store figures. N-1 serves every pass row whole to every
+      viewer of the namespace and sorts it by its stored duration. While both builds
+      serve, a caller whose labels may hide a row reads a pass's figures, the order they
+      put it in and the store figures from an N-1 replica and not from an N one, so the
+      window serves nothing N-1 did not serve before the upgrade. In an org that may hold
+      a labelled row, N holds back the store figures of every caller's `run.list` and
+      `run.get`, since the ledger read takes a request row's metadata before it drops the
+      row. N-1 holds back only those of a `run.get` that finds its run, through its read
+      of the run's decisions, so its other reads there carry them during the window, as
+      they did before the upgrade. A client that ignores the field, N-1's dashboard and
+      `loom runs show` among them, shows a withheld pass with a duration of 0 and its mode
+      as its only metadata; N's clients read a missing `counts_withheld` as false.
+      `fields` keeps the mark on N; N-1 refuses `counts_withheld` as a name in `fields`,
+      so no client of N names it there. Both builds read and write the same rows, so a
+      rollback needs no step and the upgrade needs no operator step.
+      `tests/unit/test_run_pass_figures.py`, `tests/unit/test_cli_runs.py` and
+      `frontend/src/views/Runs.url.test.tsx` check N's side; the mixed-version gate does
+      not check this rule.
+
 1352. **A write that stores a memory under a label admitting more readers retires its links
       to the turns stored beside it in the shadow** (no migration, setting or wire field).
       N's `governance.declassify`, its disclosure of a labelled row, N's memory.set or share

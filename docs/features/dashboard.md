@@ -4981,6 +4981,7 @@ Open **Full report** and check **Scheduled reviews** for the latest run, its dur
 when available. When your labels may hide a fact or document of the namespace, the card shows only when the
 latest run started and its status, with "reason withheld" for a failed run, and says its figures are withheld
 ([withheld figures](../architecture/curator.md#withheld-figures)). **Curator run history** opens the [Runs page](runs.md#curator-passes) filtered to Curator.
+There a run whose figures are withheld reads "withheld" for its duration, and its replay says so ([withheld figures of a pass](runs.md#withheld-figures-of-a-pass)).
 The full report includes how many proposals were filed and decided in the last seven days. It shows model usage and spending when available. **Questions** and **Corrections** summarize
 what the worker did with questions and reported facts when it recorded those counts.
 People without admin access see the role required for the report. They may also see the latest run if they can read it.
