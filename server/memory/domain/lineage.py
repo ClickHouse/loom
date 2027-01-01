@@ -648,6 +648,26 @@ def privacy_marked(e: _Stamped) -> bool:
     return e.state in MARKABLE_STATES and e.cause in PRIVACY_CAUSES
 
 
+class _Kept(Protocol):
+    @property
+    def state(self) -> str: ...
+    @property
+    def kept_by(self) -> str: ...
+
+
+def marks_restore(e: _Kept) -> bool:
+    """Whether the own edge `e` of a served row marks a person's restore of the row:
+    `retired` (R7), or `kept` for that restore."""
+    return e.state == "retired" or (e.state, e.kept_by) == ("kept", RESTORED)
+
+
+def restore_edge[E: _Kept](edges: Iterable[E]) -> E | None:
+    """The first of a row's own `edges` kept for a person's restore, or None: the edge the
+    frozen rule reads (`frozen_reason`, which reads an edge for that restore alone), so a
+    restore one edge records is read whichever edges come before it."""
+    return next((e for e in edges if (e.state, e.kept_by) == ("kept", RESTORED)), None)
+
+
 def _earlier_marked(e: EdgeView) -> bool:
     return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
 
@@ -813,17 +833,19 @@ def _served(
     """R7-R13: a served head. A person's restore freezes the row only while an own
     document is gone: once every one is live the row answers to them again, so R11
     releases its edges, or under the mark R9 purges it. While one is gone, R8 keeps a
-    restore an own `kept` edge records over a reason the row took since (a pin, an
-    attestation, an edit, an outcome): the frozen rule reads that reason from the row on
-    every pass, and the restore only from the edge, so the row stays once it is undone.
-    Under a provider's terms (`terms`) neither keep applies: the terms bound every row the
-    source's text produced, so a row a person restored, confirmed or pinned is purged too."""
+    restore an own edge marks (`marks_restore`) over a reason the row took since (a pin,
+    an attestation, an edit, an outcome), as a version plan does
+    (`decision_cascade_acts._active_frozen`): the frozen rule reads that reason from the
+    row on every pass, and the restore only from the edges, so the row stays once it is
+    undone. Under a provider's terms (`terms`) neither keep applies: the terms bound every
+    row the source's text produced, so a row a person restored, confirmed or pinned is
+    purged too."""
     if not terms and gone and any(e.state == "retired" for e in own):
         return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
     if frozen == RESTORED and live:
         frozen = ""
     if not terms and frozen and (gone or m):
-        restored = not live and any((e.state, e.kept_by) == ("kept", RESTORED) for e in own)
+        restored = not live and any(marks_restore(e) for e in own)
         return Verdict("keep", cause, RESTORED if restored else frozen)  # R8
     if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9

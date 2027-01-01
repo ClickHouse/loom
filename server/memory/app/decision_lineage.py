@@ -54,6 +54,7 @@ from server.memory.domain.lineage import (
     pick_cited,
     privacy_marked,
     quote_sha256,
+    restore_edge,
     source_name_of,
 )
 from server.memory.domain.trust import attests, row_content_sha256
@@ -413,8 +414,7 @@ async def _frozen_alone(
             if author is None:
                 continue
             k = memory_key_of(row)
-            edge = next((e for e in mined[k] if e.state == "kept"), mined[k][0])
-            out[k] = frozen_by(row, edge, content_author=author) != ""
+            out[k] = frozen_by(row, restore_edge(mined[k]), content_author=author) != ""
     return out
 
 

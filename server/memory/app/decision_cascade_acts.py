@@ -47,7 +47,6 @@ from server.memory.domain.decision_removal import (
     DocRef,
     VersionPlan,
     decide_versions,
-    marks_restore,
 )
 from server.memory.domain.decision_schema import windowed
 from server.memory.domain.decision_versions import VersionRead, tagged
@@ -72,9 +71,11 @@ from server.memory.domain.lineage import (
     decide,
     earlier_edges,
     is_pr_address,
+    marks_restore,
     orphan_marked,
     own_edges,
     privacy_marked,
+    restore_edge,
 )
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.proposal_review import other_name
@@ -232,13 +233,13 @@ def verdict_of(
     batch: Batch, memory_key: str, authors: Mapping[str, str], others: set[str], now: datetime
 ) -> tuple[Verdict | None, str]:
     """The key's verdict, and why a person or a process stands behind its served head
-    (`frozen_by` over the row, its own kept edge and the author of its content; '' for
-    none). A reason on the row beside keeps that row against a delete `decide` gives for
-    the head, unless a provider's terms took a source (`_keeps_beside`): the head keeps
-    its own verdict. The verdict is None for a served head or row beside it whose author
-    was not read: the frozen rule is never guessed. A key the orphaned purge marked reads
-    no author: no one can read it, so nobody stands behind it, and `decide` deletes it
-    whole."""
+    (`frozen_by` over the row, its own edge kept for a restore (`restore_edge`) and the
+    author of its content; '' for none). A reason on the row beside keeps that row against
+    a delete `decide` gives for the head, unless a provider's terms took a source
+    (`_keeps_beside`): the head keeps its own verdict. The verdict is None for a served
+    head or row beside it whose author was not read: the frozen rule is never guessed. A
+    key the orphaned purge marked reads no author: no one can read it, so nobody stands
+    behind it, and `decide` deletes it whole."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -271,7 +272,7 @@ def verdict_of(
             author = authors.get(memory_key)
             if author is None:
                 return None, ""
-            kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
+            kept = restore_edge(batch.own(memory_key))
             frozen = decision_lineage.frozen_by(head, kept, content_author=author)
     if _beside_reason(batch, memory_key) is None:
         return None, ""
@@ -290,7 +291,7 @@ def _beside_reason(batch: Batch, memory_key: str) -> str | None:
     author = batch.beside_authors.get(memory_key)
     if author is None:
         return None
-    kept = next((e for e in own_edges(beside.memory_id, edges) if e.state == "kept"), None)
+    kept = restore_edge(own_edges(beside.memory_id, edges))
     return decision_lineage.frozen_by(beside, kept, content_author=author)
 
 
@@ -1038,15 +1039,15 @@ def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict:
 
 
 def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
-    """Why a person or a process stands behind the active version: the row's reason, or a
-    person's restore while an own edge marks it (`marks_restore`), which holds only while
-    an own document is gone (R7, R11)."""
+    """Why a person or a process stands behind the active version: while an own document
+    is gone, a person's restore an own edge marks (`marks_restore`) over the row's reason,
+    as R8 keeps it, so a newly kept edge carries the restore the others do and the row
+    stays once that reason is undone; else the row's reason, a restore's included only
+    while an own document is gone (R7, R11)."""
     own = batch.own(memory_key)
-    if not frozen and any(marks_restore(e) for e in own):
-        frozen = RESTORED
-    if frozen == RESTORED and all(batch.live(e.address) for e in own):
-        return ""
-    return frozen
+    if all(batch.live(e.address) for e in own):
+        return "" if frozen == RESTORED else frozen
+    return RESTORED if any(marks_restore(e) for e in own) else frozen
 
 
 async def _head_now(batch: Batch, memory_key: str) -> MemoryRow | None:

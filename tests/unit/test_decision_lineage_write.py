@@ -1867,8 +1867,8 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     """Fails when the written decision's asks miss the document that is the one source of
     a decision of another scope whose mining may be shown it, so the two stay unlinked;
     reach the document of a decision that mining leaves as it is (one with several
-    sources, a frozen one, one whose author was not read: a comparison made again takes
-    no removal there), of an earlier incarnation of it or no longer live, or the documents
+    sources, a frozen one, a restore its other edge records included, one whose author was
+    not read: a comparison made again takes no removal there), of an earlier incarnation of it or no longer live, or the documents
     of a scope that may not be shown the written decision or refuses its label, or whose
     search leaves it out, as it carries a removal another namespace holds (no label is
     derived there); name more than `COMPARE_ASKS` decisions for one written decision,
@@ -1908,7 +1908,7 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     monkeypatch.setattr(placing, "decision_label", label)
     monkeypatch.setattr(decision_sources, "content_authors", authors)
     planes.add(_key())
-    hr = ("one", "pinned", "third", "several", "gone", "edited", "unknown")
+    hr = ("one", "pinned", "third", "several", "gone", "edited", "unknown", "restored")
     for name in hr:
         planes.add(f"decision:{name}", namespace="hr", pinned=name == "pinned")
     planes.add("decision:far", namespace="legal")
@@ -1924,6 +1924,12 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
         _scope_edge("hr", "decision:several", u, record_ids=("rid-1",)) for u in "ab"
     ]
     planes.edges["decision:gone"] = [_scope_edge("hr", "decision:gone", "gone.md", state="deleted")]
+    # A person restored it while away.md is gone: its edge there records the restore.
+    planes.edges["decision:restored"].append(
+        _scope_edge(
+            "hr", "decision:restored", "away.md", state="kept", cause="deleted", kept_by="restored"
+        )
+    )
     planes.edges["decision:far"] = [_scope_edge("legal", "decision:far", "far.md")]
     planes.edges["decision:unread"] = [_scope_edge("ops", "decision:unread", "ops.md")]
 
@@ -1938,6 +1944,7 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     asked.clear()
     monkeypatch.setattr(placing, "COMPARE_ASKS", 4)
     await placing.ask_compare("o", "ns", {_key(): rows("several", "gone", "edited", "unknown")})
+    await placing.ask_compare("o", "ns", {_key(): rows("restored")})
     with pytest.raises(DerivationPendingError):
         await placing.ask_compare("o", "ns", {_key(): rows("waits", "third")})
     await placing.ask_compare("o", "ns", {"decision:unwritten": rows("one")})

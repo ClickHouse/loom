@@ -95,6 +95,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
     own_edges,
+    restore_edge,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.quote_turns import said_time, speaker_person_keys
@@ -777,10 +778,11 @@ async def _asked_documents(
         namespace, *_writer, key = decision
         if (author := authors[namespace].get(key)) is None:
             continue
-        for e in own_edges(str(row.memory_id), edges.get(decision, [])):
-            if e.state != "live" or e.record_ids:
-                continue
-            if not decision_lineage.frozen_by(row, e, content_author=author):
+        own = own_edges(str(row.memory_id), edges.get(decision, []))
+        if decision_lineage.frozen_by(row, restore_edge(own), content_author=author):
+            continue
+        for e in own:
+            if e.state == "live" and not e.record_ids:
                 docs.setdefault(namespace, set()).add((e.doc_namespace, e.source_uri, key))
     return docs
 
@@ -1140,9 +1142,8 @@ async def _reread(ctx: PlaceContext, hit: _Found, removals: Collection[str]) -> 
     )
     edges = [e for e in edges if e.state != "deleted"]
     record = svc.parse_record_json(rec.record_json)
-    kept = next((e for e in edges if e.kept_by), None)
     frozen = decision_lineage.decision_frozen_reason(
-        row, record, kept, content_author=authors.get(hit.key)
+        row, record, restore_edge(edges), content_author=authors.get(hit.key)
     )
     return _Target(
         row=row,

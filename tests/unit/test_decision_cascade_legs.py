@@ -4,7 +4,8 @@ write and the purge: a retire tombstones exactly with no content refusal and wri
 edges only; a contended edge write leaves the key, and a retire or drop that an erasure
 scrub overtook leaves the stamp for the purge; a keep under a privacy cause empties the
 quotes and marks the earlier edges; a keep under a pin after a person's restore leaves the
-restore on the edges, so the row stays once unpinned; a judge records the version judged;
+restore on the edges, so the row stays once unpinned, and a restore one own edge records
+is read whichever edge comes first; a judge records the version judged;
 a drop names own edges only and leaves a PR's edge after another hand's delete; a PR's
 address reads live; a privacy delete's first phase stamps and tombstones with no audit
 row, its second purges by the record's deadline and leaves an unconfirmed key; a
@@ -766,6 +767,26 @@ async def test_a_restored_row_stays_after_a_pin_and_its_unpin(
     # The pin kept the restore on the edges, and reported no new keep.
     assert under_pin.kept_by == "restored" and pinned.subjects == []
     assert {(e.kept_by, e.judged_version) for e in stored} == {("restored", 10)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["m.md", "b.md"])
+async def test_a_restore_an_own_edge_records_is_read_whichever_edge_comes_first(
+    fake: _Store, first: str
+) -> None:
+    """A row a person restored while its documents are gone, one own edge kept for the
+    restore and another kept for a version a person attested, is judged whole. Fails when
+    the frozen rule reads the first `kept` own edge alone: with the other edge first it
+    finds nothing frozen, and R10 retires the row a person restored."""
+    edges = [
+        _edge("m.md", state="kept", cause="deleted", kept_by="attested", judged_version=9),
+        _edge("b.md", state="kept", cause="deleted", kept_by="restored", judged_version=9),
+    ]
+    edges.sort(key=lambda e: e.source_uri != first)
+    causes = {uri: ("deleted", T0) for uri in ("m.md", "b.md")}
+    batch = _batch(_frozen_head(pinned=False), edges, gone={"m.md", "b.md"}, causes=causes)
+    assert (await _keep_by_rule(batch)).kept_by == "restored"
+    assert fake.named("tombstone") == []
 
 
 @pytest.mark.asyncio

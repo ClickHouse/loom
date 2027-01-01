@@ -261,6 +261,19 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             "restored",
             Verdict("delete", "retention"),
         ),
+        # With every own document back, the row's own reason keeps it, not the restore.
+        (
+            "R8 by a pin once a restore's documents are back under the mark",
+            head(),
+            [
+                edge(state="kept", cause="retention", kept_by="restored"),
+                edge(
+                    state="kept", cause="retention", kept_by="restored", memory_id=EARLIER, **GONE
+                ),
+            ],
+            "pinned",
+            Verdict("keep", "retention", "pinned"),
+        ),
         (
             "R8 while one of a restore's documents is gone",
             head(),

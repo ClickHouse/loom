@@ -60,6 +60,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     LineageEdge,
     MemoryKey,
+    restore_edge,
 )
 from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
@@ -244,7 +245,7 @@ def _judged(
             memory_id=row.memory_id,
             outcome=_listed_outcome(row, outcome_text),
             source_uri=edge.source_uri,
-            frozen_by=frozen_by(row, edge, content_author=author),
+            frozen_by=frozen_by(row, restore_edge(edges), content_author=author),
             quoting=judgement == "quoting",
             naming=judgement == "naming",
             source_class=read_class(current.source_class if current else "", row),

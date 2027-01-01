@@ -99,7 +99,7 @@ from server.memory.domain.decision_removal import DocRef, VersionPlan, expiry_pl
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_versions import supports
 from server.memory.domain.labels import LabelSet
-from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge, MemoryKey
+from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge, MemoryKey, restore_edge
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.store import MemoryRow, decision_sources, get_by_key
 from server.memory.store import decision_rederivations as store
@@ -993,8 +993,7 @@ async def _kept_under_other_name(
     if author is None:
         return None, None
     edges = await decision_current.key_edges(org, key, str(row.memory_id))
-    kept = next((e for e in edges if e.state == "kept"), None)
-    if decision_lineage.frozen_by(row, kept, content_author=author) == "":
+    if decision_lineage.frozen_by(row, restore_edge(edges), content_author=author) == "":
         return False, None
     return True, row
 
