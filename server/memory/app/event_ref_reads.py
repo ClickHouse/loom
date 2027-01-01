@@ -182,24 +182,22 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     candidates = guidance_candidates(org, rows, ["unknown"] * len(rows))
     if not candidates:
         return {}
-    inputs_of = {mid: inputs for mid, _, _, inputs in candidates.values()}
-    memories = sorted({(ns, mid) for mid, ns, _, _ in candidates.values()})
+    inputs_of = {(ns, mid): inputs for mid, ns, _, inputs in candidates.values()}
     refs = [
         r
-        for r in await store.cued_for_memories(org, memories)
-        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(r["memory_id"])
+        for r in await store.cued_for_memories(org, sorted(inputs_of))
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(link_store.stored_at(r))
     ]
     if not refs:
         return {}
     readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
     refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
-    refs_of: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in refs:
-        refs_of[r["memory_id"]].append(r)
+    refs_of = link_store.by_stored(refs)
     flags: dict[int, EventFlag] = {}
-    for i, (mid, _, _, inputs) in candidates.items():
-        marking = [r for r in refs_of[mid] if marks(r, _item_of(items, r), rows[i], inputs)]
+    for i, (mid, ns, _, inputs) in candidates.items():
+        mine = refs_of.get((ns, mid), [])
+        marking = [r for r in mine if marks(r, _item_of(items, r), rows[i], inputs)]
         if marking:
             ref = max(marking, key=lambda r: _event_at(r, items))  # the newest event
             writer = others_writer(str(rows[i].get("actor") or ""))
@@ -253,10 +251,7 @@ async def marked_memories(
 
     # Each memory's refs whose item closed after its text was written, newest event
     # first, and the memories by their newest such event. The heads decide the rest.
-    by_memory: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in refs:
-        if closed_after_write(r, _item_of(items, r)):
-            by_memory[str(r["memory_id"])].append(r)
+    by_memory = link_store.by_stored(r for r in refs if closed_after_write(r, _item_of(items, r)))
     candidates = [
         sorted(rs, key=lambda r: _event_at(r, items), reverse=True) for rs in by_memory.values()
     ]
@@ -266,13 +261,13 @@ async def marked_memories(
     for start in range(0, len(candidates), _MARKED_PAGE):
         page = candidates[start : start + _MARKED_PAGE]
         heads = await link_store.heads_by_identity(
-            org, [_memory_of(rs[0]) for rs in page], scope=scope
+            org, [link_store.linked_memory(rs[0]) for rs in page], scope=scope
         )
-        head_by_id = {str(h["mid"]): h for h in heads}
+        head_at = {link_store.stored_at(h): h for h in heads}
         with derived_once():  # each head is asked for its trunk
             # `walked`: the candidates read so far, this one included
             for walked, rs in enumerate(page, start + 1):
-                head = head_by_id.get(str(rs[0]["memory_id"]))
+                head = head_at.get(link_store.stored_at(rs[0]))
                 if head is None or (where is not None and not where(head)):
                     continue
                 now = inputs_now(org, head)
@@ -283,18 +278,6 @@ async def marked_memories(
                 if len(kept) >= limit:
                     return kept, more or walked < len(candidates)
     return kept, more
-
-
-def _memory_of(ref: Mapping[str, Any]) -> link_store.LinkedMemory:
-    """The memory a ref belongs to, as `heads_by_identity` reads it."""
-    return (
-        str(ref["namespace"]),
-        str(ref["agent"]),
-        str(ref["user_id"]),
-        str(ref["session_id"]),
-        str(ref["memory_key"]),
-        str(ref["memory_id"]),
-    )
 
 
 def sample_of(m: Marked) -> EventStaleSample:
