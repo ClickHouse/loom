@@ -1,6 +1,7 @@
-"""The packaged Lite smoke exercise requires both a search hit and a ready document,
-and returns the ingestion's id for the restored copy to look up. Its ephemeral pair
-requires each instance to hold its own memory alone and to leave no directory."""
+"""The packaged Lite smoke names the org the server takes. Its exercise requires both a
+search hit and a ready document, and returns the ingestion's id for the restored copy to
+look up. Its ephemeral pair requires each instance to hold its own memory alone and to leave
+no directory."""
 
 from __future__ import annotations
 
@@ -16,6 +17,22 @@ from unittest.mock import ANY, AsyncMock
 import pytest
 
 from scripts.gates import lite_smoke
+from server.settings import Settings
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "acme", " acme"])
+def test_the_smoke_names_the_org_the_server_takes(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    """The smoke runs without the server package, so it holds its own copy of the rule
+    LOOM_SELF_SIGNUP_ORG follows. Fails when the two read a value differently, as a blank
+    value did: the server takes `dev` there."""
+    monkeypatch.delenv("LOOM_SETTINGS_FILE", raising=False)
+    if value is None:
+        monkeypatch.delenv("LOOM_SELF_SIGNUP_ORG", raising=False)
+    else:
+        monkeypatch.setenv("LOOM_SELF_SIGNUP_ORG", value)
+    assert lite_smoke.signup_org(os.environ) == Settings(_env_file=None).self_signup_org
 
 
 @pytest.mark.parametrize(

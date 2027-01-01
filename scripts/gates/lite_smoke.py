@@ -30,14 +30,23 @@ import sys
 import tempfile
 import time
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
 from loom import Agent, lite
 
+
+def signup_org(environ: Mapping[str, str]) -> str:
+    """The org of Lite's one user, as the server reads LOOM_SELF_SIGNUP_ORG: a blank value
+    is the default, `dev`, and any other value is kept as written."""
+    value = environ.get("LOOM_SELF_SIGNUP_ORG", "")
+    return value if value.strip() else "dev"
+
+
 DOCUMENT = Path(__file__).resolve().parents[2] / "bench/docparse/corpus/office_0.docx"
 # The org of Lite's one user (settings.self_signup_org), which an upload names itself.
-ORG = os.environ.get("LOOM_SELF_SIGNUP_ORG", "dev")
+ORG = signup_org(os.environ)
 PORT = int(os.environ.get("LITE_SMOKE_PORT", "7777"))
 # The cleanup refuses while a worker's last pass is within two lease terms
 # (LOOM_SUPERVISOR_LEASE_TTL_S, 30 s by default) of the stop.
