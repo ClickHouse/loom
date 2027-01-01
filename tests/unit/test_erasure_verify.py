@@ -473,7 +473,7 @@ def test_verify_step_fails_closed_on_residue_and_fills_the_holder(monkeypatch) -
     monkeypatch.setattr(erasure_census, "residue_census", _census)
     holder: dict[str, Any] = {}
     with pytest.raises(saga_steps.ErasureResidueError) as ei:
-        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder))
+        asyncio.run(saga_steps._step_verify_residue("o", "namespace", "ns", holder, {"detail": ""}))
     assert ei.value.count == 4
     assert "memory_belief_sources" in str(ei.value) and "loom.memory'" not in str(ei.value)
     assert holder["count"] == 4 and holder["verified_at"] is not None

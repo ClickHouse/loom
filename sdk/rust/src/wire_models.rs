@@ -82460,8 +82460,10 @@ pub struct PendingChange {
     pub id: String,
     pub cause: String,
     pub deletes_at: String,
-    pub documents: Integer,
-    pub by_type: RetentionByType,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub by_type: Option<RetentionByType>,
     #[serde(default = "default_pending_change_previous")]
     pub previous: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_pending_change_next")]
@@ -82492,11 +82494,11 @@ pub struct StoreCheck {
     #[serde(default = "default_store_check_check_id")]
     pub check_id: String,
     #[serde(default = "default_store_check_checked")]
-    pub checked: Integer,
+    pub checked: Option<Integer>,
     #[serde(default = "default_store_check_total")]
-    pub total: Integer,
+    pub total: Option<Integer>,
     #[serde(default = "default_store_check_missing_at_store")]
-    pub missing_at_store: Integer,
+    pub missing_at_store: Option<Integer>,
     #[serde(default = "default_store_check_started_at")]
     pub started_at: Option<String>,
     #[serde(default = "default_store_check_finished_at")]
@@ -82542,11 +82544,11 @@ pub struct RuleOut {
     #[serde(default = "default_rule_out_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_rule_out_removed")]
-    pub removed: Integer,
+    pub removed: Option<Integer>,
     #[serde(default = "default_rule_out_excluded")]
-    pub excluded: Integer,
+    pub excluded: Option<Integer>,
     #[serde(default = "default_rule_out_unchecked")]
-    pub unchecked: Integer,
+    pub unchecked: Option<Integer>,
     #[serde(default = "default_rule_out_pending_change")]
     pub pending_change: String,
 }
@@ -85832,9 +85834,9 @@ impl PushStatusInput {
 pub struct KnowledgeSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_pending")]
-    pub documents_pending: Integer,
+    pub documents_pending: Option<Integer>,
     #[serde(default = "default_knowledge_source_remove_output_documents_on_hold")]
-    pub documents_on_hold: Integer,
+    pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_remove_output_copies")]
     pub copies: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_withheld")]
@@ -86047,21 +86049,28 @@ impl<'de> Deserialize<'de> for WouldDeleteRestorable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WouldDelete {
-    pub documents: Integer,
-    pub by_type: RetentionByType,
-    pub decisions_deleted: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub documents: Option<Integer>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub by_type: Option<RetentionByType>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub decisions_deleted: Option<Integer>,
     #[serde(default = "default_would_delete_restorable")]
     pub restorable: WouldDeleteRestorable,
-    pub decisions_kept: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub decisions_kept: Option<Integer>,
     #[serde(default = "default_would_delete_decisions_exact")]
-    pub decisions_exact: bool,
+    pub decisions_exact: Option<bool>,
     #[serde(default = "default_would_delete_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
-    pub unknown_time: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub unknown_time: Option<Integer>,
     #[serde(default = "default_would_delete_shortened")]
-    pub shortened: Integer,
+    pub shortened: Option<Integer>,
     #[serde(default = "default_would_delete_shortened_on_hold")]
     pub shortened_on_hold: Option<Integer>,
+    #[serde(default = "default_would_delete_counts_withheld")]
+    pub counts_withheld: bool,
     pub as_of: String,
     pub expires_at: String,
     #[serde(default = "default_would_delete_preview_sha256")]
@@ -86329,17 +86338,20 @@ pub struct RulePreview {
     pub rule_id: String,
     #[serde(default = "default_rule_preview_kind")]
     pub kind: String,
-    pub matches: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub matches: Option<Integer>,
     #[serde(default = "default_rule_preview_partial")]
-    pub partial: Integer,
+    pub partial: Option<Integer>,
     #[serde(default = "default_rule_preview_sample")]
     pub sample: Vec<RuleSample>,
     #[serde(default = "default_rule_preview_unchecked")]
-    pub unchecked: RuleUnchecked,
+    pub unchecked: Option<RuleUnchecked>,
     #[serde(default = "default_rule_preview_warnings")]
     pub warnings: Vec<RulePreviewWarningsItem>,
     #[serde(default = "default_rule_preview_meeting_id")]
     pub meeting_id: String,
+    #[serde(default = "default_rule_preview_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86355,7 +86367,7 @@ pub struct KnowledgeSourceSetRulesOutput {
     #[serde(default = "default_knowledge_source_set_rules_output_would_delete")]
     pub would_delete: Option<WouldDelete>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now")]
-    pub returns_now: Integer,
+    pub returns_now: Option<Integer>,
     #[serde(default = "default_knowledge_source_set_rules_output_returns_now_exact")]
     pub returns_now_exact: bool,
     #[serde(default = "default_knowledge_source_set_rules_output_pending_changes")]

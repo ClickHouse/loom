@@ -229,12 +229,13 @@ async def _figures_served(org: str, ns: str, scope: LabelScope) -> _Served:
     (`label_scope.keeps_every_row`), the rule a legal hold's audit row applies to its
     documents count. The pass reads no row of the shadow, yet the rule also withholds
     them from an admin who misses only a set of the shadow: one rule for both rows,
-    beside the hold audit's. A request's `asked` can count a proposal of the shadow
-    under a set removed since the request was filed, which the scope no longer loads,
-    and its row names no proposal to judge again: its figures go to such a caller only
-    in an org that may hold no labelled row (`label_scope.may_hold_labelled_rows`, true
-    in an org that ever stored a label set), as the hold audit's erasures count does,
-    and to a request with no caller, which has no reader to hide a row from."""
+    beside the hold audit's. A request's `asked` can count a proposal that carries a
+    removal its filer held when it was filed, and its row keeps no label of the
+    proposals it names, so a scope read later cannot vouch for the count: its figures go
+    to such a caller only in an org that may hold no labelled row
+    (`label_scope.may_hold_labelled_rows`, true in an org that ever stored a removal
+    entry or a label set), as the hold audit's erasures count does, and to a request
+    with no caller, which has no reader to hide a row from."""
     if not label_scope.keeps_every_row(scope, ns):
         return _Served(pass_figures=False, request_figures=False)
     if auth_context.current_auth() is None:
