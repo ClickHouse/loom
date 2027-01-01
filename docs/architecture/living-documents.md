@@ -856,13 +856,14 @@ views, the state of the keys that left over the rows the reader reads
 (`decision_targets.reader_states`); beside it, round
 two reads the namespaces the first five unknown bare keys of the parse record may be
 named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past round
-two: a key that left superseded reads its successor's key and then the successor's view,
-one after the other, and an unknown bare key reads the namespaces that hold it, then
-checks up to 10 of them one after another. A get whose answer cuts its frontmatter makes
-a third read after round two when one of the first five unknown bare keys the
-frontmatter it serves declares is not among those round two looked up, as when the cut
-text declares one of round two's five: it reads those of the five alone, as round two
-does, keeps round two's hints for the rest, and reads nothing for a key past them
+two: a key that left superseded reads its successor's key and then, when the reader may
+read the key's own view, the successor's view, one after the other, and an unknown bare
+key reads the namespaces that hold it, then checks up to 10 of them one after another. A
+get whose answer cuts its frontmatter makes a third read after round two when one of the
+first five unknown bare keys the frontmatter it serves declares is not among those round
+two looked up, as when the cut text declares one of round two's five: it reads those of
+the five alone, as round two does, keeps round two's hints for the rest, and reads nothing
+for a key past them
 (`decision_mark_reads.served_hints`). Search runs both rounds beside its own document
 read (`hit_documents.fill`), `context.pack` beside the read of its passages' documents
 (`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and
@@ -1154,7 +1155,24 @@ draft whose author's write met a row its author is not served records it
 `beside_version`, the live document under the other name), and its publish decides over
 the address from that record, as at an address that holds nothing, whoever publishes it
 ([labels](labels.md)). Every publish reads the target's legal holds before its claim and
-again under it, whatever the address holds.
+again under it, whatever the address holds. The draft records the label its author's
+write computed before its claim in the head columns (`drafts.drafted_label`), and its
+publish stores that label on the row as the author's own write of the text over the row
+it builds on would (`drafts.publish_label`): in place of that row's label, with the
+removals of a live row joined and none of a deleted one's, so the document reaches the
+readers that write would reach and no others. The publish stores the label's removal
+entries before the row (`labels.record_write`); its audit row carries the row's label,
+and the audit row of a reject or of a publish of links alone the label a publish would
+store. A write that computes no label (`knowledge.add`, an in-process writer) records
+none (`carried`), and its publish keeps the label of the row it builds on, as that
+writer's own write does. A draft that records no label is refused 409
+`draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
+still decides it, and its author's write of the same text stores a version that records
+the label. The audit row of a reject of a draft that records no label of its own
+(`carried`, or none recorded) leaves out the draft's hash where the address's row's
+label may lack a removal the text was written under: for a draft that records nothing,
+whose author's label is not known, and for a `carried` one once outdated, as the label
+of the revision it was written over is not known ([labels](labels.md)).
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse

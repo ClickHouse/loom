@@ -482,13 +482,14 @@ its counts ([counts and labels](#counts-and-labels)) reads none of these records
 A legal hold outranks the purge of a rolling source whose credential was revoked
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)): a
 held copy gets a `deferred` record of cause `credential_revoked` naming its holds, and the
-purge's receipt lists those holds. The `("*", "credential_revoked")` evaluator deletes the
-copy for good at the release, unless the registration that wrote it read its upstream
-again after the record: a turn of its worker ended without an error, with its access
-standing. A newer registry row is no such evidence, as a pause or a discovery switch
-writes one too, and a connected source is never active again. A record in a mirror is
-judged by the registry row of the namespace the mirror serves, as the mirror holds none,
-so the Slack evaluator still answers for a mirrored Slack source, and the
+stored receipt lists those holds, which only a caller with no principal whose read is not
+narrowed to an audience reads. The `("*", "credential_revoked")` evaluator deletes the copy
+for good at the release, unless the registration that wrote it read its upstream again
+after the record: a turn of its worker ended without an error, with its access standing. A
+newer registry row is no such evidence, as a pause or a discovery switch writes one too,
+and a connected source is never active again. A record in a mirror is judged by the
+registry row of the namespace the mirror serves, as the mirror holds none, so the Slack
+evaluator still answers for a mirrored Slack source, and the
 `("gdrive", "credential_revoked")` evaluator for a shared Drive source, which cancels once
 the source's token passes again and a turn ended ok after the record. A removed rolling
 source's held copy has a record of cause `source_removed`, deleted for good at the release
@@ -508,9 +509,13 @@ window is rolling without a read, whatever its card computes, and the other name
 modes are read together, one statement each for their cards and sync states. A failed read
 of the sources or of their modes answers no warning and is noted in `degraded`. A hold's
 `conflicts.revocation_purge` counts the deferred records of cause `credential_revoked` its
-targets cover, shown to the hold's namespace admins as the other conflicts are. A document
-target is counted at its own address, so a place or update dry run counts a deferral no
-active hold names yet.
+targets cover, shown to the hold's namespace admins as the other conflicts are. A source
+target counts the records in the hold's namespace, and those in the namespace's mirror
+only for a caller with no principal whose read is not narrowed to an audience
+(`context.reads_every_copy`): each mirror copy is read through its own access list, so
+for any other caller, a namespace admin included, the count would move with a copy they
+may not read. A document target is counted at its own address, so a place or update dry
+run counts a deferral no active hold names yet.
 
 ## Why a hold refuses a table TTL
 
@@ -538,8 +543,11 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. A read
-[narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
+them out of anyone else's. The holds a source's revocation purge names
+(`revocation.hold_ids`) follow the same rule, and go only to a request that reads every copy
+besides
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)). A
+read [narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
 source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
 and the audience are, as the hold ops answer no such request. In any other answer to an
 admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
@@ -563,9 +571,10 @@ admin, `place`, `update`, `release`, `list` and `get` answer the hold with
 `counts_withheld: true` and every count null: `documents`, each target's
 `coverage[].documents`, `deferred_deletions`, `waiting_erasures` and `conflicts`, and in
 `would_run` `deferred_deletions`, `decisions_*`, `erasures`, `still_held`,
-`documents_let_go` and `let_go_kept`. The statements that would count are not run. The
-decision is made from the label state alone, before any count is read, so the answer does
-not depend on whether a hidden document is held.
+`documents_let_go` and `let_go_kept`. The statements that would count them for the
+answer are not run; those that count a placement's or a change's audit row run as private
+work (below). The decision is made from the label state alone, before any count is read,
+so the answer does not depend on whether a hidden document is held.
 
 The label state names the sets this process loaded, so it cannot vouch for a shadow
 document stored under a set it has not loaded yet, or under one no longer stored. The
@@ -590,16 +599,74 @@ condition). A source's `deferred_deletions` counts the deferred records of every
 so a caller whose labels may hide a document of the namespace gets none, and
 `hold_counts_withheld: true`.
 
-Every reader of a namespace's audit lists the same row, so a hold op's audit subject
-records its counts (a placement's `documents`, a release's or an update's
-`would_run.documents` and `would_run.erasures`) only in an org where no reader can be
-hidden a row (`label_scope.may_hold_labelled_rows` is false). In an org that may hold a
-labelled row, or whose label state cannot be read, they are null for every caller, a
-caller who reads every row included: the audit row there keeps no record of what a
-placement covered or what a release let run. Such an org's hold ops also hold their
-store figures back from `Server-Timing` and the request ledger before their first
-statement (`request_work.withhold_store_parts`), since their reads cover rows the caller
-may not read.
+A hold op's audit row is the record of what a placement covered and of what a change let
+run, so its subject records its counts over every document they cover, whoever sent the
+op: a placement's `documents`, and an update's or a release's `would_run.documents` (the
+deferred records it lets run) and `would_run.erasures` (the erasures whose waiting
+documents it lets finish, a shadow's document counted whatever its label). The row takes
+the answer's counts where the answer counted them so. Otherwise the op counts them again
+as private work (`ch.uncounted_in_request`), which no `Server-Timing` part or ledger
+figure counts, so the request's figures do not move with a document the caller cannot read
+(`_record_coverage`, `_record_run`): every count for a caller whose counts are withheld,
+and the erasures count for a caller in an org that may hold a labelled row, whose answer
+counts a shadow's document only where they are served its head. An applied op runs that
+count under its lease before it writes the hold, a change once its confirm binds, so a
+count that fails refuses the op with nothing written; a dry run takes no lease and counts
+it beside its answer. An applied change takes its counts under the lease either way, so
+its row records what ran.
+
+Every reader of the namespace's audit lists the row, so each count is cut for its reader
+when the row is read (`legal_holds.audit_counts_shown`,
+`failure_reason.caller_audit_subject`). `audit.list`, `erasure.export` and the evidence
+pack, which reads through `audit.list`, serve the counts over the namespace's documents to
+a reader whose label scope keeps every row of the namespace and of its shadow
+(`keeps_every_row`, for the namespace the row is filed under). They serve the erasures
+count to such a reader only in an org that may hold no labelled row
+(`label_scope.may_hold_labelled_rows` false): the row names no document, so a shadow
+document under a set the reader's label state has not loaded, or no longer stores, cannot
+be left out of the count when it is read, as the hold's answer leaves it out. A request
+with no caller (auth off, a host command) reads every count. Any other reader reads each
+count it is not served as null, with `counts_withheld: true` beside them, never as a part
+of a count, and `audit.list` answers the row with `row_hash` `''`. The cut reads the
+reader's label state alone, never the row; a label state that cannot be read withholds
+every count and marks the answer the server's. A count dates from the row's write and is
+judged by the reader's label state when the row is read, as a copy rule run's counts are.
+A namespace snapshot's audit tail leaves the counts out for every caller, auth off
+included, since the file leaves the server. A count a row stores as null reads null for
+every reader. A subject that is no JSON object, which no op writes, is withheld whole, and
+a `would_run` that is no object reads null beside `counts_withheld: true` for every
+reader.
+
+An org that may hold a labelled row, or whose label state cannot be read, also holds the
+hold ops' store figures back from `Server-Timing` and the request ledger before their
+first statement (`request_work.withhold_store_parts`), since their reads cover rows the
+caller may not read.
+
+A namespace admin's labels can hide a document of the namespace: one whose head carries a
+removal entry the admin does not hold ([labels](labels.md#reading-labelled-rows)). For an
+admin whose labels may hide a row of the namespace, a document in `targets` or
+`add_targets` is held as every address it may name a document by: the value as typed,
+then its other forms (a web link without its query, a Docs or Drive file's `/edit` and
+`/view` forms, a Slack message link's thread and channel-day in each Slack workspace of
+the namespace), among which is any address it resolves to. They come from the text and
+the namespace's Slack workspaces alone, so no document is read to take them: a copy at
+any form is held whether or not the admin reads it, and no document target is refused.
+One link can so answer several document targets, and adding a value the hold names adds
+the forms of it the hold lacks. A value in `remove_targets` or get's `if_removed` that the
+hold names is that target alone, as for any admin, so removing a link's text keeps its
+other forms. Another value names each of its forms that is a target of the hold, less any
+form a target the removal keeps also gives: two links in one channel-day keep that day
+held while either stays. A value that names none of them is refused as `unknown_target`.
+When another admin changed the hold between an update's first pass and its lease, the
+update takes its removal again from the stored hold, whoever the caller: a value added
+meanwhile is then that target alone, and a link added meanwhile keeps the forms it shares
+with a narrowed caller's removal, whose confirm, bound to the targets removed, then
+answers `preview_stale`. Only an admin whose labels hide no row of the namespace has a
+link held as the one address it resolves to, and is refused a value that names no
+document with `unknown_document`, the answer a mistyped address gets. An admin whose
+labels may hide a row of the namespace is answered every count null
+([counts and labels](#counts-and-labels)), and a document target's title as they are
+served its head, so a copy they cannot read answers as an address that holds nothing.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
@@ -1283,7 +1350,9 @@ when the rows it read last held one no hold names, as those after them may. A ho
 namespace that is not active, a walk cut over rows a hold still names, and a failure that
 stops either step, do not: each can last, and the worker would otherwise run every leg at
 the shorter interval for as long as it does. A full page counts whatever became of its
-holds, so a page or more of holds that stay in place keeps the pass at that interval.
+holds, so a page or more of holds that stay in place keeps the pass at that interval. While
+the cell gate is shut, the leg lets go of no hold and runs no wait, and the walk it ends
+does not mark the pass behind ([moving an org](cells.md#content-shards)).
 
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings

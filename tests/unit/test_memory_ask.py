@@ -773,6 +773,105 @@ async def test_a_past_time_answer_hands_the_synthesizer_the_intent_of_its_questi
     assert "resolves to about" not in told
 
 
+async def test_a_past_time_answer_lists_the_keys_it_cites(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A synthesized answer of memory.ask at another time lists in `memory_keys` the keys
+    its text cites among the hits the model was given, or each of those hits where the
+    text marks none. A `retrieval_only` answer lists every hit, and an abstention lists
+    none beside its hits in `results`. `memory_key_versions` names the version of the hit
+    the answer was written from, `cited_sessions` the sessions of the listed keys, and
+    the two citation scores score the list. Fails when a synthesized answer lists a hit
+    the model was not given (one served without its text, one probation holds out), lists
+    nothing where its text marks no key, or names under a cited key the version of a hit
+    served without its text; when an abstention lists its hits; and when an answer that
+    lists keys reports no score."""
+    import server.memory.app.ask.handler as handler
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+    from server.memory.domain.answer_grounding import grounding_of
+    from server.memory.domain.question_window import resolve_time_window
+
+    def hit(key: str, session: str, version: int, *, withheld: bool = False) -> _MemorySearchHit:
+        made = _hit(key, excerpt="" if withheld else "blue")
+        made.session_id, made.version = session, version
+        made.withheld = "refused" if withheld else None
+        return made
+
+    settings_override(memory_ask_exclude_unverified_external=True)
+    # The model is given m0 and m1: m2 is served without its text and m3 is an `external`
+    # version no attestation covers.
+    m0, m1 = hit("m0", "s0", 11), hit("m1", "s1", 12)
+    m2, m3 = hit("m2", "s2", 13, withheld=True), hit("m3", "s3", 14)
+    m0.valid_at, m3.source_class = "2026-01-03", "external"
+    found = SimpleNamespace(results=[m0, m1, m2, m3], abstain_reason="", coverage=None)
+    llm = _FakeLLM("Blue [m0] [m3].")
+    budget = SimpleNamespace(capped=False)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return llm, None, None, None, budget.capped, 0.0
+
+    async def ask(**request: Any) -> Any:
+        return await past_time.ask_at(_input(**request), instants)
+
+    def listed(out: Any) -> tuple[list[str], list[str], list[str]]:
+        return out.memory_keys, out.memory_key_versions, out.cited_sessions
+
+    def scores(out: Any) -> tuple[float | None, float | None]:
+        return out.temporal_consistency, out.citation_concentration
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    out = await ask()
+    assert (out.source, listed(out)) == ("synthesized", (["m0"], ["11"], ["s0"]))
+    assert [h.memory_key for h in out.results] == ["m0", "m1", "m2", "m3"]
+    assert scores(out) == (None, 1.0)
+    dated = "what was my favorite color in the first week of January 2026"
+    in_window = grounding_of(["m0"], [m0, m1], window=resolve_time_window(dated, None))
+    out = await ask(query=dated)
+    assert out.temporal_consistency is not None
+    assert scores(out) == (in_window.temporal_consistency, 1.0)
+    llm._text = "Blue."
+    out = await ask()
+    assert listed(out) == (["m0", "m1"], ["11", "12"], ["s0", "s1"])
+    assert out.citation_concentration == 0.5
+    # `retrieval_only`: every hit, whether or not its text is served.
+    asked = len(llm.calls)
+    unread = await ask(allow_synthesis=False)
+    budget.capped = True
+    over = await ask()
+    budget.capped = False
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the model is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(llm, "complete", down)
+        failed = await ask()
+    for made in (unread, over, failed):
+        assert made.source == "retrieval_only"
+        assert listed(made)[:2] == (["m0", "m1", "m2", "m3"], ["11", "12", "13", "14"])
+        assert made.citation_concentration == 0.25
+    assert (unread.abstain_reason, over.abstain_reason) == ("", "budget_capped")
+    for alone in (m2, m3):
+        found.results = [alone]
+        out = await ask()
+        assert (out.source, out.abstain, out.answer) == ("abstained", True, "")
+        assert listed(out) == ([], [], [])
+        assert scores(out) == (None, None)
+        assert out.results == [alone]
+    assert len(llm.calls) == asked
+    # Two hits under one key: the answer is written from the one served with its text.
+    found.results = [hit("m0", "s0", 15, withheld=True), m0]
+    llm._text = "Blue [m0]."
+    out = await ask()
+    assert (out.memory_keys, out.memory_key_versions) == (["m0"], ["11"])
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(

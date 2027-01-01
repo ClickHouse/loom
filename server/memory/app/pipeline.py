@@ -2018,8 +2018,13 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     """The whole per-entry result, so set_from_messages answers what bulk_set did, but
     for a refused entry (blacklisted, pinned or locked key, or one its label refused): it
     produced no row, and neither evidence nor chunks may attach to the stored one through
-    it."""
+    it. The label columns of the rows written alone are kept by id beside it."""
     state.written = [r.model_dump() for r in bulk_out.written if not is_refused(r)]
+    state.stored_labels = {
+        r.memory_id: r._stored_label
+        for r in bulk_out.written
+        if r.memory_id and r._stored_label is not None
+    }
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
     state.applied = getattr(bulk_out, "applied", None)
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])

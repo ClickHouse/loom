@@ -22,6 +22,7 @@ the seed does not reach.
 
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,12 @@ from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 from tests.integration.test_copy_rules_stored import ok, post
 from tests.integration.test_instance_consolidation import _cli
-from tests.integration.test_label_lapse_reads import _ADOPTED_S, _removals, _skip_under_postgres
+from tests.integration.test_label_lapse_reads import (
+    _ADOPTED_S,
+    _adopted_everywhere,
+    _removals,
+    _skip_under_postgres,
+)
 
 _SEQ = " SETTINGS select_sequential_consistency = 1"
 
@@ -184,6 +190,9 @@ def test_a_restore_keeps_a_rows_label_and_one_current_version_of_its_key(
         ok(control_plane_url, admin, "memory.set", {**row, "value": f"the {ns} {key} note"})
     entry = f"{label}#0"
     set_id = _shadow_copy(ch_client, org, scratch, "plan", source, entry)
+    # The set was stored past the server, whose processes may hold the shadow's sets from
+    # before it.
+    _adopted_everywhere(time.monotonic())
 
     snapshot = ok(control_plane_url, admin, "namespace.snapshot", {"org": org, "namespace": source})
     labelled = {m["memory_key"]: m["input_namespaces"] for m in snapshot["memories"]}
@@ -318,7 +327,7 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     first = ok(control_plane_url, scoped, "erasure.request", erase)
     assert first["status"] == "completed", first
     status = ok(control_plane_url, scoped, "erasure.status", {"erasure_id": first["erasure_id"]})
-    erasure_counts.withheld(status)
+    erasure_counts.withheld(status, org_admin=False)
     assert erasure_counts.derived_outside(ch_client, first["erasure_id"]) == 2
     assert _stored(ch_client, org, shadow_of(mine), "plan") == 0
     assert _stored(ch_client, org, other, "plan") > 0
@@ -340,7 +349,8 @@ def test_an_erasure_of_a_label_namespace_reaches_its_labelled_rows_within_its_pl
     second = ok(control_plane_url, admin, "erasure.request", erase)
     assert second["status"] == "completed", second
     status = ok(control_plane_url, admin, "erasure.status", {"erasure_id": second["erasure_id"]})
-    erasure_counts.withheld(status)
+    # the org holds labelled rows, which its admin is told no count beside
+    erasure_counts.withheld(status, org_admin=False)
     assert erasure_counts.derived_outside(ch_client, second["erasure_id"]) == 0
     assert _stored(ch_client, org, other, "plan") == 0
     assert not _found(control_plane_url, admin, org, other, "plan")

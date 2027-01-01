@@ -209,7 +209,8 @@ def rule_counts(rules: RuleSet, bad: Sequence[str]) -> dict[str, int]:
 
 def excluded_items(rules: RuleSet, sync_detail: Mapping[str, Any]) -> dict[str, int]:
     """Items each rule kind kept out of the current listing window (the sync state's
-    `kept_out`): served to every reader."""
+    `kept_out`). They count every item, so they go only to a caller whose labels hide no
+    document of the namespace (`source_controls.governance_views`)."""
     kinds = {r.rule_id: r.kind for r in rules.rules}
     out: dict[str, int] = {}
     for reason, n in _kept_counts(sync_detail).items():
@@ -249,6 +250,13 @@ def rule_outs(
     ]
     out += [RuleOut(rule_id=rid, kind=UNREADABLE_KIND, value={}) for rid in bad]
     return sorted(out, key=lambda r: (rule_number(r.rule_id), r.rule_id))
+
+
+def untallied(rules: Sequence[RuleOut]) -> list[RuleOut]:
+    """`rules` as a caller whose labels may hide a stored item reads them: what each
+    removed, kept out and could not check counts every item, so none is answered."""
+    tally = {"removed": None, "excluded": None, "unchecked": None}
+    return [r.model_copy(update=tally) for r in rules]
 
 
 # ======================================================================================

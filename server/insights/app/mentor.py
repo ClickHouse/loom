@@ -132,7 +132,7 @@ FAILURE_TTL_SECONDS = 300
 # body's fields change (rules read a missing fact as 0) or a fact counts something else, as
 # when a label condition admits other rows under an unchanged scope digest; a test pins the
 # shape.
-KIND = "mentor_read/2"
+KIND = "mentor_read/3"
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 # The hint that quotes the `code.*` calls beside the repository count.
@@ -744,8 +744,10 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
 
     bound = reach.current()
     assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
+    # Not kept through private work, nor by a block that keeps its checks' marks there: the
+    # count reads unknown, and the listing keeps what its checks note off the request in hand.
     with reach.bound(bound, metered=False):
-        readable = await known_readable_namespaces(auth, org)
+        readable = await fail_closed.unkept_in_private_work(known_readable_namespaces(auth, org))
     if readable is None:
         return None
     held = set(readable)

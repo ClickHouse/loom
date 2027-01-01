@@ -477,28 +477,33 @@ instead of replacing:
   by a sign-up, a first single sign-on sign-in or the personal namespace a token of the
   org gets, waits until the absorb lands: a sign-up with no invitation link answers 503, a
   first single sign-on sign-in is asked to sign in again, and no personal namespace is
-  made, so a private save answers 503 too (`server/core/absorbs_here.py`); an invitation
-  is a row of its org, which the checks refuse. A token of the org issued elsewhere, such
-  as an upstream minter's, is otherwise not refused: an account it registers
-  (`namespace.register`) and its writes under its namespace claims land, and the absorb's
-  next pass deletes them, so point the org's clients here once it lands. Two cases are not
-  covered: an import, or a first account of these kinds, that checked before the absorb's
-  claim and writes after the pass's second check, and N-1, serving beside N while a rollout
-  runs a `--live` pass, whose `org.create`, first accounts and import worker read no
-  absorb's claim: no import, merge or org create names the orgs of an absorb under way, and
-  no first account is made in one. Rows of orgs new here collide with none: ids are random,
-  every content key starts with `org`, and accounts are rows of their org. Each source
-  partition's rows of the orgs are read into a staging copy of this deployment's table,
-  checked there against the source's by count and row-hash sum (the source's part set
-  unchanged across the read and the check; a collapsing engine's rows copied a part at a
-  time in block order and read with `FINAL` alike, as in a move), and attached with
-  `ATTACH PARTITION … FROM`, which appends parts beside the other orgs' and fires no
-  materialized view; the views' own tables are copied as tables. A table the two sides
-  partition differently (a deployment moved to ClickHouse and Postgres keeps the
-  partitions a deployment created under Postgres lacks) is one unit, over the source
-  partitions that hold the orgs' rows: its record, the part set its read is checked by and
-  its verdict after the commit leave out the partitions of other orgs' rows alone, so
-  their writes neither keep a pass reading nor refuse it.
+  made, so a private save answers 503 too and whoami's `private_notes` says `absorb`
+  (`server/core/absorbs_here.py`). No [security canary](security.md#security-canary) round
+  starts there until then. With auth off here every call without a token writes in
+  `self_signup_org`, so every pass refuses that org until the absorb lands
+  (`instance_absorb._refuse_auth_off_org`): keep auth on from the first pass until it lands,
+  or let a begun absorb go with `--abandon`. An invitation is a row of its org, which the
+  checks refuse. A token of the org issued elsewhere, such as an upstream minter's, is
+  otherwise not refused: an account it registers (`namespace.register`) and its writes under
+  its namespace claims land, and the absorb's next pass deletes them, as it deletes what a
+  call that names the org writes with auth off, so point the org's clients here once it
+  lands. Two cases are not covered: an import, a first account of these kinds or a security
+  canary round that checked or started before the absorb's claim and writes after the pass's
+  second check; and N-1, serving beside N while a rollout runs a `--live` pass, whose
+  `org.create`, first accounts and import worker read no absorb's claim: no import, merge or
+  org create names the orgs of an absorb under way, and no first account is made in one.
+  Rows of orgs new here collide with none: ids are random, every content key starts with
+  `org`, and accounts are rows of their org. Each source partition's rows of the orgs are
+  read into a staging copy of this deployment's table, checked there against the source's by
+  count and row-hash sum (the source's part set unchanged across the read and the check; a
+  collapsing engine's rows copied a part at a time in block order and read with `FINAL`
+  alike, as in a move), and attached with `ATTACH PARTITION … FROM`, which appends parts
+  beside the other orgs' and fires no materialized view; the views' own tables are copied as
+  tables. A table the two sides partition differently (a deployment moved to ClickHouse and
+  Postgres keeps the partitions a deployment created under Postgres lacks) is one unit, over
+  the source partitions that hold the orgs' rows: its record, the part set its read is
+  checked by and its verdict after the commit leave out the partitions of other orgs' rows
+  alone, so their writes neither keep a pass reading nor refuse it.
 - **Roll-ups.** A refreshable view folds its source tables into its own table past a
   watermark, and the absorb copies both. Most keep the watermark in a sentinel row of org
   `''`, which no absorb copies; one that reads it as the largest value across every org's

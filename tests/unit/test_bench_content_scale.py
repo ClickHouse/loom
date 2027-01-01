@@ -1,18 +1,24 @@
 """bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
-rung refused before anything is created, rung H3 refused on a generator its gates cannot
-rest on, rung L refused without a rig and on a generator its rig did not check, its results
-saved after each row and kept by a resumed run of the same draw, the vector-growth leg on
-small real and generated vectors over its calibration grid, its measurements kept and read
-back only by a run of the same queries, seed and settings, its check alone, and the
-generator's filtered check on the held-out vectors alone, rung H1's results and points saved
-as it measures them, kept services dropped with their hours in the spend, the growth fit
-over every file's points with the generator section rung H3 reads, refused over generator
-points of another spec than the rig's, the judge's exit codes on merged results files and
-sections read whole, and rung L's share grants, truth chunks, result rows from stubbed
-searches, its scheduled writer, its timed writes of one document beside the batches, the
-documents of both drawn off the loop, each timed write and step and the write-chain section
-from them, the rate it reached and the process it runs in, and its readers' warm gets. The
-results saver makes its file's directory when it is made. No server and no spend."""
+rung refused before anything is created, and on a build without its needs before its corpus
+is read, rung H3 refused on a generator whose rows are lighter than real ones or of another
+spec, rung H1 refused until rung L's results pass on the model file's lines, with each
+failing check's detail, rung L refused without a rig or a spec and run as load on a
+generator whose check failed or never ran, its generator saved apart from the growth file's,
+its results saved after each row and kept by a resumed run of the same draw, the
+vector-growth leg on small real and generated vectors over its calibration grid, its
+measurements kept and read back only by a run of the same queries, seed and settings, its
+check alone, and the generator's filtered check on the held-out vectors alone, rung H1's
+results and points saved as it measures them, kept services dropped with their hours in the
+spend, the growth fit over every file's points with the generator section rung H3 reads, its
+checkpoints' bytes among it, refused over generator points of another spec than the rig's,
+the judge's exit codes on merged results files and sections read whole, its refusal of two
+files that hold one section with different values but a section read whole, a run's own
+record left out, and rung H3's generator gate the same beside rung L's results in either
+order, and rung L's share grants, truth chunks, result rows from stubbed searches, its
+scheduled writer, its timed writes of one document beside the batches, the documents of both
+drawn off the loop, each timed write and step and the write-chain section from them, the
+rate it reached and the process it runs in, and its readers' warm gets. The results saver
+makes its file's directory when it is made. No server and no spend."""
 
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import contextlib
 import inspect
 import json
 import pickle
+import re
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -42,7 +49,12 @@ from server.core import pg
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.content_batch import Read
 from server.knowledge.domain.content_seal import doc_address
-from tests.unit.test_bench_content_scale_gates import passing_h1, passing_model, passing_results
+from tests.unit.test_bench_content_scale_gates import (
+    checkpoint_bytes,
+    passing_h1,
+    passing_model,
+    passing_results,
+)
 
 
 def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
@@ -61,10 +73,17 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
     out = capsys.readouterr().out
     assert f"held back: permissions, until the build has {gates.PERMISSION_FEEDS.label}" in out
 
+    assert "records as load" not in out
+
     assert cli.main(["plan"]) == 0
     out = capsys.readouterr().out
     assert "starts: yes" in out
     assert "reported by bench/prefix_dims.py: dimensions" in out
+    [load_line] = [line for line in out.splitlines() if "records as load" in line]
+    assert load_line == (
+        "  records as load, the generator is not evidence: "
+        "end_to_end, cold, exhaustive, latency, lexical, cost"
+    )
 
 
 @pytest.mark.parametrize(
@@ -72,7 +91,7 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
     [
         ([], "name their endpoints"),
         (["--writer", "w:1", "--search", "s:1"], "the spend's approval"),
-        (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "--cloud-org and --service"),
+        (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "--rung-l"),
         (["--rung", "H2", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "3x peak"),
         (["--rung", "H3", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "generator"),
     ],
@@ -86,12 +105,21 @@ def test_a_hosted_rung_is_refused_before_anything_is_created(
     monkeypatch.setattr(run, "rung_l", no_run)
     monkeypatch.setattr(hosted, "rung", no_run)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The build holds every rung's needs: each refusal is the run's own.
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
     out = tmp_path / "h1.json"
 
     assert cli.main(["run", "--rung", "H1", "--out", str(out), *extra]) == 2
 
     assert why in capsys.readouterr().err
     assert not out.exists()
+
+
+def _texts(tmp_path: Any) -> str:
+    """A real corpus of one document, with the path the directory layout deals it by."""
+    path = tmp_path / "c.jsonl"
+    path.write_text(json.dumps({"text": "a b", "path": "repo/a.md"}) + "\n")
+    return str(path)
 
 
 def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
@@ -102,7 +130,12 @@ def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
 
     for name in hosted.CLOUD_KEY:
         monkeypatch.setenv(name, "key")
+
+    def unread(path: Any) -> Any:
+        raise AssertionError("the build's needs refuse before the corpus is read")
+
     monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(hosted, "texts", unread)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
     out = tmp_path / "h2.json"
@@ -111,7 +144,7 @@ def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
     argv = [
         *("run", "--rung", "H2", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model), "--peak-rate", "300"),
+        *("--texts", _texts(tmp_path), "--model", str(model), "--peak-rate", "300"),
     ]
 
     assert cli.main(argv) == 2
@@ -124,13 +157,18 @@ RIG_SPEC = {"seed": 0, "dims": 1024}
 
 
 def _generator_section() -> dict[str, Any]:
-    """A growth file's generator section at `RIG_SPEC` whose every check passed."""
+    """A growth file's generator section at `RIG_SPEC`: its rows as heavy as real ones at
+    one H1 checkpoint, and every check passed."""
 
     def passed(names: tuple[str, ...]) -> list[dict[str, str]]:
         return [{"name": name, "verdict": "pass", "detail": ""} for name in names]
 
     return {
         "spec": RIG_SPEC,
+        "tables": [
+            *checkpoint_bytes(fits.GENERATOR, 1e5, 100.0),
+            *checkpoint_bytes(fits.SELF_HOSTED, 1e5, 100.0),
+        ],
         "generator_check": passed((fits.CALIBRATED, *fits.GENERATOR_FIGURES)),
         "filtered_check": passed(fits.FILTERED_FIGURES),
         "slope": {"verdict": "pass", "detail": ""},
@@ -153,7 +191,16 @@ def _without(key: str) -> dict[str, Any]:
     return {"generator": {k: v for k, v in _generator_section().items() if k != key}}
 
 
+def _lighter(table: str) -> dict[str, Any]:
+    """A growth file whose generator's `table` is 2% lighter a row than the real one."""
+    section = _generator_section()
+    lighter = next(r for r in section["tables"] if r["table"] == table)
+    lighter["bytes"] *= 0.98
+    return {"generator": section}
+
+
 ON_THE_RIG = ["--corpus", "generator", "--rig", "RIG"]
+PAST_IT = "rung H3's legs are not in this harness yet"  # past the generator's refusal
 
 
 @pytest.mark.parametrize(
@@ -162,40 +209,32 @@ ON_THE_RIG = ["--corpus", "generator", "--rig", "RIG"]
         ([], None, "--corpus generator"),
         (["--corpus", "generator"], None, "the spec the rig calibrated: --rig"),
         (ON_THE_RIG, None, "--growth, H1's growth file"),
-        (ON_THE_RIG, {"vector_growth": {}}, f"did not pass {fits.CALIBRATED} (not measured);"),
         (
             ON_THE_RIG,
-            _failed("generator_check", 1),
-            f"did not pass rows for recall 0.95 ({FAILED_DETAIL}):",
+            {"vector_growth": {}},
+            "lighter load: the generator fails bytes a row: no checkpoint both measured",
         ),
         (
             ON_THE_RIG,
-            _failed("filtered_check", 1),
-            f"did not pass {fits.FILTERED_FIGURES[1]} ({FAILED_DETAIL}):",
+            _lighter("postings"),
+            "H3's lines would pass on a lighter load: the generator fails postings: bytes a "
+            "chunk at 1e+05 chunks: 98.0 against 99.0, 1% under the real corpus's 100.0",
         ),
-        # A rig run without --real-documents measured no filtered check.
-        (
-            ON_THE_RIG,
-            _without("filtered_check"),
-            "did not pass "
-            + "; ".join(f"{name} (not measured)" for name in fits.FILTERED_FIGURES)
-            + ":",
-        ),
-        (
-            ON_THE_RIG,
-            _failed("slope"),
-            "did not pass the generator's slope against the self-hosted vectors' "
-            f"({FAILED_DETAIL}):",
-        ),
+        (ON_THE_RIG, _without("tables"), "the generator fails bytes a row"),
+        # The rig's checks and H1's slope are recorded beside the gate, not required.
+        (ON_THE_RIG, _failed("generator_check", 1), PAST_IT),
+        (ON_THE_RIG, _failed("filtered_check", 1), PAST_IT),
+        (ON_THE_RIG, _without("filtered_check"), PAST_IT),
+        (ON_THE_RIG, _failed("slope"), PAST_IT),
         (
             ON_THE_RIG,
             {"generator": {**_generator_section(), "spec": {**RIG_SPEC, "seed": 1}}},
             "of another spec than --rig's",
         ),
-        (ON_THE_RIG, {"generator": _generator_section()}, "not in this harness"),
+        (ON_THE_RIG, {"generator": _generator_section()}, PAST_IT),
     ],
 )
-def test_h3_is_refused_on_a_generator_its_gates_cannot_rest_on(
+def test_h3_is_refused_on_a_generator_lighter_than_real_rows_or_of_another_spec(
     tmp_path, capsys, monkeypatch, extra, growth, why
 ) -> None:
     def no_run(*args: Any) -> None:
@@ -229,7 +268,7 @@ def test_rung_l_is_refused_without_a_rig(tmp_path, capsys, monkeypatch) -> None:
 
     assert cli.main(["run", "--out", str(out)]) == 2
 
-    assert "rung L draws its corpus from the generator a rig checked: --rig" in (
+    assert "rung L draws its corpus from the generator a rig calibrated: --rig" in (
         capsys.readouterr().err
     )
     assert not out.exists()
@@ -243,42 +282,112 @@ def _rig(tmp_path, checks: list[dict[str, str]], seed: int = 3) -> str:
 
 
 PASSED = [{"name": "calibrated below the held-out size", "verdict": "pass", "detail": ""}]
+FAILED = [*PASSED, {"name": "rows for recall 0.95", "verdict": "fail", "detail": "outside"}]
+FILTERED = [{"name": fits.FILTERED_FIGURES[0], "verdict": "fail", "detail": "outside"}]
 
 
-@pytest.mark.parametrize(
-    ("checks", "why"),
-    [
-        ([], "the rig ran without real vectors, so its generator is unchecked"),
-        (
-            [*PASSED, {"name": "rows for recall 0.95", "verdict": "fail", "detail": ""}],
-            "the rig's generator check failed on rows for recall 0.95",
-        ),
-    ],
-)
-def test_rung_l_is_refused_on_a_generator_its_rig_did_not_check(
-    tmp_path, capsys, monkeypatch, checks, why
+@pytest.mark.parametrize("checks", [[], FAILED], ids=["never ran", "failed"])
+def test_rung_l_runs_on_a_generator_whose_check_failed_or_never_ran_as_load(
+    tmp_path, monkeypatch, checks
 ) -> None:
+    seen: list[Any] = []
+
+    async def rung_l(args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any) -> Any:
+        seen.append((spec, generator))
+        return await rung_l_saving(args, spec, generator, save, kept)
+
+    monkeypatch.setattr(run, "rung_l", rung_l)
+    rig_out, out = tmp_path / "rig.json", tmp_path / "l.json"
+    spec = corpus.Spec(seed=3, topics=1024, doc_spread=0.4)
+    found = {"spec": asdict(spec), "generator_check": checks, "filtered_check": FILTERED}
+    rig_out.write_text(json.dumps(found))
+
+    assert cli.main(["run", "--rig", str(rig_out), "--out", str(out)]) == 0
+
+    section = {**found, "load": True}
+    assert seen == [(spec, section)]
+    assert json.loads(out.read_text())["load_generator"] == section
+
+
+def test_rung_l_is_refused_on_a_rig_output_that_names_no_spec(tmp_path, capsys, monkeypatch):
     def no_run(*args: Any) -> None:
         raise AssertionError("a refused rung runs nothing")
 
     monkeypatch.setattr(run, "rung_l", no_run)
-    out = tmp_path / "l.json"
+    rig_out, out = tmp_path / "rig.json", tmp_path / "l.json"
+    rig_out.write_text(json.dumps({"generator_check": PASSED}))
 
-    assert cli.main(["run", "--rig", _rig(tmp_path, checks), "--out", str(out)]) == 2
+    assert cli.main(["run", "--rig", str(rig_out), "--out", str(out)]) == 2
 
-    assert f"refused: {why}: a corpus drawn from it is not evidence" in capsys.readouterr().err
+    assert f"refused: {rig_out} names no generator spec: --rig takes the rig's output" in (
+        capsys.readouterr().err
+    )
     assert not out.exists()
 
 
-def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path, monkeypatch):
+class _Saved(Exception):
+    """Stops rung L's run at its first save, before the load."""
+
+
+async def first_save(monkeypatch, generator: dict[str, Any]) -> dict[str, Any]:
+    """The results rung L's run saves before its load, which a resumed run reads back."""
+
+    async def search_client(shard: int) -> Any:
+        return None
+
+    async def shard_storage(client: Any, database: str) -> load.Storage:
+        return load.Storage(("S3",), None)
+
+    monkeypatch.setattr(run.content_directory, "search_client", search_client)
+    monkeypatch.setattr(load, "shard_storage", shard_storage)
+    saved: list[dict[str, Any]] = []
+
+    def save(results: dict[str, Any]) -> None:
+        saved.append(json.loads(json.dumps(results)))
+        raise _Saved
+
+    args = cli.parser().parse_args(["run", "--rig", "rig.json", "--out", "l.json"])
+    spec = corpus.Spec(**generator["spec"])
+    with pytest.raises(_Saved):
+        await run._on_stack(args, spec, generator, 1, None, save, [])
+    [found] = saved
+    return found
+
+
+async def test_rung_l_saves_its_generator_as_load_generator_apart_from_the_growth_files(
+    monkeypatch,
+) -> None:
+    generator = {"spec": asdict(corpus.Spec(seed=3)), "generator_check": PASSED, "load": True}
+
+    found = await first_save(monkeypatch, generator)
+
+    assert found["load_generator"] == generator
+    # `generator` is the growth file's section, which rung H3's gate reads.
+    assert "generator" not in found
+
+
+async def rung_l_saving(
+    args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+) -> dict[str, Any]:
+    """`run.rung_l` up to its first save, which a resumed run reads back."""
+    saved = {"rung": "L", "load_generator": generator, "drawn": run.drawn(args), "searches": []}
+    save(saved)
+    return saved
+
+
+def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(
+    tmp_path, monkeypatch, capsys
+):
     out = tmp_path / "l.json"
     seen: list[Any] = []
 
-    async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
+    async def rung_l(
+        args: Any, spec: corpus.Spec, generator: Any, save: Any, kept: Any
+    ) -> dict[str, Any]:
         seen.append((spec, kept))
         saved = {
             "rung": "L",
-            "spec": asdict(spec),
+            "load_generator": generator,
             "drawn": run.drawn(args),
             "searches": [{"row": 1}],
         }
@@ -311,6 +420,7 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     other.mkdir()
     other_rig = _rig(other, PASSED, seed=4)
     assert cli.main(["run", "--rig", other_rig, "--out", str(out), "--resume"]) == 2
+    assert f"refused: {out} holds no run of this rig's generator" in capsys.readouterr().err
     missing = str(tmp_path / "none.json")
     assert cli.main(["run", "--rig", rig_out, "--out", missing, "--resume"]) == 2
     assert len(seen) == 2
@@ -335,12 +445,7 @@ SAME_DRAW = ["--documents", "10", "--queries", "5"]
 def test_a_resumed_run_of_another_draw_is_refused(
     tmp_path, capsys, monkeypatch, changed, edited, why
 ) -> None:
-    async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
-        saved = {"rung": "L", "spec": asdict(spec), "drawn": run.drawn(args), "searches": []}
-        save(saved)
-        return saved
-
-    monkeypatch.setattr(run, "rung_l", rung_l)
+    monkeypatch.setattr(run, "rung_l", rung_l_saving)
     rig_out, out = _rig(tmp_path, PASSED), tmp_path / "l.json"
     base = ["run", "--rig", rig_out, "--out", str(out)]
     assert cli.main([*base, *SAME_DRAW]) == 0
@@ -392,10 +497,11 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     records = np.zeros((2, 2, 3), dtype=np.float32)
     out = tmp_path / "h1.json"
     model = tmp_path / "model.json"
-    model.write_text(json.dumps({"narrowest_draws": 40}))
+    model.write_text(json.dumps({**passing_model(), "narrowest_draws": 40}))
+    rung_l = _written(tmp_path, "l.json", passing_results())
 
     async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
-        assert hosted.model_of(args).narrowest_draws == 40
+        assert gates.Model.read(args.model).narrowest_draws == 40
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
         keep([(fits.Point(fits.SELF_HOSTED, 1e5, records), {"rows": 99})])
@@ -407,7 +513,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
-        *("--texts", "c.jsonl", "--model", str(model)),
+        *("--texts", _texts(tmp_path), "--model", str(model), "--rung-l", rung_l),
     ]
 
     assert cli.main(argv) == 0
@@ -469,7 +575,11 @@ def _points(
         records = np.asarray([[[0.5, 1.0], [rows / 2, rows]]] * 6, dtype=np.float32)
         meta: dict[str, Any] = {"rung": rung}
         if rung != "rig":
+            bytes_a_row = 110 if source == fits.GENERATOR else 100
             meta["parts"] = int(n) % 7
+            meta["tables"] = {
+                t: {"bytes": int(n) * bytes_a_row, "rows": int(n)} for t in gates.BYTES_TABLES
+            }
         if spec is not None:
             meta["spec"] = spec
         out.append((fits.Point(source, n, records), meta))
@@ -503,9 +613,19 @@ def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_r
     section = found["vector_growth"]
     assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED, fits.GENERATOR}
     assert section["generator_slope"]["verdict"] == "pass"
-    # The section rung H3's gates rest on: the rig's spec and checks and the slope check.
-    assert found["generator"] == {**checked, "slope": section["generator_slope"]}
-    assert gates.generator_checks(found, gates.Model()).verdict == "pass"
+    # The section rung H3's generator gate reads: each hosted checkpoint's rows and bytes by
+    # table, and beside them the rig's spec and checks and the slope check.
+    assert found["generator"] == {
+        **checked,
+        "tables": [
+            {"rung": "H1", "source": s, "n": n, "table": t, "bytes": int(n) * a, "rows": int(n)}
+            for s, a in ((fits.GENERATOR, 110), (fits.SELF_HOSTED, 100))
+            for n in checkpoints
+            for t in sorted(gates.BYTES_TABLES)
+        ],
+        "slope": section["generator_slope"],
+    }
+    assert gates.generator_bytes(found, gates.Model()).verdict == "pass"
     # Each hosted checkpoint's parts, recorded beside the slope; the rig's points have none.
     assert section["parts"] == [
         {"source": source, "n": n, "parts": int(n) % 7}
@@ -560,12 +680,196 @@ def test_judge_reads_a_section_whole_from_its_own_file(tmp_path, monkeypatch, ca
     assert "spend: recorded" in capsys.readouterr().out
 
 
-def test_merged_joins_list_sections_and_takes_the_last_of_any_other(tmp_path) -> None:
-    a, b = tmp_path / "a.json", tmp_path / "b.json"
-    a.write_text(json.dumps({"searches": [1], "cost": {"x": 1}}))
-    b.write_text(json.dumps({"searches": [2], "cost": {"y": 2}}))
+def _written(tmp_path: Any, name: str, content: dict[str, Any]) -> str:
+    path = tmp_path / name
+    path.write_text(json.dumps(content))
+    return str(path)
 
-    assert cli.merged([str(a), str(b)]) == {"searches": [1, 2], "cost": {"y": 2}}
+
+def test_merged_joins_list_sections_and_refuses_two_values_of_any_other(tmp_path) -> None:
+    a = _written(tmp_path, "a.json", {"searches": [1], "cost": {"x": 1}})
+    b = _written(tmp_path, "b.json", {"searches": [2], "cost": {"x": 1}, "get": [3]})
+
+    assert cli.merged([a, b]) == {"searches": [1, 2], "cost": {"x": 1}, "get": [3]}
+
+    growth = _written(tmp_path, "growth.json", {"generator": {"tables": [1]}})
+    other = _written(tmp_path, "other.json", {"searches": [4], "generator": {"spec": {}}})
+    with pytest.raises(ValueError, match=r"growth\.json and .*other\.json hold different "):
+        cli.merged([growth, other])
+    with pytest.raises(ValueError, match="different generator sections$"):
+        cli.merged([other, a, growth])
+
+
+def test_merged_leaves_out_each_runs_own_record(tmp_path) -> None:
+    # H1's runs on the real corpus and on the generator, each its own load.
+    real = {"rung": "H1", "corpus": "real", "loaded": {"documents": 9}, "spend": [1]}
+    generated = {"rung": "H1", "corpus": "generator", "loaded": {"documents": 7}, "spend": [2]}
+    paths = [
+        _written(tmp_path, f"{name}.json", found) for name, found in (("r", real), ("g", generated))
+    ]
+
+    assert cli.merged(paths) == {"spend": [1, 2]}
+
+
+def test_a_section_read_whole_is_not_merged_from_the_results_files(tmp_path) -> None:
+    a = _written(tmp_path, "a.json", {"embedder": {"correct": False}, "searches": [1]})
+    b = _written(tmp_path, "b.json", {"embedder": {"correct": True}, "searches": [2]})
+    embedder = _written(tmp_path, "embedder.json", {"correct": True})
+    searches = _written(tmp_path, "searches.json", [9])
+
+    with pytest.raises(ValueError, match="different embedder sections"):
+        cli.read_results([a, b])
+    found = cli.read_results([a, b], [f"embedder={embedder}", f"searches={searches}"])
+    assert found == {"embedder": {"correct": True}, "searches": [9]}
+
+
+def test_judge_refuses_results_files_that_hold_one_section_twice(tmp_path, capsys) -> None:
+    a = _written(tmp_path, "a.json", {"cost": {"x": 1}})
+    b = _written(tmp_path, "b.json", {"cost": {"x": 2}})
+
+    assert cli.main(["judge", "--results", a, "--results", b]) == 2
+
+    assert capsys.readouterr().err == f"refused: {a} and {b} hold different cost sections\n"
+
+
+@pytest.mark.parametrize("flag", ["--results", "--model", "--section"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+def test_judge_refuses_a_file_missing_or_malformed_and_names_it(
+    tmp_path, capsys, flag, content
+) -> None:
+    broken = tmp_path / "broken.json"
+    if content is not None:
+        broken.write_bytes(content)
+    a = _written(tmp_path, "a.json", {"cost": {"x": 1}})
+    named = f"cost={broken}" if flag == "--section" else str(broken)
+
+    # Exit 2, not the 1 of a failing gate.
+    assert cli.main(["judge", "--results", a, flag, named]) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(broken) in err
+
+
+async def test_judge_h3_reads_the_growth_files_generator_beside_rung_ls_results_either_way(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    section = {"spec": asdict(corpus.Spec(seed=3)), "generator_check": PASSED, "load": True}
+    rung_l = _written(tmp_path, "l.json", await first_save(monkeypatch, section))
+    results = passing_results()
+    found = {k: results[k] for k in ("vector_growth", "generator")}
+    growth = _written(tmp_path, "growth.json", found)
+    model = _written(tmp_path, "model.json", passing_model())
+
+    for first, last in ((growth, rung_l), (rung_l, growth)):
+        argv = ["judge", "--rung", "H3", "--results", first, "--results", last]
+        # The rung fails on its other gates, whose sections no file holds.
+        assert cli.main([*argv, "--model", model]) == 1
+        assert "generator: pass" in capsys.readouterr().out.splitlines()
+
+
+def _rung_l_args(
+    tmp_path: Any, results: dict[str, Any] | None, *argv: str, model: bool = True
+) -> Any:
+    """Rung H1's run, with rung L's `results` in two files as its run and the answers
+    harness write them apart, and none when None, and with a model file when `model`."""
+    files: list[str] = []
+    if results is not None:
+        answers = _written(tmp_path, "answers.json", {"answers": results.pop("answers")})
+        files = ["--rung-l", _written(tmp_path, "l.json", results), "--rung-l", answers]
+    if model:
+        files += ["--model", _written(tmp_path, "model.json", passing_model())]
+    base = ["run", "--rung", "H1", "--out", "h1.json"]
+    return cli.parser().parse_args([*base, *files, *argv])
+
+
+# The load gates rung L records and the hosted rungs judge.
+HOSTED_FIGURES = ("exhaustive", "latency", "lexical", "cost")
+
+
+def _rung_l_as_run() -> dict[str, Any]:
+    """Rung L's results whose judged gates pass, with none of the hosted rungs' figures."""
+    results = passing_results()
+    for name in HOSTED_FIGURES:
+        del results[name]
+    return results
+
+
+def test_h1_starts_only_on_rung_l_results_that_pass(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, None)) == (
+        "rung H1 starts once rung L passes: --rung-l names rung L's results files"
+    )
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), model=False)) == (
+        "rung H1 starts once rung L passes, judged on the model file's lines: --model"
+    )
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run())) is None
+
+    no_transitions = _rung_l_as_run()
+    del no_transitions["transitions"]
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions)) == (
+        "rung H1 starts once rung L passes: it fails transitions ("
+        + "; ".join(f"{name}: not measured" for name in gates.TRANSITIONS)
+        + ")"
+    )
+    slow = _rung_l_as_run()
+    slow["write_chain"]["p99_ms"] = 900.0
+    slow["get"][0]["p99_ms"] = 1e6
+    # Each failing check with its detail, as the judge prints it.
+    assert re.fullmatch(
+        r"rung H1 starts once rung L passes: it fails "
+        r"write_chain \(chain p99: 900 ms against \d+ over \d+ writes\), "
+        r"get \(get p99 at f = 1: 1000000 ms against \d+, p50 \d+ ms over \d+\)",
+        cli.rung_l_refusal(_rung_l_args(tmp_path, slow)) or "",
+    )
+    # A section read whole, as judge's --section reads one.
+    transitions = _written(tmp_path, "transitions.json", passing_results()["transitions"])
+    no_transitions = _rung_l_as_run()
+    del no_transitions["transitions"]
+    section = ["--rung-l-section", f"transitions={transitions}"]
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, no_transitions, *section)) is None
+    # The files are merged as `judge` merges them, a section read whole aside.
+    extra = ["--rung-l", _written(tmp_path, "extra.json", {"transitions": {}})]
+    found = cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra))
+    assert found == f"{tmp_path / 'l.json'} and {extra[1]} hold different transitions sections"
+    assert cli.rung_l_refusal(_rung_l_args(tmp_path, _rung_l_as_run(), *extra, *section)) is None
+
+
+@pytest.mark.parametrize("flag", ["--model", "--rung-l"])
+@pytest.mark.parametrize("content", [None, b"{", b"\xff"])
+def test_h1_is_refused_on_a_file_missing_or_malformed_and_names_it(
+    tmp_path, capsys, flag, content
+) -> None:
+    path = tmp_path / "broken.json"
+    if content is not None:
+        path.write_bytes(content)
+    files = {
+        "--model": _written(tmp_path, "model.json", passing_model()),
+        "--rung-l": _written(tmp_path, "l.json", _rung_l_as_run()),
+    }
+    files[flag] = str(path)
+    argv = ["run", "--rung", "H1", "--out", str(tmp_path / "h1.json")]
+    argv += ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+    argv += ["--rung-l", files["--rung-l"], "--model", files["--model"]]
+
+    assert cli.main(argv) == 2
+
+    err = capsys.readouterr().err
+    assert err.startswith("refused: ") and str(path) in err
+
+
+def test_rung_ls_results_are_judged_before_h1_starts_and_never_before_h2(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    monkeypatch.setattr(hosted, "refusal", lambda args: None)
+    ready = ["--writer", "w:1", "--search", "s:1", "--approve-spend"]
+
+    assert "--rung-l" in cli._refused(_rung_l_args(tmp_path, None, *ready))
+    assert cli._refused(_rung_l_args(tmp_path, _rung_l_as_run(), *ready)) is None
+    h2 = ["run", "--rung", "H2", "--out", "h2.json", *ready]
+    assert cli._refused(cli.parser().parse_args(h2)) is None
 
 
 def test_the_saver_makes_its_files_directory_when_made(tmp_path) -> None:
@@ -1556,13 +1860,24 @@ def test_the_writer_process_is_spawned_with_a_job_it_can_take(monkeypatch) -> No
     assert (writer.rate, writer.batch) == (2.0, 10)
 
 
-def test_a_rigs_output_gives_its_spec_only_when_its_check_passed() -> None:
-    spec = corpus.Spec(seed=2, topics=1024)
-    found = {"spec": asdict(spec), "generator_check": PASSED}
+def test_a_rigs_output_gives_its_spec_and_section_whatever_its_check_and_refuses_none(
+    tmp_path,
+) -> None:
+    path = tmp_path / "rig.json"
+    path.write_text(json.dumps({"spec": {"seed": 2, "topics": 1024}, "generator_check": FAILED}))
 
-    assert run.calibrated(found) == spec
-    with pytest.raises(run.Unchecked, match="unchecked"):
-        run.calibrated({**found, "generator_check": []})
+    spec, section = run.rig_generator(str(path))
+
+    assert spec == corpus.Spec(seed=2, topics=1024)
+    assert section == {
+        "spec": asdict(spec),
+        "generator_check": FAILED,
+        "filtered_check": [],
+        "load": True,
+    }
+    path.write_text(json.dumps({"spec": {}, "generator_check": PASSED}))
+    with pytest.raises(ValueError, match="names no generator spec"):
+        run.rig_generator(str(path))
 
 
 class Client:

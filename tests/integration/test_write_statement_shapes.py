@@ -1036,7 +1036,13 @@ async def _sent_once(
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches, op, token)
+    first_id, first = secrets.token_hex(8), time.time()
+    judged_as[first_id] = op
+    await post(wire_op, fills_caches, first_id, token)
+    if op in WRITES:
+        # A write maps its text's names after its answer, only those it finds unmapped: sent
+        # before the first send's mapping ends, the second maps a name they share again.
+        await _logged(ch_client, f"{wire_op} {first_id}", first, time.time())
     request_id = secrets.token_hex(8)
     sent = time.time()
     answer = await post(wire_op, read, request_id, token)

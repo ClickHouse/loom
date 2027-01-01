@@ -54,6 +54,7 @@ from tests.unit.clickhouse_local import LocalCH
 from tests.unit.principals import ORG, acting_as, principal
 from tests.unit.test_copy_rule_preview import (
     H1,
+    H2,
     NOW,
     SOURCE,
     TEAM,
@@ -1219,6 +1220,78 @@ async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any
         "deferred",
         {"deferred": 1},
     )
+
+
+async def test_a_service_accounts_preview_answers_as_its_run(world: Any) -> None:
+    """`b`'s undecided copy of the source's text is stored under label set 8, which the
+    service account does not read. Its run judges every copy and answers the outcome that
+    copy decided as a collision; its preview judges the destination the same way, so it
+    predicts the run. Fails when the preview takes the hidden copy for none and answers
+    `would_apply` where the run answers `collision`."""
+    world.read = [_memory("a"), _memory("b")]
+    world.held = [_pending_copy_of_set_8("b", served=False)]
+
+    def told(out: Any) -> dict[str, tuple[str, str, str]]:
+        return {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows}
+
+    previewed = await run(READER)
+    ran = await requested(READER)
+    assert told(previewed)["b"] == told(ran)["b"] == ("refused", "collision", "")
+    assert previewed.reasons == ran.reasons == {"collision": 1}
+    assert (previewed.would_apply, ran.applied) == (1, 1)
+
+
+def _two_live_copies(*, accepted_first: bool) -> list[dict[str, Any]]:
+    """What the owner's run leaves at `a`'s copy identity beside an accepted copy under
+    the other name that its caller is not served: that copy, of label set 8 in the
+    destination's shadow, and the owner's undecided proposal under the destination's own
+    name, as `rows_at_keys` answers them in the order given."""
+    accepted = {
+        **_pending_copy_of_set_8("a", served=False),
+        "memory_id": "copy-accepted",
+        "status": "active",
+    }
+    proposal = {
+        **_pending_copy_of_set_8("a", served=True),
+        "memory_id": "copy-proposed",
+        "namespace": TEAM,
+        "input_namespaces": [],
+        "label_set_id": 0,
+    }
+    return [accepted, proposal] if accepted_first else [proposal, accepted]
+
+
+@pytest.mark.parametrize("accepted_first", [True, False], ids=["accepted_first", "proposal_first"])
+@pytest.mark.parametrize(
+    ("edited", "counts", "rows"),
+    [
+        (False, (1, 0, 0, {}), []),
+        (True, (0, 1, 0, {"diverged": 1}), [("a", "noop", "diverged", "copy-accepted")]),
+    ],
+    ids=["same_text", "edited_source"],
+)
+async def test_a_scheduled_run_judges_two_live_copies_by_the_accepted_one(
+    world: Any,
+    accepted_first: bool,
+    edited: bool,
+    counts: tuple[Any, ...],
+    rows: list[tuple[str, ...]],
+) -> None:
+    """The owner's run proposed `a` beside an accepted copy under the other name that its
+    caller is not served, which stays live, since a proposal retires no fact. A scheduled
+    run reads both, and the accepted copy answers whichever the statement returns first:
+    `already_copied` while the source is unchanged, `noop` `diverged` once it is edited,
+    and the run writes nothing. Fails when the outcome follows the order the rows come in,
+    so that runs flip between the accepted copy's answer, `pending` and `collision`."""
+    world.read = [_memory("a", content_sha256=H2 if edited else H1)]
+    world.held = _two_live_copies(accepted_first=accepted_first)
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="schedule", requester="process:copy-rule-runs", now=NOW
+    )
+    out = done.output
+    assert out is not None and world.written == []
+    assert (out.already_copied, out.noop, out.refused, out.reasons) == counts
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == rows
 
 
 async def test_a_recorded_refusal_answers_200_with_zeros(world: Any) -> None:

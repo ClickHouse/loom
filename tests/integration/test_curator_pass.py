@@ -45,7 +45,6 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import math
 import time
@@ -269,7 +268,7 @@ async def test_two_ticks_and_a_dead_pass_leave_one_pass(org: _Org, ch_client: An
     replicas then tick at once: without the lease and the read under it both would run
     the pass, and without the abandon rule the dead row would block the namespace."""
     team = await org.namespace("findings")
-    started = int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1
+    started = int(time.time()) - codes.PASS_DEAD_SECONDS - 1
     dead = _plant(ch_client, org, team, started, "active", '{"mode":"findings","outcome":""}')
     (planted,) = await org.passes(team)
     assert (planted["run_id"], planted["status"]) == (dead, "active")
@@ -327,6 +326,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "mode": "findings",
         "counts": dict.fromkeys(codes.SECTIONS, 0),
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))
     ok = await _with_the_switch_on(org, team, monkeypatch)
@@ -383,6 +383,7 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
         "mode": "findings",
         "counts": {},
         **NO_MODEL_WORK,
+        "counts_withheld": False,
     }
     failed = await _with_the_switch_on(org, team, monkeypatch)
     assert (failed["state"], failed["last_pass"]) == ("failed", last)
@@ -941,6 +942,7 @@ async def test_a_request_is_served_within_one_tick_and_its_row_records_the_spend
         "usd": 0.0,
         "model": "",
         "model_title": "",
+        "counts_withheld": False,
     }
     queued = await _opinions(org, team)
     assert (queued["request"], queued["items"]) == (reported, [])
@@ -1994,10 +1996,14 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
     for problem in problems:
         await _report(org, team, problem)
-    day = datetime.now(UTC).date()
-    monkeypatch.setattr(
-        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
-    )
+    # One day for both passes: a run that crosses midnight between them would read
+    # another day's window.
+    pinned = datetime.now(UTC).date()
+
+    def walk(org_id: str, namespace: str, began: float, **_: Any) -> Any:
+        return curator_questions.walk(org_id, namespace, began, day=pinned)
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
 
     def calls() -> int:
         return model.asked(case["problem"])

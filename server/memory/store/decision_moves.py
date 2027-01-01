@@ -155,11 +155,11 @@ class _Copy:
 
 # The rows copied by the decision's key: its lexical statistics and its pending
 # re-derivations (an ended one stays with its removal's counts at the source), and its
-# reinforcement row, which names no session.
+# folded rows, one per memory id the key held, which name no session.
 _BY_KEY: Final = (
     _Copy("loom.memory_doc_stats", _OWN_KEY),
     _Copy(
-        "loom.memory_reinforcement",
+        "loom.memory_folds",
         f"{_FROM} AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-'"
         " AND memory_key = {key:String}",
     ),
@@ -426,9 +426,9 @@ async def copy_rows(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace` at
-    `to_key`: its review records, lexical statistics, reinforcement row, pending
-    re-derivations and the reference rows of every id in `memory_ids`. The tables whose
-    copy wrote fewer rows than the source holds."""
+    `to_key`: its review records, lexical statistics, folded rows, pending re-derivations
+    and the reference rows of every id in `memory_ids`. The tables whose copy wrote fewer
+    rows than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))

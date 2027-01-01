@@ -717,10 +717,15 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the oldest version of each row the scope admits.
     await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
+    # The worklist's walk: each edge read, under a scope bound below the namespace, takes
+    # only the edges out of keys holding a row the request reads, and a window there is
+    # one statement; elsewhere a window is where it ends, then its edges.
+    await operator_edges.edges_into(ORG, NS, ["k1"], scope=scope, ch=ch)
+    await operator_edges.edge_window(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
-    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.
     await upstream_reads.holds_state_rows(ORG, NS, scope=scope, ch=ch)
@@ -756,13 +761,12 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
-    # the versions held of the keys a run was served, the versions at or below the
-    # ones it names with the text of those alone, today's rows of those that changed,
+    # the versions held of the keys a run was served, the versions at or below each
+    # one it names with the text of those alone, today's rows of those that changed,
     # and the passages of its documents
     await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
-    await past_time.versions_naming(
-        ORG, NS, [(ids[0], 3), (ids[1], 1)], record_ns, scope=scope, ch=ch
-    )
+    named = [(ids[0], 3), (ids[1], 1), (ids[0], 5)]
+    await past_time.versions_naming(ORG, NS, named, whole=named[:2], scope=scope, ch=ch)
     await past_time.rows_today(ORG, NS, ids, scope=scope, ch=ch)
     from server.knowledge.store import past_time as documents_then
 
@@ -1441,6 +1445,16 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.label_heads_by_identity_keys(
         [(ORG, NS, AGENT, "-", "-", "k1")], ch=ch, include_tombstoned=True
     )
+    # A restore's and a capture recheck's read of every head of their ids in a shadow,
+    # deleted ones too, which locates the ids' keys through an external table of the ids
+    await M.heads_of_ids_for_write(
+        ORG,
+        NS,
+        ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+        ch=ch,
+        strong=True,
+        include_tombstoned=True,
+    )
     # and each key's live vector row, whose resolver mark a stub of the same text keeps
     await M.conflict_marks([(ORG, NS, AGENT, "-", "-", "k1")], model="m", ch=ch)
     # The sensitivity sweep's owed facts read ClickHouse's head version
@@ -1664,12 +1678,13 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The served sums of `namespace.summary` and the Flow summary."""
+    """The served sums of `namespace.worklist`, `namespace.summary` and the Flow summary,
+    one namespace's and several's."""
     from server.memory.store import served
 
     since = datetime(2026, 1, 1, tzinfo=UTC).date()
-    await served.served_sum(ORG, NS, since, ch=ch)
-    await served.served_sums(ORG, [NS], since, ch=ch)
+    await served.read_sum(ORG, NS, since, ch=ch)
+    await served.read_sums(ORG, [NS, "other"], since, ch=ch)
 
 
 async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1819,6 +1834,21 @@ async def _unlinkable_under_postgres(
         pg_memory.linkable_ids = real  # type: ignore[assignment]
 
 
+async def _live_links_under_postgres(ch: RecordingCH, ident: tuple[str, ...]) -> None:
+    """The links of a hit's memory under Postgres, where the authority serves its id."""
+    from server.memory.store import code_links, pg_memory
+
+    async def served(org: str, idents: Any, label: Any) -> list[str]:
+        return [_REF_MID]
+
+    real = pg_memory.served_ids_at
+    pg_memory.served_ids_at = served  # type: ignore[assignment]
+    try:
+        await code_links._live_links_pg(ch, ORG, [ident])  # type: ignore[list-item]
+    finally:
+        pg_memory.served_ids_at = real  # type: ignore[assignment]
+
+
 async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import code_links
 
@@ -1905,6 +1935,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the links of a hit's memory, by the ids served at its identity, and the heads behind
     # its code state, read by the identity
     await code_links.live_links(ORG, [memory[:5]], ch=ch)
+    await _live_links_under_postgres(ch, memory[:5])
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,

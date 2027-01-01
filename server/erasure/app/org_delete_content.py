@@ -18,8 +18,8 @@ ClickHouse-only and Loom Lite never import this module.
    database in place. Each dedicated shard's namespaces get id-only `dropped` rows on a
    pooled shard, then its database is dropped and, where Loom backs it up, its backups
    deleted; the caches are dropped again and must read back empty on every replica. Each
-   cache drop waits for the replicas at most the pass's time left. Then the directory rows
-   go (`content_directory.forget_org`).
+   cache drop waits for the replicas at most the org's share of the pass
+   (`org_delete._share`). Then the directory rows go (`content_directory.forget_org`).
 
 Both can run again, so a deletion stopped anywhere resumes. The key step goes on after the
 namespace the record's cursor keeps; `loom org erase`, which runs a deletion again, clears
@@ -40,6 +40,7 @@ from server.clients import clickhouse_cloud
 from server.core import ch, ch_errors, content_directory, content_placement, election_fence
 from server.core.content_directory import Entry, Shard, ShardRefused, Warehouse
 from server.core.content_placement import Placed
+from server.core.listed_names import quoted_name
 from server.erasure.store import org_content, org_scope
 from server.erasure.store import org_deletions as store
 from server.erasure.store.org_deletions import PG_BATCHES, Deletion
@@ -54,6 +55,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+class PassTooShort(Exception):
+    """The move's abort or drop of the namespace that leads a pass's key step did not end in
+    the pass's time left (`_stop_move`)."""
 
 
 async def key_step(
@@ -74,8 +80,8 @@ async def key_step(
     It does the same at a namespace whose move's abort or drop has a wait longer than the
     time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. It asks `leads`
     at each namespace it reaches, which is True for the first one its pass's step reaches:
-    that namespace's abort or drop has no bound, since a later pass would reach it no
-    earlier, so a bound could hold it at every pass. True once moved."""
+    that namespace's abort or drop is cut at that time instead (`_stop_move`). True once
+    moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
@@ -89,9 +95,8 @@ async def key_step(
         if left_s() <= 0:
             await store.save(record)
             return False
-        bound = None if leads() else abort_left_s
         try:
-            await _stop(entry, dedicated, abort_left_s=bound)
+            await _stop(entry, dedicated, abort_left_s=abort_left_s, leads=leads())
         except content_move_abort.StillSending as e:
             log.info("org_delete: org %r: namespace %r waits: %s", org, entry.namespace, e)
             await store.save(record)
@@ -111,15 +116,14 @@ async def key_step(
 
 
 async def _stop(
-    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float] | None
+    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float], leads: bool
 ) -> None:
     """No write of `entry`'s namespace lands from here and no read serves it.
 
     1. As a namespace erasure does, a move found unflipped is aborted, so no run flips it
-       after, and what an aborted move copied turns `dropping` on its target
-       (`content_erasure.stop_move`). An abort whose lease takes may run longer than the
-       time `abort_left_s` gives, or a drop whose wait for the move's last announced write
-       is longer, raises StillSending, and a later pass does it. None sets no bound.
+       after, and what an aborted move copied turns `dropping` on its target, bounded by the
+       time `abort_left_s` gives, and cut at it where the namespace `leads` the pass
+       (`_stop_move`).
     2. Under every writer lease of the namespace, its `placement` row turns `dropping` one
        generation up and is read back, on each shard that holds its rows or keeps a flipped
        move's source copy. These leases come with no take wait: the org's stop wait has
@@ -134,7 +138,7 @@ async def _stop(
     A namespace whose directory row reads `dropping` already leaves out the org's
     `dedicated` shards: that row keeps reads and writes off it, and the shard step drops
     their databases whole, or has dropped them."""
-    entry = await content_erasure.stop_move(entry, left_s=abort_left_s)
+    entry = await _stop_move(entry, abort_left_s, leads=leads)
     moved = await content_erasure.moved_from(entry)
     shards = list(dict.fromkeys((*entry.shard_ids(), *moved)))
     if entry.state == "dropping":
@@ -162,6 +166,30 @@ async def _stop(
                 await content_directory.set_state(w, entry.org, entry.namespace, "dropping")
 
 
+async def _stop_move(entry: Entry, left_s: Callable[[], float], *, leads: bool) -> Entry:
+    """`content_erasure.stop_move` of `entry` within the pass's time left (`left_s`). An
+    abort or drop that may wait longer raises StillSending, and a later pass does it, except
+    where the namespace leads the pass: a later pass would reach it no earlier, so it is not
+    refused for its wait but cut where that time runs out, which fails the step
+    (PassTooShort). A wait longer than every pass, as a take's wait at the longest lease TTL
+    with a write timeout of minutes, then leaves the deletion stuck after its rounds rather
+    than the supervisor cancelling every pass inside the step."""
+    if not leads:
+        return await content_erasure.stop_move(entry, left_s=left_s)
+    left = left_s()
+    try:
+        async with asyncio.timeout(left) as cut:
+            return await content_erasure.stop_move(entry, left_s=None)
+    except TimeoutError:
+        if not cut.expired():
+            raise
+        raise PassTooShort(
+            f"the move's abort or drop of content namespace {quoted_name(entry.namespace)} did "
+            f"not end in the pass's {left:.0f}s left (content_writer_lease_ttl_seconds and "
+            "ch_timeout_write_s lengthen it)"
+        ) from None
+
+
 async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     """Step 2 for `record`'s org: True once no content shard holds a row of it and its
     directory rows are gone. An org with no content id has nothing to do. False, logged,
@@ -169,7 +197,8 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
 
     - the masking pass to drop its namespaces, and the copies their moves left, on the
       pooled shards;
-    - a pooled shard it reads to answer;
+    - a pooled shard it reads, or a dedicated warehouse's service at its cache drop, to
+      answer;
     - a ClickHouse Cloud service's backup configuration to be read, before any database
       drops;
     - a dedicated warehouse's caches to be dropped and read, before any database drops, and
@@ -195,7 +224,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     for warehouse in warehouses.values():
         # Once before the databases drop, so a cell whose caches cannot be dropped and read
         # waits with every database in place; once after, when they must read back empty.
-        if await _drop_caches(warehouse, left_s) is None:
+        if await _drop_caches(org, warehouse, left_s) is None:
             return False
     for shard in dedicated:
         warehouse = warehouses[shard.warehouse]
@@ -203,7 +232,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
         if not await _drop_dedicated(org, org_id, shard, warehouse, ns_ids, keeper):
             return False
     for warehouse in warehouses.values():
-        cached = await _drop_caches(warehouse, left_s)
+        cached = await _drop_caches(org, warehouse, left_s)
         if cached is None:
             return False
         if cached:
@@ -245,7 +274,7 @@ async def _pooled_dropped(
             found = {p.ns_id: p.state for p in await content_placement.org_rows(c, org_id)}
         except Exception as e:
             # Only a shard that does not answer is a wait: any other failure raises.
-            if _logged_as_wait(org, shard_id, e):
+            if _logged_as_wait(org, f"pooled shard {shard_id}", e):
                 return False
             raise
         named = places.get(shard_id, [])
@@ -255,20 +284,18 @@ async def _pooled_dropped(
     return True
 
 
-def _logged_as_wait(org: str, shard_id: int, e: Exception) -> bool:
-    """Whether `e`, raised by a read of pooled shard `shard_id`, is the shard not answering,
-    which this logs as the org's wait, as for an unread cache. A shard lost for good waits
-    until a whole restore replaces it, which `_pooled` then leaves out. Any other failure is
-    the caller's to raise."""
+def _logged_as_wait(org: str, what: str, e: Exception) -> bool:
+    """Whether `e`, raised by a read of `what` (a pooled shard, or a service of a dedicated
+    warehouse), shows it not answering, which this logs as the org's wait. A pooled shard
+    lost for good waits until a whole restore replaces it, which `_pooled` then leaves out.
+    Any other failure, such as a registry endpoint that is not `host:port`, is the caller's
+    to raise, logged here with `what` and what failed under it: the step's round records the
+    error's own text, which names neither."""
     cause = ch_errors.shard_cause(e)
     if not ch_errors.no_answer(cause):
+        log.warning("org_delete: org %r fails on %s: %s", org, what, cause)
         return False
-    log.warning(
-        "org_delete: org %r waits for pooled shard %d, which does not answer: %s",
-        org,
-        shard_id,
-        cause,
-    )
+    log.warning("org_delete: org %r waits for %s, which does not answer: %s", org, what, cause)
     return True
 
 
@@ -298,7 +325,7 @@ async def _drop_dedicated(
         done = not ns_ids or await _ids_kept(kept, org_id, ns_ids)
     except Exception as e:
         # Only a keeper that does not answer is a wait: any other failure raises.
-        if _logged_as_wait(org, keeper, e):
+        if _logged_as_wait(org, f"pooled shard {keeper}", e):
             return False
         raise
     if not done:
@@ -325,14 +352,16 @@ async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) ->
     return all(n in found and found[n].state == "dropped" for n in ns_ids)
 
 
-async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
-    """Drop the filesystem cache of each service of `warehouse`, which holds only the org's
+async def _drop_caches(org: str, warehouse: Warehouse, left_s: Callable[[], float]) -> int | None:
+    """Drop the filesystem cache of each service of `warehouse`, which holds only `org`'s
     shards, whole, on every replica of `ch_cluster`, and read back the bytes they still
-    cache. None, logged, while one is not read: a replica that does not answer, or a
-    cluster a service does not know, fails the read, and one replica's answer is never
-    taken for the service's. So does a ClickHouse Cloud warehouse with no cluster set,
-    whose endpoint balances over its replicas. Each drop waits for the replicas at most the
-    time `left_s` gives, and fails past it; none starts once that time ran out."""
+    cache. None, logged, while one is not read: a service that does not answer the connect
+    (`_logged_as_wait`), a replica that does not answer, or a cluster a service does not
+    know, fails the read, and one replica's answer is never taken for the service's. So does
+    a ClickHouse Cloud warehouse with no cluster set, whose endpoint balances over its
+    replicas. Any other failure to reach a service, such as an endpoint that is not
+    `host:port`, raises. Each drop waits for the replicas at most the time `left_s` gives,
+    and fails past it; none starts once that time ran out."""
     if warehouse.cloud_service and not settings.ch_cluster:
         log.warning(
             "org_delete: warehouse %s is a ClickHouse Cloud service, one endpoint over its "
@@ -340,8 +369,15 @@ async def _drop_caches(warehouse: Warehouse, left_s: Callable[[], float]) -> int
             warehouse.name,
         )
         return None
+    try:
+        clients = await content_directory.service_clients(warehouse)
+    except Exception as e:
+        # Only a service that does not answer is a wait: any other failure raises.
+        if _logged_as_wait(org, f"a service of warehouse {warehouse.name}", e):
+            return None
+        raise
     total = 0
-    for c in await content_directory.service_clients(warehouse):
+    for c in clients:
         wait_s = left_s()
         if wait_s <= 0:
             log.info(

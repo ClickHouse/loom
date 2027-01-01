@@ -139,7 +139,9 @@ ORG, NS, SHADOW = "acme", "c", "c~derived"
 OLD, NEW, UP = "deploy/old", "deploy/new", "assumption/freeze"
 # A person, by the login handle a row kept for them is stored under.
 X = "x"
-DECLASSIFIED = ("hr#3:declassified",)
+# A removal entry at the incarnation the store answers for `hr` (none read: 0), so the
+# write's fence finds it current (`labels._fenced`).
+DECLASSIFIED = ("hr#0:declassified",)
 LABELLED = LabelSet(("r1#0",), DECLASSIFIED, "bot", "agent")
 HIDDEN = LabelSet(("r2#0",), (), "bot", "agent")
 # Labels of removals alone and of a run alone: a row of either is stored in the target.
@@ -2595,6 +2597,44 @@ async def test_a_decision_moved_over_a_labelled_version_is_refused_as_a_kind_row
     assert counted == ["rejected"]
     text = write.KIND_ROW_LABEL_TEXT if served.names else write.KIND_ROW_ITEMS_TEXT
     expected = labels.not_carried(text, served.names, cause="record").to_detail()
+    assert refused.value.to_detail() == expected
+
+
+@pytest.mark.parametrize("value", [None, REWRITTEN], ids=["no-value", "value"])
+async def test_a_decision_moved_over_the_callers_own_row_of_items_read_on_its_own_rows_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    """The review queue renders no own-row term over the decision rows
+    (`review_queue.queue_keys`), since no decision is stored under a set the reader reads
+    on its own rows alone. The caller wrote a row in the derived shadow under a set of
+    items it reads on its own rows alone (`LabelScope.own_only`), and moves an unlabelled
+    decision onto that row's key, with or without a value: memory.set joins the version
+    it is served, its own, into the decision's label, which its items store apart, and
+    the move marks the decision a kind's row (`move._renamed`), so the write refuses it
+    422 `label_too_wide`, cause `record`, naming no namespace, nothing stored, counted
+    `rejected` once. Fails when the decision lands in the shadow under that set."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    await _set("Freezes start at noon.", key=NEW, label=ITEMS_ONLY)
+    (mine,) = _live(store, NEW).values()
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    own = {SHADOW: frozenset({ITEMS_ONLY.label_set_id})}
+    assert (mine["namespace"], mine["label_set_id"]) == (SHADOW, ITEMS_ONLY.label_set_id)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        request_work.note_admitted({}, {})
+        return label_scope.LabelScope(
+            targets=targets, own_only=own, own_actor=mine["actor"], loaded=own
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=value))
+    assert store.versions == before
+    assert counted == ["rejected"]
+    expected = labels.not_carried(write.KIND_ROW_ITEMS_TEXT, (), cause="record").to_detail()
     assert refused.value.to_detail() == expected
 
 

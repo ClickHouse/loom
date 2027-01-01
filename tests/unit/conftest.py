@@ -1383,23 +1383,22 @@ def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     and answers it. No `monkeypatch`, as above."""
     from server.memory.store import operator_edges
 
-    names = ("counted_edges", "edges_into", "counted_edge_window", "window_end", "any_counted_edge")
+    names = ("counted_edges", "edges_into", "edge_window", "any_counted_edge")
     before = {name: getattr(operator_edges, name) for name in names}
     if not request.node.get_closest_marker("upstream_edges"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
             return []
 
-        async def _no_window(*_args: Any, **_kwargs: Any) -> None:
-            return None
+        async def _no_window(*_args: Any, **_kwargs: Any) -> operator_edges.EdgeWindow:
+            return operator_edges.EdgeWindow([], None)
 
         async def _no_edge(*_args: Any, **_kwargs: Any) -> bool:
             return False
 
         operator_edges.counted_edges = _none  # type: ignore[assignment]
         operator_edges.edges_into = _none  # type: ignore[assignment]
-        operator_edges.counted_edge_window = _none  # type: ignore[assignment]
-        operator_edges.window_end = _no_window  # type: ignore[assignment]
+        operator_edges.edge_window = _no_window  # type: ignore[assignment]
         operator_edges.any_counted_edge = _no_edge  # type: ignore[assignment]
     yield
     for name, read in before.items():
@@ -3782,8 +3781,9 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
-    # A forget's ordered take refuses a zero wait; uncontended it never waits.
-    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
+    # A forget's ordered take refuses a zero wait. Uncontended it never waits, but the
+    # bound runs on the real clock, so it leaves room for a stall of a busy machine.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 10.0)
     return keeper
 
 

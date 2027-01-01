@@ -4,12 +4,14 @@ brings back, a privacy removal left out, and its cursor, over fakes of every rea
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import audit_label, label_scope, request_work
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import KnowledgeListInput
@@ -29,10 +31,13 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 SHADOW = shadow_of("eng")
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
+# The removal events as the server reads them, kept before a world fakes them.
+_READ_EVENTS = document_state.removal_events
 
 
 def doc(
@@ -106,7 +111,7 @@ class _World:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
         async def events(org: str, ns: str, deleted_at: Any) -> Any:
-            return {u: self.events[u] for u in deleted_at if u in self.events}
+            return {k: self.events[k[1]] for k in deleted_at if k[1] in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
             return list(self.sources)
@@ -381,10 +386,11 @@ async def test_a_copy_past_its_sources_retention_says_so(
 
 def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEvent]]) -> None:
     """The events read as `deletions.removal_events` takes them from `audit`, the audit rows
-    of calls at each address: a move from `MOVE_ROW_SLACK` before the address's tombstone
-    until `MOVE_ROW_MAX` after it, else the newest delete from `RETIREMENT_MATCH` before
-    it on. A delete's row is filed under the namespace asked for and names no stored name,
-    so a target's row and a shadow's row at one address read the same audit rows."""
+    of calls at each address: a move from `MOVE_ROW_SLACK` before the row's tombstone
+    until `MOVE_ROW_MAX` after it, for the target's row, which each move here left, else
+    the newest delete from `RETIREMENT_MATCH` before it on. A delete's row is filed under
+    the namespace asked for and names no stored name, so a target's row and a shadow's row
+    at one address read the same delete rows."""
 
     def counts(event: RemovalEvent, at: datetime) -> bool:
         if event.event_type == "knowledge.move":
@@ -394,10 +400,16 @@ def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEven
     async def events(org: str, ns: str, deleted_at: Any) -> Any:
         assert ns == "eng"
         out = {}
-        for uri, at in deleted_at.items():
-            fits = [e for u, e in audit if u == uri and counts(e, at)]
+        for (name, uri), at in deleted_at.items():
+            fits = [
+                e
+                for u, e in audit
+                if u == uri
+                and counts(e, at)
+                and (e.event_type != "knowledge.move" or name == "eng")
+            ]
             if fits:
-                out[uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
+                out[name, uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
         return out
 
     monkeypatch.setattr(document_state, "removal_events", events)
@@ -529,3 +541,208 @@ async def test_an_unread_retention_answers_without_the_warning_and_says_so(
         [row] = (await world.page()).rows
     assert (row["past_retention"], row["retention_days"]) == (False, 0)
     assert notes == ["knowledge.list: retention_unread (RuntimeError)"]
+
+
+def _audit(
+    at: datetime, event_type: str, namespace: str, subject: dict[str, Any], actor: str
+) -> str:
+    """A row of `loom.audit_log` in the org `acme`."""
+    ts = at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{ts}', '{event_type}', 'acme', '{namespace}', '{actor}', '{json.dumps(subject)}')"
+    )
+
+
+class _AuditCH(LocalCH):
+    """A `LocalCH` that answers an audit row's `ts` as a datetime, as the server's client
+    reads a `DateTime64` back, so the events read ranks rows by their time."""
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        return [r | {"ts": datetime.fromisoformat(r["ts"])} if "ts" in r else r for r in rows]
+
+
+def _logged(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
+    """The removal events read by the server's statement over `rows`, the whole audit log."""
+    local = _AuditCH(ddl("audit_log"), *rows)
+    monkeypatch.setattr(document_state, "removal_events", _READ_EVENTS)
+    monkeypatch.setattr(deletions, "_default_client", lambda: local)
+
+
+_SQL = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+
+def _why(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str, int]]:
+    """namespace -> the row's reason, who deleted it, where it went and its restorable
+    decisions, for a page of one address."""
+    return {
+        r["namespace"]: (
+            r["deleted_reason"],
+            r["deleted_by"],
+            r["moved_to"],
+            r["decisions_restorable"],
+        )
+        for r in rows
+    }
+
+
+# The label of a document in the derived shadow, as an audit row of its delete stores it.
+_LABELLED = [
+    {
+        "namespace": "eng~derived",
+        "label_set_id": 21,
+        "input_namespaces": ["hr"],
+        "reach_removed": [],
+    }
+]
+
+
+def _judged(monkeypatch: pytest.MonkeyPatch, *, admitted: bool) -> None:
+    """Whether the caller's label scope admits the shadow's label, as `audit_label.served`
+    answers for an audit row that carries it."""
+
+    async def served(org: str, subjects: Any) -> list[bool]:
+        return [admitted for _ in subjects]
+
+    monkeypatch.setattr(audit_label, "served", served)
+
+
+def _bulk_delete(at: datetime) -> str:
+    """Bo's `knowledge.bulk_delete` of `a.md` and `b.md`, a labelled document stored in the
+    derived shadow: its one audit row names both addresses and carries b's label."""
+    return _audit(
+        at,
+        "knowledge.bulk_delete",
+        "eng",
+        {"source_uris": ["a.md", "b.md"], audit_label.FIELD: _LABELLED},
+        "human:bo",
+    )
+
+
+@_SQL
+@pytest.mark.parametrize(
+    ("admitted", "by"),
+    [(True, "human:bo"), (False, "human:ana")],
+    ids=["label served", "label not served"],
+)
+async def test_a_delete_row_whose_label_the_caller_is_not_served_counts_for_no_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool, by: str
+) -> None:
+    """Fails when the events read ignores the labels an audit row carries: ana deleted
+    `a.md`, and ten minutes later bo's bulk delete of `a.md` and the labelled `b.md` found
+    `a.md` gone and removed `b.md`. A writer outside b's label lists `a.md` and reads it as
+    deleted by bo, from an audit row `audit.list` withholds from them, and not by ana. A
+    writer served the label reads the newest delete of the rows it is served, bo's."""
+    world.rows = [doc("a.md")]
+    world.counts = {
+        "a.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _judged(monkeypatch, admitted=admitted)
+    _logged(
+        monkeypatch,
+        _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
+        _bulk_delete(AT + timedelta(minutes=10)),
+    )
+    assert _why((await world.page()).rows) == {"eng": ("person", by, "", 3)}
+
+
+@_SQL
+async def test_a_document_a_withheld_bulk_delete_removed_names_no_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the events read ignores the labels an audit row carries: bo's bulk delete
+    removed `a.md` and the labelled `b.md`, and its one audit row carries b's label. A
+    writer outside that label lists `a.md` and reads it as deleted by bo, from an audit row
+    `audit.list` withholds from them; it reads no one, as if no delete had happened."""
+    world.rows = [doc("a.md")]
+    world.counts = {
+        "a.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _judged(monkeypatch, admitted=False)
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
+    assert _why((await world.page()).rows) == {"eng": ("", "", "", 3)}
+
+
+@_SQL
+@pytest.mark.parametrize("admitted", [True, False], ids=["label served", "label not served"])
+async def test_a_row_whose_events_carry_more_label_lists_than_the_bound_reads_none(
+    world: _World, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """Fails when a row whose candidate events carry more label lists than
+    `deletions.LABEL_LISTS_MAX` is answered from the lists the read kept: whether the
+    caller's event is among them then turns on rows the caller may not be served. Past the
+    bound the row reads as one with no event, whatever the caller's label scope."""
+    monkeypatch.setattr(deletions, "LABEL_LISTS_MAX", 1)
+    world.rows = [doc("a.md")]
+    _judged(monkeypatch, admitted=admitted)
+    _logged(
+        monkeypatch,
+        _audit(AT, "knowledge.delete", "eng", {"source_uri": "a.md"}, "human:ana"),
+        _bulk_delete(AT + timedelta(minutes=10)),
+    )
+    assert _why((await world.page()).rows) == {"eng": ("", "", "", 0)}
+
+
+@_SQL
+@pytest.mark.parametrize("per_item", [True, False], ids=["per-item set", "plain set"])
+async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, per_item: bool
+) -> None:
+    """Fails when the deleted list shows who deleted a row from a delete row whose label
+    set the caller's scope reads through items, here bo's bulk delete that also removed
+    the labelled `b.md`, and does not mark the answer as one that read a mirror
+    (`audit_label.answered`), as a reader that shows audit rows marks it: the answer's
+    `Server-Timing` then keeps its store parts. A plain set marks nothing."""
+
+    async def load(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={"eng~derived": (21,)},
+            per_item={"eng~derived": frozenset({21})} if per_item else {},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    world.rows = [doc("a.md")]
+    _logged(monkeypatch, _bulk_delete(AT + timedelta(milliseconds=300)))
+    with request_work.bind(request_work.RequestWork()):
+        rows = (await world.page()).rows
+        marked = request_work.mirror_marked()
+    assert _why(rows) == {"eng": ("person", "human:bo", "", 0)}
+    assert marked is per_item
+
+
+@_SQL
+async def test_a_listed_shadow_row_reads_no_move_of_the_namespaces_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's events take every move of its address: a call moved the
+    namespace's `a.md` to `col-q3`, and a delete of `a.md` in the same second removed the
+    labelled copy in the derived shadow, which the list shows as the address's newest
+    row. The move's own row lands inside the shadow row's window and outranks bo's delete,
+    so the row reads as moved, by the mover, to where the other document went."""
+    world.rows = [doc("a.md", namespace=SHADOW)]
+    world.readable = {"col-q3"}
+    _judged(monkeypatch, admitted=True)
+    _logged(
+        monkeypatch,
+        _audit(
+            AT + timedelta(milliseconds=300),
+            "knowledge.move",
+            "col-q3",
+            {"from_namespace": "eng", "source_uris": ["a.md"]},
+            "human:cy",
+        ),
+        _audit(
+            AT + timedelta(milliseconds=700),
+            "knowledge.delete",
+            "eng",
+            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
+            "human:bo",
+        ),
+    )
+    assert _why((await world.page()).rows) == {SHADOW: ("person", "human:bo", "", 0)}

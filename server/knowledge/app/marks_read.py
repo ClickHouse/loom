@@ -34,6 +34,7 @@ from typing import Literal, cast
 
 from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
 from server.core import naming
@@ -439,11 +440,15 @@ async def _decisions(
     rests = RestsOnRead(edges.rests_on.get(got, ()), *listed)
     ns = got[0]
     mark = next((m for m in decided if m.open), None)
+    entries = [split_address(a) for a in rests.entries(ns)]
+    # The list serves its entries alone, so a kept edge it does not declare reads no state
+    # and no successor: each departed key read is an entry whose view is read beside it.
+    listed_refs = set(entries)
     page = await decision_mark_reads.page_decisions(
         org,
         decided,
-        [split_address(a) for a in rests.entries(ns)],
-        departed=rests.departed(mark, ns),
+        entries,
+        departed=[r for r in rests.departed(mark, ns) if r in listed_refs],
     )
     return page, rests
 
@@ -1121,6 +1126,7 @@ def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:
     gate = CachedGate(auth, org, unverified="mark_namespaces_unverified")
 
     async def readable(page: list[str]) -> list[str]:
-        return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
+        with keeping_unverified():
+            return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
 
     return readable

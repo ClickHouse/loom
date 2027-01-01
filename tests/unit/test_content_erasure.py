@@ -100,8 +100,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
             raise ErasureRunningError("an erasure of this namespace is running")
         f.calls.append(f"take:{bucket}")
 
-    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
-        f.calls.append(f"hand_back:{bucket}")
+    async def hand_back(_org: str, _ns: str, buckets: Any) -> None:
+        f.calls.extend(f"hand_back:{b}" for b in buckets)
 
     @contextlib.asynccontextmanager
     async def claim(_org: str, ns: str) -> AsyncIterator[None]:
@@ -562,15 +562,15 @@ async def test_a_move_abort_waits_out_each_take_or_leaves_the_move_to_a_later_ca
     """Fails when a move's abort takes the leases with no take wait: a move run that stopped
     unheard may still have its flip's `placement` row on the way to the target, which can
     land after the drop's mark, at the same generation, and keep the copy for good. Fails
-    too when an org deletion whose time left is shorter than the takes may run takes the
-    leases at all, or aborts the move: its next pass does it. That is a take's wait and,
-    before it, a lease TTL for the rows of a run that stopped to go stale."""
+    too when an org deletion whose time left is shorter than the takes may run
+    (`content_writer.operation_wait_bound_s`) takes the leases at all, or aborts the move:
+    its next pass does it."""
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
     fakes.entries = [moving]
     fakes.aborted = _aborted()
     take_s = content_writer.take_wait_s(None)
-    wait_s = content_writer.operation_take_bound_s()
-    for short in (take_s, wait_s - 1):
+    wait_s = content_writer.operation_wait_bound_s()
+    for short in (take_s, content_writer.operation_take_bound_s(), wait_s - 1):
         with pytest.raises(content_move_abort.StillSending):
             await ce.stop_move(moving, left_s=lambda short=short: short)
     assert fakes.calls == [] and fakes.waited == []
@@ -807,17 +807,21 @@ async def test_a_user_step_reads_on_each_shard_the_documents_its_buckets_there_h
     }
 
 
-async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_runs_again(
+async def test_a_user_step_that_a_flip_or_a_restore_changed_since_its_read_writes_nothing(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a page writes from what it read of a shard that a flip took the documents
     from since the step read the namespace's row: the source copy's heads and tags are as
     they were at the flip, so the step would end a version another writer changed on the
-    target, or one a hold names there. A move started since, on the same shards, and a row
-    an erasure renumbered since leave the page to write."""
+    target, or one a hold names there. Fails too when a page writes after a restore of its
+    namespace started: the restore keeps the shards and the generation until it ends, and
+    its leases would refuse the writes at the writer, after their waits and with a reason
+    that does not name the restore. A move started since, on the same shards, and a row an
+    erasure renumbered since leave the page to write."""
     sent: list[list[cb.Entry]] = []
     flipped = Directory(**{**TEAM.__dict__, "shards": (ShardRange(0, 1, 2),), "generation": 4})
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": flipped.shards})
+    restoring = Directory(**{**TEAM.__dict__, "state": "restoring"})
     # The row as it is once the page's read returns.
     now = [flipped]
 
@@ -831,9 +835,16 @@ async def test_a_user_step_that_a_flip_moved_since_its_read_writes_nothing_and_r
 
     monkeypatch.setattr(shard_erasure, "naming", naming)
     monkeypatch.setattr(content_writer, "submit", submit)
-    with pytest.raises(BackendUnavailableError) as e:
-        await ce.erase_user("acme", "ann", ["ann"])
-    assert e.value.extra["reason"] == "namespace_moved" and sent == []
+    for since, reason, retry in (
+        (flipped, "namespace_moved", 1),
+        (restoring, "namespace_restoring", 30),
+    ):
+        now[:] = [since]
+        fakes.entries, fakes.holds = [TEAM], [0]
+        with pytest.raises(BackendUnavailableError) as e:
+            await ce.erase_user("acme", "ann", ["ann"])
+        assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == (reason, retry)
+    assert sent == []
     for since in (moving, FRESH):
         now[:] = [since]
         fakes.entries, fakes.holds = [TEAM], [0]
@@ -1176,6 +1187,24 @@ async def test_an_org_a_move_between_cells_fences_keeps_its_waits_for_the_next_c
     assert (waits.erased, waits.done, result.waits) == ([], [], 0)
     assert not [c for c in fakes.calls if c.startswith("holds:")]
     fenced = False
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
+
+
+async def test_no_waits_run_while_the_cell_gate_is_shut(
+    waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the release leg runs a wait while this process's gate is shut, when its
+    listing may be older than a move's fence, or marks the pass behind for the waits it
+    leaves: a pass whose gate is open runs them."""
+    shut = True
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: shut)
+    waits.rows = {11: [_wait(1, b"A")]}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert (waits.erased, waits.done, result.waits, result.left) == ([], [], 0, False)
+    assert not [c for c in fakes.calls if c.startswith("holds:")]
+    shut = False
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
 

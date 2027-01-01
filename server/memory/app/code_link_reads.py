@@ -155,8 +155,10 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     be read is left out and noted (`identity: code_links_unverified`), naming no
     namespace."""
     from server.auth.authz import readable_among
+    from server.auth.fail_closed import keeping_unverified
 
-    return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
+    with keeping_unverified():
+        return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
 def guidance_link_state(
