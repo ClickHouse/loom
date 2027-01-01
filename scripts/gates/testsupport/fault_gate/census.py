@@ -543,6 +543,41 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " namespace on one"
         ),
     ),
+    # Workers that reach a content module through the Postgres-mode document reads: the
+    # shard twins of the text read and the source listings (`document_text`,
+    # `source_documents`).
+    Mechanism(
+        name="Postgres-mode document reads",
+        protects="a worker's document reads answer from the namespace's shards",
+        code=(),
+        tests=(),
+        cases={},
+        workers=(
+            "code_doc_anchors",
+            "code_doc_anchors_reconcile",
+            "decision_mining",
+            "discussion_turn_backfill",
+            "doc_decision_links",
+            "document_blob_gc",
+            "knowledge_document_purge",
+            "knowledge_ingest",
+            "knowledge_item_derive",
+            "knowledge_pg_delivery",
+            "knowledge_retired_purge",
+            "knowledge_source_probes",
+            "knowledge_source_push",
+            "knowledge_source_retire",
+            "knowledge_store_check",
+            "knowledge_transcribe",
+            "link_target_check",
+            "namespace_gc",
+            "worker_account_link_sweep",
+        ),
+        reason=(
+            "those reads write nothing and refuse whole when a shard does not answer, so a"
+            " fault they meet is a refusal the worker's next run reads past"
+        ),
+    ),
     # The release leg's part on content shards, whose cases (cases.PLAN) land with the
     # content profile.
     Mechanism(

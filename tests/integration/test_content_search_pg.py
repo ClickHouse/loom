@@ -2,7 +2,8 @@
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#a-content-search): written
 documents come back by both legs with their passages opened from the shard's segments under
 their source keys, never another org's on the same shard, whose documents at the same
-addresses match the query too; a document narrowed to one reader leaves everyone else's page
+addresses match the query too; the memory stack's read is the page by the vector leg alone,
+as chunk hits; a document narrowed to one reader leaves everyone else's page
 at the head check, its stale code and posting rows still in the legs; the search sends one
 candidate statement to the shard; a whole-org search over two shards sends one to each,
 every namespace's lexical reads cut at its own boundary and named, its tag naming the
@@ -39,6 +40,7 @@ from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.content_postings import term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import content_search as store
+from server.memory.app import stack_knowledge
 from server.memory.app.search.term_leg import NamedDefinitions
 from server.memory.domain.definition_check import SharedDefinition
 from server.settings import settings
@@ -177,6 +179,32 @@ async def test_a_written_passage_comes_back_by_both_legs_with_its_text(
     assert all(h.text == texts[h.source_uri] for h in answer.hits)
     assert not {h.text for h in answer.hits} & {_elsewhere(i) for i in range(12)}
     assert len(answer.hits) == 5
+
+
+async def test_the_memory_stacks_knowledge_read_is_the_semantic_page_as_chunk_hits(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory stack's knowledge read of a content namespace is a content search's page
+    ranked by the vector leg alone, the lexical leg taking no weight, in its order, each
+    passage a chunk hit of its document's version."""
+    entry = await _namespace(shards, "cs-stack")
+    await _docs(entry, 12)
+    _embeds(monkeypatch, entry)
+    caller = principals()
+    hits = await stack_knowledge.content_ranked(
+        entry.org, entry.namespace, "zebra crossing", 5, caller
+    )
+    answer = await content_search.search(
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=5, lexical_weight=0.0
+    )
+    assert [(h.source_uri, h.chunk_idx, h.score) for h in hits] == [
+        (h.source_uri, h.chunk, h.score) for h in answer.hits
+    ]
+    [head] = await _heads(entry, _uri(ZEBRA))
+    top = hits[0]
+    assert (top.namespace, top.source_uri, top.content) == ("docs", _uri(ZEBRA), _text(ZEBRA))
+    assert (top.doc_version, top.distance) == (head.content_version, 1.0)
+    assert [h.vector_rank for h in answer.hits] == [1, 2, 3, 4, 5]
 
 
 async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_check(
