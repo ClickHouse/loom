@@ -196,10 +196,13 @@ def _sources(
             or fn.name == name
         ):
             continue
+        # A continuation can disprove a binding. It cannot supply the
+        # return or comparison the caller needs to see on this page.
+        visible = u.end_line - u.start_line + 1
         if method:
-            role = _method_part(fn, name)
+            role = _method_part(fn, name) if fn.end_lineno and fn.end_lineno <= visible else ""
         else:
-            role = "check" if identity_check(fn, name) else ""
+            role = "check" if identity_check(fn, name, visible_lines=visible) else ""
         if role:
             if role in found:
                 return []

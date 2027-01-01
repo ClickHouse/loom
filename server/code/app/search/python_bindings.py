@@ -31,13 +31,16 @@ def binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
     return counts
 
 
-def identity_check(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+def identity_check(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str, *, visible_lines: int | None = None
+) -> bool:
     """Ignore comments, prose and checks inside a different function."""
     if binding_counts(ast.walk(fn))[name]:
         return False
     nodes = py_member_reads._binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
     return any(
         isinstance(n, ast.Compare)
+        and (visible_lines is None or (n.end_lineno is not None and n.end_lineno <= visible_lines))
         and len(n.ops) == 1
         and isinstance(n.ops[0], ast.Is | ast.IsNot)
         and any(isinstance(side, ast.Name) and side.id == name for side in (n.left, *n.comparators))

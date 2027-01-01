@@ -549,6 +549,32 @@ async def test_async_functions_can_supply_the_same_source(part: str) -> None:
     assert [u.unit_id for u in after] == [u.unit_id for u in original]
 
 
+@pytest.mark.parametrize("which", [5, 6, 7])
+async def test_the_matching_code_must_be_in_the_visible_piece(which: int) -> None:
+    rows = _pool() if which == 5 else _method_pool()
+    query = _MARKER if which == 5 else _METHOD
+    target = rows[which]
+    if which == 5:
+        target.body = "def resolve(value=NO_VALUE):\n    normalize(value)\n"
+        tail = "    if value is NO_VALUE:\n        return fallback()\n"
+    else:
+        lines = target.body.splitlines(keepends=True)
+        target.body, tail = "".join(lines[:-1]), lines[-1]
+    target.end_line = target.start_line + target.body.count("\n") - 1
+    rows.extend(_unit(f"more_{i}", 10 + i) for i in range(100))
+    rows.append(
+        target.model_copy(
+            update={
+                "unit_id": "continued",
+                "start_line": target.end_line + 1,
+                "end_line": target.end_line + tail.count("\n"),
+                "body": f"# … continued from def {target.unit_id}():\n{tail}",
+            }
+        )
+    )
+    assert await _window(_state(), rows, query) == await _window(_state(), rows, query, allow=False)
+
+
 async def test_a_later_piece_can_bind_the_marker_in_the_whole_function() -> None:
     rows = _pool()
     target = rows[5]
