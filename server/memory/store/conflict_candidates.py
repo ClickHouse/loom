@@ -168,10 +168,14 @@ def _peer_candidates_sql(
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
 # `label_scope.fill`. A row is named with its namespace, as in the pinned peers' join: the
 # label condition can admit a readable shadow beside the target, holding the same identity.
+# Each row's removals are read whatever the condition tests: a verdict a row that carries
+# one decided is one not every reader of the namespace may be told of
+# (`ConflictResult.unlabelled`).
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
                namespace, agent, user_id, session_id, run_id, valid_at, source_class,
+               reach_removed,
                """
     + memory_stage.UNDECIDED_SQL
     + """ AS undecided,
@@ -194,7 +198,8 @@ _PEER_ROWS_SQL = (
 
 # The pinned peers anywhere in the namespace: a pinned row outside the writer's read scope
 # still refuses or flags a close write (pinned is a namespace-wide invariant). A pinned row
-# is never undecided, so these rows carry no `undecided` column.
+# is never undecided, so these rows carry no `undecided` column; they carry their removals,
+# as stage B's rows do.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors. A pin
@@ -228,7 +233,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
-            m.source_class,
+            m.source_class, m.reach_removed,
             {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL

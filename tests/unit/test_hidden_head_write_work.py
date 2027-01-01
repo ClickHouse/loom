@@ -75,7 +75,15 @@ from typing import Any, NamedTuple, cast
 import pytest
 
 from server.auth import namespace_labels
-from server.core import label_scope, per_item_scope, pg, request_work, secrets_at_rest, set_ids
+from server.core import (
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    secrets_at_rest,
+    set_ids,
+)
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
 from server.core.errors import ValidationError
@@ -1601,6 +1609,45 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
     assert gone.superseded_at is not None and gone.version > theirs.version
     assert (mine.namespace, mine.superseded_at, mine.label_set_id) == (NS, None, 0)
     assert ("store documents.insert_one", True) in over_hidden  # its tombstone
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_hidden_documents_removal_records_what_a_write_at_an_empty_address_does(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when what a `knowledge.upsert` stored in the target over another label's
+    document in its derived shadow leaves on the run's record of the reply's reads
+    (`request_work.collect_served`) differs from a write at an empty address: the
+    document's removal runs apart from the request, its effects' wave over the shadow
+    included under the ClickHouse authority (`writes._remove_landed_over`,
+    `document_effects._wave`; under Postgres its effects are its publication's), and the
+    open marks that wave judges take the target's label scope, whose shadows it lets in
+    are noted as a read under it notes them; the write's own read of the address takes
+    the same scope. The writer reads another set of each target's shadow, so the record
+    names the shadow of each namespace a scope was taken over, and a scope of another
+    namespace taken only beside the hidden document would be noted."""
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op, postgres=postgres)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (5,) for t in targets or () if not naming.is_shadow(t)}
+        request_work.note_admitted(shadows, {})
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def recorded() -> request_work.Served:
+        with request_work.collect_served() as served:
+            await _sent(seam, _upsert_op)
+        return served
+
+    names[SHADOW][HIDDEN[1]] = _theirs()
+    over_hidden = await recorded()
+    assert names[SHADOW][HIDDEN[1]].superseded_at is not None
+    _emptied(docs, seam, names)
+    assert over_hidden == await recorded()
+    assert over_hidden.admitted == {SHADOW: {5}}
 
 
 @pytest.mark.asyncio
