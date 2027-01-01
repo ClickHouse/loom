@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
+from server.auth.fail_closed import keeping_unverified
 from server.core.hashing import served_row_value
 from server.knowledge.app.document_reads import ordinary_source_uris
 from server.memory.api.models_procedure import ProcedureStatus
@@ -36,7 +37,9 @@ def _changed_document(row: Mapping[str, Any]) -> tuple[str, str] | None:
 async def _readable_documents(org: str, namespace: str, uris: set[str]) -> set[tuple[str, str]]:
     """A current ordinary document must exist in a namespace the caller may read."""
     try:
-        if not await row_in_scope(org, namespace, hides_answer=False):
+        with keeping_unverified():
+            readable = await row_in_scope(org, namespace, hides_answer=False)
+        if not readable:
             return set()
         return {(namespace, uri) for uri in await ordinary_source_uris(org, namespace, uris)}
     except Exception as exc:  # noqa: BLE001 — optional source evidence cannot fail a memory read

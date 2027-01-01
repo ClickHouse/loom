@@ -278,4 +278,28 @@ describe("The Evidence section", () => {
     rerender(<EvidencePanel detail={older} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  // Fails if per-entry states from `skill.get` are collapsed back to Available/Gone or lose
+  // the link to an existing memory row that changed in place.
+  it("shows each entry's per-entry state and keeps links on non-gone memories", () => {
+    const changed: SkillEvidenceEntry[] = [
+      { position: 1, kind: "memory", namespace: "ns", id: MEMORY_ID, available: true, state: "superseded" },
+      { position: 2, kind: "memory", namespace: "ns", id: "id-exp", available: true, state: "expired" },
+      { position: 3, kind: "memory", namespace: "ns", id: "id-aside", available: true, state: "set_aside" },
+      { position: 4, kind: "memory", namespace: "ns", id: "id-contra", available: true, state: "contradicted" },
+      { position: 5, kind: "memory", namespace: "ns", id: "id-up", available: true, state: "upstream_changed" },
+      { position: 6, kind: "memory", namespace: "ns", id: "id-stale", available: true, state: "out_of_date" },
+      { position: 7, kind: "memory", namespace: "ns", id: GONE_ID, available: false, state: "gone" },
+    ];
+    render(<EvidencePanel detail={detail({ evidence: changed, evidence_count: changed.length })} />);
+    expect(rows().map((li) => li.textContent)).toEqual([
+      `1.Memoryns${MEMORY_ID}SupersededOpen memory`,
+      "2.Memorynsid-expExpiredOpen memory",
+      "3.Memorynsid-asideSet asideOpen memory",
+      "4.Memorynsid-contraContradictedOpen memory",
+      "5.Memorynsid-upUpstream changedOpen memory",
+      "6.Memorynsid-staleOut of dateOpen memory",
+      `7.Memoryns${GONE_ID}Gone`,
+    ]);
+  });
 });

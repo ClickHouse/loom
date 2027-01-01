@@ -34,6 +34,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Literal
 
+from server.core import request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.erasure.app import hold_waits
@@ -180,7 +181,9 @@ def _reopened(existing: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
 
 async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[str, Any]:
     """The target columns of a request, read as the caller reads the item: a document by
-    its address or a Slack or Drive link to it (`sources.document_address`), read in the
+    its address or a Slack or Drive link to it (`sources.document_address`), resolved
+    under the caller's label scope, its store figures held back first, so a form it
+    leaves out holds nothing and a link moves on to its next form, then read in the
     namespace's own copy as `knowledge.get` reads it; a decision by its memory id, read
     in the namespace as `memory.get_by_id` reads it. NotFoundError for an item the caller
     cannot read or that is gone, with one message whatever the reason; `not_discussion`
@@ -193,7 +196,8 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
 
         value = input.target.source_uri.strip()
         missing = NotFoundError(f"document {value[:200]!r} was not found")
-        address = await sources.document_address(org, namespace, value)
+        scope = await request_work.scope_and_withhold(org, [namespace])
+        address = await sources.document_address(org, namespace, value, scope=scope)
         read = await document_copy(org, namespace, address, "", publish=False) if address else None
         if address is None or read is None:
             raise missing
@@ -417,7 +421,7 @@ async def _write_next_version(
     row: dict[str, Any], changes: dict[str, Any], started_s: int
 ) -> dict[str, Any]:
     """Write the report's next version with `changes`, as its assignee, the admin whose
-    action it finishes."""
+    action it finishes, and answer it as written (`reports.write_version`)."""
     writer = row["assignee"] or "-"
     next_row = {
         **row,
@@ -426,8 +430,7 @@ async def _write_next_version(
         "updated_at": naive_utc_now(),
     }
     people = {*reports.people_named(row), *reports.people_named(next_row), writer}
-    await reports.write_version(next_row, writer, started_s, people, read=row)
-    return next_row
+    return await reports.write_version(next_row, writer, started_s, people, read=row)
 
 
 def _taken_for(row: dict[str, Any] | None, kinds: Collection[str]) -> dict[str, str] | None:

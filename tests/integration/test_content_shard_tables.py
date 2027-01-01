@@ -223,9 +223,10 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
         if granularity:
             query = _create_query(ch_client, shard, table)
             assert f"index_granularity = {granularity}," in query, table
-    # The lexical layout: postings by level and the first 8 bytes of the document key, term
-    # counts by the same level, and each chunk's terms at vectors' granularity.
+    # The lexical layout: postings and pairs by level and the first 8 bytes of the document
+    # key, term counts by the same level, and each chunk's terms at vectors' granularity.
     assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
+    assert found["pair_postings"] == found["postings"]
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -480,7 +481,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
     free = _free_entries(ch_client)
     for table in _tables(ch_client, shard) - {"_migrations"}:
         query = _create_query(ch_client, shard, table)
-        ceiling = {"heads": 8, "postings": 128}.get(table, 4) << 30
+        ceiling = {"heads": 8, "postings": 128, "pair_postings": 128}.get(table, 4) << 30
         assert f"max_bytes_to_merge_at_max_space_in_pool = {ceiling}" in query, table
         assert f"number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free}" in query
         assert "primary_key_lazy_load = 0" in query, table

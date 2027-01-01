@@ -89,9 +89,6 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
-    # Whether the gate ever opened is put back after, so a later case does not read it as
-    # lost.
-    monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
     instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:

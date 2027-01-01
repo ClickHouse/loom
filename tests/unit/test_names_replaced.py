@@ -30,7 +30,7 @@ from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
 from server.memory.store.rows import MemoryRow
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 pytestmark = [pytest.mark.names_replaced, pytest.mark.upstream_edges]
 
@@ -198,13 +198,16 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 @pytest.fixture
-async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Callable[..., Any]]]:
+async def idle_loop(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[list[Callable[..., Any]]]:
     """The loop of the test on a clock that moves only while every task waits
     (`clock_fake.idle_time`), with the comparison a build hands to a thread run on the
     loop: a wait for a thread is a wait of every task, which moves that clock. The wait
     for a first list (`COLD_WAIT_S`) and the slice of a confirmation (`SLICE_S`) then
     expire only where a case holds a read back (`Team.delay`), whatever the host's load.
     Yields the functions handed to a thread, in the order they were handed."""
+    needs_session_loop(request)
     handed: list[Callable[..., Any]] = []
 
     async def on_the_loop(work: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
@@ -581,6 +584,34 @@ async def test_a_list_in_use_never_goes_cold(team: Team, clock: Clock) -> None:
     for _ in range(3 * int(names_replaced.KEEP_S / names_replaced.REFRESH_S)):
         await _refreshed(clock)
         assert _held() == {"redis"}
+
+
+async def test_a_build_reads_as_the_org_s_own_and_not_the_reader_s(
+    team: Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reader of the namespace shares its list, so the build's statements carry their
+    own tag, the org's quota key and the org's tenant key, and the reader keeps its own.
+    Fails when the build counts under the `-` tenant key: the builds of every org would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    replaced_rows = team.replaced_rows
+
+    async def noted(org: str, ns: str, *, limit: int) -> list[store.ReplacedRow]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await replaced_rows(org, ns, limit=limit)
+
+    monkeypatch.setattr(store, "replaced_rows", noted)
+
+    async def read() -> tuple[str, str, str]:
+        ch.set_query_tag("memory.get req-1")
+        ch.set_quota_key("o:alice")
+        assert await _named() == [("REDIS_URL", "Redis")]
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(read()) == ("memory.get req-1", "o:alice", "-")
+    assert seen == [("memory.names_replaced", "o:", "o")]
 
 
 async def test_a_refresh_that_fails_leaves_the_list_as_it_was(

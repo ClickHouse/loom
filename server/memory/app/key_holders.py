@@ -177,7 +177,7 @@ async def trace_hits_read(
       hit, a memory or current-state hit whose row's head the search did not find or could
       not read, one a build before rows were named logged, a key a run's row stores), only
       while the scope hides no row of the namespace and its shadow
-      (`LabelScope.hides_none_of`), so whether a request is served one follows its own
+      (`label_scope.keeps_every_row`), so whether a request is served one follows its own
       scope, never which rows are stored at the key. To such a
       request, by every row its name could mean, under the namespace the trace names for
       it, else under the namespace and its shadow, live or deleted: a memory key, or the
@@ -230,7 +230,7 @@ async def trace_hits_read(
     by_row = {h for h in ours if h.memory_id and h.namespace and _row_key(h.memory_key)}
     # A hit that names no row may have come from any row at its name: a scope that may
     # hide one is served none, whichever rows are stored there.
-    by_name = ours - by_row if label.hides_none_of(namespace) else set()
+    by_name = ours - by_row if label_scope.keeps_every_row(label, namespace) else set()
     keys = {h.memory_key for h in by_name}
     chunk_at = {k: split_chunk_key(k) for k in keys if k.startswith("chunk:")}
     entity_of = {
@@ -302,7 +302,7 @@ async def trace_hits_read(
 async def names_served(org: str, namespace: str) -> bool:
     """Whether the request may be served any memory key that names no row, such as one a
     run's row stores, by `trace_hits_read`'s rule before any key's rows are read: its label
-    scope hides no row of `namespace` and its shadow (`LabelScope.hides_none_of`), reads
+    scope hides no row of `namespace` and its shadow (`label_scope.keeps_every_row`), reads
     each of the shadow's live label sets, read now past the scope's cached copy, and the
     shadow holds no memory row (`SHADOW_ROW_TABLES["key"]`) of any other set
     (`_reads_every_set`). The answer is the same for every such key of the namespace.
@@ -316,7 +316,7 @@ async def names_served(org: str, namespace: str) -> bool:
     raises (`pg_validation.UNPUBLISHED_ERRORS` among them, a busy pool's on the live-set
     read too): the caller decides what a failure answers."""
     label = await label_scope.scope(org, [namespace])
-    if not label.hides_none_of(namespace):
+    if not label_scope.keeps_every_row(label, namespace):
         return False
     shadow = naming.shadow_of(namespace)
     tables = {SHADOW_ROW_TABLES["key"]}
@@ -340,7 +340,7 @@ async def _reads_every_set(
     live_sets = await namespace_labels.live_set_ids(org, shadow)
     return (
         live_sets is not None
-        and label.hides_none_of(namespace, live_sets)
+        and label_scope.keeps_every_row(label, namespace, live_sets)
         and not await memory_repo.shadow_holds_other_sets(org, shadow, live_sets, tables)
     )
 

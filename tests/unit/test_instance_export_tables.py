@@ -107,9 +107,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         }
     ),
     "derived from a document's text, original or source as the target ingests it: its "
-    "parses, turns, anchors, facets, mined decisions and uploader, the links its source's "
-    "rules assert and both ends of every link, a source's listings and stats, and the "
-    "directory groups an org identity source's turns load (the addresses a user erasure "
+    "parses, turns, anchors, facets, label head, mined decisions and uploader, the links its "
+    "source's rules assert and both ends of every link, a source's listings and stats, and "
+    "the directory groups an org identity source's turns load (the addresses a user erasure "
     "keeps out of the directory are counted)": (
         frozenset(
             {
@@ -121,6 +121,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
                 "loom.document_anchors",
                 "loom.document_facet_items",
                 "loom.document_facets",
+                "loom.document_label_heads",
                 "loom.document_link_targets",
                 "loom.document_parses",
                 "loom.item_derivations",
@@ -139,6 +140,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_spend_hourly",
             "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
+            "loom.memory_folds",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",
             "loom.subject_last_seen",
@@ -215,6 +217,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
+            "loom.content_batch_logs",
             "loom.document_mark_events",
             "loom.events",
             "loom.knowledge_gaps",
@@ -359,6 +362,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.publication_requests",
         }
     ),
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}
     ),
@@ -563,6 +569,9 @@ _PROJECTED = {
 }
 # The Postgres tables with no ClickHouse twin that the export leaves out, by why.
 _PG_OUTSIDE: dict[str, frozenset[str]] = {
+    "an org's embedding route: its key is sealed under the source deployment's root and its "
+    "host admitted by the source's platform admins, so the target's org admin sets the route "
+    "again": frozenset({"loom.org_embedding_endpoints"}),
     "the authority's bookkeeping of what it owes ClickHouse and in what order: deliveries, "
     "outboxes, the journal, sends, stages, marks, generations, counters, jobs and cursors": (
         frozenset(
@@ -650,9 +659,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
         frozenset({"loom.shared_sources"})
     ),
     "the source's content directory, the ids and shards that place the org's namespaces "
-    "there, and the restores of its shards: the target places each namespace the import "
-    "creates as it places any new one": frozenset(
+    "there, and the restores and namespace moves of its shards: the target places each "
+    "namespace the import creates as it places any new one": frozenset(
         {
+            "loom.content_moves",
             "loom.content_namespaces",
             "loom.content_orgs",
             "loom.content_restores",

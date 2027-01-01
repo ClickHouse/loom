@@ -5,13 +5,23 @@ judge's tests live in bench/test_relevance_gate.py.
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.memory.api.models_ask import MemoryAskInput
-from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
+from server.memory.app import ask_literal_evidence, code_grounding, pending_evidence
+from server.memory.app.ask import cascade, completion, identifiers, pool
+from server.memory.app.search import evidence
+from server.settings import settings
+from tests.unit.test_memory_code_staleness import _link
 
 # ---- through memory.ask ---------------------------------------------------
 
@@ -169,6 +179,477 @@ async def test_window_rel_floor_through_ask(ask_env, monkeypatch) -> None:
     ask_env.llm = _FakeLLM(["Blue [m1]."])
     out = await _run()
     assert out.gate_mode == "" and "[m5]" in ask_env.llm.calls[0][1]
+
+
+# ---- the knee beside the rows of a bound code index --------
+
+# The cosines of the memories `m1` to `m12`. At a floor of 0.75 the cut keeps the seven
+# at 0.465 or more, three quarters of the best one's 0.62.
+_COSINES = [0.62, 0.60, 0.58, 0.55, 0.52, 0.50, 0.47, 0.44, 0.40, 0.36, 0.33, 0.30]
+_KEPT = [f"m{i}" for i in range(1, 8)]
+_CUT = [f"m{i}" for i in range(8, 13)]
+_NOTE, _RECORD = "code:staleness", "code_pr:code-a:12345"
+_UNITS = [f"code:code-a:src/{name}.cpp:{line}" for line, name in enumerate("abc", 1)]
+_STEPS = ("pr_temporal_gate", "code_enrichment", "pr_grounding", "code_staleness")
+
+
+def _keys(rows: list[Any]) -> list[str]:
+    return [m.memory_key for m in rows]
+
+
+def _memory(key: str, cosine: float, memory_type: str = "semantic") -> _MemorySearchHit:
+    """The memory `key` as the vector leg ranks it at `cosine`."""
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type=memory_type,
+        content_excerpt=f"the reader of {key} retries twice",
+        distance=1.0 - cosine,
+        similarity=cosine,
+        rank_score=cosine,
+        source="fact",
+    )
+
+
+def _code_row(key: str, similarity: float) -> _MemorySearchHit:
+    """A row of the code index as the grounding builds one, at `similarity`."""
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type="code",
+        content_excerpt=f"[code index] {key}",
+        distance=1.0 - similarity,
+        similarity=similarity,
+        rank_score=similarity,
+        source="code_index",
+    )
+
+
+def _asked(rows: list[Any]) -> Any:
+    """The run of an ask whose searches ranked `rows`, before the grounding and the cut.
+    Its question names one identifier and one pull request."""
+    asked = "where does helper_fn retry, and what did PR #12345 change"
+    return pool._AskRun(
+        search_input=MemorySearchInput(org="o", namespace="ns", query=asked),
+        question=asked,
+        query_text=asked,
+        settings=settings,
+        target_k=len(rows),
+        window=len(rows),
+        recency_weight=0.0,
+        held_out=True,
+        ranked=list(rows),
+        synth_pool=list(rows),
+    )
+
+
+@pytest.fixture
+def code_index(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The code index `code-a`, which the caller may read, bound to the ask while `bound`
+    is set. Its search answers three units for the identifier the question names and its
+    ledger one merged pull request, #12345. No symbol is looked up and no link is read."""
+    import server.code.app.search.handler as code_search
+    import server.code.app.symbol as code_symbol
+    import server.code.domain.idents as idents
+    import server.code.store.index as code_store
+    from server.code.app import closing
+
+    index = SimpleNamespace(bound=True)
+
+    async def target(*_a: Any) -> tuple[str, str]:
+        return ("o", "code-a") if index.bound else ("", "")
+
+    async def search(_input: Any) -> Any:
+        units = [
+            SimpleNamespace(
+                path=f"src/{name}.cpp",
+                start_line=line,
+                symbol=name,
+                signature="",
+                description="",
+                recent_prs=[],
+            )
+            for line, name in enumerate("abc", 1)
+        ]
+        return SimpleNamespace(abstain=False, as_of={"branch": "main"}, results=units)
+
+    async def no_definition(_input: Any) -> Any:
+        return SimpleNamespace(definitions=[])
+
+    class _Ledger:
+        async def prs_by_number(self, org: str, ns: str, numbers: list[int], **_k: Any) -> Any:
+            merged = {"pr_number": 12345, "author": "ci", "title": "retry the read"}
+            return {12345: merged | {"merged_at": datetime(2026, 9, 14)}}
+
+        async def items_by_number(self, *_a: Any, **_k: Any) -> dict[int, Any]:
+            return {}
+
+    async def no_closing_links(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_grounding, "_authorized_code_target", target)
+    monkeypatch.setattr(idents, "embedded_idents", lambda _query: {"helper_fn"})
+    monkeypatch.setattr(code_search, "handle_code_search", search)
+    monkeypatch.setattr(code_symbol, "handle_code_symbol", no_definition)
+    monkeypatch.setattr(code_store, "CodeRepo", _Ledger)
+    monkeypatch.setattr(closing, "attach", no_closing_links)
+    monkeypatch.setattr(settings, "memory_ask_code_hop_symbols", 0)
+    return index
+
+
+@pytest.mark.parametrize(
+    ("steps", "before", "after"),
+    [
+        pytest.param({"code_staleness"}, [_NOTE], [], id="note"),
+        pytest.param({"code_enrichment"}, [], _UNITS, id="units"),
+        pytest.param({"pr_grounding"}, [_RECORD], [], id="pull_request"),
+        pytest.param(set(_STEPS), [_NOTE, _RECORD], _UNITS, id="all"),
+    ],
+)
+async def test_the_cut_keeps_the_same_memories_beside_the_rows_of_a_bound_code_index(
+    code_index: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: set[str],
+    before: list[str],
+    after: list[str],
+) -> None:
+    """Twelve memories are cut at a floor of 0.75, once with no code index bound and once
+    beside the rows a bound one adds: the note on code that moved, three code units, the
+    record of one pull request, or all five. Both cuts keep `m1` to `m7`, the memories
+    within three quarters of the best memory's cosine, cut `m8` to `m12` and count seven
+    rows kept and five cut. Each row of the code index stays where the grounding put it.
+    Fails when the cut measures a row of the code index."""
+    for step in _STEPS:
+        monkeypatch.setattr(settings, f"memory_ask_{step}", step in steps)
+    runs: dict[bool, Any] = {}
+    for bound in (False, True):
+        code_index.bound = bound
+        rows = [_memory(f"m{i}", cosine) for i, cosine in enumerate(_COSINES, 1)]
+        for row in rows:  # the links the search read: `m2` is about code that changed
+            row._code_links = [_link("m2", "changed")] if row.memory_key == "m2" else []
+        runs[bound] = _asked(rows)
+        await pool._ground_and_cut(runs[bound], window_rel_floor=0.75)
+    for run in runs.values():
+        assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 7, 5)
+        assert (_keys(run.ranked), _keys(run.cut)) == (_KEPT, _CUT)
+    assert _keys(runs[False].synth_pool) == _KEPT
+    assert _keys(runs[True].synth_pool) == [*before, *_KEPT, *after]
+    of_the_index = [m.source == "code_index" for m in runs[True].synth_pool]
+    assert of_the_index == [True] * len(before) + [False] * 7 + [True] * len(after)
+
+
+@pytest.fixture
+def between_code_rows(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """The grounding puts the pool between two rows of the code index, the first at
+    similarity 1.0 and the last at 0.0. Returns the two rows."""
+    first = _code_row("code:code-a:src/a.cpp:1", 1.0)
+    last = _code_row("code:code-a:src/b.cpp:2", 0.0)
+
+    async def grounded(query: str, search_input: Any, hits: list[Any], config: Any) -> list[Any]:
+        return [first, *hits, last]
+
+    monkeypatch.setattr(code_grounding, "apply_code_grounding", grounded)
+    return first, last
+
+
+async def test_the_cut_measures_no_row_of_the_bound_code_index(
+    between_code_rows: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five memories stand between a row of the code index at similarity 1.0 and one at
+    0.0. At a floor of 0.75 and a kept minimum of 2 the cut holds the memories against
+    the best of them, 0.62: it keeps the two at 0.62 and 0.60 and cuts the other three,
+    the last a memory its writer typed `code`. Both rows of the code index keep their
+    places and neither is counted. Fails when the cut measures a row of the code index,
+    or tells one by its type where the leg that built it marks it (`source`)."""
+    first, last = between_code_rows
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 2)
+    rows = [
+        _memory("m1", 0.62),
+        _memory("m2", 0.60),
+        _memory("m3", 0.30),
+        _memory("m4", 0.28),
+        _memory("m5", 0.10, memory_type="code"),
+    ]
+    run = _asked(rows)
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert _keys(run.synth_pool) == [first.memory_key, "m1", "m2", last.memory_key]
+    assert (_keys(run.ranked), _keys(run.cut)) == (["m1", "m2"], ["m3", "m4", "m5"])
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 2, 3)
+
+
+async def test_the_cut_skips_a_pool_whose_measured_rows_are_the_kept_minimum(
+    between_code_rows: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three memories stand between the two rows of the code index, and the kept minimum
+    is 3: the cut has no more rows to measure than it must keep, so it does not run. No
+    row is cut, the counts say no cut ran and the pool keeps its five rows in order.
+    Fails when a row of the code index counts among the rows the cut measures."""
+    first, last = between_code_rows
+    monkeypatch.setattr(settings, "memory_ask_relevance_gate_min_keep", 3)
+    rows = [_memory("m1", 0.62), _memory("m2", 0.30), _memory("m3", 0.10)]
+    run = _asked(rows)
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("", 0, 0)
+    assert run.cut == []
+    assert _keys(run.synth_pool) == [first.memory_key, "m1", "m2", "m3", last.memory_key]
+    assert _keys(run.ranked) == ["m1", "m2", "m3"]
+
+
+# ---- the knee and the tier router beside the rows the ask's own legs add ----
+
+
+@pytest.fixture
+def no_code_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No code index is bound: the grounding hands the pool back as it stands."""
+
+    async def unchanged(query: str, search_input: Any, hits: list[Any], config: Any) -> list[Any]:
+        return hits
+
+    monkeypatch.setattr(code_grounding, "apply_code_grounding", unchanged)
+
+
+def _named(keys: list[str], memories: list[Any]) -> list[Any]:
+    """The rows `keys` as identifier injection builds them for an identifier the question
+    names: a fact, or a passage for a key that starts `chunk:`."""
+    rows = [
+        {"memory_key": key, "content_excerpt": f"{key} cites #12345", "memory_type": "semantic"}
+        for key in keys
+    ]
+    return identifiers._injected_hits(rows, memories)
+
+
+def _chased(memories: list[Any]) -> list[Any]:
+    """One row the identifier chase reached, at the place the chase gives its rows."""
+    rows = _named(["chased1"], memories)
+    for row in rows:
+        row.rank_score = row.similarity = 0.9
+    return rows
+
+
+def _record(memories: list[Any]) -> list[Any]:
+    """One typed record as the record leg serves it: its similarity is its lexical rank
+    score."""
+    return [
+        _MemorySearchHit(
+            memory_key="record:plans:1",
+            memory_type="record",
+            content_excerpt="plans: the reader retries twice",
+            distance=0.1,
+            similarity=0.9,
+            rank_score=0.9,
+            source="record",
+        )
+    ]
+
+
+def _date_span(memories: list[Any]) -> list[Any]:
+    span = {"interval_days": 12, "from_date": "2026-01-01", "to_date": "2026-01-13"}
+    return [evidence._temporal_diff_evidence_hit(span, memories, namespace="ns")]
+
+
+def _count(memories: list[Any]) -> list[Any]:
+    counted = {"op": "count", "count": 3, "items": [], "source_class": ""}
+    return [evidence._derived_evidence_hit(counted, memories, namespace="ns")]
+
+
+def _waiting_turn(memories: list[Any]) -> list[Any]:
+    turn = pending_evidence.PendingTurn(
+        queue_id="q1", session_id="s1", index=0, role="user", content="it retries", score=1.0
+    )
+    return pending_evidence.pending_hits([turn], namespace="ns")
+
+
+def _completed(memories: list[Any]) -> list[Any]:
+    rows = [
+        {"memory_key": f"facet{i}", "content_excerpt": f"facet {i}", "memory_type": "semantic"}
+        for i in range(1, 5)
+    ]
+    return completion._completion_hits(rows, memories, "facet completion")
+
+
+def _count_turns(memories: list[Any]) -> list[Any]:
+    turns = [
+        {"content": f"retry {i}", "observed_at": f"2026-01-0{i} 10:0{i}:00", "session_id": "s1"}
+        for i in (1, 2)
+    ]
+    return ask_literal_evidence.turn_hits(turns, memories, max_hits=5)
+
+
+# The rows a leg of the ask adds beside the memories its searches ranked, each built by
+# the leg's own constructor: the builder, whether its rows stand before the memories,
+# and the scale of the memories' cosines (a waiting turn stands at 0.5, over halved ones).
+_LEG_ROWS: dict[str, tuple[Any, bool, float]] = {
+    "date_span": (_date_span, True, 1.0),
+    "count": (_count, True, 1.0),
+    "named_fact": (lambda memories: _named(["named1"], memories), True, 1.0),
+    "three_named_facts": (
+        lambda memories: _named(["named1", "named2", "named3"], memories),
+        True,
+        1.0,
+    ),
+    "named_passage": (lambda memories: _named(["chunk:s1:1"], memories), True, 1.0),
+    "chased": (_chased, True, 1.0),
+    "record": (_record, True, 1.0),
+    "waiting_turn": (_waiting_turn, True, 0.5),
+    "completed": (_completed, False, 1.0),
+    "count_turns": (_count_turns, False, 1.0),
+}
+
+
+@pytest.mark.parametrize("kind", list(_LEG_ROWS))
+async def test_the_cut_measures_only_the_rows_a_search_scored_by_cosine(
+    no_code_index: None, kind: str
+) -> None:
+    """Twelve memories a search scored by cosine are cut at a floor of 0.75 beside the
+    rows one leg of the ask adds: a date span, a count over derived facts, one or three
+    facts or a passage read by an identifier, a row the identifier chase reached, a typed
+    record or a turn of a waiting batch before them, or four completion rows or two turns
+    read for a count after them. The cut keeps `m1` to `m7`, the memories within three
+    quarters of the best memory's cosine, cuts `m8` to `m12` and counts seven rows kept
+    and five cut. Each row of the leg stays where it stood, in the pool and among the
+    ranked rows. Fails when the cut measures a row whose `source` is no plane a search
+    scores by cosine, or a row a leg of the ask read by an identifier, a key or its
+    words."""
+    build, first, scale = _LEG_ROWS[kind]
+    memories = [_memory(f"m{i}", cosine * scale) for i, cosine in enumerate(_COSINES, 1)]
+    added = build(memories)
+    before, after = (added, []) if first else ([], added)
+    run = _asked([*before, *memories, *after])
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 7, 5)
+    assert _keys(run.cut) == _CUT
+    kept = [*_keys(before), *_KEPT, *_keys(after)]
+    assert (_keys(run.synth_pool), _keys(run.ranked)) == (kept, kept)
+
+
+async def test_a_memory_far_below_the_best_measured_row_is_cut_beside_an_unmeasured_row(
+    no_code_index: None,
+) -> None:
+    """Four memories at cosines 0.10, 0.50, 0.48 and 0.46 stand before one fact the ask
+    read by an identifier. At a floor of 0.75 and the default kept minimum of 3 the cut
+    holds the memories against the best of them, 0.50: it cuts the first and keeps the
+    other three, which meet the kept minimum, and the fact keeps its place uncounted.
+    Fails when the row read by an identifier is the best row the memories are held
+    against, or counts toward the kept minimum."""
+    memories = [
+        _memory(key, cosine)
+        for key, cosine in (("m1", 0.10), ("m2", 0.50), ("m3", 0.48), ("m4", 0.46))
+    ]
+    (named,) = _named(["named1"], memories)
+    run = _asked([*memories, named])
+    await pool._ground_and_cut(run, window_rel_floor=0.75)
+    assert (run.gate_mode, run.gate_kept, run.gate_dropped) == ("knee", 3, 1)
+    assert _keys(run.cut) == ["m1"]
+    assert _keys(run.synth_pool) == ["m2", "m3", "m4", "named1"]
+
+
+def _governed_definition(similarity: float) -> _MemorySearchHit:
+    """A governed definition as the term leg serves it, scored at `similarity`."""
+    return _MemorySearchHit(
+        memory_key="definition/colour",
+        memory_type="definition",
+        content_excerpt="colour: the paint of the reader's case",
+        distance=1.0 - similarity,
+        similarity=similarity,
+        governed=True,
+    )
+
+
+def _routed(rows: list[Any], *, cheap: str | None, mid: str | None) -> tuple[str, str]:
+    """The tier and the reason the router gives the settled window `rows` of a question
+    that names no identifier, over a retrieval of medium risk at a confidence of 0.7."""
+    run = _asked(rows)
+    run.memories = list(rows)
+    run.query_text = "what colour is it"
+    run.retrieval = SimpleNamespace(
+        retrieval_confidence=0.7, retrieval_risk="medium", route_agreement=0.9
+    )
+    tier, reason, _client, _stage = cascade._route_tier(
+        run,
+        llm="strong",
+        llm_cheap=cheap,
+        llm_mid=mid,
+        hedge_ident="",
+        budget_ratio=0.0,
+        route_prior="",
+        route_prior_max_cheap=0.0,
+        mid_routes="uncertain",
+    )
+    return tier, reason
+
+
+# The row that leads a window, by the leg that builds it; `none` is a window of
+# memories alone.
+_LEADING_ROWS: dict[str, Any] = {
+    "note": lambda memories: [_code_row("code:staleness", 1.0)],
+    "date_span": _date_span,
+    "named_fact": lambda memories: _named(["named1"], memories),
+    "scored_definition": lambda memories: [_governed_definition(0.85)],
+    "waiting_turn": _waiting_turn,
+    "definition": lambda memories: [_governed_definition(0.0)],
+    "none": lambda memories: [],
+}
+
+
+@pytest.mark.parametrize(
+    "leading", ["note", "date_span", "named_fact", "scored_definition", "none"]
+)
+def test_the_router_reads_the_first_measured_row_of_the_window_as_its_top_hit(
+    leading: str,
+) -> None:
+    """A settled window holds two memories at cosines 0.60 and 0.50, alone or behind a
+    row the router does not measure: the note of the code index, a date span or a fact
+    read by an identifier at similarity 1.0, or a governed definition at 0.85. Its top
+    similarity is the first memory's 0.60, under the 0.70 an easy question needs: with a
+    cheap client the ask keeps the strong tier as `weak_top_hit`, and with a mid client
+    and no cheap one the mid tier takes it. Fails when the router reads the similarity
+    of the window's first row, whatever leg built it."""
+    memories = [_memory("m1", 0.60), _memory("m2", 0.50)]
+    window = [*_LEADING_ROWS[leading](memories), *memories]
+    assert _routed(window, cheap="cheap", mid=None) == ("strong", "weak_top_hit")
+    assert _routed(window, cheap=None, mid="mid") == ("mid", "weak_top_hit:mid")
+
+
+@pytest.mark.parametrize("leading", ["waiting_turn", "definition", "none"])
+def test_the_router_reads_past_a_leading_row_it_does_not_measure(leading: str) -> None:
+    """A settled window holds two memories at cosines 0.80 and 0.75, alone or behind a
+    row the router does not measure: a turn of a waiting batch at similarity 0.5 or a
+    governed definition at 0.0. Its top similarity is the first memory's 0.80: with a
+    cheap client the ask is an easy question for the cheap tier, and with a mid client
+    and no cheap one it stays on the strong tier, which says no cheap tier exists. Fails
+    when the router reads the similarity of the window's first row, whatever leg built
+    it."""
+    memories = [_memory("m1", 0.80), _memory("m2", 0.75)]
+    window = [*_LEADING_ROWS[leading](memories), *memories]
+    assert _routed(window, cheap="cheap", mid=None) == ("cheap", "easy_question")
+    assert _routed(window, cheap=None, mid="mid") == ("strong", "easy_question:no_cheap_tier")
+
+
+def test_a_window_with_no_measured_row_keeps_the_strong_tier() -> None:
+    """A settled window holds a date span and a row of the code index and no memory: no
+    row of it is measured, so its top similarity is 0.0 and the ask keeps the strong
+    tier as `weak_top_hit`. Fails when a row at a constant similarity is the router's
+    top hit."""
+    window = [*_date_span([]), _code_row("code:code-a:src/a.cpp:1", 1.0)]
+    assert _routed(window, cheap="cheap", mid=None) == ("strong", "weak_top_hit")
+
+
+def test_a_row_a_search_placed_by_tier_is_not_measured() -> None:
+    """A row a search placed by its recent tier, at similarity 0.0 with the tier's name
+    in its score components, leads two memories at cosines 0.80 and 0.75. The ask
+    measures the two memories alone, as the search's own gates do (`_has_cosine`), so
+    the router's top similarity is 0.80, an easy question for the cheap tier. Fails
+    when the ask tells the rows it measures by their `source` alone."""
+    placed = _MemorySearchHit(
+        memory_key="recent1",
+        memory_type="semantic",
+        content_excerpt="the newest note of the run",
+        distance=1.0,
+        similarity=0.0,
+        rank_score=0.0,
+        score_components={"recent_first": 1.0},
+    )
+    memories = [_memory("m1", 0.80), _memory("m2", 0.75)]
+    assert _keys(pool._measured_rows([placed, *memories])) == ["m1", "m2"]
+    assert _routed([placed, *memories], cheap="cheap", mid=None) == ("cheap", "easy_question")
 
 
 # ---- loss-analysis follow-ups in memory.ask ---------------------------------

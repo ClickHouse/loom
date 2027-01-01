@@ -308,6 +308,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `decision_categories` | `list[str] \| None` | The categories its mined decisions take; [] when it stores none, which mines into the defaults. |
 | `mine_uploads` | `bool \| None` | Whether decisions are mined from its uploads; None when not found. |
+| `embedding_route_host` | `str \| None` | The host of the org's embedding route its admin consented to; '' for none, None when not found. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. |
@@ -790,6 +791,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 | `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `mine_uploads` | `bool \| None` | `None` | Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored switch. |
+| `embedding_route_host` | `str \| None` | `None` | The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection, a restricted namespace, a repository or a namespace with a default label; ''… |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
@@ -950,9 +952,9 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `as_of` | `datetime` | The instant rolled back to, as UTC. |
 | `version_at` | `int` | `as_of` as an epoch-nanosecond version: the highest version a key may keep. |
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
-| `remove` | `int` | Keys created after as_of that were (or would be) tombstoned. |
+| `remove` | `int` | Keys created after as_of that were (or would be) tombstoned, and keys whose head the caller reads over a version at as_of it does not read, which are tombstoned the same way. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
-| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned. |
+| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; where the caller may not read every row, also a key whose readable head deletes a version at as_of hidden from the caller, or whose head was written after the call read it. |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
 | `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
@@ -1085,7 +1087,7 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 | `recent_recalls` | `int` | memory.search calls in the window |
 | `distinct_agents` | `int` | Distinct agents with a call in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
 | `last_activity_at` | `datetime \| None` | Time of the newest call in the activity window, the same calls left out. |
-| `served_7d` | `int \| None` | Memories this namespace served to agents in the last seven days: one for each memory an agent's read returned, context packs included. |
+| `served_7d` | `int \| None` | Memories of this namespace and its derived shadow that the caller may read, served to agents in the last seven days: one for each such memory an agent's read returned, context packs included. |
 
 ## `namespace.taxonomy`
 
@@ -1293,9 +1295,9 @@ List what waits for a person's decision in one namespace, by kind.
 | `entries` | `list[WorklistEntry]` | The listed things that are not memory rows: kinds in the order of `kinds`. |
 | `not_listed` | `list[WorklistNotListed]` | The kinds that were not read for the caller, in the fixed order, each with its cause. |
 | `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
-| `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
+| `served_recorded` | `bool` | False when no served read of a row the caller may read is recorded in the window, and on a `count_only` answer, which reads none: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
-| `served_total` | `int \| None` | Every served read the namespace recorded in the window, of any key: what an item's `served_count` is a share of. |
+| `served_total` | `int \| None` | Every served read recorded in the window of the rows of the namespace and its derived shadow the caller may read, of any key: what an item's `served_count` is a share of. |
 | `runs_evidence` | `Literal['recorded', 'not_recorded', 'unavailable'] \| None` | Whether the items' run numbers could be read. |
 | `graded_covers` | `str` | What a grade on an item says and which runs were graded. |
 | `fallback_steward` | `str \| None` | The namespace's fallback steward, who acts for a steward that cannot. '' when none is named; None when the stewards could not be read. |

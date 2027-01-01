@@ -41,7 +41,10 @@ build moves into `loom.memory_vectors` keep the TTL they were written under. It 
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
 way, with no warm tier, and their copies in the four document graph tables and their
 staging table (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive
-their expiry by the time a TTL merge may take to remove them (`ttl_days`).
+their expiry by the time a TTL merge may take to remove them (`ttl_days`). The documents'
+window reaches their label heads (`loom.document_label_heads`), each carrying its
+document's newest row's `ingested_at`, with no warm tier: a head expires when that row
+does, and neither expires under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -195,6 +198,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_documents_days,
         lambda s: s.tiering_documents_warm_days,
     ),
+    # Each document's label head carries its newest row's `ingested_at`, so it expires
+    # when that row does: the documents' window and namespace overrides. No warm tier: the
+    # held list's label term reads it from the hot volume.
+    RetentionTarget(
+        "loom.document_label_heads",
+        "ingested_at",
+        lambda s: s.retention_documents_days,
+        lambda s: 0,
+    ),
     # Keyed on ts, which the table is partitioned by, so its parts expire whole
     # (ttl_only_drop_parts). Never on credited_at: a compensation's ts is later.
     RetentionTarget(
@@ -245,6 +257,7 @@ _NO_WARM_TIER = (
     "loom.chunk_ivf",
     *graph_tables("documents"),
     "loom.chunk_vectors_staging",
+    "loom.document_label_heads",
 )
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
@@ -257,6 +270,8 @@ _PG_HELD = (
     "loom.memory_vectors_staging",
     "loom.memory_ivf",
     "loom.documents",
+    # the documents' label heads, which leave when the documents' rows do
+    "loom.document_label_heads",
 )
 # The chunks and their vector copies, whose clauses delete a row at the same instant (a
 # copy's has no tiering part). Under the Postgres authority a namespace's window reaches

@@ -249,14 +249,15 @@ def _current_state_rows(input: MemorySearchInput, output: Any) -> dict[int, Iden
     """By its place among the trace row's keys, the identity (org, namespace, agent,
     user_id, session_id, memory_key) of the row each current-state hit quotes, for the hits
     whose row the search's head read named no id: the leg reads `loom.memory_embeddings`,
-    which holds none, and keeps the row's identity, the namespace it is stored in and its
-    key (`_row_identity`, `_row_namespace`, `_row_derived_from`). A hit missing any of them
-    is left out and stays unnamed."""
+    which holds none, and keeps the row's identity and the namespace it is stored in
+    (`_row_identity`, `_row_namespace`), and the wire hit names the row's key as the one
+    key it quotes (`derived_from`, `assemble._summary_hit_to_wire`). A hit missing any of
+    them is left out and stays unnamed."""
     hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     out: dict[int, IdentityKey] = {}
     for i, h in enumerate(hits):
         who = getattr(h, "_row_identity", None)
-        quoted = tuple(getattr(h, "_row_derived_from", None) or ())
+        quoted = tuple(getattr(h, "derived_from", None) or ())
         if (
             not str(h.memory_key).startswith(_OBSERVATION_PREFIX)
             or str(getattr(h, "_memory_id", None) or "")

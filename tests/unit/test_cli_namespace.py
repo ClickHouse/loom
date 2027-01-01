@@ -690,23 +690,41 @@ def _token(**claims: Any) -> str:
             {"org": "acme", "namespaces": ["*"], "roles": ["org_admin"]},
             "`loom namespace list --all --org acme` lists every namespace of the org.",
         ),
+        # platform_admin counts at no tenant check, so `namespace.list` refuses it.
         (
             {"org": "*", "namespaces": ["*"], "roles": ["platform_admin"]},
-            "`loom namespace list --all --org acme` lists every namespace of the org.",
-        ),
-        (
-            # A third-party client's session: the server counts the role as writer.
-            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"], "sid": "s1"},
             "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
             "of acme lists them all.",
+        ),
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {
+                "org": "acme",
+                "namespaces": ["*"],
+                "roles": ["platform_admin", "writer"],
+                "sid": "s1",
+            },
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            # The sign-in of a platform admin who is an org admin too lists by the second.
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin", "org_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
         ),
     ],
     ids=[
         "star-admin",
         "star-org-org-admin",
         "tenant-org-admin",
-        "platform-admin",
-        "platform-admin-held-in-a-session",
+        "platform-admin-of-star",
+        "platform-admin-of-the-org",
+        "platform-admin-signed-in",
+        "platform-admin-and-org-admin",
     ],
 )
 def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run(
@@ -718,8 +736,9 @@ def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run
 ) -> None:
     """Fails when the list of a token that names `*`, which holds grants on only some of
     the namespaces it reaches, reads as all of them, when the line names `--all` to a
-    token `namespace.list` refuses (a namespace admin, or an org admin of `*`), when it
-    lands on standard output, or when a token that names no `*` is told so."""
+    token `namespace.list` refuses (a namespace admin, an org admin of `*`, or a platform
+    admin), when it lands on standard output, or when a token that names no `*` is told
+    so."""
     head = "Your token names `*`, so it reaches namespaces this list leaves out; "
     _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
     monkeypatch.setenv("LOOM_API_KEY", _token(**claims))

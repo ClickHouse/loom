@@ -177,8 +177,8 @@ ERROR_COPY: Final[dict[str, str]] = {
         "reject), which records who marked it and keeps it from being mined again."
     ),
     REVIEW_HISTORY_FULL: (
-        "This decision holds more review records than Loom reads for one decision, so it "
-        "takes no further review; record it again with decision.record to review it."
+        "This decision holds more review records than Loom reads for one decision, so this "
+        "review cannot be taken; record it again with decision.record to review it."
     ),
     PROPOSED_REVISION_STALE: REFUSAL_COPY[("accept", PROPOSED_REVISION_STALE)],
     NO_PENDING_REVISION: (

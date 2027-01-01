@@ -32,20 +32,31 @@ A directory row's `shard` is a list of entries, each a range of writer buckets a
 that holds them. A new namespace has one entry covering its one bucket. A document's bucket
 comes from the first 8 bytes of its 16-byte `doc_key`, read big-endian (`doc_bucket`):
 buckets are equal ranges of that number, so doubling the count splits each range in two.
-`check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
-16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
-change of count (`set_writer_buckets`, made while the namespace's [writers are
-stopped](content-writers.md#a-change-of-bucket-count)) rescales each entry over the same
-keys, so no document changes shard, and inserts the new buckets' lease rows released.
+`check_ranges` refuses entries that do not cover the buckets once, in order, with one
+contiguous entry a shard, and a count a namespace's shards cannot take: 1 to 16 on one
+shard; spread over shards, a multiple of their count with at most 64 on any one and no cap
+on the total ([a namespace larger than a
+shard](content-shards.md#a-namespace-larger-than-a-shard)); `set_state` checks a move's
+target with it. A change of count (`set_writer_buckets`, made while the namespace's [writers
+are stopped](content-writers.md#a-change-of-bucket-count), and refused while a move of the
+namespace is unfinished) rescales each entry over the same keys, so no document changes
+shard, and inserts the new buckets' lease rows released. `loom content buckets --namespace
+<org>/<namespace> --count <n>` runs it (`content_writer.change_buckets`); its dry run prints
+the shard entries the new count gives, or the refusal the run would give before it stops a
+writer (`bucket_plan`).
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
 target names shards the namespace may use: never another org's dedicated shard or one that
-is not `active`. A shard is `active`, `closed` (it takes no new namespace) or `replaced`: a
-[whole shard's restore](content-shards.md#restore) moved its namespaces to the shard it
-registered, and no pass, backup or check reaches it again. A row changes only with its
-namespace's placement: creation, a move, a split, a change of writer buckets, a drop or a
-restore. A write batch never changes it.
+is not `active`. A [move](content-shards.md#moving-a-namespace) sets a row `moving` from
+`active` at the ids, bucket count, shards and generation it read (`start_move`), flips it
+`active` on its target at the generation its `placement` rows hold, unless a target shard is
+not `active` or has an unfinished restore (`flip_move`), and a namespace erasure that aborts
+it sets it `active` on its source again (`abort_move`). A shard is `active`, `closed` (it
+takes no new namespace) or `replaced`: a [whole shard's restore](content-shards.md#restore)
+moved its namespaces to the shard it registered, and no pass, backup or check reaches it
+again. A row changes only with its namespace's placement: creation, a move, a split, a
+change of writer buckets, a drop or a restore. A write batch never changes it.
 
 ## Ids
 
@@ -55,7 +66,13 @@ cell's Postgres sequence (`loom.content_org_ids`, `loom.content_ns_ids`) the low
 sequence never goes back, so a cell never issues an id twice, and no two cells issue the same
 one. An org moved to another cell keeps its ids. A cell behind a router (`LOOM_CELL` set)
 issues no id while its number is 0, the default, since two cells left at 0 would issue the
-same ids.
+same ids. A content shard's id is built the same way from `loom.content_shard_ids`, so one
+id names one shard in the fleet. A shard that two cells reach is registered at the second
+with `loom content shard add --shard <id>`, under the id the first gave it: an org moves
+between two cells only over shards both hold under one id
+([moving an org](cells.md#content-shards)). The registry refuses an id it holds, a drawn one
+included, which a rewound sequence draws again, and a given one that carries the cell's own
+number, which only its sequence draws.
 
 A shard's `placement` rows outlive the directory rows that named them: a deleted org's rows,
 and the row a namespace leaves on a shard it moved away from, stay as `dropped` rows with
@@ -136,23 +153,26 @@ register, the warehouse's services included, and refuses what `--apply` would.
 
 From then on the org's new namespaces start on its dedicated shards, and no other org's
 namespace is placed on them or moved to them. Its namespaces placed before stay where they
-are.
+are until `loom content move` moves each, by default to the shard a new namespace of the org
+would go to ([moving a namespace](content-shards.md#moving-a-namespace)).
 
 The metering worker writes each namespace's chunks, its `segments` rows, beside its stored
 bytes. `loom content status` (`server/knowledge/app/content_capacity.py`) prints each shard
 no restore replaced with its kind, org, state, target size and recorded totals, and the orgs
 whose chunks over every shard that answered pass a tenth of a shard's while they hold chunks
 on pooled shards, the most first, each with the active dedicated shards it has.
-`loom doctor` warns of each such org with no dedicated shard in its `content_capacity`
-line, and of a shard that did not answer, whose chunks it does not count. An org that has
-dedicated shards needs no more for its namespaces on pooled shards, so the doctor leaves it
-out. Both also name the pooled shards, or an org's dedicated ones, when none of the active
-ones step 2 draws from is under its target size: placement then takes one past it, and the
-set needs another shard. And both name each active shard step 2 leaves out because its
-totals trail the newest in its set by more than an hour, with the hour of its totals: a
-shard that is down or whose metering stopped takes no new namespace until the worker
-records it again. Both read what the worker last metered, so they lag a namespace's growth
-by at most an hour and a pass.
+`loom doctor` warns of each such org with no dedicated shard in its `content_capacity` line,
+and of a shard that did not answer, whose chunks it does not count; the status lists such
+shards in `unread`. An org that has dedicated shards needs no more for its namespaces on
+pooled shards, so the doctor leaves it out. Both also name the pooled shards, or an org's
+dedicated ones, when none of the active ones step 2 draws from is under its target size:
+placement then takes one past it, and the set needs another shard. And both name each active
+shard step 2 leaves out because its totals trail the newest in its set by more than an hour,
+with the hour of its totals: a shard that is down or whose metering stopped takes no new
+namespace until the worker records it again. A namespace that holds more chunks on one shard
+than a shard holds is named by both, to
+[spread over shards](content-shards.md#a-namespace-larger-than-a-shard). Both read what the
+worker last metered, so they lag a namespace's growth by at most an hour and a pass.
 
 ## The shards' `placement` rows
 
@@ -210,8 +230,10 @@ that deletes its source keys, and `end_key_step` once the erasure fails after se
 or a later attempt's hold read refuses it. Meanwhile a hold placement on that namespace,
 which writes under the same claim, answers 409 `ERASURE_RUNNING`
 (`pg_legal_holds.in_key_step`): a hold placed between the two would keep documents whose
-keys the erasure deletes. `begin_key_step` refuses a row whose `ns_id` or bucket count
-changed since it was read.
+keys the erasure deletes. A move of the namespace refuses to start then (`start_move`).
+`begin_key_step` refuses a row whose `ns_id` or bucket count changed since it was read, or
+that is not `active`, and answers the row as it is under its lock, a move's flip since
+included.
 
 A failed directory read refuses the request: under the Postgres authority nothing falls back
 to the cell's own document tables.
@@ -269,6 +291,12 @@ sized for the writes, not for the searches.
 single-service warehouse, such as a self-managed shard's one server, names its one endpoint
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
+`register_warehouse` refuses an endpoint that is not `host:port`. Where a row edited by hand
+holds one, each statement routed to that service fails as one sent to a service that does
+not answer does: a request answers 503, and a search leaves the shard out and answers
+`partial`. A step that waits for a service that does not answer (an org deletion's
+pooled-shard read and cache drop, a set-back's source read) fails on it instead, and the org
+deletion logs the shard or warehouse and the endpoint.
 
 The row also records the search service's least and most replicas (`search_replicas`, one
 and one by default), which `register_warehouse` refuses below one or with the most under the

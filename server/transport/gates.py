@@ -86,7 +86,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads. Under a narrowed
   audience it reads the rows of no one user (`user_id` `-`), and refuses a call that
-  names a user's rows or an op that cannot keep its answer inside that scope.
+  names a user's rows or an op that cannot keep its answer inside that scope. A scope
+  below the whole namespace, or one that does not resolve, holds the request's store
+  figures back before any statement of the handler.
 - `per_item`: the per-item scope (`server.core.per_item_scope`), resolved once from the
   op's census class, the call's `include_per_item`, the client's build and the automatic
   mark, and bound for the handler's reads; `handled` puts its `applied` entry in the
@@ -154,6 +156,7 @@ from server.core.naming import (
     is_reserved_name,
     present,
 )
+from server.core.principals import subject_in
 from server.identity.app.namespace_membership import kept_from
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.observability.metrics import record_auth_refusal
@@ -1156,7 +1159,16 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     a read op (`SCOPED_OPS`) and for an op that would otherwise write or count as user '-'
     (`_would_act_as_nobody`); any other op is admitted and its first memory read raises or
     is not made. An op that cannot keep its answer inside a narrowed scope is refused with
-    AuthInsufficientError."""
+    AuthInsufficientError.
+
+    A request whose scope is narrowed to a user or a session, one under an audience that
+    narrows the read, and one whose scope does not resolve hold their store figures back
+    (`request_work.withhold_store_parts`), decided here by the scope alone, before any
+    statement of the handler: the tables sort by agent before user and session, so the
+    granules that hold the caller's rows hold other users' rows beside them, and a read
+    that keeps to the scope reads those too. Its ledger row and the compute
+    `cost.summary` counts would grow with rows the caller may not read, as `Server-Timing`
+    would (`http.server_timing_header`)."""
     from server.core.errors import AuthInsufficientError
     from server.identity.domain.read_scope import (
         SCOPED_OPS,
@@ -1176,6 +1188,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         narrowed = result.narrowed
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         result, narrowed = e, True
+    if narrowed or reach.narrowed():
+        request_work.withhold_store_parts()
     if reach.narrowed():
         result = _audience_read_scope(op, auth, input_obj, result)
     bind_request_read_filters(auth, result)
@@ -1401,7 +1415,7 @@ def rate_limit(
     namespace, or names one the gate does not check, draws only the org tier here, and
     only where the early charge could not draw it: for a wildcard-org token, and for a
     call with no token that names a namespace."""
-    from server.core.ratelimit import caller_org, get_limiter, org_charged
+    from server.core.ratelimit import bucket_actor, caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
@@ -1417,8 +1431,7 @@ def rate_limit(
             target.named_namespace,
             op.name,
             org=org,
-            # A delegation token's calls draw its bot's bucket, whoever it reads as.
-            actor=(auth.act or auth.subject or None) if auth is not None else None,
+            actor=bucket_actor(auth, target.org) if target.org else None,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),
@@ -1515,14 +1528,15 @@ class Replay:
     """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
     the row stored after the handler (None: no key, or the op is read-only or keeps no
     replay of this call, or its stored answer is not served to this caller);
-    `conflict` means the key was used with other arguments, and `hit` is the stored
-    answer to replay."""
+    `conflict` means the key was used with other arguments or for another audience,
+    and `hit` is the stored answer to replay."""
 
     scope: Scope | None = None
     body_hash: str | None = None
     conflict: bool = False
     hit: CacheHit | None = None
-    # With `conflict`: a request with this key is still running (not other arguments).
+    # With `conflict`: a request with this key is still running (not other arguments or
+    # another audience).
     in_progress: bool = False
 
 
@@ -1556,6 +1570,20 @@ async def note_key_org(org: str | None) -> None:
         request_work.note_org_labels(org, possible)
 
 
+def _answered_for(bound: reach.Reach | None) -> str | dict[str, str | bool]:
+    """The audience part of a keyed call's hash (`idempotency.request_hash`): '' for the
+    caller alone; the spelling of a group, `everyone` or `public`, which resolves to
+    itself and narrows the read in every mode; for a person the spelling, the principal
+    it resolved to (`Audience.wire`) and whether the reach narrows, which the directory
+    and the token decide beside the spelling."""
+    if bound is None or bound.audience.kind == "self":
+        return ""
+    audience = bound.audience
+    if audience.kind != "user":
+        return audience.sent
+    return {"sent": audience.sent, "principal": audience.wire(), "narrowed": bound.narrowed}
+
+
 async def idempotency_check(
     op: Operation,
     auth: AuthInfo | None,
@@ -1575,10 +1603,11 @@ async def idempotency_check(
     in-progress claim. Otherwise the key scoped to the verified caller, the end user its
     token is pinned to and the parties its call runs through (`acting_parties`) included (an
     anonymous call to the target's org), and the op, the validated input's hash — `unset`
-    names fields the transport filled for the caller, the audience the call reads for stands
-    in its `audience` field, and a private note's team and session in the fields that sent
-    them — and what the replay cache holds for them. The row is filed under the org the call
-    acted in (`target.org`), and under the caller's where the call has none.
+    names fields the transport filled for the caller, the audience the call was answered for
+    stands in its `audience` field (`_answered_for`), and a private note's team and session
+    in the fields that sent them — and what the replay cache holds for them. The row is
+    filed under the org the call acted in (`target.org`), and under the caller's where the
+    call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
     write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
@@ -1599,10 +1628,10 @@ async def idempotency_check(
     It keeps no argument until the store answers (`key_sent`) in an org that may hold a
     labelled row, so neither does a call whose store did not answer or whose answer's
     commit was erased, nor one refused because a request with the key still runs or the
-    key holds other arguments (`request_work.note_repeat_unknown`): each repeats a call
-    that may have touched one. Once the stored answer recorded a labelled row
-    (`request_work.note_labelled_repeat`), a replay, a resend the admission or the record
-    refuses, and one that goes on with no key keep none in any org."""
+    key holds other arguments or another audience (`request_work.note_repeat_unknown`):
+    each repeats a call that may have touched one. Once the stored answer recorded a
+    labelled row (`request_work.note_labelled_repeat`), a replay, a resend the admission
+    or the record refuses, and one that goes on with no key keep none in any org."""
     from server.auth.context import acting_parties
     from server.core import idempotency, pg
     from server.identity.domain.read_scope import pinned_user
@@ -1626,13 +1655,13 @@ async def idempotency_check(
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
         filed_under=filed_under,
+        filed_as=subject_in(auth, filed_under) if auth is not None else "",
     )
-    bound = reach.current()
     note = private_notes.addressed()
     body_hash = idempotency.request_hash(
         input_obj,
         unset=unset,
-        audience=bound.audience.sent if bound is not None else "",
+        audience=_answered_for(reach.current()),
         sent={"namespace": note.team, "session_id": note.session} if note is not None else None,
     )
     with request_work.gate_wait():

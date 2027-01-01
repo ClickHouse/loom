@@ -97,8 +97,11 @@ def test_each_insert_stand_in_raises_on_a_string_utf8_cannot_encode() -> None:
 
 
 def test_every_string_column_of_an_op_ledger_row_encodes() -> None:
-    # The dataclass's annotations are strings.
-    fields = [f.name for f in dataclasses.fields(AgentEvent) if f.type == "str"]
+    # The dataclass's annotations are strings. `call_tag` is a UUID column, whose digits the
+    # server mints.
+    fields = [
+        f.name for f in dataclasses.fields(AgentEvent) if f.type == "str" and f.name != "call_tag"
+    ]
     assert {"agent", "memory_key", "run_id"} <= set(fields)
     cases = {name: _event(**{name: TEXT}) for name in fields}
     cases["args value"] = _event(args={"name": TEXT})

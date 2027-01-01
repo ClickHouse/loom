@@ -16,7 +16,6 @@ moment once each ran."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -32,6 +31,7 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
+from tests._inner_run import run_inner
 from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.memory_rows import memory_head, projection_row
 from tests.unit.memory_store import pair_read_from
@@ -216,7 +216,8 @@ def test_importing_the_registry_registers_the_hook() -> None:
         "from server.memory.store import lifecycle\n"
         "assert lifecycle._experiment_hook is kind_status._heard\n"
     )
-    subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True)
+    done = run_inner([sys.executable, "-c", code], cwd=REPO_ROOT)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_hook_writes_as_the_requests_principal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -644,9 +645,13 @@ def test_bulk_set_hears_its_batch_once(
     assert heard == [(["note:0", "note:1", "note:2"], [None, None, None])]
 
 
-@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize(
+    ("sent", "landed"),
+    [(False, False), (True, False), (True, True)],
+    ids=["before-send", "unconfirmed", "after-insert"],
+)
 def test_memory_set_hears_its_row_once_it_landed(
-    monkeypatch: pytest.MonkeyPatch, landed: bool
+    monkeypatch: pytest.MonkeyPatch, sent: bool, landed: bool
 ) -> None:
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
@@ -663,7 +668,7 @@ def test_memory_set_hears_its_row_once_it_landed(
 
         return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None, None
 
-    async def unguarded(*_a: Any) -> tuple[bool, None]:
+    async def unguarded(*_a: Any, **_k: Any) -> tuple[bool, None]:
         return False, None
 
     async def expiry(*_a: Any, **_k: Any) -> None:
@@ -673,9 +678,8 @@ def test_memory_set_hears_its_row_once_it_landed(
         return False
 
     async def decided(w: Any, *_a: Any, **_k: Any) -> Any:
-        # The row lands, then a follow-up fails; or the write fails before it.
-        w.memory_row, w.inserted = row, landed
-        raise RuntimeError("the graph follow-up failed")
+        w.memory_row, w.sent, w.inserted = row, sent, landed
+        raise RuntimeError("write or follow-up failed")
 
     async def after_set(rows: Any, heads: Any) -> None:
         heard.append((list(rows), list(heads)))
@@ -690,7 +694,7 @@ def test_memory_set_hears_its_row_once_it_landed(
     monkeypatch.setattr(write.pg, "enabled", lambda: False)
     monkeypatch.setattr(kind_status, "after_set", after_set)
     body = MemorySetInput(org="o", namespace="n", agent="a", memory_key=EXP, value="Ran it")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="write or follow-up failed"):
         asyncio.run(write._memory_set_once(body))
     assert heard == ([([row], [planned])] if landed else [])
 

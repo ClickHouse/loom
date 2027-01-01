@@ -8,6 +8,8 @@ with nothing to share answers as missing."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,6 +50,8 @@ def _row(namespace: str = SHADOW, *entries: str) -> Any:
         session_id="-",
         memory_key="k",
         memory_id="m-kept",
+        memory_type="fact",
+        tags=[],
         version=9,
         char_limit=4000,
         label_set_id=22,
@@ -138,8 +142,10 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert prepared is not None
     assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
     assert prepared.label.reach_removed == ("r9#1:bot",) and prepared.label.item_set_id == 70
-    # The label set is stored before the row, which takes its columns.
-    assert world.recorded == [(T, prepared.label)]
+    # The checks store nothing; the write stores the label set at the row's target right
+    # before the row, which takes its columns (both checked by `test_pin_guard`'s
+    # `test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound[unpinned]`).
+    assert world.recorded == []
     assert prepared.columns == {
         "input_namespaces": ["r1#0"],
         "label_set_id": prepared.label.label_set_id,
@@ -153,7 +159,8 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
 
 
 # Fails when a share's dry run stores the label set, replaces the shared version or writes
-# the row's next version, or answers other parts than the share it previews.
+# the row's next version, answers other parts than the share it previews, or leaves out the
+# pinned rows its share's next version is judged beside.
 @pytest.mark.parametrize("outside", [2, None], ids=["counted", "uncounted"])
 async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
     world: World,
@@ -161,13 +168,19 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
     monkeypatch: pytest.MonkeyPatch,
     outside: int | None,
 ) -> None:
-    from server.memory.app import disclose_row, update
+    from server.memory.app import disclose_row, pin_guard, update
 
     async def revise(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a share's dry run stored a revision")
 
+    guarded: list[tuple[str, Any, bool | None]] = []
+
+    async def relabelled(head: Any, columns: Any, *, ch: Any, items_read: bool | None) -> None:
+        guarded.append((head.memory_id, dict(columns), items_read))
+
     monkeypatch.setattr(update, "get_client", lambda: None)
     monkeypatch.setattr(update, "_update_live_row", revise)
+    monkeypatch.setattr(pin_guard, "refuse_relabelled", relabelled)
     world.outside = outside
     body = MemoryUpdateByIdInput(
         org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
@@ -181,6 +194,47 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
         assert out.withheld.kept_in is None
     assert world.judged == [((world.shared_head,), "text")]
     assert world.recorded == [] and world.superseded == []
+    # The next version it would store, without the kept entry, meets the pin guard with
+    # the share's own settlement of its items.
+    assert [(memory_id, cols["input_namespaces"], read) for memory_id, cols, read in guarded] == [
+        ("m-kept", ["r1#0"], outside is not None)
+    ]
+
+
+# Fails when a share's write judges the row it stores beside the pinned rows without the
+# share's own settlement of its items, which says whether the caller reads the set the row
+# moves to where the request's scope did not check that set.
+@pytest.mark.parametrize("outside", [2, None], ids=["admitted", "not-admitted"])
+async def test_a_shares_write_takes_its_settlement_to_the_pin_guard(
+    world: World,
+    unwritten: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outside: int | None,
+) -> None:
+    from server.memory.api.models_crud import MemoryUpdateByIdOutput
+    from server.memory.app import update
+
+    revisions: list[dict[str, Any]] = []
+
+    async def revise(input: Any, existing: Any, ch: Any, **kw: Any) -> MemoryUpdateByIdOutput:
+        revisions.append(kw)
+        return MemoryUpdateByIdOutput(updated=True)
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    monkeypatch.setattr(update, "_write_revision", revise)
+    unwritten["row"] = SimpleNamespace(**vars(_row()), content_sha256="", entities=[])
+    world.outside = outside
+    out = await update.handle_memory_update_by_id(_input())
+    assert out.updated
+    (kw,) = revisions
+    shared = kw["shared"]
+    assert shared.columns == {
+        "input_namespaces": ["r1#0"],
+        "label_set_id": shared.label.label_set_id,
+    }
+    assert shared.items_read is (outside is not None)
+    # The write, not the share's checks, stores the label set.
+    assert world.recorded == []
 
 
 async def test_a_shares_dry_run_is_refused_as_the_share_is(
@@ -215,6 +269,78 @@ async def test_a_shares_dry_run_over_a_locked_row_is_refused_as_its_write_is(
     with pytest.raises(HTTPException) as raised:
         await update.handle_memory_update_by_id(body)
     assert raised.value.status_code == 423
+    assert world.recorded == [] and world.superseded == []
+
+
+# Fails when the dry run of a share of a kept decision, or a kept row tagged a decision, in
+# the shadow answers a count the share's write refuses, or when the share itself stores the
+# label set before it is refused: a share revises the row where it is stored, and a
+# revision of a kind's row stored in a shadow is refused, so the dashboard offers no Share
+# on it.
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "write"])
+@pytest.mark.parametrize(
+    ("memory_type", "tags"), [("decision", []), ("fact", ["decision"])], ids=["kind", "tagged"]
+)
+async def test_a_share_of_a_kind_row_in_the_shadow_is_refused_and_stores_nothing(
+    world: World,
+    unwritten: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+    dry_run: bool,
+) -> None:
+    from server.core.errors import LabelTooWideError
+    from server.memory.app import update
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    unwritten["row"] = SimpleNamespace(
+        **{**vars(_row()), "memory_type": memory_type, "tags": tags},
+        content_sha256="",
+        entities=[],
+    )
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=dry_run
+    )
+    with pytest.raises(LabelTooWideError) as raised:
+        await update.handle_memory_update_by_id(body)
+    assert (raised.value.extra["cause"], raised.value.extra["namespaces"]) == ("record", [])
+    assert world.recorded == [] and world.superseded == []
+
+
+# Fails when a share refused by a check its write runs, a lock on the row's value or a stale
+# `if_match_sha256`, has stored the label set of the row's next version, which then serves
+# no row: the write stores it right before the row, after every refusal.
+@pytest.mark.parametrize("refused", ["locked", "stale"])
+async def test_a_share_refused_at_its_write_stores_no_label_set(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    from fastapi import HTTPException
+
+    from server.memory.app import update
+
+    @contextlib.asynccontextmanager
+    async def hold(*_: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    # A conditional write holds the key's lock while it reads the head again.
+    monkeypatch.setattr(update.key_write_lock.key_write_locks, "hold", hold)
+    monkeypatch.setattr(update, "key_in_namespace", lambda row: None)
+    fields: dict[str, Any] = {
+        "content_sha256": "",
+        "entities": [],
+        "value": "plan",
+        "sensitivity": "",
+    }
+    if refused == "locked":
+        fields |= {"lock_mode": "read_only", "lock_until": None}
+    unwritten["row"] = SimpleNamespace(**vars(_row()), **fields)
+    stale = {"if_match_sha256": "0" * 64} if refused == "stale" else {}
+    body = MemoryUpdateByIdInput(org=ORG, memory_id="m-kept", per_item_outcome="labelled", **stale)
+    with pytest.raises(HTTPException) as raised:
+        await update.handle_memory_update_by_id(body)
+    answered = (raised.value.status_code, raised.value.detail["code"])
+    assert answered == ((423, "LOCKED") if refused == "locked" else (409, "PRECONDITION_FAILED"))
     assert world.recorded == [] and world.superseded == []
 
 

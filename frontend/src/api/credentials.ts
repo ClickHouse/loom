@@ -18,7 +18,8 @@ export type CredentialKind =
   | "signing_key"
   | "model_provider"
   | "service_secret"
-  | "audit_key";
+  | "audit_key"
+  | "embedding_route";
 
 export type HolderKind = "source" | "repository" | "registration" | "query_history_registration" | "tracker_source";
 
