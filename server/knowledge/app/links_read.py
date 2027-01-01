@@ -346,7 +346,9 @@ def _row_label(kept: Mapping[str, Any] | None, read: Titled | None) -> dict[str,
     none, so the record takes what any row of its namespace could carry
     (`Served.fallback_shadows`, `fallback_targets`): a revision stored between the label
     check and the titles read, whose title the reply serves, or a namespace whose rows the
-    condition leaves none out, where the label check reads nothing."""
+    condition leaves none out in an org that holds no labelled row, where the label check
+    reads nothing. In an org that may hold one the check reads every replacer's row, so
+    its own label columns are noted."""
     if kept is None or (read is not None and read.version != int(kept.get("version") or 0)):
         return {"label_set_id": None, "reach_removed": None}
     return {"label_set_id": kept.get("label_set_id"), "reach_removed": kept.get("reach_removed")}
@@ -375,7 +377,7 @@ async def _label_judged(
     hidden: set[str] = set()
     try:
         for part in ch_params.chunks(uris):
-            rows, out = await documents.label_judged(org, namespace, part, moved=True)
+            rows, out = await documents.label_judged(org, namespace, part, deleted_heads=True)
             kept |= rows
             hidden |= out
     except Exception:  # noqa: BLE001 — a replacer no check judged is hidden, never fails the page

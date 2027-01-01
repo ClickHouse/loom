@@ -679,8 +679,8 @@ neither is the tombstone a labelled write left when it moved the copy into the d
 shadow under a set the caller does not read. Its rule is refused as `unknown_document`,
 as one on an address that holds nothing, before any copy is read, counted, sampled or
 deleted (`sources.document_addresses_in` with `scope`, through `documents.label_hidden`
-with `moved`). A form of a Drive or Slack link that names
-such a copy is passed over for the next form, as a form with no copy is. The same holds
+with `deleted_heads`). A form of a Drive or Slack link that names such a copy is passed
+over for the next form, as a form with no copy is. The same holds
 when a stored rule is sent again to finish its removal: the governance pass, which reads
 every copy, still sweeps it ([labels](labels.md#reading-a-shadow)).
 
