@@ -581,6 +581,29 @@ def test_a_payload_an_older_build_wrote_reads_back_and_is_written_the_same() -> 
     assert cb.payload(turns) == cb.payload({"discussion_turns": _LOGGED_ROWS["discussion_turns"]})
 
 
+def test_a_payloads_heads_are_read_alone_a_row_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when reading a payload's heads parses a table after them, or a table in one
+    call: a take that parsed the whole log of 100 long documents, mostly postings, held the
+    loop for half a second. A key named `heads` inside a row is not the table."""
+    parsed: list[Any] = []
+
+    class Recording(json.JSONDecoder):
+        def raw_decode(self, s: str, idx: int = 0) -> tuple[Any, int]:
+            found = super().raw_decode(s, idx)
+            parsed.append(found[0])
+            return found
+
+    monkeypatch.setattr(cb, "_DECODER", Recording())
+    assert cb.heads_of(_OLD_PAYLOAD) == _LOGGED_ROWS["heads"]
+    assert not [p for p in parsed if isinstance(p, list)]
+    # A table after the heads is never parsed: one cut short reads the same.
+    before = cb.payload({t: rows for t, rows in _LOGGED_ROWS.items() if t <= "heads"})
+    assert cb.heads_of(before[:-1] + ',"postings":[{"cut') == _LOGGED_ROWS["heads"]
+    nested = {"document_parses": [{"counts": {"heads": [1]}}], "segments": [{"chunk": 0}]}
+    assert cb.heads_of(cb.payload(nested)) == []
+    assert cb.heads_of("{}") == []
+
+
 def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
     postings, _ = cp.posting_rows(
         org_id=7,
@@ -1040,12 +1063,12 @@ async def test_each_cpu_step_of_a_batch_runs_on_the_build_thread(
     assert ran == dict.fromkeys(ran, {"loom-content-build_0"})
 
 
-async def test_a_take_decodes_the_batch_it_closes_on_the_build_thread(
+async def test_a_take_reads_the_heads_of_the_batch_it_closes_on_the_build_thread(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a take decodes the log of the batch a previous holder left open on the
-    event loop: a batch of 100 long documents logs about 50 MB, near a second to decode."""
-    ran = _threads_of(monkeypatch, (cb, "rows_of"))
+    """Fails when a take reads the heads of the batch a previous holder left open on the
+    event loop: the tables before them are parsed there too (`cb.heads_of`)."""
+    ran = _threads_of(monkeypatch, (cb, "heads_of"))
     _epochs(monkeypatch, own=4, top=4)
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
@@ -1054,7 +1077,7 @@ async def test_a_take_decodes_the_batch_it_closes_on_the_build_thread(
     )
     fakes.held = {(KEY, 200): at}
     await cw._open_epoch(_bucket(), "shard")  # type: ignore[arg-type]
-    assert ran == {"rows_of": {"loom-content-build_0"}}
+    assert ran == {"heads_of": {"loom-content-build_0"}}
 
 
 async def test_eight_batches_of_long_documents_leave_the_loop_free_while_they_build(

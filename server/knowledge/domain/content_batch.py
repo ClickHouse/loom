@@ -882,10 +882,45 @@ def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
 
 def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     """The rows a batch log's payload holds, by table, as the batch inserted them."""
-    return {
-        table: [{k: _value(v) for k, v in r.items()} for r in found]
-        for table, found in json.loads(text).items()
-    }
+    return {table: _rows(found) for table, found in json.loads(text).items()}
+
+
+def _rows(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: _value(v) for k, v in r.items()} for r in found]
+
+
+_DECODER: Final = json.JSONDecoder()
+
+
+def heads_of(text: str) -> list[dict[str, Any]]:
+    """`rows_of(text).get("heads", [])`, reading no table after the heads. A payload holds
+    its tables in sorted order and without spaces, so the postings and pairs, most of a
+    large payload, come after the heads and are never parsed. The tables before them are
+    parsed a row a call: one call holds the GIL, and on the build thread the event loop
+    takes it back between two."""
+    at = 1
+    while text.startswith('"', at):
+        table, at = _DECODER.raw_decode(text, at)
+        found, at = _array_at(text, at + 1)
+        if table == "heads":
+            return _rows(found)
+        if table > "heads":
+            break
+        at += 1
+    return []
+
+
+def _array_at(text: str, at: int) -> tuple[list[Any], int]:
+    """The JSON array that starts at `at` in `text`, parsed an item a call, and the index
+    just past it."""
+    items = []
+    at += 1
+    while text[at] != "]":
+        item, at = _DECODER.raw_decode(text, at)
+        items.append(item)
+        if text[at] == ",":
+            at += 1
+    return items, at + 1
 
 
 def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[Sequence[Mapping[str, Any]]]:

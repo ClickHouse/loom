@@ -1974,22 +1974,18 @@ def _insert_data(
     walked, or every cell when the types are unknown. Tuples, not lists: the garbage
     collector stops tracking a tuple of plain values at its first pass, so the rows of a
     large insert in flight add nothing to every full collection's walk."""
-    if len(columns) > 1:
-        get = itemgetter(*columns)
-        data = [get(r) for r in rows]
-    else:
-        data = [tuple(r[c] for c in columns) for r in rows]
     if type_names is None:
         timed = list(range(len(columns)))
     else:
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
-    if not timed:
-        return data
-    lists = [list(values) for values in data]
+    if not timed and len(columns) > 1:
+        get = itemgetter(*columns)
+        return [get(r) for r in rows]
+    # Column by column: each timed column converts in one pass, and zip builds the tuples.
+    values = [[r[c] for r in rows] for c in columns]
     for i in timed:
-        for values in lists:
-            values[i] = as_utc_instant(values[i])
-    return [tuple(values) for values in lists]
+        values[i] = [as_utc_instant(v) for v in values[i]]
+    return list(zip(*values, strict=True))
 
 
 # Not a setting: the rows `_value_lists` checks and converts between two turns of the event

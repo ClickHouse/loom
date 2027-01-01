@@ -427,6 +427,7 @@ def test_an_inserts_value_rows_drop_out_of_the_collectors_walk(
     rows = [{"a": i, "b": str(i), "t": datetime(2026, 1, 1)} for i in range(3)]
     data = ch_mod._insert_data(rows, columns, types)
     assert [len(values) for values in data] == [len(columns)] * 3
+    assert [values[0] for values in data] == [0, 1, 2]
     gc.collect()
     assert [gc.is_tracked(values) for values in data] == [False] * 3
 

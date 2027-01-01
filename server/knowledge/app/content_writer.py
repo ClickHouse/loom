@@ -845,7 +845,7 @@ async def close_batch(
     `last` is older than `own`, the bucket's epoch before `b`'s, the closing row of `own`
     (`_end_epoch`)."""
     close_at = cb.head_version(b.epoch, 0)
-    heads = (await _off_loop(cb.rows_of, last.payload)).get("heads", [])
+    heads = await _off_loop(cb.heads_of, last.payload)
     outcome = await _outcome(b, shard, heads, last.head_version, close_at)
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
@@ -1473,12 +1473,12 @@ def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_ver
 
 async def _off_loop[T](build: Callable[..., T], *args: Any) -> T:
     """`build(*args)` on the build thread, awaited: one step of a batch's build, a
-    document's rows, the log's payload or the grouping of its inserts. Pure Python there
-    hands the GIL back to the loop within the interpreter's switch interval, and no step
-    makes a long call that holds it (`cb.payload` encodes its rows in slices). Nothing on
-    the loop touches the rows a step builds until it is awaited. A cancelled awaiter
-    leaves its step running on the thread; the rows it builds belong to the cancelled batch,
-    which nothing reads again."""
+    document's rows, the log's payload, the grouping of its inserts or the heads of a batch
+    a take closes. Pure Python there hands the GIL back to the loop within the interpreter's
+    switch interval, and no step makes a long call that holds it (`cb.payload` encodes its
+    rows in slices, `cb.heads_of` parses a row a call). Nothing on the loop touches the rows
+    a step builds until it is awaited. A cancelled awaiter leaves its step running on the
+    thread; the rows it builds belong to the cancelled batch, which nothing reads again."""
     return await asyncio.get_running_loop().run_in_executor(_BUILDS, build, *args)
 
 
