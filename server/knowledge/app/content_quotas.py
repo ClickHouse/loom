@@ -27,9 +27,10 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 from server.core import background, ch, content_directory, org_quota, tenant_pool
+from server.core.errors import QuotaExceededError
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.content_batch import Entry, Refusal, StoredHead
@@ -175,6 +176,25 @@ def refused(
         for e, r in zip(entries, refusals, strict=True)
     ]
     return cm.past_quota(usage, limits(org), adds)
+
+
+def exceeded(org: str, refusal: Refusal, e: Entry) -> QuotaExceededError:
+    """The 409 `QUOTA_EXCEEDED` a batch's quota refusal of `e` answers: the unit it would
+    pass, the org's limit on it, its usage as this process counts it and what `e` adds."""
+    usage = _usage_in(_of(org), store.this_hour()) or cm.Usage()
+    limit = limits(org)
+    unit = refusal.value.removeprefix("quota_exceeded:")
+    counts = {
+        Refusal.QUOTA_DOCUMENTS: (limit.documents, usage.documents, 1),
+        Refusal.QUOTA_STORED_BYTES: (limit.stored_bytes, usage.stored_bytes, cm.entry_bytes(e)),
+        Refusal.QUOTA_WRITTEN_BYTES: (
+            limit.written_bytes_per_hour,
+            usage.written_bytes,
+            cm.entry_bytes(e),
+        ),
+    }
+    held, used, adding = counts[refusal]
+    return QuotaExceededError(unit, held, used, adding, datetime.now(UTC).isoformat())
 
 
 def last_read(org: str) -> int:

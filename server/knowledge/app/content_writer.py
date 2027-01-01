@@ -1386,12 +1386,12 @@ async def _keys(
     entries: Sequence[Entry],
     docs: Mapping[bytes, list[StoredHead]],
 ) -> tuple[source_keys.BatchKeys, HeldSet | None]:
-    """Step 2: the key that seals each write's new version, the keys of the stored
-    versions the batch opens (the live version a write reuses vectors from, the version a
-    sealed metadata change seals again) and the namespace's active holds, in one
-    statement; a new address's key, made by Postgres, in one more. A stored version whose
-    source key is gone opens through a legal hold's `held_keys` row on the shard, read only
-    when there is one. Holds None: more were active than a build takes, or one did not
+    """Step 2: the key that seals each write's new version, the keys of the stored versions
+    the batch opens (the live version a write reuses vectors from, the version a sealed
+    metadata change or a carry of sealed rows seals under) and the namespace's active holds,
+    in one statement; a new address's key, made by Postgres, in one more. A stored version
+    whose source key is gone opens through a legal hold's `held_keys` row on the shard, read
+    only when there is one. Holds None: more were active than a build takes, or one did not
     parse, so every document is held."""
     addresses = {_address(b, e) for e in entries if e.op is Op.WRITE}
     opened: list[StoredHead] = []
@@ -1399,7 +1399,7 @@ async def _keys(
         own = docs.get(e.doc_key, [])
         if e.op is Op.WRITE and (live := _live(own)) is not None:
             opened.append(live)
-        elif e.op is not Op.WRITE and e.sealed:
+        elif e.op is not Op.WRITE and (e.sealed or _carry_seals(e)):
             opened.append(_version(own, e.content_version))
     if not entries:
         return source_keys.BatchKeys({}, {}, []), None
@@ -1446,14 +1446,19 @@ def _document_key(
 
 
 def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.BatchKeys) -> bool:
-    """Whether a key `e` needs was not read, its source's keys deleted: the key that seals
-    a write's new version, or the key of the stored version a sealed head change seals
-    again. An erasure step needs none."""
+    """Whether a key `e` needs was not read, its source's keys deleted: the key that seals a
+    write's new version, or the key of the stored version a sealed head change or a carry of
+    sealed rows seals under. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.erasure or not e.sealed:
+    if e.erasure or not (e.sealed or _carry_seals(e)):
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
+
+
+def _carry_seals(e: Entry) -> bool:
+    """Whether a row `e` carries holds a column sealed under its version's document key."""
+    return any(cb.seals(table, r) for table, found in e.rows.items() for r in found)
 
 
 def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_version: int) -> str:
@@ -1539,7 +1544,9 @@ async def _build(
         if e.op is Op.WRITE:
             built.add(next(written))
         elif e.op is Op.CARRY:
-            _carry(b, built, e, e.content_version)
+            own = docs.get(e.doc_key, [])
+            key = _document_key(b, _version(own, e.content_version), keys)
+            _carry(b, built, e, e.content_version, key)
         else:
             _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
         built.rows["sync_entries"] += [{**r, **b.ids(), **b.names()} for r in e.sync]
@@ -1752,7 +1759,7 @@ async def _new_version(
             built.rows["embed_queue"] += [
                 {**ident, **who, "chunk": c.chunk, "model": model, **at} for c in unembedded
             ]
-    _carry(b, built, e, cv)
+    _carry(b, built, e, cv, doc)
     head = {
         **e.head,
         **ident,
@@ -1783,13 +1790,24 @@ def _embeds(b: Bucket, e: Entry) -> bool:
     return embed_controls.of(b.entry.org).embeds(e.changed_at or now, e.source_id, now)
 
 
-def _carry(b: Bucket, built: _Built, e: Entry, content_version: int) -> None:
+def _carry(
+    b: Bucket,
+    built: _Built,
+    e: Entry,
+    content_version: int,
+    key: content_seal.DocumentKey | None,
+) -> None:
     """The rows `e` carries, each with the version columns of `content_version` that its
-    table takes (`cb.CARRIED`)."""
+    table takes (`cb.CARRIED`), their sealed columns sealed under the version's document key
+    `key` (`cb.seal_carried`; step 2 refused a carry whose key was not read)."""
     ident = {"doc_key": e.doc_key, "content_version": content_version}
+    org_id, ns_id = b.entry.org_id, b.entry.ns_id
     for table, carried in e.rows.items():
         filled = {c: ident[c] for c in cb.CARRIED[table]}
-        built.rows[table] += [{**r, **b.ids(), **b.names(), **filled} for r in carried]
+        built.rows[table] += [
+            cb.seal_carried(table, {**r, **b.ids(), **b.names(), **filled}, key, org_id, ns_id)
+            for r in carried
+        ]
 
 
 def _moved(
