@@ -1473,7 +1473,10 @@ async def _served_edges(
       a move stored the row in a set of the shadow the caller does not read, whether the
       tombstone it left here stays or the retention window removed it. A `deleted` edge
       counts unless its label names another namespace than its own; a label not known
-      counts.
+      counts. An edge with no row left is judged by its recorded label the same way: a
+      purge records it on the key's edges before any delete, so a decision whose rows a
+      purge took from the shadow counts neither while its edges wait for the confirm nor
+      after it.
     - Elsewhere no row is in a shadow and no label names one, so the read is left as it is.
 
     Each version of the rows read carries its label, so the condition is applied after the
@@ -1485,7 +1488,8 @@ async def _served_edges(
         purges = f"(empty(purged_label.namespace) OR {_admitted_purges(scope, params)})"
         served = (
             f"((memory_key, memory_id) IN ({_SERVED_ROWS})"
-            f" OR (memory_key, memory_id) NOT IN ({_stored_rows(namespace, params)}))"
+            f" OR ((memory_key, memory_id) NOT IN ({_stored_rows(namespace, params)})"
+            f" AND {purges}))"
         )
     else:
         return sql.replace("/*served*/", "")
