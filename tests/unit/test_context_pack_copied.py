@@ -177,7 +177,7 @@ def _procedures(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
     )
 
     async def _match(inp: Any) -> Any:
-        return NS(matches=[match])
+        return NS(matches=[match], _stale_dropped=0)
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _match)
     out = _pack(query="ship the release", only_sections=["procedures"])

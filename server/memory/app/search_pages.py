@@ -369,6 +369,7 @@ def encode_page(
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
     reviewed_only: bool = False,
+    exclude_stale: bool = False,
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
     entity_type: str | None = None,
@@ -382,7 +383,8 @@ def encode_page(
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
-    every page of it checks its rows again; the key is written only then. `date_window`:
+    every page of it checks its rows again; the key is written only then. `exclude_stale`:
+    the same for a search that left out the memories whose code changed. `date_window`:
     the `since` and `until` the tail was kept inside (`parked_window`), written only when
     the search named one. `tag_filter`: the hard tag filter the tail was kept by, as
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
@@ -421,6 +423,8 @@ def encode_page(
         page["degraded"] = list(degraded)
     if reviewed_only:
         page["reviewed_only"] = True
+    if exclude_stale:
+        page["exclude_stale"] = True
     if date_window is not None:
         page["date_window"] = date_window
     page["tag_filter"] = tag_filter
@@ -481,6 +485,7 @@ async def park_cut_hits(
         namespaces_skipped=namespaces_skipped,
         degraded=degraded,
         reviewed_only=filters.reviewed_only,
+        exclude_stale=filters.exclude_stale,
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
         entity_type=filters.entity_type,
@@ -531,6 +536,7 @@ def memory_search_parker(
             output.parked_tag_filter(input),
             input.entity_type,
             tuple(input.demote_tags),
+            input.exclude_stale,
         )
         return await park_cut_hits(
             dropped=result.results[kept:],

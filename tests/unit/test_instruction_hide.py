@@ -636,12 +636,15 @@ async def test_a_canonical_seated_for_its_duplicate_is_left_out(
     async def nothing(*_: Any) -> None:
         return None
 
+    async def none_withheld(*_: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(memory_repo, "status_by_rows", statuses)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonicals)
     monkeypatch.setattr(assemble, "annotate_pool_superseded", nothing)
     monkeypatch.setattr(assemble, "_enforce_hard_tag_filter", keep)
-    monkeypatch.setattr(code_link_reads, "annotate_hits", nothing)
+    monkeypatch.setattr(code_link_reads, "annotate_hits", none_withheld)
 
     def pool() -> SimpleNamespace:
         hits = []
@@ -658,7 +661,14 @@ async def test_a_canonical_seated_for_its_duplicate_is_left_out(
             hit._row_identity, hit._row_content_sha256 = ("a", "-", "-"), sha
             hits.append(hit)
         search = MemorySearchInput(org=ORG, namespace=NS, agent="a", query="q", top_k=3)
-        return SimpleNamespace(input=search, all_hits=hits, actual_work={}, namespaces=[NS])
+        return SimpleNamespace(
+            input=search,
+            all_hits=hits,
+            actual_work={},
+            namespaces=[NS],
+            stale_dropped=0,
+            stale_versions={},
+        )
 
     store.refs = [_ref()]
     plain = pool()

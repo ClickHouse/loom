@@ -191,7 +191,7 @@ async def test_a_procedure_entry_names_the_class_its_guidance_reads(
     assert matches[2].use_guidance.source_class == "unknown"
 
     async def handle(_inp: Any) -> Any:
-        return SimpleNamespace(matches=matches)
+        return SimpleNamespace(matches=matches, _stale_dropped=0)
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", handle)
     fill = stack._StackFill(budget=1000)

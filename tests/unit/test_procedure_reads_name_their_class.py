@@ -153,7 +153,7 @@ def _stub_rows(
     `without`; `high` leaves the row out of that read, as for a row labelled high."""
 
     async def _search(_inp: Any) -> Any:
-        return NS(results=[NS(namespace="ns", memory_key=KEY, similarity=0.9)])
+        return NS(results=[NS(namespace="ns", memory_key=KEY, similarity=0.9)], stale_dropped=0)
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
         if high:
@@ -403,7 +403,7 @@ def _listed(monkeypatch: pytest.MonkeyPatch, named_by_list: str) -> None:
             created_at=AT,
             source_class=named_by_list,
         )
-        return NS(entries=[entry])
+        return NS(entries=[entry], stale_dropped=0)
 
     monkeypatch.setattr("server.memory.app.query.handle_memory_list", _list)
 

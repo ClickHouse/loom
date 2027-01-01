@@ -82,7 +82,7 @@ def _stub_all_but_the_stack(monkeypatch: pytest.MonkeyPatch, entries: list[Any])
         install_pack_target(monkeypatch, target, _dead)
 
     async def _stack(*a: Any, **k: Any) -> Any:
-        return NS(entries=entries, tokens_used=0, tokens_budget=0, truncated=False)
+        return NS(entries=entries, stale_dropped=0, tokens_used=0, tokens_budget=0, truncated=False)
 
     install_pack_stack(monkeypatch, _stack)
 

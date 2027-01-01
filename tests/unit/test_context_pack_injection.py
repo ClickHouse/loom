@@ -139,7 +139,9 @@ def _two_procedures(mine: str) -> Any:
             actor=actor,
         )
 
-    return NS(matches=[_p("teammates", "human:mallory@example.com"), _p("mine", mine)])
+    return NS(
+        matches=[_p("teammates", "human:mallory@example.com"), _p("mine", mine)], _stale_dropped=0
+    )
 
 
 @pytest.mark.parametrize("mode", ["startup", "task"])
@@ -704,7 +706,9 @@ def test_a_mined_procedure_under_the_callers_user_id_is_not_theirs(
     from server.memory.app.procedure import handle_procedure_match, own_procedures
 
     async def _search(inp: Any) -> Any:
-        return NS(results=[NS(namespace="ns", memory_key="p:ship", similarity=0.9)])
+        return NS(
+            results=[NS(namespace="ns", memory_key="p:ship", similarity=0.9)], stale_dropped=0
+        )
 
     async def _rows(*a: Any, **k: Any) -> list[Any]:
         row = memory_repo.MemoryRow(

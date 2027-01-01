@@ -622,6 +622,9 @@ class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     seed_query: str = ""
     # Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section.
     procedure_limit: int = Field(default=3, ge=0, le=20)
+    # Not on the wire: the `exclude_stale` of the context.pack this stack is a section of.
+    # None (memory.stack itself) leaves out no recent memory for stale code.
+    _exclude_stale: bool | None = PrivateAttr(default=None)
 
 
 class _StackEntry(DecisionTrustOptional, KindStateOptional):
@@ -684,5 +687,6 @@ class MemoryStackOutput(AudienceEcho):
     section_counts: dict[str, int]  # how many entries per section
     # Rows the read selected that the memory authority no longer serves at the revision
     # read (rewritten, retired, deleted, redacted or expired since): dropped with no
-    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    # refill, so a short answer says why. The memories the procedure match left out, for
+    # stale code among them (`retire_stale`), count too.
     stale_dropped: int = 0

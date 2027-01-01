@@ -31,7 +31,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core.background import create_deferred_task, gather_or_cancel
+from server.core.background import create_deferred_task, gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import NoRoom, pool_has_room, stops_when_cut
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
@@ -41,6 +41,7 @@ from server.memory.api.models_search import (
     _MemorySearchHit,
 )
 from server.memory.app import retrieval, scan_ceiling
+from server.memory.app.code_link_reads import stale_hits
 from server.memory.app.instruction_hide import count_stated, drop_stated
 from server.memory.app.search import date_window, pg_validation, type_check, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
@@ -429,9 +430,10 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     rows: dict[int, dict[str, Any]] = {}
     if hits:
         try:
-            rows = await asyncio.wait_for(
-                current_rows(input, hits, read.types, output.type_check), deadline - loop.time()
+            rows, withheld = await asyncio.wait_for(
+                fresh_rows(input, hits, read.types, output.type_check), deadline - loop.time()
             )
+            output.stale_dropped += withheld
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
@@ -453,6 +455,22 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         "taken_up_namespaces": len(searched),
     }
     count_stated(output.retrieval_work, stated)
+
+
+async def fresh_rows(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    types: type_check.TypeScope | None = None,
+    answer: TypeCheck | None = None,
+) -> tuple[dict[int, dict[str, Any]], int]:
+    """`current_rows` less the hits left out for stale code (`stale_hits`), read beside it,
+    and how many those are."""
+    rows, stale = await gather_pair_or_cancel(
+        current_rows(input, hits, types, answer),
+        stale_hits(input, hits, exclude_stale=input.exclude_stale),
+    )
+    fresh = {i: row for i, row in rows.items() if not stale[i]}
+    return fresh, len(rows) - len(fresh)
 
 
 async def current_rows(

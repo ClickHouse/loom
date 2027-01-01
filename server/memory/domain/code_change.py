@@ -12,6 +12,13 @@ what reads do:
                             against the new code by the LLM: one that still holds
                             is re-anchored, a contradicted one gets a suggested
                             correction on its link
+  retire_stale              search, `memory.for_file` and `context.pack` leave out a
+                            memory with a changed, unresolved or missing link, and
+                            count it in `stale_dropped`; `memory.get`, `memory.list`
+                            and `namespace.worklist` still show it
+
+`exclude_stale` on one of those three reads applies `retire_stale` to that read alone,
+whatever the namespace's policy is.
 
 Under every policy, a memory that a search still serves ranks lower than its match
 (`rank_down`) on its first page when its worst link is changed, unresolved or missing.
@@ -87,9 +94,9 @@ UNCHECKED: Literal["unknown"] = "unknown"
 NOT_COMPARED = "Loom shows no code comparison for memories marked unlinked"
 INDEXED = "code_state and rev describe the repository as indexed, not your checkout"
 
-CodeChangePolicy = Literal["retire_removed", "flag", "revise"]
+CodeChangePolicy = Literal["retire_removed", "flag", "revise", "retire_stale"]
 POLICIES: tuple[CodeChangePolicy, ...] = get_args(CodeChangePolicy)
-RETIRE_REMOVED, FLAG, REVISE = POLICIES
+RETIRE_REMOVED, FLAG, REVISE, RETIRE_STALE = POLICIES
 
 
 def policy_of(raw: str) -> CodeChangePolicy:
@@ -596,5 +603,8 @@ def held(row: Mapping[str, Any]) -> bool:
 
 def hidden(states: Sequence[str], complete: bool, policy: str, is_held: bool) -> bool:
     """Search leaves the memory out: all its code is gone, no link was cut by the caps,
-    and neither a `flag` policy nor a person's hold keeps it."""
+    and neither a `flag` policy nor a person's hold keeps it. Under `retire_stale` one
+    stale link is enough, whatever the caps cut."""
+    if policy == RETIRE_STALE:
+        return not is_held and any(s in STALE for s in states)
     return policy != FLAG and not is_held and complete and code_removed(states)

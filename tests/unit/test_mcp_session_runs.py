@@ -284,7 +284,7 @@ def test_a_procedure_match_files_its_search_under_the_sessions_run(
     async def search(search_in: Any) -> Any:
         filed_under.append(run_context.ledger_run_for(search_in.run_id))
         telemetry._schedule_exposure(search_in, [SimpleNamespace(memory_key="procedure_rollback")])
-        return SimpleNamespace(results=[])
+        return SimpleNamespace(results=[], stale_dropped=0)
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
 

@@ -80,6 +80,7 @@ def _dead_other_sections(monkeypatch: pytest.MonkeyPatch) -> None:
             labels=[],
             section_count=0,
             entries=[],
+            stale_dropped=0,
             tokens_used=0,
             tokens_budget=0,
             truncated=False,

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -22,7 +22,13 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.api.models_upstream import UpstreamFlag
-from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.code_link_reads import (
+    guidance_code_states,
+    ident_of,
+    stale_memories,
+    withheld_depth,
+    withholding_namespaces,
+)
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
     ROW_PEOPLE_WIRE,
@@ -190,7 +196,8 @@ async def _recall_guidance(
 @dataclass
 class _StackFill:
     """The bundle as it fills: entries, tokens used against the budget, whether a
-    section was cut, and how many selected rows the head filter dropped."""
+    section was cut, and how many selected rows the head filter dropped or stale code
+    withheld."""
 
     budget: int
     entries: list[_StackEntry] = field(default_factory=list)
@@ -387,6 +394,13 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "repo_tags": list(current_request_repos()),
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
+    withholding: Collection[str] = ()
+    if input._exclude_stale is not None:
+        # A pinned row is held, so the section before this one withholds none.
+        withholding = await withholding_namespaces(
+            input.org, [input.namespace], exclude_stale=input._exclude_stale, op="context.pack"
+        )
+        params["lim"] = withheld_depth(params["lim"], withholding)
     scope = scope_and(request_scope(), params)
     label = await request_work.scope_and_withhold(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
@@ -449,6 +463,13 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         """,
         params=params,
     )
+    if withholding:
+        stale = await stale_memories(
+            input.org, map(ident_of, recent_rows), withholding, op="context.pack"
+        )
+        fill.stale_dropped += len(stale)
+        fresh = [r for r in recent_rows if ident_of(r) not in stale]
+        recent_rows = fresh[: int(input.recent_limit)]
     await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
     recent_rows, dropped = await current_file_rows(input.org, recent_rows, requested=True)
@@ -526,7 +547,9 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         )
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
         match_input._repo_tags = current_request_repos()
+        match_input._exclude_stale = bool(input._exclude_stale)
         pm_out = await handle_procedure_match(match_input)
+        fill.stale_dropped += pm_out._stale_dropped
         for m in own_procedures(list(pm_out.matches), input.org):
             steps_text = "\n".join(m.steps) if m.steps else ""
             val = (f"{m.situation}\n{steps_text}").strip()

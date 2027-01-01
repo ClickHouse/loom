@@ -543,6 +543,54 @@ async def test_grep_keeps_visible_lessons_ahead_of_ineligible_links(
     }
 
 
+async def test_retire_stale_leaves_out_changed_code_and_the_flag_does_so_for_one_read(env) -> None:
+    """Fails when a read serves a memory whose code changed under `retire_stale` or with
+    `exclude_stale`, or when a read by name loses it."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_crud import MemoryGetInput, MemoryListInput
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.for_file import handle_memory_for_file
+    from server.memory.app.handlers import handle_memory_get
+    from server.memory.app.query import handle_memory_list
+
+    path = "src/widgets/reader.py"
+    c1 = env.commit({path: _READER, "src/widgets/util.py": _UTIL})
+    await _index(TRUNK, env, c1, [path, "src/widgets/util.py"])
+    await _remember(MEM, "fetch-retry", "`fetch_page` retries on code 115", files=[path])
+    await _remember(MEM, "fetch-pinned", "`fetch_page` reads one page", files=[path], pinned=True)
+    await _remember(MEM, "reader-leak", "`Reader.read_rows` leaks its buffer", files=[path])
+    await _pass()
+    c2 = env.commit({path: _READER.replace("return url", "return url.strip()")})
+    await _index(TRUNK, env, c2, [path])
+    await _pass()
+
+    async def reads(**kw: Any) -> tuple[set[str], set[str], str, int]:
+        at = {"org": ORG, "namespace": MEM, "agent": "claude-code"}
+        found = await _search(MEM, "fetch_page retries on a code", **kw)
+        hook = await handle_memory_for_file(MemoryForFileInput(**at, path=path, **kw))
+        pack = await handle_context_pack(ContextPackInput(**at, mode="startup", **kw))
+        assert bool(hook.stale_dropped) == bool(pack.stale_dropped)
+        return set(found), {h.memory_key for h in hook.hits}, pack.rendered, hook.stale_dropped
+
+    kept = {"fetch-pinned", "reader-leak"}
+    found, listed, packed, dropped = await reads()
+    assert "fetch-retry" in found and listed == kept | {"fetch-retry"} and dropped == 0
+    assert "retries on code 115" in packed
+    asked = await reads(exclude_stale=True)
+    await _set_policy(MEM, "retire_stale")
+    for found, listed, packed, dropped in (asked, await reads()):
+        assert "fetch-retry" not in found and "fetch-pinned" in found
+        assert listed == kept and dropped == 1
+        assert "retries on code 115" not in packed and "reads one page" in packed
+    got = await handle_memory_get(
+        MemoryGetInput(org=ORG, namespace=MEM, agent="claude-code", memory_key="fetch-retry")
+    )
+    assert got.found
+    rows = await handle_memory_list(MemoryListInput(org=ORG, namespace=MEM, agent="claude-code"))
+    assert "fetch-retry" in {r.memory_key for r in rows.entries}
+
+
 async def test_memories_follow_their_code(env, monkeypatch) -> None:
     from server.memory.app import code_link_judge
 

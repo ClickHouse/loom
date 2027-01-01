@@ -130,6 +130,8 @@ def asked(op: str, input: Any) -> Instants | None:
             "quality_filter": getattr(input, "quality_filter", False),
             "min_similarity": getattr(input, "min_similarity", None) is not None,
             "min_body_chars": getattr(input, "min_body_chars", 0),
+            # A link's state is of the code as indexed now.
+            "exclude_stale": getattr(input, "exclude_stale", False),
             "source_span_chars": input.source_span_chars,
             # A window dates today's rows; a search at another time reads versions.
             "since": getattr(input, "since", None) is not None,

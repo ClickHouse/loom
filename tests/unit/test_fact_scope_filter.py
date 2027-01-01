@@ -530,7 +530,7 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
     async def search(inp: Any) -> Any:
         searched.append(inp._repo_tags)
         hits = [SimpleNamespace(namespace="ns", memory_key=k, similarity=0.9) for k in rows]
-        return SimpleNamespace(results=hits)
+        return SimpleNamespace(results=hits, stale_dropped=0)
 
     async def by_keys(_identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [rows[k] for k in keys]
@@ -571,7 +571,7 @@ async def test_a_procedure_left_out_gives_its_place_to_the_next(
 
     async def search(inp: Any) -> Any:
         hits = [SimpleNamespace(namespace="ns", memory_key=k, similarity=0.9) for k in rows]
-        return SimpleNamespace(results=hits[: inp.top_k])
+        return SimpleNamespace(results=hits[: inp.top_k], stale_dropped=0)
 
     async def by_keys(_identity: Any, keys: list[str], **_: Any) -> list[Any]:
         return [rows[k] for k in keys]

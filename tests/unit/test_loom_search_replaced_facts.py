@@ -320,6 +320,7 @@ async def test_a_stale_rows_place_goes_to_the_row_that_holds_not_to_the_one_it_r
         ctx: Any = SimpleNamespace(
             input=SimpleNamespace(org="o", namespace=HOME),
             final_hits=page,
+            stale_versions={},
             page_tail=tail,
             candidates_total=4,
             candidate_notes=set(),

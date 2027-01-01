@@ -370,9 +370,10 @@ def test_a_lesson_under_the_floor_is_neither_lifted_nor_led(
 def test_a_lesson_moved_for_stale_code_is_not_lifted(search_state, monkeypatch):
     from server.memory.app import code_link_reads
 
-    async def annotate(input: Any, pool: list[Any]) -> None:
+    async def annotate(input: Any, pool: list[Any]) -> list[Any]:
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
+        return []
 
     monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)
     search_state.hits_by_ns["ns"] = [_svc("stale", 0.62, "kind:false_positive")] + [
@@ -398,9 +399,10 @@ def test_a_question_about_order_in_time_leads_with_the_kinds(search_state, monke
         obs, parsed, (dates, _intent, *rest) = await enrich(input, work)
         return obs, parsed, (dates, "asc", *rest)
 
-    async def annotate(input: Any, pool: list[Any]) -> None:
+    async def annotate(input: Any, pool: list[Any]) -> list[Any]:
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
+        return []
 
     monkeypatch.setattr(handler, "_resolve_query_enrichment", dated)
     monkeypatch.setattr(code_link_reads, "annotate_hits", annotate)

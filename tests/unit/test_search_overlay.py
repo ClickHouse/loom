@@ -1219,6 +1219,7 @@ async def _validated(
         input=MemorySearchInput(org="o", namespace="n", query="q", top_k=2, **limits),
         query_shape="default",
         final_hits=ranked[: len(page)],
+        stale_versions={},
         page_tail=ranked[len(page) :],
         candidates_total=len(ranked),
         candidate_notes=set(),

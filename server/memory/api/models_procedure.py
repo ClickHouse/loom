@@ -117,6 +117,8 @@ class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     # Not on the wire either: the `repo:` tags of the checkout they serve
     # (`MemorySearchInput._repo_tags`).
     _repo_tags: tuple[str, ...] = PrivateAttr(default=())
+    # Not on the wire either: a pack's `exclude_stale`, which the match's search takes.
+    _exclude_stale: bool = PrivateAttr(default=False)
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]
@@ -189,6 +191,9 @@ class ProcedureMatchOutput(AudienceEcho):
     # On a page, the notes the page carried from the answer its hits were ranked in, which
     # a cut of the page parks again in place of the request's own; None for a first answer.
     _page_notes: list[str] | None = PrivateAttr(default=None)
+    # How many memories the match's search left out (`MemorySearchOutput.stale_dropped`),
+    # which a pack counts in its own.
+    _stale_dropped: int = PrivateAttr(default=0)
 
 
 class ProcedureListInput(ReplyResume, PerItemInput, AudienceInput):

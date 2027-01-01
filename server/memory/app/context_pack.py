@@ -403,6 +403,9 @@ class _PackState:
     sections: dict[str, str] = field(default_factory=dict)
     section_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     truncated: bool = False
+    # The memories the section reads left out (`ContextPackOutput.stale_dropped`), less the
+    # stack's, which its own output counts.
+    stale_dropped: int = 0
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
     # Per section, the characters it holds past its budget (`put`'s `extra_chars`), such as
@@ -770,22 +773,21 @@ async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | N
         "memory_stack",
         default_section_tokens.get("memory_stack", 700),
     )
-    return await run_checked_stack(
-        MemoryStackInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-            run_id=input.run_id,
-            token_budget=max(200, stack_budget_chars // 4),
-            include_knowledge=input.include_knowledge,
-            knowledge_top_k=min(input.top_k, 5),
-            seed_query=input.situation or input.query,
-            procedure_limit=min(input.top_k, 5),
-        ),
-        plan,
+    stack_input = MemoryStackInput(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+        run_id=input.run_id,
+        token_budget=max(200, stack_budget_chars // 4),
+        include_knowledge=input.include_knowledge,
+        knowledge_top_k=min(input.top_k, 5),
+        seed_query=input.situation or input.query,
+        procedure_limit=min(input.top_k, 5),
     )
+    stack_input._exclude_stale = input.exclude_stale
+    return await run_checked_stack(stack_input, plan)
 
 
 # The stack layers that list the namespace's memories, which slot 1's memories leave.
@@ -1129,7 +1131,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
     input = st.input
     default_section_tokens = st.default_section_tokens
     import server.memory.store as memory_repo
-    from server.memory.app.code_link_reads import annotate_hits
+    from server.memory.app.code_link_reads import (
+        annotate_hits,
+        withheld_depth,
+        withholding_namespaces,
+    )
 
     ident, shape = _startup_listing(
         input, input.namespace, await current_serve_line(input.org, input.namespace)
@@ -1137,11 +1143,17 @@ async def _pack_startup_recall(st: _PackState) -> None:
     k = input.top_k
     try:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
-        recent = (
-            []
-            if input.startup_pins_only
-            else await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
-        )
+        recent = []
+        if not input.startup_pins_only:
+            withholding = await withholding_namespaces(
+                input.org,
+                [input.namespace],
+                exclude_stale=input.exclude_stale,
+                op="context.pack",
+            )
+            recent = await memory_repo.list_by_namespace(
+                ident, limit=withheld_depth(k * 2, withholding), **shape
+            )
     except Exception as e:  # noqa: BLE001 — recall is best-effort
         degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
@@ -1154,10 +1166,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
         for r in [*pinned, *recent]  # pins first, then recency
         if r.status in ("active", "conflicted")
     ]
-    # Before the dedup by key and the cut to k, so a memory left out for gone code, or one
+    # Before the dedup by key and the cut to k, so a memory left out for its code, or one
     # the repository's instruction file already carries, gives its place to the next
-    # listed row; the recent listing is 2k rows and is not read again.
-    await annotate_hits(input, hits)
+    # listed row; the recent listing is 2k rows, or deeper where stale ones are withheld,
+    # and is not read again.
+    st.stale_dropped += len(await annotate_hits(input, hits))
     stated = await drop_stated(
         input.org, input.namespace, hits, op="context.pack", surface="startup"
     )
@@ -1621,6 +1634,12 @@ async def _listed_private_notes(
     guidance of each; None for a caller who has none. Listed as the namespace's own startup
     recall lists (`_startup_listing`)."""
     import server.memory.store as memory_repo
+    from server.memory.app.code_link_reads import (
+        ident_of,
+        stale_memories,
+        withheld_depth,
+        withholding_namespaces,
+    )
 
     to = await private_notes.held(input.org, input.namespace)
     if to is None:
@@ -1628,7 +1647,13 @@ async def _listed_private_notes(
     ident, shape = _startup_listing(
         input, to.home, await current_serve_line(input.org, input.namespace)
     )
-    shape |= {"private_tag": private_notes.tag(to.team), "limit": _PRIVATE_LISTED}
+    withholding = await withholding_namespaces(
+        input.org, [to.home], exclude_stale=input.exclude_stale, op="context.pack"
+    )
+    shape |= {
+        "private_tag": private_notes.tag(to.team),
+        "limit": withheld_depth(_PRIVATE_LISTED, withholding),
+    }
     pins = memory_repo.list_by_namespace(ident, pinned_only=True, **shape)
     newest: list[Any]
     if input.startup_pins_only:
@@ -1636,8 +1661,13 @@ async def _listed_private_notes(
     else:
         pinned, newest = await gather_or_cancel(pins, memory_repo.list_by_namespace(ident, **shape))
     by_key: dict[str, Any] = {}
-    for r in [*pinned, *newest]:
-        by_key.setdefault(r.memory_key, r)
+    listed = [*pinned, *newest]
+    stale = await stale_memories(
+        input.org, map(ident_of, listed), withholding, op="context.pack"
+    )  # the caller's own, so counted nowhere, as no count of a pack names a note
+    for r in listed:
+        if ident_of(r) not in stale:
+            by_key.setdefault(r.memory_key, r)
     rows = list(by_key.values())[:_PRIVATE_LISTED]
     return (to.home, rows, await _listed_guidance(input.org, rows)) if rows else None
 
@@ -2492,6 +2522,7 @@ async def _pack_memories(st: _PackState) -> None:
         include_top_n_unmatched=20 if input.include_chunks and not input.reviewed_only else 0,
         include_tags=True,
         reviewed_only=input.reviewed_only,
+        exclude_stale=input.exclude_stale,
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
@@ -2520,6 +2551,7 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
+    st.stale_dropped += out.stale_dropped
     # Reading another body after the side searches finish would bypass their deadline.
     await _pack_snippets(
         [*out.private_results, *out.taken_up_results],
@@ -2780,7 +2812,9 @@ async def _pack_procedures(st: _PackState) -> None:
     )
     match_input._serve_line = await current_serve_line(input.org, input.namespace)
     match_input._repo_tags = current_request_repos()
+    match_input._exclude_stale = input.exclude_stale
     out = await handle_procedure_match(match_input)
+    st.stale_dropped += out._stale_dropped
     matches = own_procedures(list(out.matches), input.org)
     explore_meta: dict[str, Any] = {}
     if matches and _explore_this_pack(input, situation):
@@ -3301,6 +3335,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         sections=dict(prefix.sections),
         section_meta=copy.deepcopy(prefix.section_meta),
         truncated=prefix.truncated,
+        stale_dropped=prefix.stale_dropped,
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
         extra_chars=dict(prefix.extra_chars),
@@ -3548,6 +3583,7 @@ def _render_checked_pack(
         section_meta=section_meta,
         section_count=section_count,
         truncated=truncated,
+        stale_dropped=st.stale_dropped + (stack.stale_dropped if stack is not None else 0),
         token_budget=input.token_budget,
         mode=input.mode,
         tokens_estimate=_tokens_estimate(text),

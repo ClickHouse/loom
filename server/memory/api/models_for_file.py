@@ -131,6 +131,9 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # and `extra_namespaces`, for rows about the file: at most two of each, after the
     # other rows and on top of `top_k`. Default false.
     include_taken_up: bool = False
+    # Leave out memories whose linked code changed or is gone, under any `code_change_policy`,
+    # and count them in `stale_dropped`. A memory a person holds stays.
+    exclude_stale: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Also answer the document sections that cover the file (`documents`), the symbols
     # sections describe in it (`anchored_symbols`) and, for a repository's Markdown file,
     # its open marks (`document_marks`), in the repository the request is about (as for
@@ -292,9 +295,9 @@ class MemoryForFileOutput(AudienceEcho, HoldsPrivateNotes):
     # rows the op records as served to the agent. Not in the MCP result, which would
     # repeat `rendered`.
     printed: list[_MemoryForFilePrintedRow] = Field(default_factory=list)
-    # Rows the read selected that the memory authority no longer serves at the revision
-    # read (rewritten, retired, deleted, redacted or expired since): dropped with no
-    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    # Rows the read selected and left out: the Postgres authority no longer serves them at
+    # the revision read, or their code is stale (`exclude_stale`, `retire_stale`).
+    # A row that two of the reads left out counts twice.
     stale_dropped: int = 0
     # Rows left out because an instruction file of the request's repository (the
     # `X-Loom-Repo` header) already carries them, at their current text, in a file the

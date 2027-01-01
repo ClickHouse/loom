@@ -663,7 +663,9 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
     keys_by_ns = _keys_by_namespace(input, hits)
     if input.goal and keys_by_ns:
         goal_sims = await _goal_similarities(input.org, input.goal, keys_by_ns)
-    return await _matched(input, hits, goal_sims)
+    out = await _matched(input, hits, goal_sims)
+    out._stale_dropped = search_out.stale_dropped
+    return out
 
 
 def _procedure_search(input: ProcedureMatchInput, top_k: int) -> MemorySearchInput:
@@ -685,6 +687,7 @@ def _procedure_search(input: ProcedureMatchInput, top_k: int) -> MemorySearchInp
         # With a goal, the situation must score against the situation axis
         # alone — the key axis carries the name and is scored by the goal.
         key_axis=False if input.goal else None,
+        exclude_stale=input._exclude_stale,
     )
     search._repo_tags = input._repo_tags
     return search

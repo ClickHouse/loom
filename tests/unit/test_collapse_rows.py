@@ -102,6 +102,8 @@ async def test_the_pool_collapses_before_the_duplicates_are_read(
         all_hits=[head, passage],
         actual_work={},
         namespaces=["n"],
+        stale_dropped=0,
+        stale_versions={},
     )
     await assemble._drop_excluded_and_duplicates(ctx)
     assert seen == [[passage]] and ctx.actual_work["rows_collapsed"] == 1

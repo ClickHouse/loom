@@ -134,9 +134,12 @@ async def test_the_tier_of_a_session_set_serves_rows_of_the_set_alone(
     async def nothing(*args: Any, **kwargs: Any) -> int:
         return 0
 
+    async def none_withheld(*_: Any) -> list[Any]:
+        return []
+
     # what the tier does with its rows after the read is not this case's subject
     monkeypatch.setattr(tiers, "drop_stated", nothing)
-    monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", nothing)
+    monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", none_withheld)
 
     async def served(**bound: Any) -> list[str]:
         request = _input(user_id="u1", agent="*", top_k=10, recent_first=10, **bound)
