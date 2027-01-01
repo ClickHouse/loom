@@ -1237,9 +1237,12 @@ command or the content settings, before it sends anything, and 1 on any other ou
 crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
 `--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
 width and that the harness counts and times them, exits 0 when they do, and gives no
-verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the first N
-windows: the rate is steady, so a sample that keeps the GPU busy for some minutes measures
-it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few minutes:
+verdict, since a CPU's rate says nothing of a GPU's. The report's `correct` is always true,
+since a short or failed answer ends the run before it writes one: a CPU run's report is rung
+`L`'s embedder section ([content scale ladder](#content-scale-ladder)). `--windows N` sends
+only the first N windows: the rate is steady, so a sample that keeps the GPU busy for some
+minutes measures it. A CPU serves a light load, such as the first 60 windows and 20
+queries in a few minutes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
@@ -2305,14 +2308,23 @@ shards. A gate whose section no leg or suite writes fails as not measured.
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
-    --real-queries real-queries.npy --real-documents documents.npy \
+    --real-queries real-queries.npy --real-documents documents.npy --model model.json \
     --out bench/out/content_scale/rig.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale transitions --vectors real.npy \
+    --real-queries real-queries.npy --real-documents documents.npy \
+    --languages languages.npy --wide-vectors wide.npy --wide-queries wide-queries.npy \
+    --renamed renamed.npz --out bench/out/content_scale/transitions.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
     --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
     --out bench/out/content_scale/l.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
     --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
-    --model model.json
+    --results bench/out/content_scale/transitions.json \
+    --results bench/out/content_scale/answers.json --model model.json \
+    --section leakage=bench/out/content_scale/leakage.json \
+    --section faults=bench/out/content_scale/faults.json \
+    --section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --section embedder=bench/out/content_scale/embedder.json
 ```
 
 - `plan` prints the gates the rung judges on this build, the ones held back until the
@@ -2343,6 +2355,31 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the same `--out` reads the calibration and the held-out prediction back, measures the
   real sizes, the filtered check with `--real-documents` and the growth sizes, and writes
   the vector-growth section that `judge` reads at rung `L`.
+- With `--vectors`, the vector-growth section also holds the held-out slice's recall across
+  shards. Its rows are dealt over 3 shards by their documents' keys, as a namespace spread
+  over shards is placed, and each shard's rows are trained as a slice of their own. Each
+  shard's slice probes the lone slice's calibrated probes as the probe table scales them for
+  its lists and the scope's slices, and the interval of the difference against the lone
+  slice comes from a bootstrap over the queries. With `--model` it also holds the recall
+  after 30 days of inserts: the slice trains on its rows but the last ones, which then join
+  their nearest lists. They are 30 days at the model's reference ingest rate, at most as
+  many as keep the slice short of the growth that makes a training due
+  (`content_retrain_growth`). The recall at the probes calibrated after the training is
+  judged against the same rows' recall on centres trained on them all. The parts a partition
+  come from rung `L`'s run, not from the rig.
+- `transitions` needs no server and spends nothing. From the real vectors in write order it
+  writes the section the transitions gate reads. For each transition, the slice holds the
+  rows added since its last training on their nearest lists, as the writer lists them. Its
+  list coverage of the exact top 10 is read at the probes calibrated for recall 0.95 right
+  after that training (`before`), and at the probes the recall check raises those to, by
+  `content_recall_probe_growth` (`after`). Beside them are the calibrated probes and the
+  rows they scan over those they scanned after the training. `--real-documents` gives the
+  new topic and half the namespace deleted, `--languages` (a label a row) the namespace in
+  several languages, `--wide-vectors` with `--wide-queries` (the same rows and the queries
+  in the upgraded model's space) the model upgrade, and `--renamed` (an `.npz` of `rows`
+  and their re-embedded `vectors`) the new terminology. The tenfold growth and a new org's
+  first hour need the vectors alone. A transition whose input is not given is left out,
+  and `judge` fails it as not measured.
 - `run` draws its corpus from the generator the `--rig` output calibrated, whether its check
   passed, failed or never ran: the generator is load, not evidence. It refuses a file that
   names no generator spec. The results' `load_generator` section holds the spec, the rig's
@@ -2367,11 +2404,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
   50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
   continues a run on the same stack, `--rig` and `--out`: a document already written is not
-  drawn again, only its vectors that did not land are sent, and the rows the `--out` file
-  holds are kept. It refuses an `--out` file that holds a run of another generator,
-  `--documents`, `--seed`, `--queries` or `--ingest-rate`. The saved `lexical_weight` must
-  match the default of `knowledge.search`. A missing or different weight prevents a resume
-  so the report cannot mix search results from different rankings.
+  drawn again, only its vectors that did not land are sent, and the rows and the
+  `statements` section the `--out` file holds are kept. It refuses an `--out` file that
+  holds a run of another generator, `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+  The saved `lexical_weight` must match the default of `knowledge.search`. A missing or
+  different weight prevents a resume so the report cannot mix search results from different
+  rankings.
 - One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
   count it, as they count namespace-wide documents alone. The others are access-listed.
   The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
@@ -2402,6 +2440,37 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
   1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
   `knowledge.get`'s budget for a content namespace in the settings catalog.
+- Once the writer has stopped, `run` counts three more sections itself, in this order, so
+  the versions the last two end in the second namespace reach no other figure.
+- `statements`: the most initial statements a call sent, under a tag that names the op
+  first, which the gate compares with the model's table. `content.search` is called 20
+  times for each class, `content.get` and `content.write` 20 times each. The writes follow
+  one untagged write to each writer bucket, which starts the bucket's writer.
+- `erasure_lookup`: 100 documents of the second namespace have their versions ended, and
+  once their heads are past the recount's settle time the masking pass runs on the shard.
+  Each delete's plan is read just before it is sent: whether its condition selects granules
+  by the primary key (`EXPLAIN indexes = 1`), and the rows it is priced at, a granule for
+  each staged key in each part whose key range brackets it plus the granules the key's own
+  rows fill, for each table it reads. The rows it read are its statement's and, for a delete
+  a mutation applies, the reads of the parts the mutation rewrote, from `system.part_log`:
+  the query log counts none of a mutation's reads.
+- `keyed_reads`: each search's keyed reads (the vectors it rescored, the heads its page
+  checked and the documents whose segments it read) with its refill and extra rescoring
+  rounds, counted around the server's functions that send them. The normal case is the
+  one-namespace class's searches, fully cold, then warm after an untimed pass, whose
+  statements give each keyed round's GETs and p50 and p99. The refill case searches 20
+  queries in the second namespace after the documents a first search's page and margin
+  showed had their versions ended; the worst case does the same after a deeper first page,
+  with a rescoring that never stops early.
+- A resumed run whose namespaces hold a version these sections ended waits past the
+  recount's settle time and runs the masking pass on the shard before it checks its load.
+  The pass deletes those versions' code rows, postings and chunk terms, and the load then
+  writes their documents again, so the keyed searches read one copy of each chunk. The pass
+  keeps a deleted version's org list rows, which whole-org searches read, so the resumed run
+  keeps the `statements` section the earlier run counted before any pass.
+- Right after the load, `vector_layout` holds the most parts a `vector_codes` partition of
+  the run's namespaces holds, which the `vector_growth` gate records at rung `L`: the
+  rig's recall and rows scanned do not depend on how the stack's merges split a partition.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
   With `--check-only` it writes none and removes any an earlier run left there.
 - `judge` merges the results files, reads from the model file the lines measured or priced
@@ -2428,7 +2497,67 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   at `H1`, `latency`, `lexical` and `cost` at `H2`, on real vectors. The other gates judge
   as written. `transitions` judges a recall against the target, so its section comes from
   real vectors, not from rung `L`'s corpus. `vector_growth` judges the fit, which pools the
-  generator's points only if its check passed.
+  generator's points only if its check passed, and records the parts a partition from the
+  run's `vector_layout` section.
+
+Four suites write a section each, which `judge` reads whole with `--section`:
+
+```bash
+suite=tests/integration/test_cross_principal_leakage.py
+left_out=$(PYTHONPATH=$PWD .venv/bin/python -c \
+    'from bench.content_scale_gates import LEAKAGE_LEFT_OUT; print(*LEAKAGE_LEFT_OUT)')
+PYTHONPATH=$PWD .venv/bin/python -m pytest -p tests._leakage_section \
+    --leakage-section bench/out/content_scale/leakage.json \
+    $(printf -- "--deselect=$suite::%s " $left_out) "$suite"
+PYTHONPATH=$PWD .venv/bin/python -m scripts.gates.fault_gate --profile content \
+    --out bench/out/content_scale/fault_gate \
+    --faults-section bench/out/content_scale/faults.json
+LOOM_ENV_FILE= PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale_clickhouse_only \
+    --org <org> --out bench/out/content_scale/clickhouse_only.json
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+    --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+    --batch 4 --queries 20 --queries-a-second 0.5 \
+    --out bench/out/content_scale/embedder.json
+```
+
+- `leakage`: the cross-principal leakage suite against the ladder's stack, at
+  `LOOM_BASE_URL`, counts each of its cases that fails or errors as a cross-org read, since
+  the suite cannot tell a case that never reached its check from one that leaked. The
+  section also records how many cases ran and names those left out. Every case must run, so
+  a run that was cut short, or in which a case skipped or none ran, writes no section; the
+  run names the file whole and runs without xdist. The cases need what CI's
+  `tenant-isolation` job gives its server and the suite in a Postgres mode
+  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
+  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
+  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
+  (`test_a_delegated_read_labels_an_item_as_its_person_reads_it`) skips without it. The
+  command deselects the cases that skip under the Postgres authority, which
+  `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
+  reason; the gate fails any other case left out.
+- `faults`: the fault gate's `content` profile
+  ([fault gate](../architecture/failure-and-recovery.md#fault-gate)) writes each registered
+  content case, held when it breached no invariant and the run reached its end with its
+  oracle's judgement, with the time a restarted or added replica's searches took to reach
+  the warm figures where the case timed one.
+- `clickhouse_only`: on a fresh, migrated ClickHouse-only stack (a server at `LOOM_BASE_URL`
+  under the ClickHouse authority, a person's token in `LOOM_API_KEY`, from
+  `loom mint-token --user-token`, that writes `--namespace` in `--org`, its ClickHouse at
+  `LOOM_CH_*`), `shapes` passes when the analyzer corpus renders the shapes of
+  `tests/analyzer/shapes.txt`, no more and no fewer, and each passes the analyzer on that
+  ClickHouse. `reads` holds each op's read statements a call of a fixed workload, the same
+  calls on every build: the median over its calls of each request's `SELECT`s in
+  `system.query_log`, joined by request id, beside the committed baseline's. Statements, not
+  rows read: the rows a statement reads from a small table follow the parts background
+  merges have left, so two fresh stacks give different rows for one build. The lock table's
+  reads count once for each statement shape, since a write's work polls a lock as long as it
+  waits. `--record` writes the baseline on a stack with the same settings; a change that
+  moves an op's reads on purpose records it again, and its diff is reviewed as
+  `shapes.txt`'s is. Each run, `--record` or `--out`, takes a fresh stack: the harness
+  refuses one that already served a memory request or holds a memory.
+- `embedder`: `bench/embedder_cost.py`'s CPU run
+  ([self-hosted embedder cost](#self-hosted-embedder-cost)), whose report holds `correct`,
+  always true, since a short or failed answer ends the run before it writes one.
 
 #### Rung L's answers
 
@@ -2501,6 +2630,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --texts corpus.jsonl --model model.json --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1.json
 # The leakage suite and the rung's other suites run on the kept services here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2514,6 +2648,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus g
     --service <generator-search-id> --hourly-usd <usd> --model model.json \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
+    --rung-l bench/out/content_scale/transitions.json \
+    --rung-l-section leakage=bench/out/content_scale/leakage.json \
+    --rung-l-section faults=bench/out/content_scale/faults.json \
+    --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
+    --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1-generator.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
     --points bench/out/content_scale/h1.npz \
@@ -2602,6 +2741,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   answers left partial, and the hedges are read from it. The leg's searches run on a
   search client of their own with no slot gate, so the one process stands in for a
   fleet's.
+- `exhaustive`: as the first namespace passes each size of the sweep, the load's writes
+  drain and the slice is trained on the rows it holds. The sizes are a quarter, a half, one,
+  two and four times the `content_exhaustive_rows` the build runs with, read before the
+  load, and 10^5 and 10^7 rows, so a setting far off still leaves a size that fits and a
+  larger one that does not. The first `--latency-queries` queries are each searched with the
+  vector leg alone, one at a time, warm after a pass that warms them, uncut and unhedged, on
+  each path: the exhaustive path reading every code row, and the lists as the server plans
+  them. Each path's row records the mark's rows and the slice's, its candidate statements'
+  mean CPU and p50 and p99 from every replica's query log, and its recall@10 against each
+  query's exact top 10 as the recall check ranks it for the reader. The judge picks the
+  largest size whose exhaustive p99 fits the model's scoped p99 with recall@10 at 0.995 or
+  above, needs a larger size measured, which does not fit, and needs the setting the run
+  read to be the size it picked. The leg refuses to start with the setting at 0, which has
+  no sizes around it.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
   it logs its spend and stops its services, then deletes them one at a time in the
@@ -2676,6 +2829,33 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
   process of its own, over a share of the held-out queries no other neighbour searches, so
   the victim's searches alone run on the loop that times them.
+- `cost`, after the other legs: each class's queries searched one at a time as the server
+  runs them, over namespaces drawn as the latency leg draws them, by the cost model's
+  reference reader, granted 0.3 of a fixed namespace's groups. A pass of searches by that
+  reader and by the latency leg's reader, which rescores and pages rows the first never
+  reads, fills the caches, unhedged and with no deadline, so each statement reads every list
+  it reaches, and its times are forgotten; warm searches by both then fill each shard's
+  answer times to `content_hedge_min_samples`, so the warm searches after them hedge as a
+  warm server's do and every time kept is a warm one. Then every class is searched warm,
+  then warm by the latency leg's reader, and last with the shards' caches dropped, each
+  search hedging on the warm answer times and setting its cut-offs on the warm stage times,
+  adding none of its own, as a cold search among a warm server's many warm ones does, so its
+  GETs include the ones its hedge repeats. Past a cold share of 1% a server's cut-offs would
+  set aside cold stage times and cut a cold search's candidates sooner, and past 5% its p95
+  would sit among cold answers, so the object-storage requests and the hedged statements are
+  priced above what it would send. From every replica's query log it reads each search's
+  candidate statements' CPU, a hedge's apart by the query id the server sent it under, its
+  rescoring past the first round, a cold search's GETs and the bytes a GET fetched, and the
+  bytes its statements returned. Beside them it reads the search service's vCPU before the
+  load, idle, the inserting service's CPU over the load a chunk row written, the neighbours'
+  copies and the slices' trainings included, and the first namespace's code bytes a live
+  row, the scanned bytes a chunk. Each component is priced a PB-month at the E6 mix from the
+  model file's `cost_rates`, the rates and prices `COST_RATES` in
+  `bench/content_scale_gates.py` names, and the run refuses to start while the model lacks
+  one. A component whose figure the leg could not read, such as the inserting service's CPU
+  once its metric log no longer holds the load's start, is left out, so the judge fails it
+  as not measured. The judge adds the model's other cost lines and needs the total at or
+  below 300,000 dollars a PB-month and the scanned bytes a chunk within 10% of the model's.
 
 #### Rung H3
 

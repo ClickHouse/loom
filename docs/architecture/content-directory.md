@@ -304,6 +304,15 @@ least. They are a record of the bounds the service's own autoscaling is set to: 
 process reads them, and Loom runs no scaler. No statement names a replica, waits for one to
 start or for its cache to fill, so no answer depends on which replica serves it.
 
+It records how many replicas the writer service runs, too (`writer_replicas`, one when the
+warehouse is registered), which `loom content warehouse set` changes
+(`set_writer_replicas`, which refuses fewer than one). The compaction pass reads it: while
+fewer of the writer's replicas answer, it starts no rewrite on the warehouse's shards
+([content shards](content-shards.md#with-a-writer-replica-down)). A warehouse records the
+least replicas its writer service's autoscaling keeps, a single-service warehouse its
+`search_replicas` least: with more recorded, whenever autoscaling runs fewer, each of its
+shards' rewrites waits to one interval past the shard's bound, and `loom doctor` warns.
+
 Each replica's filesystem cache holds what its searches use and fills by use; the writer
 service's cache also fills as it writes, since its profile keeps
 `enable_filesystem_cache_on_write_operations` for its merges, which take the server's

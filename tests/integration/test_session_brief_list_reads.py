@@ -208,12 +208,17 @@ async def test_phase_one_reads_no_text_column(desks: Any, ch_client: Any) -> Non
     assert not [c for c in first if c.endswith((".sections", ".rendered"))], first
 
 
-def test_the_prefix_is_a_primary_key_range(ch_client: Any) -> None:
+async def test_the_prefix_is_a_primary_key_range(desks: Any, ch_client: Any) -> None:
     from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import session_briefs as repo
 
-    params: dict[str, Any] = {"org": unique_org("brief-list-plan"), "lim": LIMIT}
+    # The plan of a read of a table with no part names no index.
+    desk = desks()
+    await desk.call(
+        "session.brief_save", brief_key="work/x", trigger="manual", sections={"goal": "g"}
+    )
+    params: dict[str, Any] = {"org": desk.org, "lim": LIMIT}
     filters = repo.ListFilters(owner_prefix="", key_prefixes=("work/",))
     sql = label_scope.fill(
         repo._listing_sql(filters, WHOLE_NAMESPACE, params, NS),

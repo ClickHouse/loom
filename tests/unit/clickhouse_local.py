@@ -392,10 +392,11 @@ class KeptCH:
     the fixture did not create raises. A read runs under the `settings` it is sent, an
     insert's and a mutation's are ignored, and a row is
     inlined between `$$` quotes, so a value holding `$$` cannot be inserted.
-    Explicit asynchronous mutations finish before their local process closes."""
+    Explicit asynchronous mutations finish before their local process closes. A read
+    runs with the server configuration file `config`, if given."""
 
-    def __init__(self, path: Path, *setup: str) -> None:
-        self.path = path
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        self.path, self.config = path, config
         self.tables: set[str] = set()
         self.create(*setup)
 
@@ -468,6 +469,7 @@ class KeptCH:
             path=self.path,
             fmt="JSONCompactEachRowWithNamesAndTypes",
             settings=settings,
+            config=self.config,
         )
         names, types, *rows = lines
         # A DateTime column as the driver answers it: a datetime, not JSON text, also

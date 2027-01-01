@@ -490,6 +490,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:set_candidates",
             "server.knowledge.store.vector_index:filter_matches",
             "server.memory.app.deep_evidence:_links_sql",
+            "server.memory.app.evidence_reads:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_naming_file",
             "server.memory.app.for_file:_own_sql",
@@ -539,6 +540,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
@@ -595,7 +597,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.pg_memory:kept_head_count",
-            "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.vector_index:kept_count",
@@ -712,7 +713,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
-            "server.memory.store.pg_memory:_parked_exists",
+            "server.memory.store.pg_memory:_parked_kind",
             "server.memory.store.pg_memory:fold_usage",
             "server.memory.store.pg_memory:head_seqs",
             "server.memory.store.pg_memory:heads_holding_ids",
@@ -831,10 +832,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:_judged_sql": (
-        "the deleted list's term that judges an address across its target and shadow "
-        "whatever label each row carries, as `label_split` does, less another person's kept "
-        "version the request does not read (`unkept_and`): it serves no row, and the list "
-        "applies the request's label condition to the judged row"
+        "the term of the deleted list, of the lists that keep deleted documents "
+        "(`include_superseded`), and of the reads that answer from a deleted document "
+        "(`moved_and`), that judges an address across its target and shadow whatever label "
+        "each row carries, as `label_split` does, less another person's kept version the "
+        "request does not read (`unkept_and`); the second flags the shadow's rows the "
+        "request's label condition admits, to judge by, and filters by none: it serves no "
+        "row, and each read applies the request's label condition to the rows it answers"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -967,7 +971,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes
             "server.live.store.proven:shapes_past",
-            "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:read_unentitied_rows",
@@ -984,6 +987,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:records_with_maker",
         ),
         _BACKGROUND,
+    ),
+    "server.memory.app.session_outcomes:distil_contrasts": (
+        "reflection_distill's pick of the failed sessions to contrast, a background job that "
+        "serves no caller: a row at a session's key in the namespace itself leaves it out "
+        "only when it is its own reflection (the row the write rewrites), a reflection of "
+        "its agent and user with no removals, or an accepted fact with none, which every "
+        "reader reads (`_NEGATIVE_SQL`); the write's fact guard, judged as no principal, "
+        "decides any other fact before the model call (`_key_holds_fact`)"
     ),
     "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,
@@ -1206,6 +1217,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
+    "server.memory.store.pg_memory:_unpublished_sql": (
+        "builds the statement of `unpublished`, which binds the caller's condition as "
+        "`admitted` and keeps a parked head only where it holds, and of `own_unpublished`, "
+        "which reads the calling writer's own deliveries and markers alone (`actor`) for a "
+        "read that waits for its caller's own writes; either answers revision numbers and a "
+        "parked flag, never row content"
+    ),
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": (
         f"{_WRITER_TESTED}, and its read of the writer's memory row at the key "
@@ -1274,10 +1292,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
+    ),
+    "server.memory.store.profile_sources:sources_digest": (
+        "the digest a user's profile is compared with, over the namespace's facts that carry "
+        "no label set and no removal entry (`CURRENT_FACTS`), which every reader of the "
+        "namespace reads: no row is served"
     ),
     "server.knowledge.store.documents:uris_at_address_sha256": (
         "locates the addresses at the hashes its caller names and serves none of them: "
@@ -1492,6 +1514,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
 # exemption.
 LABEL_ORDERED: frozenset[str] = frozenset(
     {
+        "server.knowledge.store.documents:_judged_sql",
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",

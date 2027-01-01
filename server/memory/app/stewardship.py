@@ -155,8 +155,9 @@ async def _memory_heads(
     if not targets:
         return {}, set()
     # every name `live_revisions` reads a head under, a shadow of the caller's own rows too
-    names = label_scope.read_names(await revision_scope(org, namespace), table="loom.memory")
-    async with pg_validation.published_reads(org, names):
+    label = await revision_scope(org, namespace)
+    names = label_scope.read_names(label, table="loom.memory")
+    async with pg_validation.published_reads(org, names, scope=label):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
         heads, hidden = await _heads_once(org, namespace, targets, held)

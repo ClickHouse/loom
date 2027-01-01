@@ -2002,9 +2002,10 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     # One day for both passes: a run that crosses midnight between them would read
     # another day's window.
     pinned = datetime.now(UTC).date()
+    walked = curator_questions.walk
 
     def walk(org_id: str, namespace: str, began: float, **_: Any) -> Any:
-        return curator_questions.walk(org_id, namespace, began, day=pinned)
+        return walked(org_id, namespace, began, day=pinned)
 
     monkeypatch.setattr(worker.curator_questions, "walk", walk)
 

@@ -24,18 +24,27 @@ from unittest.mock import patch
 
 import pytest
 
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.tasks.api.models_run import RunRelianceInput
+from server.tasks.domain.reliance import Reported
 from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_run_ledger import (
+    REMOVED,
     T0,
     _counted_judgment,
     _FakeCH,
+    _items_stored,
     _none_hidden,
     _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
     env,  # noqa: F401 — the fixture `ledger` takes
 )
-from tests.unit.test_run_reliance import _readable
+from tests.unit.test_run_reads_statement_sql import _opened
+from tests.unit.test_run_reads_statement_sql import _run_row as _ledger_row
+from tests.unit.test_run_reliance import _readable, _receipt
 from tests.unit.test_run_stored_keys import (
     ITEM,
     _behind,
@@ -43,6 +52,7 @@ from tests.unit.test_run_stored_keys import (
     _reads_with_keys,
     _report_row,
 )
+from tests.unit.withheld_copies import SOURCE_ID, withhold
 
 
 @pytest.fixture
@@ -69,6 +79,10 @@ def _item(key: str, second: int, kind: str = MEMORY, namespace: str = "n") -> di
 
 
 DOC = _item("docs://guide", 3, kind=DOCUMENT)
+SKILL_ITEM = _item("deploy", 4, kind=SKILL)
+# A catch-up position: a judgment that cannot run leaves it listed.
+CATCH_UP = _item("dir:src", 0, kind=CODE_CATCH_UP)
+UNJUDGED = [CODE_CATCH_UP]
 
 
 def _counted_reads(fake: _FakeCH) -> None:
@@ -306,16 +320,16 @@ def _past_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("case", ["behind", "past-ceiling", "slow"])
-def test_run_reliance_answers_its_memory_items_unread_when_their_judgment_cannot_run(
+def test_run_reliance_answers_its_judged_items_unread_when_their_judgment_cannot_run(
     ledger, monkeypatch, caplog, case
 ) -> None:
-    """Fails when run.reliance fails, or lists a memory item or a reported key, readable
-    ones too, while the wait for Postgres before the judgment fails, the judgment's key
-    read answers more rows than its keys' ceiling, or the judgment runs past what is left
-    of the op's budget; or when it answers a run whose keys are hidden otherwise than one
-    with readable keys alone. The memory items and the report answer unread, `degraded`
-    names `stored_keys_unread`, and the other items are still listed. Behind Postgres, the
-    receipt read takes no memory item."""
+    """Fails when run.reliance fails, or lists a memory item, a document, a skill or a
+    reported key, readable ones too, while the wait for Postgres before the judgment
+    fails, the judgment's key read answers more rows than its keys' ceiling, or the
+    judgment runs past what is left of the op's budget; or when it answers a run whose
+    keys are hidden otherwise than one with readable keys alone. They answer unread,
+    `degraded` names `stored_keys_unread`, and a catch-up position is still listed.
+    Behind Postgres, the receipt read takes no item of a judged kind."""
     fake, _, h = ledger
     _counted_judgment(monkeypatch, HIDDEN)
     cut: list[bool] = []
@@ -327,27 +341,30 @@ def test_run_reliance_answers_its_memory_items_unread_when_their_judgment_cannot
         cut = _slow(monkeypatch, h)
     answers = []
     for row, items in HELD_AND_NEVER:
-        _stored(fake, row, [i for i in items if case != "behind" or i["kind"] != MEMORY])
+        read = [*items, SKILL_ITEM, CATCH_UP]
+        _stored(fake, row, [i for i in read if case != "behind" or i["kind"] in UNJUDGED])
         answers.append(_answered(h, caplog, run_id="r1"))
     assert answers[0][0] == answers[1][0] and answers[0][3] == answers[1][3]
     out, _, _, notes = answers[0]
-    assert _listed(out) == [("n", "docs://guide", "returned")]
+    assert _listed(out) == [("n", "dir:src", "returned")]
     assert notes == ["run.reliance: stored_keys_unread"]
     assert cut == ([True, True] if case == "slow" else [])
     memory_in = [] if case == "behind" else ["n"]
     assert [params["memory_in"] for params in _receipt_reads(fake)] == [memory_in] * 2
+    kinds = UNJUDGED if case == "behind" else list(runs_store.RECALLED_KINDS)
+    assert [params["recalled"] for params in _receipt_reads(fake)] == [kinds] * 2
 
 
 @pytest.mark.parametrize("case", ["items", "keys", "may-hide"])
-def test_run_reliance_judges_no_memory_item_past_its_bound(ledger, monkeypatch, case) -> None:
-    """Fails when run.reliance judges the memory keys of a run whose receipt read answers
-    more items than `STORED_KEYS_JUDGED_MAX`, or whose receipts and report name more keys
-    than that: the judgment's work on the event loop, which no deadline cuts, grows with
-    them. Such a run answers its memory items and its report unread (`degraded` names
-    `stored_keys_unread`) and lists its other items, read again without memory items when
-    the read was past its bound, so none of them depends on how many memory items there
-    were. A caller whose labels may hide a row is handed no memory item at all, so the
-    bound gives it no such note."""
+def test_run_reliance_judges_no_item_past_its_bound(ledger, monkeypatch, case) -> None:
+    """Fails when run.reliance judges the items of a run whose receipt read answers more
+    items than `STORED_KEYS_JUDGED_MAX`, or whose receipts and report name more keys than
+    that: the judgment's work on the event loop, which no deadline cuts, grows with them.
+    Such a run answers its memory items, documents, skills and report unread (`degraded`
+    names `stored_keys_unread`) and lists its catch-up positions, read again without the
+    judged kinds when the read was past its bound, so none of them depends on how many
+    items of those kinds there were. A caller whose labels may hide a row is handed no
+    memory item, and its documents are judged by the rule a read of one takes."""
     fake, _, h = ledger
     made = _counted_judgment(monkeypatch, set())
     monkeypatch.setattr(h, "STORED_KEYS_JUDGED_MAX", 3)
@@ -355,22 +372,25 @@ def test_run_reliance_judges_no_memory_item_past_its_bound(ledger, monkeypatch, 
         _may_hide(monkeypatch)
     if case == "keys":
         row = _report_row(["ci:a", "ci:b", "ci:c"], [], [], [])
-        reads = [[_item("ci:d", 1), DOC]]
+        reads = [[_item("ci:d", 1), DOC, CATCH_UP]]
     else:
         row = _report_row([], [], [], [])
         memory = [_item(f"ci:{n}", n) for n in range(4)] if case == "items" else []
-        reads = [[*memory, DOC], [DOC]]
+        reads = [[*memory, DOC, CATCH_UP], [CATCH_UP]]
     _stored(fake, row, *reads)
     out, _, _, notes = _answered(h, _NoLogs(), run_id="r1")
-    assert _listed(out) == [("n", "docs://guide", "returned")]
+    listed = [("n", "docs://guide", "returned")] if case == "may-hide" else []
+    assert _listed(out) == [*listed, ("n", "dir:src", "returned")]
     assert out["truncated"] is False
     assert made == []
     assert notes == ([] if case == "may-hide" else ["run.reliance: stored_keys_unread"])
     expected = {"items": [["n"], []], "keys": [["n"]], "may-hide": [[]]}[case]
     assert [params["memory_in"] for params in _receipt_reads(fake)] == expected
-    # A read with no namespace to judge takes no more items than the cut keeps.
-    first = runs_store.DERIVED_LIMIT + 1 if case == "may-hide" else 4
-    assert _receipt_reads(fake)[0]["lim"] == first
+    # The read takes the items the judgment is bounded by: documents and skills are
+    # judged in every namespace.
+    assert _receipt_reads(fake)[0]["lim"] == 4
+    if case == "items":
+        assert _receipt_reads(fake)[1]["recalled"] == UNJUDGED
 
 
 def test_run_reliance_cuts_its_items_after_leaving_out_the_hidden_ones(ledger, monkeypatch) -> None:
@@ -414,12 +434,413 @@ def test_a_request_whose_receipts_under_its_keys_are_all_hidden_answers_as_one_t
     assert answers[0][0]["found"] is False
 
 
-# The gap the coverage of an answer whose memory items are unread names.
-UNREAD_GAP = {"kind": "memory", "reason": "access_unchecked", "count": None}
+def _removal_unheld(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller does not hold the removal entry `REMOVED` of `n`, so the label condition
+    leaves out a row of `n` that carries it (`LabelScope.leaves_out`): a document whose
+    newest row does, and a skill an act of which does, read as missing. Its labels may
+    hide a row of `n`, so no memory item of `n` is judged."""
+    scope = LabelScope(targets=("n",), unheld={"n": (REMOVED,)})
+    assert scope.leaves_out("n")
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+# A document and a skill whose rows carry the removal entry the caller does not hold.
+SECRET = {"docs://secret", "secret-skill"}
+SECRET_ITEMS = [_item("docs://secret", 6, kind=DOCUMENT), _item("secret-skill", 5, kind=SKILL)]
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["beside-readable", "alone"])
+def test_run_reliance_lists_no_document_or_skill_the_callers_labels_hide(
+    ledger, monkeypatch, caplog, beside
+) -> None:
+    """Fails when run.reliance lists a document whose newest row the caller's labels leave
+    out, or a skill an act of which they hide, as a read of either answers it missing, or
+    when its answer, the statements it counts on the request, its logs or its notes
+    differ from those of the run had it never read them. A catch-up position names a scope
+    its reader asked for and no stored row, and is listed as recorded."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _removal_unheld(monkeypatch)
+    made = _items_stored(monkeypatch, SECRET)
+    _counted_reads(fake)
+    readable = [SKILL_ITEM, DOC] if beside else []
+    answers = []
+    for items in ([*SECRET_ITEMS, *readable, CATCH_UP], [*readable, CATCH_UP]):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    out = answers[0][0]
+    listed = [("n", "deploy", "returned"), ("n", "docs://guide", "returned")] if beside else []
+    assert _listed(out) == [*listed, ("n", "dir:src", "returned")]
+    assert [i["kind"] for i in out["items"]] == [
+        *([SKILL, DOCUMENT] if beside else []),
+        CODE_CATCH_UP,
+    ]
+    assert out["coverage"]["complete"] is True
+    # One read of each kind a call, the skills' with the erasure ledger after it, and none
+    # of a kind the receipts name no item of.
+    assert sorted(made) == sorted(["acts_of", "fenced", "head_reach"] * (2 if beside else 1))
+
+
+def test_run_reliance_notes_no_document_it_judges(ledger, monkeypatch) -> None:
+    """Fails when the judgment of a run's documents notes a labelled head the caller reads
+    (`audit_label.note`), which marks the request as one that touched a labelled row, so
+    its ledger row keeps no argument: a receipt names a document and the answer serves
+    none of its rows, so the document is listed and noted for nothing, as a memory item
+    or a skill is."""
+    from server.core import request_work
+
+    fake, _, h = ledger
+    _items_stored(monkeypatch, {"docs://held"})
+    noted: list[bool] = []
+    monkeypatch.setattr(request_work, "note_labelled_row", lambda: noted.append(True))
+    _stored(fake, _report_row([], [], [], []), [_item("docs://held", 3, kind=DOCUMENT)])
+    out, *_ = _answered(h, _NoLogs(), run_id="r1")
+    assert _listed(out) == [("n", "docs://held", "returned")]
+    assert noted == []
+
+
+# A document whose head is deleted, a document and a skill no row holds now, and a skill
+# archived after its publish.
+DELETED_DOC = _item("docs://deleted", 7, kind=DOCUMENT)
+GONE = [_item("docs://gone", 6, kind=DOCUMENT), _item("gone-skill", 5, kind=SKILL)]
+WITHDRAWN = _item("old-skill", 8, kind=SKILL)
+
+
+def test_run_reliance_lists_a_deleted_document_and_no_item_no_row_holds(
+    ledger, monkeypatch, caplog
+) -> None:
+    """Fails when run.reliance leaves out a document whose head is deleted, which a read of
+    its passages at a past time still serves, or lists a document or a skill no row holds
+    now, whose rows may have been labelled; or when the run that read those answers,
+    counts statements, logs or notes otherwise than the run had it never read them."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _items_stored(
+        monkeypatch, deleted_docs={"docs://deleted"}, absent={"docs://gone", "gone-skill"}
+    )
+    _counted_reads(fake)
+    answers = []
+    for items in ([DELETED_DOC, *GONE, SKILL_ITEM, CATCH_UP], [DELETED_DOC, SKILL_ITEM, CATCH_UP]):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    assert _listed(answers[0][0]) == [
+        ("n", "docs://deleted", "returned"),
+        ("n", "deploy", "returned"),
+        ("n", "dir:src", "returned"),
+    ]
+
+
+# A copy of another assigned source of `n`, verified now.
+VERIFIED_SOURCE = "7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+VERIFIED = assigned_uri(VERIFIED_SOURCE, "doc-2")
+
+
+def _cards_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read of the withhold cards of native sources fails (`copy_freshness._native`)."""
+    from server.knowledge.app import copy_freshness
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the withhold cards are not read")
+
+    monkeypatch.setattr(copy_freshness.catalog_store, "withholding_cards", unread)
+
+
+@pytest.mark.parametrize("state", ["read", "stamps-unread", "cards-unread"])
+def test_run_reliance_lists_no_copy_a_read_withholds(ledger, monkeypatch, caplog, state) -> None:
+    """Fails when run.reliance lists a copy of an assigned source nobody verified within the
+    bound, which every read withholds (`copy_freshness.served`), or leaves out a copy of a
+    source verified within it; or when the run that read the withheld copy answers, counts
+    statements, logs or notes otherwise than the run had it never read it. Where the
+    stamps cannot be read, no copy is listed and `degraded` says so, as a read of either
+    answers it missing; where the withhold cards of native sources cannot be read, the
+    copies are judged by their stamps and `degraded` says so."""
+    from server.core.datetimes import utc_now
+    from server.knowledge.app import copy_freshness
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    if state == "stamps-unread":
+        withheld = assigned_uri(SOURCE_ID, "doc-1")
+
+        async def unread(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the stamps are not read")
+
+        monkeypatch.setattr(copy_freshness.store, "assigned_in", unread)
+    else:
+        withheld = withhold("o", "n")
+        # Beside the stale stamp `withhold` keeps, VERIFIED's source verified now.
+        stale = copy_freshness._cache.get(("o", "n"), ())
+        fresh = copy_freshness.SourceStamp(VERIFIED_SOURCE, utc_now())
+        copy_freshness._cache.put(("o", "n"), (*stale, fresh))
+    if state == "cards-unread":
+        _cards_unread(monkeypatch)
+    _items_stored(monkeypatch)
+    _counted_reads(fake)
+    rest = [_item(VERIFIED, 5, kind=DOCUMENT), CATCH_UP]
+    answers = []
+    for items in ([_item(withheld, 6, kind=DOCUMENT), *rest], rest):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    out, _, _, notes = answers[0]
+    served = [] if state == "stamps-unread" else [("n", VERIFIED, "returned")]
+    assert _listed(out) == [*served, ("n", "dir:src", "returned")]
+    noted = {"stamps-unread": "copy_stamps_unread", "cards-unread": "source_withhold_unread"}
+    assert notes == ([f"knowledge: {noted[state]}"] if state in noted else [])
+
+
+@pytest.mark.parametrize("case", ["below-writer", "fenced"])
+def test_run_reliance_lists_no_skill_a_read_of_its_revisions_finds_nothing_of(
+    ledger, monkeypatch, caplog, case
+) -> None:
+    """Fails when run.reliance lists a skill a read of its revisions answers nothing for:
+    to a caller below writer, a skill archived after its publish, which serves nothing
+    now; to any caller, every skill of a namespace an unfinished erasure may be removing
+    rows of (`past_reads.fenced`); or when the run that read those answers, counts
+    statements, logs or notes otherwise than the run had it never read them. Below
+    writer, the fence is read from the same oldest act in both, so the archived skill's
+    older acts move nothing. A writer is listed the archived skill, as a read of its
+    revisions answers it one."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    fenced = case == "fenced"
+    fenced_from: list[Any] = []
+    _items_stored(
+        monkeypatch,
+        withdrawn={"old-skill"},
+        fenced=fenced,
+        writer=fenced,
+        fenced_from=fenced_from,
+    )
+    _counted_reads(fake)
+    never = [DOC, CATCH_UP] if fenced else [SKILL_ITEM, DOC, CATCH_UP]
+    answers = []
+    for items in ([WITHDRAWN, SKILL_ITEM, DOC, CATCH_UP], never):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    assert answers[0] == answers[1]
+    skill = [] if fenced else [("n", "deploy", "returned")]
+    assert _listed(answers[0][0]) == [
+        *skill,
+        ("n", "docs://guide", "returned"),
+        ("n", "dir:src", "returned"),
+    ]
+    if not fenced:
+        assert fenced_from == [T0.replace(tzinfo=UTC)] * 2
+        _items_stored(monkeypatch, withdrawn={"old-skill"})
+        _stored(fake, _report_row([], [], [], []), [WITHDRAWN, CATCH_UP])
+        out, *_ = _answered(h, caplog, run_id="r1")
+        assert _listed(out) == [("n", "old-skill", "returned"), ("n", "dir:src", "returned")]
+
+
+@pytest.mark.parametrize("cards", ["cards-read", "cards-unread"])
+@pytest.mark.parametrize("keys", [[], ["docs://secret"]], ids=["every", "keys"])
+def test_a_request_whose_receipts_are_all_of_hidden_documents_answers_as_one_that_holds_none(
+    ledger, monkeypatch, caplog, keys, cards
+) -> None:
+    """Fails when run.reliance by request id finds a request whose only receipts, under the
+    keys named and without them, are of a document and a skill hidden from the caller, or
+    answers it otherwise than a request that holds no receipt, in `found`, the statements,
+    the logs and the `degraded` notes, also while the withhold cards of native sources
+    cannot be read: the withhold bound is applied to the documents served alone."""
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _removal_unheld(monkeypatch)
+    if cards == "cards-unread":
+        _cards_unread(monkeypatch)
+    _items_stored(monkeypatch, SECRET)
+    _counted_reads(fake)
+
+    async def label(org: str, namespace: str, request_id: str) -> Any:
+        return runs_store.request_label(request_id, admin=[namespace], own_subjects=[]), False
+
+    monkeypatch.setattr(h, "_request_label", label)
+    # With `keys`, the read under them and then, to tell whether the request holds a
+    # receipt, the read of every one.
+    named = [i for i in SECRET_ITEMS if i["item_key"] in keys]
+    answers = []
+    for reads in (([named, SECRET_ITEMS] if keys else [SECRET_ITEMS]), [[]] * (1 + bool(keys))):
+        fake.all += reads
+        answers.append(_answered(h, caplog, request_id="q1", keys=keys))
+    assert answers[0] == answers[1]
+    assert answers[0][0]["found"] is False
+    assert answers[0][3] == []
+    reads = [params.get("keys", []) for params in _receipt_reads(fake)]
+    assert reads == ([keys, []] if keys else [[]]) * 2
+
+
+# The settings a statement's limits are sent as, which a read made under the caller-shaped
+# ceilings carries lowered to them.
+_LIMITS = (
+    "max_rows_to_read",
+    "max_memory_usage",
+    "read_overflow_mode",
+    "max_bytes_before_external_group_by",
+)
+
+
+class _LimitedCH(KeptCH):
+    """KeptCH whose reads carry the limits the client sends them with
+    (`ch.statement_settings`), with the settings of `extra`, and whose cap errors answer
+    as the client answers them."""
+
+    def __init__(self, path: Path, *setup: str, config: Path | None = None) -> None:
+        super().__init__(path, *setup, config=config)
+        self.extra: dict[str, Any] = {}
+
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: Any = None,
+        external_data: Any = None,
+    ) -> list[Any]:
+        from server.core import ch as ch_core
+
+        sent = ch_core.statement_settings(sql, settings)
+        limits = {k: v for k, v in sent.items() if k in _LIMITS} | self.extra
+        try:
+            return await super().query_all(
+                sql, params, settings=limits, external_data=external_data
+            )
+        except AssertionError as e:
+            ch_core._raise_if_caller_cap(e)
+            raise
+
+
+def _hidden_receipts(opened: Any, count: int) -> str:
+    """`count` receipts of the run of the memory item at `secret:read`, each of a version
+    of its own."""
+    at = (opened + timedelta(seconds=3)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" operation, run_id) SELECT '{at}', 'o', 'n', 'memory', 'secret:read', number + 1,"
+        f" 'memory.get', 'r1' FROM numbers({count})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("hides", ["the-key", "every-memory-row"])
+def test_receipts_of_keys_hidden_from_the_caller_take_no_part_in_the_reads_ceilings(
+    monkeypatch, tmp_path: Path, hides: str
+) -> None:
+    """Fails when the receipts a run holds of a key the caller is not served decide whether
+    run.reliance refuses it: past the rows a caller-shaped read may read they made it 422,
+    where the same run without them answered. A run whose receipts of hidden keys take the
+    read past that ceiling answers as the run without them, on the production table, its
+    receipts in one part as merges leave them: of a key the caller's labels hide, and of
+    every memory item of a namespace where they may hide a row, which the read reads with
+    the other items of the granules it shares with them."""
+    from server.settings import settings
+    from server.tasks.app import run as h
+    from server.tasks.app import run_as_served
+
+    _counted_judgment(monkeypatch, {"secret:read"})
+    # The document is stored, so a read of it finds it for the caller and it is listed.
+    _items_stored(monkeypatch)
+    if hides == "every-memory-row":
+        _may_hide(monkeypatch)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 100)
+    opened = _opened()
+    served = (
+        _ledger_row(opened, {}),
+        _receipt(opened, 1, "ci:flaky", "r1"),
+        _receipt(opened, 2, "docs://guide", "r1", kind=DOCUMENT),
+    )
+    answers = []
+    for name, hidden in (("held", (_hidden_receipts(opened, 1000),)), ("never", ())):
+        path = tmp_path / name
+        path.mkdir()
+        ch = _LimitedCH(path, ddl("agent_runs"), ddl("read_receipts"))
+        ch.create(*served, *hidden, "OPTIMIZE TABLE loom.read_receipts FINAL")
+        with (
+            patch.object(h, "get_client", return_value=ch),
+            patch.object(run_as_served, "utc_now", return_value=T0.replace(tzinfo=UTC)),
+        ):
+            out = asyncio.run(
+                h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1"))
+            )
+        answers.append(out.model_dump())
+    assert answers[0] == answers[1]
+    listed = [(i["kind"], i["key"]) for i in answers[0]["items"]]
+    if hides == "the-key":
+        assert listed == [(DOCUMENT, "docs://guide"), (MEMORY, "ci:flaky")]
+    else:
+        assert listed == [(DOCUMENT, "docs://guide")]
+
+
+# A clickhouse-local configuration that keeps a query log.
+_QUERY_LOG = (
+    "<clickhouse><query_log><database>system</database><table>query_log</table></query_log>"
+    "</clickhouse>"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_receipt_read_answers_the_same_when_its_grouping_spills_to_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Fails when the receipt read answers otherwise once its grouping spills to disk, or
+    when the threshold it is sent does not make it spill. Over the receipts of 20,000
+    items, forty each, a threshold of one byte makes ClickHouse write the grouping out,
+    and the items, their order, their pairs and the cut are those of the read that kept
+    it in memory."""
+    from tests.unit.clickhouse_local import run
+
+    opened = _opened()
+    at = (opened + timedelta(seconds=1)).isoformat(sep=" ", timespec="seconds")
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    path = tmp_path / "db"
+    path.mkdir()
+    ch = _LimitedCH(path, ddl("read_receipts"), config=config)
+    ch.create(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
+        f" content_sha256, operation, run_id) SELECT toDateTime('{at}') + number % 4, 'o',"
+        " 'n', if(number % 50 = 0, 'document', 'memory'), concat('k', toString(number % 20000)),"
+        " intDiv(number, 20000), toString(number % 7), 'memory.get', 'r1' FROM numbers(800000)",
+    )
+    label = runs_store.run_label("r1", (opened, opened + timedelta(seconds=5)))
+    reported = [Reported("k7", 7)]
+
+    def read(tag: str) -> list[Any]:
+        ch.extra = {"log_queries": 1, "log_comment": tag}
+        return asyncio.run(
+            runs_store.receipted_items(ch, "o", "n", label, reported, memory_in=["n"])
+        )
+
+    kept = read("kept")
+    monkeypatch.setattr(runs_store, "_RECEIPTS_SPILL_BYTES", 1)
+    spilled = read("spilled")
+
+    assert spilled == kept
+    assert len(kept) == runs_store.DERIVED_LIMIT + 1 and kept[0].key == "k7"
+    assert any(len(item.seen) > runs_store.RECEIPT_PAIRS for item in kept)
+    logged = run(
+        ["SYSTEM FLUSH LOGS"],
+        "SELECT log_comment, ProfileEvents['ExternalAggregationWritePart'] AS parts"
+        " FROM system.query_log WHERE type = 'QueryFinish' AND log_comment != ''",
+        path=path,
+        config=config,
+    )
+    parts = {row["log_comment"]: int(row["parts"]) for row in logged}
+    assert parts["kept"] == 0 and parts["spilled"] > 0
+
+
+# The gap the coverage of an answer whose memory items, documents and skills are unread
+# names: of the receipts, whose list leaves them out.
+UNREAD_GAP = {"kind": "receipts", "reason": "access_unchecked", "count": None}
 
 
 def _unread_by(monkeypatch: pytest.MonkeyPatch, h: Any, case: str) -> None:
-    """The memory items answer unread for `case`: the wait for Postgres fails, the key read
+    """The judged items answer unread for `case`: the wait for Postgres fails, the key read
     passes its ceiling, the judgment runs past its time, or the run is past a bound."""
     if case == "behind":
         _behind(monkeypatch)
@@ -432,9 +853,9 @@ def _unread_by(monkeypatch: pytest.MonkeyPatch, h: Any, case: str) -> None:
 
 
 def _run_read(case: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The row of a run that read a document and memory items, and those items: four for
-    `items`, and for `keys` a report that names four keys, past the bound `_unread_by`
-    sets."""
+    """The row of a run that read a document, a catch-up position and memory items, and
+    those items: four for `items`, and for `keys` a report that names four keys, past the
+    bound `_unread_by` sets."""
     row = _report_row(["ci:a"], [V], [], [])
     memory = [_item("ci:a", 1)]
     if case == "items":
@@ -445,38 +866,36 @@ def _run_read(case: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 def _unread_reads(case: str, memory: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """What the receipt reads of `_run_read`'s run answer once its memory items answer
-    unread for `case`: behind Postgres the read takes no memory item, and past the bound
-    of items it is read again without them."""
-    reads = [[DOC]] if case == "behind" else [[*memory, DOC]]
+    """What the receipt reads of `_run_read`'s run answer once its judged items answer
+    unread for `case`: behind Postgres the read takes no item of a judged kind, and past
+    the bound of items it is read again without them."""
+    reads = [[CATCH_UP]] if case == "behind" else [[*memory, DOC, CATCH_UP]]
     if case == "items":
-        reads.append([DOC])
+        reads.append([CATCH_UP])
     return reads
 
 
 @pytest.mark.parametrize("case", ["behind", "past-ceiling", "slow", "items", "keys"])
-def test_run_reliance_coverage_names_the_memory_items_it_left_unread(
-    ledger, monkeypatch, case
-) -> None:
-    """Fails when an answer that leaves a run's memory items unread, and lists the document
-    it read, says it is complete: its coverage names the gap `access_unchecked` of kind
-    memory beside the note `degraded` names, and its summary says the memory items are left
-    out. The same run, judged, answers complete."""
+def test_run_reliance_coverage_names_the_items_it_left_unread(ledger, monkeypatch, case) -> None:
+    """Fails when an answer that leaves a run's memory items, documents and skills unread,
+    and lists the catch-up position it kept, says it is complete: its coverage names the
+    gap `access_unchecked` of the receipts beside the note `degraded` names, and its
+    summary says those items are left out. The same run, judged, answers complete."""
     fake, _, h = ledger
     _counted_judgment(monkeypatch, set())
     row, memory = _run_read(case)
-    _stored(fake, row, [*memory, DOC])
+    _stored(fake, row, [*memory, DOC, CATCH_UP])
     judged, *_ = _answered(h, _NoLogs(), run_id="r1")
     assert judged["coverage"]["complete"] is True
     assert UNREAD_GAP not in judged["coverage"]["gaps"]
     _unread_by(monkeypatch, h, case)
     _stored(fake, row, *_unread_reads(case, memory))
     out, _, _, notes = _answered(h, _NoLogs(), run_id="r1")
-    assert _listed(out) == [("n", "docs://guide", "returned")]
+    assert _listed(out) == [("n", "dir:src", "returned")]
     assert notes == ["run.reliance: stored_keys_unread"]
     assert out["coverage"]["complete"] is False
     assert UNREAD_GAP in out["coverage"]["gaps"]
-    assert "memory items are left out" in out["coverage"]["summary"]
+    assert "memory, document and skill items are left out" in out["coverage"]["summary"]
 
 
 def _dashboard_bounds() -> list[str]:
@@ -550,13 +969,14 @@ def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
     ledger, monkeypatch, case
 ) -> None:
     """Fails when run.reliance of a run read in two namespaces fails, lists a memory item
-    of either, or leaves the other namespace's judgment running past the answer, when one
-    namespace's judgment passes its keys' ceiling, or runs past what is left of the op's
-    budget, while the other's is in flight: the namespaces are judged side by side under
-    one deadline, so the first to answer unread cancels the rest, and the answer names
-    `stored_keys_unread` and its coverage gap. The note's reason is the ceiling's when the
-    ceiling ended the judgment, not the deadline's, so judging one namespace at a time, or
-    gathering the failure only once every namespace ends, fails here too."""
+    of either or a document, or leaves the other namespace's judgment running past the
+    answer, when one namespace's judgment passes its keys' ceiling, or runs past what is
+    left of the op's budget, while the other's is in flight: the namespaces are judged
+    side by side under one deadline, so the first to answer unread cancels the rest, and
+    the answer names `stored_keys_unread` and its coverage gap. The note's reason is the
+    ceiling's when the ceiling ended the judgment, not the deadline's, so judging one
+    namespace at a time, or gathering the failure only once every namespace ends, fails
+    here too."""
     from server.memory import store as memory_repo
     from server.memory.domain.search_types import KeyRowsPastCeiling
 
@@ -591,10 +1011,10 @@ def test_a_namespace_answered_unread_cancels_the_judgment_of_another_in_flight(
 
     monkeypatch.setattr(h, "handle_run_reliance", handled)
     team = _item("ci:b", 2, namespace="team")
-    _stored(fake, _report_row(["ci:a"], [V], [], []), [_item("ci:a", 1), team, DOC])
+    _stored(fake, _report_row(["ci:a"], [V], [], []), [_item("ci:a", 1), team, DOC, CATCH_UP])
     with _readable(h, "team"):
         out, _, _, notes = _answered(h, _NoLogs(), reasons=True, run_id="r1", namespaces=["team"])
-    assert _listed(out) == [("n", "docs://guide", "returned")]
+    assert _listed(out) == [("n", "dir:src", "returned")]
     reason = "KeyRowsPastCeiling" if case == "past-ceiling" else "TimeoutError"
     assert notes == [f"run.reliance: stored_keys_unread ({reason})"]
     assert UNREAD_GAP in out["coverage"]["gaps"]
@@ -616,13 +1036,14 @@ def test_run_reliance_coverage_names_no_unread_gap_where_the_labels_may_hide_a_r
     assert out["coverage"]["complete"] is True
 
 
-def test_a_request_whose_wait_for_postgres_fails_answers_found_false_with_its_memory_unread(
+def test_a_request_whose_wait_for_postgres_fails_answers_found_false_with_its_items_unread(
     ledger, monkeypatch
 ) -> None:
     """Fails when run.reliance by request id, while the wait for Postgres fails, fails the
-    op, finds a request whose receipts are all of memory items, or answers it without the
-    note and the coverage gap: its memory items are unread, so a request found by them
-    alone answers `found: false` with the note and the gap `access_unchecked`."""
+    op, finds a request whose receipts are all of memory items, documents or skills, or
+    answers it without the note and the coverage gap: those items are unread, so a request
+    found by them alone answers `found: false` with the note and the gap
+    `access_unchecked`."""
     fake, _, h = ledger
     _behind(monkeypatch)
 
@@ -637,6 +1058,7 @@ def test_a_request_whose_wait_for_postgres_fails_answers_found_false_with_its_me
     assert out["coverage"]["complete"] is False
     assert UNREAD_GAP in out["coverage"]["gaps"]
     assert [params["memory_in"] for params in _receipt_reads(fake)] == [[]]
+    assert [params["recalled"] for params in _receipt_reads(fake)] == [UNJUDGED]
 
 
 def test_run_reliance_waits_once_for_every_namespace_it_reads_and_their_shadows(
@@ -663,3 +1085,46 @@ def test_run_reliance_waits_once_for_every_namespace_it_reads_and_their_shadows(
         out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
     assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]
     assert waits == [["n", "n~derived", "team", "team~derived"]]
+
+
+def test_run_reliance_judges_no_key_of_a_namespace_the_scope_it_waited_under_may_narrow(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.reliance lists a per-item decision's key of a namespace whose own
+    scope keeps every row while the scope its wait followed, loaded once over every
+    namespace the call names, may leave rows of it out (here an entry that lapsed between
+    the two loads): the wait skipped the revisions that scope does not admit, an owed
+    tombstone at the key among them, so ClickHouse still holds the key's old row live, and
+    the live-row check would serve the key. A namespace both scopes read whole is judged
+    as before."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app.search import pg_validation
+
+    fake, _, h = ledger
+    waited = LabelScope(targets=("n", "team"), unheld={"n": ("src#1:everyone",)})
+    assert not label_scope.keeps_every_row(waited, "n")
+    assert label_scope.keeps_every_row(waited, "team")
+
+    async def caller_scope(org: str, namespaces: Any) -> LabelScope:
+        return waited
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def old_row_live(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
+        return [{"memory_key": k, "tombstoned_at": None} for k in keys]
+
+    monkeypatch.setattr(pg_validation, "caller_scope", caller_scope)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    monkeypatch.setattr(memory_repo, "rows_at_keys", old_row_live)
+    _stored(
+        fake,
+        _report_row([], [], [], []),
+        [_item(ITEM, 1), _item("ci:a", 2, namespace="team"), DOC],
+    )
+    with _readable(h, "team"):
+        out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
+    assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]

@@ -30,6 +30,7 @@ from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 from server.knowledge.domain.content_metering import STORED_BYTES, marker
 from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
+from server.settings import settings
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
 # its training), and the compaction pass's two watermarks: erased versions past `compaction`
@@ -175,7 +176,7 @@ _NOW = "/* content:shard_now */ SELECT now64(3) AS now"
 _VERSION_INDEXED: Final = frozenset({"vector_codes_org"})
 
 
-def _key(table: str) -> tuple[str, str]:
+def delete_key(table: str) -> tuple[str, str]:
     """A version-keyed delete's key on `table` and what it reads of the run's rows: the
     key's leading columns, so the delete reads only the granules of the keys it names, but
     on a table of `_VERSION_INDEXED`."""
@@ -203,11 +204,17 @@ def mask_sql(table: str, states: Collection[str], dropping: bool, marker: str = 
     return f"/* content:{marker} */ DELETE FROM {table} WHERE {named_sql(table, states, dropping)}"
 
 
+def mask_params(run: int, states: Collection[str], cutoff: datetime) -> dict[str, Any]:
+    """The parameters of `run`'s delete (`mask_sql`), which counts the restore markers
+    inserted after `cutoff`."""
+    return {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+
+
 def named_sql(table: str, states: Collection[str], dropping: bool) -> str:
     """Where a row of `table` is one the run's delete on it names (`mask_sql`)."""
     terms = []
     if states:
-        key, read = _key(table)
+        key, read = delete_key(table)
         staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
         if DELETED in states:
             staged += f" AND {_RESTORED}"
@@ -379,7 +386,7 @@ async def mask(
     table of `PATCHED`, a mask every replica has applied on any other. It counts the restore
     markers inserted after `cutoff` (`marker_cutoff`)."""
     sql = mask_sql(table, states, dropping)
-    params = {"run": run, "states": sorted(states), "marker_cutoff": utc(cutoff)}
+    params = mask_params(run, states, cutoff)
     with governance_journal.not_journalled("content.masking"):
         await c.execute(sql, params, settings=mask_settings(table))
 
@@ -616,6 +623,20 @@ class Masked:
 async def masked_tables(c: ch.ContentShardClient) -> list[Masked]:
     rows = await c.query_all(_MASKED_TABLES)
     return [Masked(str(r["table"]), bool(r["masked"]), bool(r["patched"])) for r in rows]
+
+
+# One row from each replica of the service that answers: one that does not is skipped.
+_REPLICAS: Final = (
+    "/* content:compaction_replicas */ SELECT count() AS n "
+    "FROM clusterAllReplicas({cluster:String}, system.one) SETTINGS skip_unavailable_shards = 1"
+)
+
+
+async def replicas_answering(c: ch.ContentShardClient) -> int:
+    """How many replicas of the service behind `c`, those of the cluster `ch_cluster`
+    names, answer now. A cluster the service does not know, or none set, fails the read."""
+    row = await c.query_one(_REPLICAS, {"cluster": settings.ch_cluster})
+    return int((row or {}).get("n") or 0)
 
 
 async def patched_parts(c: ch.ContentShardClient, table: str) -> list[str]:
