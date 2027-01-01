@@ -36329,7 +36329,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are not rewritten. A rollback needs no step. `tests/unit/test_curator_opinions.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1370. **A label namespace's erasure takes the turns a capture stored apart beside the
+1371. **A label namespace's erasure takes the turns a capture stored apart beside the
       facts it takes, and starts once every live build does** (migration
       `555_label_reach_turns_gate.sql`, no statement;
       `label_scope.LABEL_REACH_TURNS_MIGRATION`; no setting, no wire field;
