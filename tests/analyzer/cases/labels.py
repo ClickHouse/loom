@@ -512,10 +512,12 @@ async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _superseded_lists(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A list by time and a folder with `include_superseded`, of one namespace and of two:
-    the loader's install says every org may hold a labelled row, so each statement judges a
-    deleted row across each target and its derived shadow (`documents._judged_sql`)."""
-    from server.knowledge.store import documents
+    """A list by time and a folder with `include_superseded`, and a stale list's page with
+    no document filter and with one that keeps deleted documents, of one namespace and of
+    two: the loader's install says every org may hold a labelled row, so each statement
+    judges a deleted row across each target and its derived shadow
+    (`documents._judged_sql`)."""
+    from server.knowledge.store import document_marks, documents
 
     for names in ([NS], [NS, "n2"]):
         await documents.list_with_chunk_counts(
@@ -524,6 +526,29 @@ async def _superseded_lists(ch: RecordingCH, c: dict[str, Any]) -> None:
         await documents.directory_entries(
             ORG, names, prefix="doc://", limit=50, include_superseded=True, ch=ch
         )
+        filtered = await documents.documents_term(
+            ORG,
+            names,
+            include_superseded=True,
+            tag_filter=None,
+            tags_none=["draft"],
+            dated=None,
+            property_equals=None,
+            exclude_replaced=False,
+            exclude=None,
+            uri_prefixes=["doc://"],
+        )
+        for term in (None, filtered):
+            await document_marks.stale_page(
+                ORG,
+                names,
+                repo_id="",
+                after=document_marks.STALE_START,
+                limit=10,
+                uri_prefixes=["doc://"],
+                documents_term=term,
+                ch=ch,
+            )
 
 
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
