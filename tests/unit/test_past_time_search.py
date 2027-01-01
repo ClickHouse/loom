@@ -363,7 +363,9 @@ async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> 
     asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
     waited: list[tuple[str, list[str], int, str]] = []
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int, parked: str) -> bool:
+    async def _behind(
+        org: str, namespaces: list[str], *, owed: int, parked: str, **_kw: object
+    ) -> bool:
         waited.append((org, namespaces, owed, parked))
         raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
 

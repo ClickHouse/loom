@@ -109,7 +109,8 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     shadow's versions the caller reads. Each is judged by the target's label scope
     (`list_history`): a version the caller may not read is absent, as one never stored, so
     the answer and the tags written back never come from it."""
-    # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
+    # Under the Postgres authority, once ClickHouse holds the namespace's committed rows,
+    # every revision of them: the versions decide a write.
     await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
         rows = await memory_repo.list_history(
