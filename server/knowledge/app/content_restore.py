@@ -289,11 +289,11 @@ async def _pointed(onto: int, backup_started: datetime) -> list[str]:
 
     `content_moves.check_backup` refuses a backup older than the flip of a claimed move
     onto the lost shard, so each such move flipped by then. It skips a move whose namespace
-    an erasure renumbered after the claim, as it matches a move by its ns id: `claimed_onto`
-    leaves that move out, and the transaction that sets the lost shard `replaced` ends it
-    `dropped` (`content_moves.retarget`). Nothing flips onto the new shard before that
-    transaction commits, so a move that flipped onto it after the backup started is not one
-    the restore pointed."""
+    an older build's erasure renumbered after the claim and left open, as it matches a move
+    by its ns id: `claimed_onto` leaves that move out, and the transaction that sets the
+    lost shard `replaced` ends it `dropped` (`content_moves.retarget`). Nothing flips onto
+    the new shard before that transaction commits, so a move that flipped onto it after the
+    backup started is not one the restore pointed."""
     return sorted(
         f"{m.org}/{m.namespace}"
         for m in await content_moves.claimed_onto(onto)
@@ -955,12 +955,16 @@ async def _set_back(move: content_moves.Move) -> bool:
     [source] = move.source_shards()
     found = await content_directory.org_entries(move.org, [move.namespace])
     if not found or found[0].ns_id != move.ns_id:
-        # An erasure gave the name a fresh id after the flip, and dropped both copies.
-        await content_moves.finish(move, "dropped")
+        # An erasure gave the name a fresh id after the flip, and dropped both copies. It
+        # ended the move too, unless it ran on an older build
+        # (docs/architecture/rolling-upgrades.md, rule 1434); or an org deletion deleted the
+        # move, then the row.
+        await _end(move, "dropped")
         return False
     entry = found[0]
     if move.target not in entry.shard_ids():
-        await content_moves.finish(move, "reverted")
+        # Placed back by an earlier attempt.
+        await _end(move, "reverted")
         return True
     flipped = move.flipped_at
     if flipped is None:
@@ -1047,8 +1051,17 @@ async def _set_back(move: content_moves.Move) -> bool:
         await content_placement.insert(target, [dropping])
     except Exception as e:  # noqa: BLE001 — a lost service serves nothing; a restore drops it
         log.warning("content restore: moved copy on shard %d not marked: %s", move.target, e)
-    await content_moves.finish(move, "reverted")
+    await _end(move, "reverted")
     return True
+
+
+async def _end(move: content_moves.Move, step: str) -> None:
+    """End `move` at `step`, `reverted` once the namespace serves from its source copy
+    again, or `dropped` once an erasure gave it a fresh id. The set-back holds no lock here,
+    so an erasure may have ended the move `dropped` already (`content_moves.end_renumbered`),
+    or an org deletion deleted it."""
+    with contextlib.suppress(content_moves.MoveEnded):
+        await content_moves.finish(move, step)
 
 
 # -- a whole shard ------------------------------------------------------------------------
@@ -1080,8 +1093,8 @@ async def restore_shard(
     `source_lost` where not (`content_moves.end_from`): the restore deletes what the backup
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
-    names its namespace, but one whose namespace an erasure renumbered since the claim
-    ends `dropped` (`content_moves.retarget`)."""
+    names its namespace, but one whose namespace an older build's erasure renumbered since
+    the claim ends `dropped` (`content_moves.retarget`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")

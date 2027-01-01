@@ -3793,8 +3793,8 @@ _CURATOR_ROWS = rows_by_substring(
 
 
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of `server.memory.store.curator` and the pin section's read of the
-    read record (`receipt_reads.broad_readers`). The status read of the harmed ids, the
+    """The statements of `server.memory.store.curator` and the pin section's reads of the
+    read record (`receipt_reads.broad_readers`, `row_readers`). The status read of the harmed ids, the
     stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
     from server.memory.store import receipt_reads, worklist
@@ -3840,7 +3840,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=20, ch=ch
     )
     # The pin section's count of the readers of the memory keys, and of the keys a row it
-    # is served holds, under the installed scope.
+    # is served holds, under the installed scope; then of the rows it is served under them.
+    pin_label = label_scope.without_requested(await label_scope.scope(ORG, [NS]))
     await receipt_reads.broad_readers(
         ORG,
         NS,
@@ -3850,7 +3851,20 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         min_days=3,
         limit=1,
         statuses=("active", "conflicted"),
-        label=label_scope.without_requested(await label_scope.scope(ORG, [NS])),
+        label=pin_label,
+        ch=ch,
+    )
+    await receipt_reads.row_readers(
+        ORG,
+        NS,
+        ["k1"],
+        since=_DT,
+        recall_ops=["memory.search", "context.pack"],
+        min_readers=3,
+        min_days=3,
+        limit=1,
+        statuses=("active", "conflicted"),
+        label=pin_label,
         ch=ch,
     )
     await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)

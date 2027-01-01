@@ -236,7 +236,9 @@ its state and reason alone.
 - A document's stewardship item carries `open_marks` in every `stewardship.list`,
   `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, for a document
   the caller is listed an item of, and the weekly reminder counts `stale_sections` with
-  the age of the oldest, every open mark stored under the namespace's own name
+  the age of the oldest over the open marks of the namespace's own documents that every
+  reader of its inbox reads: none of a document that carries a removal entry whose rule
+  lapsed, or any entry past `label_removals_max`
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`
