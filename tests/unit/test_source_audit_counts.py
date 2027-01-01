@@ -41,6 +41,7 @@ from server.knowledge.domain.served_counts import NO_COUNTS, AuditCounts
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as sources_store
+from server.settings import settings
 from tests.unit import test_source_counts_served as counts
 from tests.unit import test_source_set_retention as retention
 from tests.unit import test_source_set_rules as rules
@@ -322,6 +323,7 @@ def test_every_count_a_source_row_records_reads_the_home_alone() -> None:
             ORG, home, tag, types=["other"], cutoff=datetime(2000, 1, 1), ch=ch
         ),
         "stored_items": lambda ch: gov_store.stored_items(ORG, home, tag, after="", page=10, ch=ch),
+        "stored_copies": lambda ch: gov_store.stored_copies(ORG, home, tag, ["a"], ch=ch),
     }
     for name, call in calls.items():
         ch = RecordingCH().on("FROM loom.documents", [])
@@ -521,6 +523,24 @@ def test_entries_copied_under_another_namespace_serve_no_count_there(
     _withheld(event, _read(monkeypatch, event, stored, namespace="elsewhere")[0])
 
 
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+def test_a_replaced_root_secret_serves_no_count_of_a_row_that_names_an_entry(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Fails when a row that names a lapsed removal entry, written before the root secret
+    (`jwt_secret`) was replaced, serves its counts to a reader who holds that entry: its
+    hash no longer matches the one the reader is given. One written after it is served."""
+    _as(monkeypatch, "holds the removal", writing=True)
+    before = _written(event, request, monkeypatch, True)
+    monkeypatch.setattr(settings, "jwt_secret", settings.jwt_secret + "-replaced")
+    _as(monkeypatch, "holds the removal")
+    _withheld(event, _read(monkeypatch, event, before)[0])
+    _as(monkeypatch, "holds the removal", writing=True)
+    after = _written(event, request, monkeypatch, True)
+    _as(monkeypatch, "holds the removal")
+    assert _counts(event, _read(monkeypatch, event, after)[0]) == WHOLE[event][1]
+
+
 def test_a_keyed_hash_is_bound_to_its_org_and_namespace() -> None:
     """Fails when an entry's keyed hash is the same under another org or namespace, or is
     not as wide as `_HMAC_CHARS`."""
@@ -625,7 +645,7 @@ async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_calle
     """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
     tail leaves the server in a file read later by people no scope check saw, so it
     withholds them for every caller, one whose labels hide no row included."""
-    import server.identity.app.namespace as registry
+    import server.identity.app.namespace as namespace_registry
     import server.identity.app.namespace_snapshot as ns_handlers
     import server.memory.app.namespace_types as types
     from server.identity.api.models import NamespaceSnapshotInput
@@ -651,7 +671,7 @@ async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_calle
     _as(monkeypatch, "whole")
     monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
     monkeypatch.setattr(types, "list_type_configs", _no_types)
-    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    monkeypatch.setattr(namespace_registry, "resolve_subject", lambda *a: "alice")
     out = await ns_handlers.handle_namespace_snapshot(
         NamespaceSnapshotInput(org=ORG, namespace=REMOVE_NS, include_audit_tail_n=5)
     )

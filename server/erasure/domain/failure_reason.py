@@ -290,9 +290,10 @@ def kept_as_stored(stored: str, answered: str, *, event_type: str = "") -> str:
 
     A user's `erasure.export` matches a user id against this text, so neither a word only
     the answer holds (`withheld` for a run's counts, a count of the names left out) nor a
-    name only the stored row holds matches one, and neither does a keyed hash, whose hex
-    text a user id of hex characters alone would match. A line is JSON text, which holds
-    no raw line break, so no id matches across two of them."""
+    name only the stored row holds matches one, and neither do the hashes of
+    `LABELS_FIELD`, up to a thousand keyed hashes a row holds whatever user it names, whose
+    hex text a user id of hex characters alone would match. A line is JSON text, which
+    holds no raw line break, so no id matches across two of them."""
     hashed = event_type in SOURCE_COUNT_EVENTS
     if answered == stored and not hashed:
         return answered

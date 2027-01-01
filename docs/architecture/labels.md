@@ -5834,8 +5834,8 @@ serve it to, null with `counts_withheld: true` to any other
 ### Counts over every document
 
 A source's removal for good, a retention change and an exclusion rule delete every copy
-they reach, a copy under a removal and one in the derived shadow included, and their
-counts are the record of what goes. Each answers them only to a caller whose label scope
+of the source they reach, a copy under a removal included, and their counts are the
+record of what goes. Each answers them only to a caller whose label scope
 keeps every row of the namespace and of its shadow (`label_scope.keeps_every_row`,
 through `served_counts.counts_whole`), decided before anything is read; a request with no
 caller counts every row.
@@ -5891,12 +5891,13 @@ caller counts every row.
   change's `matches` and `documents`. A count the op never took, such as a withheld dry
   run's, is null, and so are a mirrored source's removal counts. Each op counts the
   source's copies in their home alone, never in a derived shadow, where no source copy is
-  stored (`labels._refuse_upload_items`), so a counted copy carries no label set and is
-  hidden from a reader only by a removal entry whose rule lapsed. Beside the counts the
-  row names each removal entry of the namespace whose rule had lapsed when the op counted,
-  whoever holds it, by a hash keyed by the root secret and bound to the org and namespace
-  (`label_hmacs`, `served_counts.label_hmac`): an entry names a namespace, which would let
-  a reader confirm a guess. The list is null for a request with no caller, whose scope
+  stored (`source_worker_turns.upload_label` refuses a label that names a namespace, and
+  `labels._refuse_upload_items` one drawn from per-item reads), so a counted copy carries
+  no label set and is hidden from a reader only by a removal entry whose rule lapsed.
+  Beside the counts the row names each removal entry of the namespace whose rule had
+  lapsed when the op counted, whoever holds it, by a hash keyed by the root secret and
+  bound to the org and namespace (`label_hmacs`, `served_counts.label_hmac`): an entry
+  names a namespace, which would let a reader confirm a guess. The list is null for a request with no caller, whose scope
   reads no removal, for removals that could not be read, and past 1,000 entries
   (`LABELS_RECORDED_MAX`).
 - Every reader of the namespace's audit lists the row, so `audit.list` and

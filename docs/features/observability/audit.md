@@ -418,10 +418,11 @@ lapsed when the op counted. `audit.list` and `erasure.export` serve the counts t
 whose label scope hides no row of the namespace or of its shadow and that holds every
 entry the row names, and to a request with no caller. Any other reader reads each count
 as null beside `counts_withheld: true`, without `label_hmacs`. A row whose `label_hmacs`
-is null (written with no caller, or where the removals could not be read) or missing
-(written by an earlier build) names no entry to judge: such a reader is served its counts
-only in an org that may hold no labelled row
-([labels](../../architecture/labels.md#counts-over-every-document)).
+is null (written with no caller, where the removals could not be read, or past 1,000
+lapsed entries) or missing (written by an earlier build) names no entry to judge: such a
+reader is served its counts only in an org that may hold no labelled row
+([labels](../../architecture/labels.md#counts-over-every-document)). A
+`namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
