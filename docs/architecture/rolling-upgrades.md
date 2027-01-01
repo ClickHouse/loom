@@ -34121,29 +34121,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       operator step. `tests/unit/test_past_time_records_fence.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1297. **A removal that the deleted list or the decision cascade reads comes only from an
-      audit row whose labels its reader is served** (no migration, no setting, no stored
-      form, no wire field; `deletions.removal_events`, `document_state.removal_events`,
-      `audit_label.answered_labels`). N reads the move and delete rows of each address of
-      `knowledge.list` with `deleted_only` once per label list they carry, drops each
-      whose labels the request is not served, as `audit.list` judges them, and takes the
-      move, else the newest delete, of those left: a delete the caller is not served counts
-      for no row. N reads no event for an address whose candidate rows carry more than
-      `deletions.LABEL_SETS_MAX` distinct label lists, the unlabelled list included, served
-      or not. When a row it shows takes its removal from an audit row whose label set the
-      caller's scope reads through items, N marks the answer as one that read a mirror, as
-      `audit.list` does, so it holds back the store parts of `Server-Timing` and marks the
-      ledger row. The cascade runs with no caller, so on N it is served no labelled audit
-      row, and the rules after the audit rows decide the cause of a tombstone whose delete
-      carries a label. N-1 reads every audit row of the address whatever its labels and
-      marks no such answer: a row's `deleted_reason`, `deleted_by` and `moved_to` can come
-      from an audit row the caller is not served, and in the cascade a labelled delete
-      after a restore answers `deleted`. While both serve, those fields and the answer's
-      `Server-Timing` follow the build that served the request, and a cascade cause
-      follows the build that ran the pass. A rollback needs no step.
-      `tests/unit/test_knowledge_list_deleted.py`, `tests/unit/test_removal_events_sql.py`
-      and `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version
-      gate does not check this rule.
+1297. **A removal that the deleted list or the decision cascade reads is the removal of
+      the row under its own name, from an audit row whose labels its reader is served**
+      (no migration, no setting, no stored form, no wire field;
+      `deletions.removal_events`, `document_state.removal_events`,
+      `audit_label.answered_labels`, `decision_causes._events`). N reads the events of
+      the rows of `knowledge.list` with `deleted_only` in one statement, keyed by the name
+      each row is stored under, the namespace or its derived shadow, and its address: a
+      delete row counts for the address under either name, and a move's own row only for
+      the row under the name in its `from_namespace`. The decision cascade reads them so
+      too, one statement per namespace for the documents cited under it or its shadow. N
+      reads each key's rows once per label list they carry, drops each whose labels the
+      request is not served, as `audit.list` judges them, and takes the move, else the
+      newest delete, of those left: a delete the caller is not served counts for no row.
+      N reads no event for a key whose candidate rows carry more than
+      `deletions.LABEL_SETS_MAX` distinct label lists, the unlabelled list included,
+      served or not. When a row it shows takes its removal from an audit row whose label
+      set the caller's scope reads through items, N marks the answer as one that read a
+      mirror, as `audit.list` does, so it holds back the store parts of `Server-Timing`
+      and marks the ledger row. The cascade runs with no caller, so on N it is served no
+      labelled audit row, and the rules after the audit rows decide the cause of a
+      tombstone whose delete carries a label. N-1 reads the events by address, one
+      statement per name the page's rows are stored under, takes every audit row whatever
+      its labels and marks no such answer: a listed shadow row can read a move of the
+      namespace's row at its address whose own row lands within its window, a row's
+      `deleted_reason`, `deleted_by` and `moved_to` can come from an audit row the caller
+      is not served, and in the cascade a labelled delete after a restore answers
+      `deleted` and a document cited under the derived shadow reads no delete row. While
+      both serve, those fields and the answer's `Server-Timing` follow the build that
+      served the request, and a cascade cause follows the build that ran the pass. A
+      rollback needs no step. `tests/unit/test_knowledge_list_deleted.py`,
+      `tests/unit/test_removal_events_sql.py` and
+      `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

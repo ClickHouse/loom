@@ -111,7 +111,7 @@ class _World:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
         async def events(org: str, ns: str, deleted_at: Any) -> Any:
-            return {u: self.events[u] for u in deleted_at if u in self.events}
+            return {k: self.events[k[1]] for k in deleted_at if k[1] in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
             return list(self.sources)
@@ -386,10 +386,11 @@ async def test_a_copy_past_its_sources_retention_says_so(
 
 def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEvent]]) -> None:
     """The events read as `deletions.removal_events` takes them from `audit`, the audit rows
-    of calls at each address: a move from `MOVE_ROW_SLACK` before the address's tombstone
-    until `MOVE_ROW_MAX` after it, else the newest delete from `RETIREMENT_MATCH` before
-    it on. A delete's row is filed under the namespace asked for and names no stored name,
-    so a target's row and a shadow's row at one address read the same audit rows."""
+    of calls at each address: a move from `MOVE_ROW_SLACK` before the row's tombstone
+    until `MOVE_ROW_MAX` after it, for the target's row, which each move here left, else
+    the newest delete from `RETIREMENT_MATCH` before it on. A delete's row is filed under
+    the namespace asked for and names no stored name, so a target's row and a shadow's row
+    at one address read the same delete rows."""
 
     def counts(event: RemovalEvent, at: datetime) -> bool:
         if event.event_type == "knowledge.move":
@@ -399,10 +400,16 @@ def _audited(monkeypatch: pytest.MonkeyPatch, audit: list[tuple[str, RemovalEven
     async def events(org: str, ns: str, deleted_at: Any) -> Any:
         assert ns == "eng"
         out = {}
-        for uri, at in deleted_at.items():
-            fits = [e for u, e in audit if u == uri and counts(e, at)]
+        for (name, uri), at in deleted_at.items():
+            fits = [
+                e
+                for u, e in audit
+                if u == uri
+                and counts(e, at)
+                and (e.event_type != "knowledge.move" or name == "eng")
+            ]
             if fits:
-                out[uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
+                out[name, uri] = max(fits, key=lambda e: (e.event_type == "knowledge.move", e.ts))
         return out
 
     monkeypatch.setattr(document_state, "removal_events", events)
@@ -682,3 +689,35 @@ async def test_a_shown_delete_row_of_a_per_item_set_marks_the_answer(
         marked = request_work.mirror_marked()
     assert _why(rows) == {"eng": ("person", "human:bo", "", 0)}
     assert marked is per_item
+
+
+@_SQL
+async def test_a_listed_shadow_row_reads_no_move_of_the_namespaces_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row's events take every move of its address: a call moved the
+    namespace's `a.md` to `col-q3`, and a delete of `a.md` in the same second removed the
+    labelled copy in the derived shadow, which the list shows as the address's newest
+    row. The move's own row lands inside the shadow row's window and outranks bo's delete,
+    so the row reads as moved, by the mover, to where the other document went."""
+    world.rows = [doc("a.md", namespace=SHADOW)]
+    world.readable = {"col-q3"}
+    _judged(monkeypatch, admitted=True)
+    _logged(
+        monkeypatch,
+        _audit(
+            AT + timedelta(milliseconds=300),
+            "knowledge.move",
+            "col-q3",
+            {"from_namespace": "eng", "source_uris": ["a.md"]},
+            "human:cy",
+        ),
+        _audit(
+            AT + timedelta(milliseconds=700),
+            "knowledge.delete",
+            "eng",
+            {"source_uri": "a.md", audit_label.FIELD: _LABELLED},
+            "human:bo",
+        ),
+    )
+    assert _why((await world.page()).rows) == {SHADOW: ("person", "human:bo", "", 0)}

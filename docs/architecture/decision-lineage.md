@@ -595,7 +595,9 @@ restorable removal record of that `doc_id` (`source_retired`, `store_retired`,
 row does); the sync's own delete row (`store_retired`); any other tombstone (`deleted`);
 no row: `ttl` where documents expire, else `unknown`. The audit rows come before the
 record because a restored document keeps its `doc_id`: a person's delete after a restore
-answers `deleted`, never the cause of the retirement the restore undid. The cascade runs
+answers `deleted`, never the cause of the retirement the restore undid. A delete's row
+is filed under the namespace, so it counts for a document cited under the namespace or
+its derived shadow; a move's own row counts only for the name it left. The cascade runs
 with no caller, so it is served no audit row that carries a label, and it reads no event
 of a tombstone whose candidate rows carry more than eight distinct label lists
 (`deletions.LABEL_SETS_MAX`): such a tombstone takes the rules after the audit rows, so a
