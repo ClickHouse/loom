@@ -6215,7 +6215,15 @@ async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch)
 
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # Proposal 1 still waits, on the content the model read.
-        return [{"id": _id(1), "memory_key": "k1", "version": 1, "content_sha256": _sha(1)}]
+        return [
+            {
+                "id": _id(1),
+                "memory_key": "k1",
+                "version": 1,
+                "content_sha256": _sha(1),
+                "namespace": NS,
+            }
+        ]
 
     monkeypatch.setattr(run, "pass_rows", passes)
     monkeypatch.setattr(run, "request_rows", requests)

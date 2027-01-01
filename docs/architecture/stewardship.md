@@ -97,7 +97,11 @@ it passes, and the item then reads `missing` with its key.
 Every op decides the request's store figures before its first read of
 `loom.stewardship_events` (`request_work.withhold_store_parts_under`,
 [labels](labels.md#reading-labelled-rows)). The list decides by the scope its memory heads
-are read under, before it reads the namespace's items. `stewardship.get`,
+are read under, before it reads the namespace's items, and so do the `stewardship` section
+of [`curator.status`](curator.md#store-figures), the review kind of `namespace.worklist`
+and the steward columns of a stale or `mine` `knowledge.list`, which derive the items as
+the list does. The reminder pass has no caller, and its status row counts its statements
+whatever the reads hold back. `stewardship.get`,
 `stewardship.assign` and `stewardship.review` decide by the request's scope of the
 namespace, before they read their target's rows: its condition reads a label column
 wherever that of a memory's or a document's head read does. Only an assigned target's head
