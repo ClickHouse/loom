@@ -48,7 +48,8 @@ def wrapper_request(query: str) -> str:
 def _assignment_types(before: str, wrapper: str, source: str) -> set[str] | None:
     # A typed declaration constrains the owner even when the factory on
     # that class was absent from retrieval. Do not infer from casts.
-    clause = re.split(r"[.;?!] +", before)[-1].strip(" `")
+    before = before.replace("`", "")
+    clause = re.split(r"[.;?!] +", before)[-1].strip()
     names = set(
         re.findall(rf"\b([A-Z]\w*)(?:<[\w, ]+>)? (?:{wrapper}|{source}) *(?=[;.,])", before)
     )
@@ -186,10 +187,14 @@ def _override(
         " ".join(_INERT.sub(" ", u.body).split()).replace(declaration, "", 1)
         for u in (outer, inner)
     ]
-    if signature.search(outlines[1]):
+    param = rf"(?:final )?{re.escape(match[1])} \w+" if argument else ""
+    abstract = re.compile(
+        rf"\bpublic abstract [\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws} *;"
+    )
+    if signature.search(outlines[1]) or signature.search(abstract.sub("", outlines[0], count=1)):
         return False
     if not declarations:
-        return not signature.search(outlines[0])
+        return True
     # A subclass can inherit another overload. Keep the original order
     # unless the base declares just the abstract method being overridden.
     base = declarations[0]
@@ -206,15 +211,8 @@ def _override(
     lines = retained_source_lines(
         dict(content=base.body, start_line=base.start_line, end_line=base.end_line)
     )
-    param = rf"(?:final )?{re.escape(match[1])} \w+" if argument else ""
     declared = " ".join("".join(lines or ()).split())
-    return bool(
-        re.fullmatch(
-            rf"public abstract [\w.<>[\]]+ {re.escape(method)} *\( *{param} *\){throws} *;",
-            declared,
-        )
-        and not signature.search(outlines[0].replace(declared, "", 1))
-    )
+    return bool(abstract.fullmatch(declared))
 
 
 def _inside(
@@ -261,6 +259,19 @@ def _anchored(ranked: list[CodeUnit], factory: CodeUnit, base: str) -> bool:
     )
 
 
+def _competing_factory(unit: CodeUnit, factory: str) -> bool:
+    # A factory in another class can have a matching signature in its
+    # outline even if the method itself missed the pool.
+    if unit.kind != "class_skeleton" or not unit.path.endswith(".java") or factory not in unit.body:
+        return False
+    if len(unit.body) > MAX_BODY_CHARS:
+        return True
+    source = " ".join(_INERT.sub(" ", unit.body).split())
+    return bool(
+        re.search(rf"(?<![\w$.]){re.escape(factory)} *\( *\) *(?:throws [\w., ]+)?[{{;]", source)
+    )
+
+
 def select_java_wrapper(
     ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
 ) -> tuple[int, ...]:
@@ -304,6 +315,8 @@ def select_java_wrapper(
         if symbol == f"{base}.{method}":
             declarations.append(u)
         if symbol not in expected:
+            if _competing_factory(u, factory):
+                return ()
             # A question can also name another implementation of the same method.
             if symbol.endswith(f".{method}") and subjects.intersection(
                 symbol.rpartition("::")[2].split(".")[:-1]

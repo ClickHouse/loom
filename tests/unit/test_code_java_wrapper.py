@@ -129,6 +129,11 @@ async def test_an_inherited_overload_keeps_its_rank(text: str, hidden: bool) -> 
 def test_matching_abstract_signature_is_not_an_overload() -> None:
     rows = _rows()
     base = _base_load(rows, "public abstract T load(InputKey item) throws IOException;")
+    rows[6].body = rows[6].body.replace("{", "{\n" + base.body)
+    assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
+    rows[6].body = rows[6].body.replace("InputKey", "OtherKey")
+    assert not select_java_wrapper(rows, _QUERY, [])
+    rows[6].body = rows[6].body.replace("OtherKey", "InputKey")
     rows.append(base)
     assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
     extra = base.model_copy(update=dict(symbol=f"{base.symbol}#2", unit_id="10"))
@@ -324,6 +329,28 @@ def test_a_no_argument_override_can_also_be_selected() -> None:
     rows[5].end_line = rows[5].start_line
     query = "var page = input.buffered(); Does page.buffered() change page.size()?"
     assert select_java_wrapper(rows, query, []) == (7, 5)
+
+
+@pytest.mark.parametrize("prefix", ["", "I have a `Library source`. ", "I use a Library. "])
+async def test_another_factory_can_appear_only_in_a_class_outline(prefix: str) -> None:
+    rows = _rows()
+    source = (
+        b"class Library {\n public Cache.Entry buffered() {\n  return new Cache.Entry();\n }\n}\n"
+    )
+    outline = next(
+        c for c in chunk_file(parse_java(rows[0].path, source)) if c.kind == "class_skeleton"
+    )
+    rows[0].body, rows[0].end_line = outline.content, outline.end_line
+    query = f"{prefix}I set ready = source.buffered(). {_QUESTIONS}"
+    assert not select_java_wrapper(rows, query, [])
+    assert await place_related(_state(0), rows, query, []) is rows
+    assert not select_java_wrapper(_rows(), query, [rows[0]])
+
+
+def test_an_invocation_in_a_class_outline_is_not_a_factory_declaration() -> None:
+    rows = _rows()
+    rows[0].body = "class Library {\n  Source value = make().buffered();\n}\n"
+    assert select_java_wrapper(rows, _QUERY, []) == (7, 5)
 
 
 @pytest.mark.parametrize(
