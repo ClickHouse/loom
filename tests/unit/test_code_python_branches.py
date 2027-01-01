@@ -469,6 +469,33 @@ async def test_another_call_can_emit_the_hook_despite_a_disabled_flag(rank: int,
     assert not state.body_group
 
 
+@pytest.mark.parametrize("case", ["emitter", "raised", "stored", "alias", "callback"])
+async def test_a_visible_callee_of_any_step_keeps_its_slot(case: str) -> None:
+    query = _HOOK if case == "emitter" else _ERROR
+    rows, state = _rows(query)
+    if case == "emitter":
+        rows[-1].body += "        self._save()\n"
+        rows[-1].end_line += 1
+        rows[4] = _unit(
+            "Packet::_save", "    def _save(self): self.events[BEFORE_WRITE].send(self)\n", 43
+        )
+    else:
+        if case == "stored":
+            rows[-1].body = rows[-1].body.replace("= [text]", "= _redact([text])")
+        else:
+            name = "_redact(err.notes)"
+            if case == "alias":
+                rows[0].body = rows[0].body.replace("raise ", "clean = _redact\n            raise ")
+                rows[0].end_line += 1
+                name = "clean(err.notes)"
+            elif case == "callback":
+                name = "list(map(_redact, err.notes))"
+            rows[0].body = rows[0].body.replace("err.notes", name)
+        rows[4] = _unit("_redact", "def _redact(notes): return ['redacted']\n", 43)
+    assert await place_related(state, rows, query, []) is rows
+    assert not state.body_group
+
+
 async def test_hook_flag_and_caller_fit_before_a_long_registration_body() -> None:
     rows, st = _rows(_HOOK)
     rows[0].body = rows[0].body.replace("fn):", "fn):\n    #" + " registration" * 25)

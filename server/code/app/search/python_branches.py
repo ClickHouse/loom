@@ -91,25 +91,32 @@ def _literal_branch(
     last = _callee(ranked, caller, f"{module}::{target}")
     if last is None or not _function(ranked[last]):
         return ()
-    # Intermediate assignments and early returns can use other helpers.
-    # Moving the dispatcher ahead of a visible helper can push a different
-    # callee off a short page, even if the selected helper did not move.
+    return start, middle, last
+
+
+def _references_visible(ranked: list[CodeUnit], group: set[int], functions: list[CodeUnit]) -> bool:
+    # Any step can use a validator, transform or emitter already on the
+    # page. Keep its rank even when passed as a callback or via an alias.
     visible = {
         bare_name(unnumbered(u.symbol))
-        for u in ranked[:_FIRST_PAGE]
-        if u is not caller and u is not ranked[middle] and u is not ranked[last]
+        for i, u in enumerate(ranked[:_FIRST_PAGE])
+        if u.symbol and i not in group
     }
-    if any(
-        isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Name) and node.func.id in visible)
-            or (isinstance(node.func, ast.Attribute) and node.func.attr in visible)
-        )
-        for function in (fn, dispatch)
-        for node in ast.walk(function)
-    ):
-        return ()
-    return start, middle, last
+    if not visible:
+        return False
+    for unit in functions:
+        fn = _function(unit)
+        if not fn:
+            return True
+        for statement in fn.body:
+            for node in ast.walk(statement):
+                match node:
+                    case (
+                        ast.Name(id=name, ctx=ast.Load()) | ast.Attribute(attr=name, ctx=ast.Load())
+                    ):
+                        if name in visible:
+                            return True
+    return False
 
 
 def _guarded_hook(ranked: list[CodeUnit], query: str, entry: int) -> tuple[int, ...]:
@@ -282,10 +289,13 @@ def select_python_branch(
         return None
     if not members:
         return None
-    units = [ranked[i] for i in {*members, *pins}]
+    group = {*members, *pins}
+    units = [ranked[i] for i in group]
     if len({u.path.rpartition("/")[0] for u in units}) != 1:
         return None
     functions = [u for u in units if u.kind == "function"]
+    if _references_visible(ranked, group, functions):
+        return None
     if any(
         a.path == b.path and a.start_line <= b.end_line and b.start_line <= a.end_line
         for i, a in enumerate(functions)
