@@ -676,6 +676,21 @@ async def rule_promoted(
     return bool(row["live"]), list(row["headless"] or [])
 
 
+_RULE_DOCUMENTS = f"""
+SELECT 'learning://' || candidate_id::text AS uri FROM loom.learning_candidates
+WHERE org = $1 AND namespace = $2 AND memory_key = $4 AND agent = $3
+    AND source_kind = '{ASSISTANT_RULE_KIND}'
+ORDER BY 1
+"""
+
+
+async def rule_documents(org: str, namespace: str, agent: str, memory_key: str) -> list[str]:
+    """The `learning://` documents of the bot's rules under the key, decided or not: the
+    addresses a content namespace's heads are asked for (`assistant_learnings`)."""
+    rows = await pg.fetch(_RULE_DOCUMENTS, org, namespace, agent, memory_key)
+    return [str(r["uri"]) for r in rows]
+
+
 async def find_candidate_for_promotion(
     org: str, namespace: str, memory_key: str, promoted_at: datetime, window_seconds: int
 ) -> dict[str, Any] | None:

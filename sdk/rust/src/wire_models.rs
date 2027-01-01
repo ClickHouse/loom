@@ -134071,6 +134071,8 @@ pub struct NamespaceFindingsHistoryOutput {
     pub codes: Vec<StoredFindingCode>,
     pub days: Vec<StoredFindingDay>,
     pub not_shown: Vec<String>,
+    #[serde(default = "default_namespace_findings_history_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

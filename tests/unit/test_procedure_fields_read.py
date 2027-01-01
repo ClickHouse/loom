@@ -273,22 +273,23 @@ async def test_file_rows_read_no_procedure_fields_under_postgres(
     assert row["use_guidance"].next_step == "inspect_only"
 
 
-async def test_the_file_and_lesson_reads_name_no_value_json(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_file_and_lesson_reads_name_no_value_json() -> None:
     """memory.for_file's statement and a code read's lesson statement read no
     `value_json`."""
     assert "value_json" not in mff._select("1")
     seen: list[str] = []
 
-    async def sliced(_ch: Any, sql: str, _params: Any, _name: str) -> list[dict[str, Any]]:
-        seen.append(sql)
-        return []
-
-    monkeypatch.setattr(code_plane_reads, "query_all_sliced", sliced)
+    class _Seen:
+        async def query_all(self, sql: str, _params: Any, **_: Any) -> list[dict[str, Any]]:
+            seen.append(sql)
+            return []
 
     await code_plane_reads.served_excerpts(
-        "o", ["n"], [("n", "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")], limit=3
+        "o",
+        ["n"],
+        [("n", "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")],
+        limit=3,
+        ch=_Seen(),
     )
 
     assert len(seen) == 1 and "value_json" not in seen[0]

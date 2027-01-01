@@ -3,6 +3,9 @@ memory that is gone, counted by relation, beside every link that only looks like
 
 from __future__ import annotations
 
+import random
+import re
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,7 +13,10 @@ from uuid import UUID
 
 import pytest
 
-from server.memory.store import integrity
+from server.core import label_scope
+from server.core.naming import shadow_of
+from server.memory.app.link_ends import unserved_ends
+from server.memory.store import integrity, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -41,7 +47,11 @@ def digest(session: str, **over: Any) -> dict[str, Any]:
 @pytest.fixture
 def local(tmp_path: Path) -> KeptCH:
     return KeptCH(
-        tmp_path, ddl("memory"), ddl("operator_edges"), ddl_less_vector_codec("session_summaries")
+        tmp_path,
+        ddl("memory"),
+        ddl("operator_edges"),
+        ddl_less_vector_codec("session_summaries"),
+        ddl("label_sets"),
     )
 
 
@@ -274,3 +284,156 @@ async def test_the_ends_are_a_served_memory_and_the_gone_one_it_is_linked_to(
     assert found == [("disputed", "deleted"), ("live", "deleted"), ("live", "expired")]
     cut = await integrity.dangling_link_ends("o", "team", statuses=served, limit=2, ch=local)
     assert cut == found[:2]
+
+
+_SHADOW = shadow_of("team")
+# A removal a caller does not hold: a row that carries it is left out.
+_LAPSED = "ops#1:public"
+_TEAM = ("team",)
+_EVERY_ROW = label_scope.every_row("team", _SHADOW)
+# Two label sets a capped shadow names by their entries, beside the sets 7 and 9.
+_ENTRIES = {label_scope.label_identity([e], 0): [e] for e in ("r1#0", "r2#0")}
+# What different callers read of the namespace and its derived shadow.
+_CALLERS = {
+    "one label set, a removal unheld": label_scope.LabelScope(
+        targets=_TEAM, shadows={_SHADOW: (7,)}, unheld={"team": (_LAPSED,)}
+    ),
+    "the other label set": label_scope.LabelScope(targets=_TEAM, shadows={_SHADOW: (9,)}),
+    "no label set": label_scope.LabelScope(targets=_TEAM),
+    "a removal unheld alone": label_scope.LabelScope(targets=_TEAM, unheld={"team": (_LAPSED,)}),
+    "a set on its own rows alone": label_scope.LabelScope(
+        targets=_TEAM,
+        shadows={_SHADOW: (7,)},
+        own_only={_SHADOW: frozenset({9})},
+        own_actor="sa:me",
+    ),
+    "the label state unread": label_scope.LabelScope(
+        targets=_TEAM, shadows_unread=True, summary_unread=True
+    ),
+    "a set that carries items": label_scope.LabelScope(
+        targets=_TEAM,
+        shadows={_SHADOW: (7, 9)},
+        per_item={_SHADOW: frozenset({9})},
+        own_actor="sa:me",
+    ),
+    "a capped shadow": label_scope.LabelScope(
+        targets=_TEAM,
+        org="o",
+        shadows={_SHADOW: ()},
+        capped=frozenset({_SHADOW}),
+        allowed=frozenset({"r1#0"}),
+        admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"})),
+    ),
+    "every row": _EVERY_ROW,
+}
+
+
+def _as_caller(monkeypatch: pytest.MonkeyPatch, held: label_scope.LabelScope) -> None:
+    async def scope_of(_org: str, _targets: Iterable[str] | None) -> label_scope.LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+
+
+async def _pairs(ch: KeptCH, limit: int = 100_000) -> list[tuple[str, str]]:
+    served = ("active", "conflicted")
+    return await integrity.dangling_link_ends("o", "team", statuses=served, limit=limit, ch=ch)
+
+
+_PRE_FILTER = r"\(org, namespace, \w+\) IN \(SELECT org, target, memory_key FROM admitted\)"
+
+
+async def _every_pair(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The pairs of the same statement with its pre-filter taken out."""
+    asked = ch.query_all
+
+    async def unfiltered(sql: str, params: Any = None, **kw: Any) -> Any:
+        sql, taken = re.subn(_PRE_FILTER, "1", sql)
+        assert taken == 2, "the pre-filter is no longer the two terms this test takes out"
+        return await asked(sql, params, **kw)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ch, "query_all", unfiltered)
+        return await _pairs(ch)
+
+
+async def test_an_end_no_caller_row_admits_takes_no_place_in_the_limit(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labelled = {"namespace": _SHADOW, "label_set_id": 9}
+    await local.insert(
+        "loom.memory",
+        [
+            memory("live"),
+            memory("open", **GONE),
+            *(memory(f"hidden-{n}", **labelled, **GONE) for n in range(5)),
+        ],
+    )
+    ends = ("open", *(f"hidden-{n}" for n in range(5)))
+    await local.insert("loom.operator_edges", [link("live", end) for end in ends])
+    _as_caller(monkeypatch, _CALLERS["no label set"])
+    assert await _pairs(local, limit=1) == [("live", "open")]
+    _as_caller(monkeypatch, _CALLERS["the other label set"])
+    assert len(await _pairs(local)) == 6
+
+
+def _random_rows(chance: random.Random, key: str, mostly_gone: bool) -> list[dict[str, Any]]:
+    """One to three writers' rows of `key`: of the namespace or its shadow, under a label
+    set or none, some carrying a removal, deleted or expired."""
+    rows = []
+    for agent in ("a", "b", "c")[: chance.choice((1, 1, 2, 3))]:
+        over: dict[str, Any] = {"agent": agent, "status": "active"}
+        if chance.random() < 0.45:
+            label = chance.choice((7, 9, *_ENTRIES))
+            over |= {"namespace": _SHADOW, "label_set_id": label}
+            over["input_namespaces"] = _ENTRIES.get(label, [])
+            over["actor"] = chance.choice(("sa:me", "sa:other"))
+        if chance.random() < 0.2:
+            over["reach_removed"] = [_LAPSED]
+        if chance.random() < (0.8 if mostly_gone else 0.1):
+            if chance.random() < 0.6:
+                over |= GONE
+            else:
+                over["expires_at"] = PAST
+        rows.append(memory(key, **over))
+    return rows
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+async def test_leaving_out_unadmitted_ends_keeps_every_pair_the_judge_shows(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """Fails when the read drops a pair `unserved_ends` would show: the pairs each caller is
+    shown are those of an unfiltered read under the same judge."""
+    chance = random.Random(seed)
+    held = [f"held-{n}" for n in range(60)]
+    gone = [f"gone-{n}" for n in range(90)]
+    await local.insert(
+        "loom.memory",
+        [r for k in held for r in _random_rows(chance, k, False)]
+        + [r for k in gone for r in _random_rows(chance, k, True)],
+    )
+    await local.insert(
+        "loom.operator_edges",
+        [link(chance.choice(held + gone), chance.choice(gone)) for _ in range(400)],
+    )
+    await local.insert(
+        "loom.label_sets",
+        [
+            {"org": "o", "namespace": _SHADOW, "label_set_id": i, "input_namespaces": e}
+            for i, e in _ENTRIES.items()
+        ],
+    )
+    monkeypatch.setattr(reads, "_default_client", lambda: local)
+    _as_caller(monkeypatch, _EVERY_ROW)
+    every_pair = await _every_pair(local, monkeypatch)
+    left_out = 0
+    for name, caller in _CALLERS.items():
+        _as_caller(monkeypatch, caller)
+        read = await _pairs(local)
+        unserved = await unserved_ends("o", "team", {k for pair in every_pair for k in pair})
+        shown = [pair for pair in every_pair if unserved.isdisjoint(pair)]
+        assert shown, name
+        assert [pair for pair in read if unserved.isdisjoint(pair)] == shown, name
+        left_out += len(every_pair) - len(read)
+    assert left_out > 0

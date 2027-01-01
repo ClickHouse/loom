@@ -154,7 +154,7 @@ async def lessons_for_symbol(
     served = await reads.served_excerpts(
         org,
         namespaces,
-        [links_store.linked_memory(a) for a, _, _ in matched],
+        [links_store.stored_at(a) for a, _, _ in matched],
         limit=limit,
         changed=_changed_memories(matched),
     )
@@ -584,8 +584,8 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
 
 
 def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[StoredAt]:
-    """The memories whose code changed, by name and id: a memory's state is that of its first
-    matched link, as the ranking of `lessons_for_symbol` reads it."""
+    """The memories whose code changed, by their stored rows: a memory's state is that of its
+    first matched link, as the ranking of `lessons_for_symbol` reads it."""
     states: dict[StoredAt, str] = {}
     for a, state, _ in matched:
         states.setdefault(links_store.stored_at(a), state)

@@ -133,6 +133,7 @@ class _Publication:
             marked: bool,
             scope: label_scope.LabelScope,
             parked: Any = None,
+            read: Any = None,
         ) -> pg_memory.Pending | None:
             self.judged += 1
             if self.past:

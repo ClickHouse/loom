@@ -551,6 +551,15 @@ async def _superseded_lists(ch: RecordingCH, c: dict[str, Any]) -> None:
             )
 
 
+async def _open_marks(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The weekly reminder's count of a namespace's open marks: over the marks alone under
+    the plain filter, and over those of the documents the scope reads under one that leaves
+    rows out (`document_marks.open_summary`)."""
+    from server.knowledge.store import document_marks
+
+    await document_marks.open_summary(ORG, NS, ch=ch)
+
+
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_removals
 
@@ -797,6 +806,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("label.served_sums_split", "server.memory.store.served", _served_sums_split, {})
+    )
+    out.append(
+        Case(
+            "label.open_marks_summary",
+            "server.knowledge.store.document_marks",
+            _under_forms(_open_marks),
+            {"label": ("", *FORMS)},
+        )
     )
     out.append(
         Case(

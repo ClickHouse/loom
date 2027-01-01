@@ -33,7 +33,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import naming
+from server.core import label_scope, naming, request_work
 from server.core.repo_base import _CHClient, _default_client
 
 # Rows search can never return: a vector is present, the dim says none. The length test
@@ -328,26 +328,38 @@ async def dangling_link_ends(
     key that is gone (`dangling_links`) at the other end of a live link, in key order: a
     pair once, whatever the relation, the direction and the writers of its links.
 
-    The keys are not judged against a label scope: the caller leaves out those the request
-    is not served (`link_ends.unserved_ends`) before it shows one."""
+    The caller leaves out the ends the request is not served (`link_ends.unserved_ends`)
+    before it shows one. A key none of whose rows, live or deleted, the request's label scope
+    admits is never served, so its pairs are not read and take no place in `limit`. That is a
+    part of the judgement, not the whole: the request's store figures are held back."""
     ch = ch or _default_client()
     edge_scope, row_scope, params = _link_scopes(org, namespace)
     params |= {"lim": int(limit), "statuses": list(statuses)}
-    rows = await ch.query_all(
-        f"""
+    scope = await request_work.scope_and_withhold(org, [namespace])
+    statement = f"""
         WITH RECURSIVE
-        {_dangling_ctes(edge_scope, row_scope)}
+        {_dangling_ctes(edge_scope, row_scope)},
+        admitted AS (
+            SELECT org, {naming.target_sql()} AS target, memory_key
+            FROM loom.memory FINAL
+            WHERE /*label*/ {row_scope}
+              AND (org, target, memory_key) IN (
+                SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links)
+        )
         SELECT DISTINCT tupleElement(ends, 1) AS held_key, tupleElement(ends, 2) AS gone_key
         FROM links ARRAY JOIN [(from_key, to_key), (to_key, from_key)] AS ends
         WHERE (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM dangling)
           AND (org, namespace, held_key) IN (
             SELECT org, {naming.target_sql()}, memory_key FROM loom.memory FINAL
             WHERE {PRESENT_SQL} AND status IN {{statuses:Array(String)}} {row_scope})
+          AND (org, namespace, held_key) IN (SELECT org, target, memory_key FROM admitted)
+          AND (org, namespace, gone_key) IN (SELECT org, target, memory_key FROM admitted)
         ORDER BY held_key, gone_key
         LIMIT {{lim:UInt32}}
         SETTINGS use_skip_indexes = 0
-        """,
-        params=params,
+        """
+    rows = await ch.query_all(
+        label_scope.fill(statement, scope, params, table="loom.memory"), params=params
     )
     return [(str(r["held_key"]), str(r["gone_key"])) for r in rows]
 

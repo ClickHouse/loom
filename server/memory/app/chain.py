@@ -663,8 +663,7 @@ def _cut_rows(
     cut: set[RowId] = set()
     older: dict[RowId, OldestVersion] = {}
     for (name, mid), versions in by_row.items():
-        other = naming.target_of(name) if naming.is_shadow(name) else naming.shadow_of(name)
-        before = ladder.oldest.get((other, mid))
+        before = ladder.oldest.get((naming.other_key_name(name), mid))
         if before is not None and before.version < versions[0].version:
             older[(name, mid)] = before
         if (name, versions[0].identity) in ladder.cut or (name, mid) in older:

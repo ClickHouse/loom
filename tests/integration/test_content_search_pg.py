@@ -2,21 +2,22 @@
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#a-content-search): written
 documents come back by both legs with their passages opened from the shard's segments under
 their source keys, never another org's on the same shard, whose documents at the same
-addresses match the query too; a document narrowed to one reader leaves everyone else's page
-at the head check, its stale code and posting rows still in the legs; the search sends one
-candidate statement to the shard; a whole-org search over two shards sends one to each,
-every namespace's lexical reads cut at its own boundary and named, its tag naming the
-namespaces it reads; a candidate statement of both legs over 240 namespaces, a copy source
-withheld in each, runs under the server's default parse limits at the cut-ranges setting's
-default and its cap, with as many words read whole as the plan leaves room for beside its
-pair reads; a hedge's kill of a statement already ended is done on one server; and the
-glossary leg finds a passage that says only another name of a governed definition the query
-names, within the page's quarter and with its name, adds nothing for a name two namespaces
-define differently, never serves a passage the caller cannot read, and sends its names in
-the shard's one candidate statement. The definitions are the term leg's match, faked here as
-it serves them; the cell's glossary tests cover the match.
-A chunk that only the query's pair reaches within the budget is a lexical candidate with
-pairs, and comes first, and none without them."""
+addresses match the query too; the memory stack's read is the page by the vector leg alone,
+as chunk hits, never a document with no vector; a document narrowed to one reader leaves
+everyone else's page at the head check, its stale code and posting rows still in the legs;
+the search sends one candidate statement to the shard; a whole-org search over two shards
+sends one to each, every namespace's lexical reads cut at its own boundary and named, its
+tag naming the namespaces it reads; a candidate statement of both legs over 240 namespaces,
+a copy source withheld in each, runs under the server's default parse limits at the
+cut-ranges setting's default and its cap, with as many words read whole as the plan leaves
+room for beside its pair reads; a hedge's kill of a statement already ended is done on one
+server; and the glossary leg finds a passage that says only another name of a governed
+definition the query names, within the page's quarter and with its name, adds nothing for a
+name two namespaces define differently, never serves a passage the caller cannot read, and
+sends its names in the shard's one candidate statement. The definitions are the term leg's
+match, faked here as it serves them; the cell's glossary tests cover the match. A chunk that
+only the query's pair reaches within the budget is a lexical candidate with pairs, and comes
+first, and none without them."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import batched
 from typing import Any
@@ -34,13 +36,14 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory
 from server.embedding import content as content_embedding
-from server.knowledge.app import content_search, glossary_search
+from server.knowledge.app import content_glossary, content_search, glossary_search
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group, principals
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.content_postings import PAIR_READ_WORDS, STATEMENT_WORDS, term_id
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import content_search as store
+from server.memory.app import stack_knowledge
 from server.memory.app.search.term_leg import NamedDefinitions
 from server.memory.domain.definition_check import SharedDefinition
 from server.settings import settings
@@ -182,6 +185,80 @@ async def test_a_written_passage_comes_back_by_both_legs_with_its_text(
     assert all(h.text == texts[h.source_uri] for h in answer.hits)
     assert not {h.text for h in answer.hits} & {_elsewhere(i) for i in range(12)}
     assert len(answer.hits) == 5
+
+
+async def test_the_memory_stacks_knowledge_read_is_the_vector_legs_page_as_chunk_hits(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory stack's knowledge read of a content namespace is a content search's page
+    ranked by the vector leg alone, in its order, each passage a chunk hit of its
+    document's version at its head's revision, with the class its text is read by and its
+    noise label: a document with no vector is never served, though its words are the
+    query's, and no glossary leg runs. The search's coverage comes with the page."""
+    entry = await _namespace(shards, "cs-stack")
+    await _docs(entry, 4)
+    unembedded, external = "doc://unembedded", "doc://external"
+    words_only = _write(entry, "the zebra crossing again", uri=unembedded)
+    # A copy of the zebra document's text, of the external class, its section noise.
+    copied = _write(entry, _text(ZEBRA), uri=external)
+    noise = (replace(copied.segments[0], noise=True),)
+    copied = replace(copied, segments=noise, head={"source_class": "external"})
+    assert await cw.write(entry.org, entry.namespace, 0, [words_only, copied]) == [None, None]
+    [head] = await _heads(entry, external)
+    vector = Embedded(
+        doc_key=doc_address(external),
+        content_version=head.content_version,
+        chunk=0,
+        model=entry.models[0],
+        values=_values(entry, ZEBRA),
+        scale=0.01,
+        input_hmac=b"\x01" * 32,
+        hidden=False,
+        hidden_passage=0,
+    )
+    assert await cw.submit_vectors(entry, [vector]) == [True]
+    _embeds(monkeypatch, entry)
+    matched: list[str] = []
+    monkeypatch.setattr(content_glossary, "matching", _no_glossary(matched))
+    caller = principals()
+    hits, coverage = await stack_knowledge.content_ranked(
+        entry.org, entry.namespace, "zebra crossing", 10, caller
+    )
+    assert matched == []
+    # The five documents with a vector, the two at the query's vector first, each ranked
+    # lower scored lower; a search of both legs finds the one with no vector by its words.
+    assert {h.source_uri for h in hits} == {_uri(i) for i in range(4)} | {external}
+    assert {h.source_uri for h in hits[:2]} == {_uri(ZEBRA), external}
+    assert all(a.score > b.score for a, b in zip(hits, hits[1:], strict=False))
+    both = await content_search.search(
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=10, lexical_weight=LEXICAL
+    )
+    assert unembedded in {h.source_uri for h in both.hits}
+    by_uri = {h.source_uri: h for h in hits}
+    top = by_uri[_uri(ZEBRA)]
+    [zebra] = await _heads(entry, _uri(ZEBRA))
+    assert (top.namespace, top.content, top.distance) == ("docs", _text(ZEBRA), 1.0)
+    assert (top.doc_version, top.revision) == (zebra.content_version, 1)
+    # A head that names no class is read as copied text, as `search._provenance` reads it.
+    assert (top.source_class, by_uri[external].source_class) == ("imported", "external")
+    assert [h.source_uri for h in hits if h.noise] == [external]
+    # The document still waiting for its vector is named; nothing else is partial.
+    assert [(c.reason, c.namespaces) for c in coverage] == [
+        (content_search.UNEMBEDDED, [entry.namespace])
+    ]
+
+
+def _no_glossary(matched: list[str]) -> Any:
+    """`content_glossary.matching` that records each search that asks for the glossary leg,
+    and runs none."""
+    real = content_glossary.matching
+
+    def matching(*args: Any, glossary: bool | None, **kwargs: Any) -> Any:
+        if glossary is not False:
+            matched.append(str(args[2]))
+        return real(*args, glossary=False, **kwargs)
+
+    return matching
 
 
 async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_check(

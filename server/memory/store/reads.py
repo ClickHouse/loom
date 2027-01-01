@@ -60,6 +60,7 @@ from server.memory.domain.expire_reasons import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.link_rows import TIE_TO_TOMBSTONE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -1645,12 +1646,12 @@ async def evidence_turn_rows(
         # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
         "argMax(session_id, created_at) AS ev_session, "
         "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
-        "argMax(tombstoned_at, created_at) AS tomb_latest "
+        f"argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live "
         "FROM loom.memory_evidence "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
         "AND evidence_id IN {ids:Array(UUID)}"
         + scope_and(scope, params)
-        + " GROUP BY evidence_id HAVING tomb_latest IS NULL",
+        + " GROUP BY evidence_id HAVING live",
         params,
     )
 
