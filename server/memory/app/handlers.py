@@ -3571,6 +3571,8 @@ async def _memory_get_by_id_at(
     )
     if collection and not item:
         return missing()
+    if collection:
+        decision_mirror.note_admitted_item(input.org, collection, namespace, key[3], item)
     read = await past_time.read_keys(
         input.org,
         namespace,
@@ -3734,6 +3736,10 @@ async def handle_memory_get_by_id(
     item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
     if collection and not item:
         return _not_served()
+    if collection:
+        decision_mirror.note_admitted_item(
+            input.org, collection, namespace, str(row.memory_key), item, row
+        )
     # Only a row within retention can be served. The id lookup may have checked
     # the reviewer without marking the answer for the documents the row used.
     if lapsed(row.sensitivity, row.expires_at, naive_utc_now()) or not await per_item_marks.served(

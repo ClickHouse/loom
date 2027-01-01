@@ -1094,31 +1094,36 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     """The row `memory_id` names, in the one namespace holding it that the caller
     reads, and for a per-item decision the collection it is read through ('' for any
     other row): the list of its item must admit the caller now, before any role is asked
-    (`decision_mirror.collection_of_id`, `admitted_keys`). A row the caller cannot read
+    (`decision_mirror.collection_of_id`, `admitted_item`). A row the caller cannot read
     answers as a missing one, and a per-item decision's row is read as private work until
     its list admits the caller, so a refused one answers as an id nobody holds, its
     `Server-Timing` included. It answers nothing the row holds: the rules of the row's
     namespace judge the call before its type is named. The row is the shared version: a
     person's kept version, which keeps the id beside it, is never reviewed in its place
     (`live_head_by_id` with `shared`), so a review lands on the row the review queue
-    serves and its records count for that row."""
+    serves and its records count for that row. An admitted per-item decision's key and item
+    ride the call's access rows under the collection (`decision_mirror.note_admitted_item`)."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
         collection, ns = found
     with private_answer(bool(collection)):
         row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
-    if row is None or (collection and not await _admitted(collection, row)):
+    item = await _admitted_item(collection, row) if collection and row is not None else ""
+    if row is None or (collection and not item):
         raise _not_found(memory_id)
+    if collection:
+        decision_mirror.note_admitted_item(
+            org, collection, row.namespace, row.memory_key, item, row
+        )
     refuse_wildcard_row(row.namespace)
     return row, collection
 
 
-async def _admitted(collection: str, row: MemoryRow) -> bool:
-    """Whether the list of the item the per-item decision `row` governs from admits the
-    caller now."""
-    key = row.memory_key
-    return key in await decision_mirror.admitted_keys(row.org, collection, row.namespace, [key])
+async def _admitted_item(collection: str, row: MemoryRow) -> str:
+    """The item the per-item decision `row` governs from, when that item's list admits the
+    caller now; '' otherwise."""
+    return await decision_mirror.admitted_item(row.org, collection, row.namespace, row.memory_key)
 
 
 def _changed(row: MemoryRow | None) -> PreconditionFailedError:
