@@ -848,11 +848,15 @@ class _Inspect:
         (`terms.text_ranking_reason`) over the state and the counts read now, where a
         search keeps both for a while. A namespace that holds neither a chunk nor a
         state row reads `none` with zero counts. The block and the finding count every
-        chunk of the namespace's own name, so they go only to a caller whose label scope
-        leaves none of those rows out (`LabelScope.leaves_out`); any other caller, one
-        whose label state could not be read included, is answered a null block, the rule
-        skipped and a `skipped` line that names no count (`POSTINGS_UNSERVED`), decided
-        before the postings are read."""
+        chunk of the namespace's own name, those below the tombstone a move into the
+        derived shadow left included, so they go only to a caller whose label scope keeps
+        every row of the namespace and of its shadow (`label_scope.keeps_every_row`),
+        decided by the label state before the postings are read. Any other caller, one
+        whose removals could not be read included, is answered a null block, the rule
+        skipped and a `skipped` line that names no count (`POSTINGS_UNSERVED`). A label
+        state that cannot be read fails the report (503), as the other sections' loads of
+        the same scope do; a scope read that fails otherwise, such as a Postgres authority
+        that does not answer, skips the section."""
         i = self.inp
         scope = await self.guarded(
             "postings", lambda: label_scope.scope(i.org, [i.namespace]), None
@@ -860,7 +864,7 @@ class _Inspect:
         if scope is None:
             self.rules.skip(TEXT_RANKING, "the label scope read failed")
             return None, None
-        if scope.leaves_out(i.namespace):
+        if not label_scope.keeps_every_row(scope, i.namespace):
             self.skipped.append(f"postings: {POSTINGS_UNSERVED}")
             self.rules.skip(TEXT_RANKING, POSTINGS_UNSERVED)
             return None, None

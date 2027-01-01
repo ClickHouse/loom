@@ -85,8 +85,8 @@ _OPERATOR = "called only by the CLI, an operator's tool"
 _POSTINGS_GATE = (
     "the postings' counts of every chunk of a namespace's own name: the operator's status "
     "command reads them, and `knowledge.inspect` serves its postings block only to a "
-    "caller whose label scope leaves none of the namespace's own rows out "
-    "(`LabelScope.leaves_out`), deciding before the read"
+    "caller whose label scope keeps every row of the namespace and of its derived shadow "
+    "(`label_scope.keeps_every_row`), deciding before the read"
 )
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
@@ -1618,6 +1618,12 @@ PLAIN_SCOPE: dict[str, str] = {
         "only with no loader installed or bound (unit tests, the CLI), where "
         "`label_scope.scope` gives the same; a read whose scope was never loaded is refused "
         "otherwise"
+    ),
+    "server.knowledge.store.document_marks:_admitted_documents": (
+        "the names of the targets whose own rows the request's scope leaves none of out "
+        "(`LabelScope.leaves_out`): a mark row or event under such a name passes by it, as "
+        "the scope admits every document there, and the rest pass only where the scope's "
+        "condition admits their document, read under the other names alone"
     ),
 }
 # The modules that build a `LabelScope`: the helper and the request's loader.
