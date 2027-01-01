@@ -274,6 +274,18 @@ async def test_nested_handler_needs_no_separate_callback_body() -> None:
     assert repo.reads == [repo.root["scope"], repo.nested[0]["scope"]]
 
 
+@pytest.mark.parametrize("index", [0, -1])
+@pytest.mark.parametrize("parameters", ["actual, /, self,", "self, /,"])
+async def test_only_the_first_positional_parameter_receives_the_instance(
+    index: int, parameters: str
+) -> None:
+    repo = _worker()
+    row = repo.defs[index]
+    row["content"] = row["content"].replace("(self,", "(" + parameters)
+    result = await _find(repo, _WORKER)
+    assert (result.units[1].symbol == repo.defs[-1]["scope"]) is parameters.startswith("self")
+
+
 @pytest.mark.parametrize("start,end", [(15, 15), (11, 16)])
 async def test_the_callback_extent_must_agree_with_the_enclosing_source(
     start: int, end: int
@@ -354,6 +366,23 @@ async def test_direct_return_with_type_arguments_can_reach_another_file(modifier
     assert result.units[1].symbol == "lib.tasks::unwrap"
     assert result.units[1].path == "lib/tasks.ts" and "return job()" in result.units[1].body
     assert repo.reads == [repo.root["scope"]]
+
+
+@pytest.mark.parametrize(
+    "declaration", ["const unused = () => {", "function unused() {", "const unused = function() {"]
+)
+async def test_a_return_inside_a_nested_function_is_not_the_callers_return(
+    declaration: str,
+) -> None:
+    repo = _callback()
+    repo.root["content"] = (
+        repo.root["content"].replace("this.prepare(job);", declaration).removesuffix("  }\n")
+        + "    };\n    return 0;\n  }\n"
+    )
+    repo.root["end_line"] += 2
+    repo.calls = [(0, 2, 23)]
+    result = await _find(repo, _CALLBACK)
+    assert result.units[1].symbol != "lib.tasks::unwrap"
 
 
 @pytest.mark.parametrize("count", [12, 13])

@@ -78,11 +78,16 @@ def _script_sites(unit: CodeUnit, lines: list[str], *, entry: bool = False) -> _
     return sites
 
 
+def _receives_self(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    args = fn.args.posonlyargs or fn.args.args
+    return bool(args and args[0].arg == "self")
+
+
 def _nested_sites(unit: CodeUnit, lines: list[str]) -> tuple[_Sites, tuple[int, int]] | None:
     """A callback's extent can be inside its parent's chunk with no chunk of its own."""
     owner, _, name = unit.symbol.rpartition("::")
     fn = python_function("".join(lines))
-    if not fn or fn.name != name or not fn.args.args or fn.args.args[0].arg != "self":
+    if not fn or fn.name != name or not _receives_self(fn):
         return None
     children = [n for n in fn.body if isinstance(n, ast.AsyncFunctionDef)]
     if len(children) != 1:
@@ -256,8 +261,7 @@ def _valid_call(edge: _Row, root: CodeUnit, caller: CodeUnit, target: CodeUnit) 
             and target.path == root.path
             and target.symbol == f"{owner}::{fn.name}"
             and fn.name != name
-            and fn.args.args
-            and fn.args.args[0].arg == "self"
+            and _receives_self(fn)
         )
     return (
         target.path.endswith(_SCRIPT)

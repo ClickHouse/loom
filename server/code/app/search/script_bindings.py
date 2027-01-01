@@ -14,7 +14,7 @@ from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search import connectivity as graph
 from server.code.domain.extract import bounded_parse
-from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _parser
+from server.code.domain.extract.lang_typescript_nodes import _FUNCTION_LIKE, _grammar_for, _parser
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.extract.ts_call_sites import ScriptCalls
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
@@ -44,6 +44,28 @@ def _imported(node: Any, caller: str, target: str) -> bool:
     return dest == target or dest == re.sub(r"\.([mc]?)ts$", r".\1js", target)
 
 
+def _in_caller(call: Any, caller: CodeUnit) -> bool:
+    """The graph can attribute a nested function's return to its enclosing method."""
+    node = call.parent
+    while node is not None:
+        if node.type in _FUNCTION_LIKE or node.type in {
+            "class_body",
+            "generator_function_declaration",
+        }:
+            return False
+        if node.type in {"function_declaration", "method_definition"}:
+            name = node.child_by_field_name("name")
+            item = node.parent if node.parent.type == "export_statement" else node
+            return (
+                name is not None
+                and name.text == graph._leaf(caller.symbol).encode()
+                and item.start_point[0] + 1 == caller.start_line
+                and item.end_point[0] + 1 == caller.end_line
+            )
+        node = node.parent
+    return False
+
+
 def _bound(
     source: ScriptCalls, caller: CodeUnit, helper: CodeUnit, line: int | None, *, body: bool
 ) -> bool:
@@ -56,7 +78,10 @@ def _bound(
     for node in nodes:
         parent = node.parent
         if parent.type == "call_expression" and parent.child_by_field_name("function") == node:
-            calls += int(node.start_point[0] + 1 == line)
+            if node.start_point[0] + 1 == line:
+                if not _in_caller(parent, caller):
+                    return False
+                calls += 1
             continue
         if body:
             if parent.type != "function_declaration" or parent.child_by_field_name("name") != node:
