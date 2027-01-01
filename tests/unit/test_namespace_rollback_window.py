@@ -112,19 +112,28 @@ async def test_the_history_reads_test_the_window_at_the_instant_of_the_refusal(
     assert asked.as_of >= now - timedelta(days=30)
 
 
-async def test_a_namespace_with_no_window_reads_none_for_its_shadow(
-    window: dict[str, int | None], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("stamped", "read"), [(45, 45), (0, None)])
+async def test_a_namespace_with_no_window_reads_its_shadow_by_the_shadows_own(
+    window: dict[str, int | None],
+    monkeypatch: pytest.MonkeyPatch,
+    stamped: int,
+    read: int | None,
 ) -> None:
-    """No window on the namespace (none of its own, of its org or of the table, or the
-    Postgres authority) is none on its shadow either: nothing is read for the shadow."""
+    """A namespace with no directory row, in an org with a default and no operator window,
+    has no window of its own (`past_time.window_days`), while the rows of its shadow are
+    stamped with the org's default: on ClickHouse the shadow's history is read by that
+    window, and by none where its days are 0. Fails when a namespace with no window reads
+    its shadow with none whatever the shadow's rows keep."""
     window["days"] = None
     seen: list[tuple[str, int | None]] = []
+    asked: list[list[tuple[str, str]]] = []
 
     async def _published(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def _unread(*_a: Any, **_k: Any) -> dict[tuple[str, str], int]:
-        raise AssertionError("the shadow's window is read")
+    async def _days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        asked.append(list(scopes))
+        return dict.fromkeys(scopes, stamped)
 
     async def _earliest(org: str, namespace: str, *, windows: Any, **_k: Any) -> int:
         seen.extend(windows.items())
@@ -134,12 +143,30 @@ async def test_a_namespace_with_no_window_reads_none_for_its_shadow(
         return []
 
     monkeypatch.setattr(handler, "get_client", lambda: object())
-    monkeypatch.setattr(handler.retention_stamp, "index_ttl_days", _unread)
+    monkeypatch.setattr(handler.retention_stamp, "index_ttl_days", _days)
     monkeypatch.setattr(handler.memory_rollback, "wait_published", _published)
     monkeypatch.setattr(handler.memory_rollback, "earliest_version", _earliest)
     monkeypatch.setattr(handler.memory_rollback, "change_rows", _rows)
     await handler.handle_namespace_rollback(_rollback(timedelta(days=4000)))
-    assert seen == [("notes", None), ("notes~derived", None)]
+    assert seen == [("notes", None), ("notes~derived", read)]
+    assert asked == [[("acme", "notes~derived")]]
+
+
+async def test_under_postgres_a_namespace_with_no_window_reads_none_for_its_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Postgres authority applies no memory window: a namespace with none reads its
+    shadow with none, and nothing is read for the shadow."""
+
+    async def _unread(*_a: Any, **_k: Any) -> dict[tuple[str, str], int]:
+        raise AssertionError("the shadow's window is read")
+
+    monkeypatch.setattr(handler.pg, "enabled", lambda: True)
+    monkeypatch.setattr(handler.retention_stamp, "index_ttl_days", _unread)
+    assert await handler._windows("acme", "notes", None) == {
+        "notes": None,
+        "notes~derived": None,
+    }
 
 
 async def test_the_window_predicates_bind_the_instant_they_test() -> None:

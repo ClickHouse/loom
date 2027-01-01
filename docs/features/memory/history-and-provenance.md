@@ -1488,10 +1488,11 @@ version it was written over, and the rollback's audit row names who rolled back
   over a live version of another memory. Links to the namespace's turns stay. A retired
   link is not brought back by a later rollback, and a person erasure still finds its
   turns. A retirement that fails stops the rollback at that batch, with nothing of the
-  batch written. A batch refused before any of its rows lands, for a memory protected,
-  deleted or erased since, a live version that moved or a required suite, gets its links
-  back, except those an erasure took since and those a live version written since would
-  serve to more readers.
+  batch written. A batch refused before any of its rows lands, for a memory protected
+  since, a live version that moved or a required suite, gets its links back. A memory
+  deleted or erased since, or a live version written since under another label, has them
+  retired again. None come back while an erasure of the organization is queued, running
+  or due a retry, or when the batch was cancelled.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.

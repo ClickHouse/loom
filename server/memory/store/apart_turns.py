@@ -33,6 +33,7 @@ from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.lineage import MemoryKey
+from server.memory.store.conflict_resolver import under_erasure
 from server.memory.store.redaction import CHUNKS_PURGE, Scrub
 
 _EVIDENCE_PURGE = "DELETE FROM loom.memory_evidence"
@@ -252,16 +253,20 @@ async def retire_links_of(
 
 async def restore_turn_links(
     org: str, shadow: str, retired: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
-) -> None:
+) -> bool:
     """Make live again each link `retire_links_of` retired whose tombstone is still stored,
     `retired` being the tombstones it returned: a rollback batch whose write landed nothing
     leaves its memories' heads as they were, which served those links. A link an erasure
-    deleted since is not written again, where no census would find it. Each is written live
-    a second above its tombstone, the latest row the readers take
+    deleted since is not written again, where no census would find it. Nothing is written
+    while an erasure of the org is queued, running or due a retry (`under_erasure`, read
+    right before the insert, as the link repair reads it): its delete of the links does not
+    reach a part inserted after it started, and a user erasure's census counts them by the
+    user's keys, which it deletes next, so the links stay retired. Each is written live a
+    second above its tombstone, the latest row the readers take
     (`named_memories.latest_links_sql`) and the one a merge keeps; a link another write
     retired or linked again since keeps that write's later row. One read of the tombstones,
-    a slice at a time, with sequential consistency and the decision settings, and one
-    waited insert."""
+    a slice at a time, with sequential consistency and the decision settings, the erasure
+    read, and one waited insert. Returns whether it wrote the links."""
     tombs = [
         (
             str(r["memory_key"]),
@@ -273,7 +278,7 @@ async def restore_turn_links(
         for r in retired
     ]
     if not tombs:
-        return
+        return False
     client = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": shadow, "tombs": tombs}
     with sequential_reads(), decision_reads():
@@ -287,8 +292,10 @@ async def restore_turn_links(
         for r, t in zip(retired, tombs, strict=True)
         if t[:4] in left
     ]
-    if live:
-        await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
+    if not live or await under_erasure(org, ch=client):
+        return False
+    await client.insert("loom.memory_belief_sources", live, settings=batched_insert_settings())
+    return True
 
 
 def scrubs(org: str, found: Mapping[str, Turns]) -> list[Scrub]:

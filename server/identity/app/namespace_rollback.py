@@ -36,7 +36,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import naming, request_work
+from server.core import naming, pg, request_work
 from server.core.ch import get_client
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.past_time import record_bound_ns
@@ -62,13 +62,15 @@ async def _windows(org: str, namespace: str, own: int | None) -> dict[str, int |
     none: the namespace's own (`own`, `past_time.window_days`), and its derived shadow's.
     A row keeps the retention of the name it is stored under, so a shadow row takes its
     org's default, else the table's, whatever the namespace sets
-    (`retention_stamp.index_ttl_days`): the shadow's history is read by its own window, or
-    the plan would leave a labelled key the history still holds, or read one past it. A
-    namespace with no window reads its shadow with none, and nothing more is read: the
-    Postgres authority applies none, and on ClickHouse such a namespace has no days of its
-    own, of its org or of the table."""
+    (`retention_stamp.index_ttl_days`, 0 for none): the shadow's history is read by its own
+    window, or the plan would leave a labelled key the history still holds, or read one
+    past it. The shadow's days are read on ClickHouse even when the namespace has none: a
+    namespace with no directory row takes the operator's window alone, while the rows of
+    its shadow are stamped with its org's default. Under the Postgres authority, which
+    applies no memory window, a namespace with none reads its shadow with none, and
+    nothing more is read."""
     shadow = naming.shadow_of(namespace)
-    if own is None:
+    if own is None and pg.enabled():
         return {namespace: None, shadow: None}
     days = await retention_stamp.index_ttl_days("loom.memory_versions", [(org, shadow)])
     return {namespace: own, shadow: days.get((org, shadow)) or None}
@@ -186,13 +188,16 @@ async def _instant(
     # Every version of a key leaves one window after the key's first write, so no version
     # from before the window's start is retained: a plan for such an instant could
     # reinstate nothing, and could not tell a key written after it from one that was not.
-    # The reads below test the window at this `now`, so a head they find past the window
+    # The namespace's reads test this window at this `now`, so a head they find past it
     # has a `created_at` at or before every `as_of` let through here. The plan takes that
     # `created_at` for the key's first write and leaves the key. A row a restore or an
     # import wrote, and a head a rollback reinstated from an earlier life of its key,
     # carry an older `created_at` than their write: the plan leaves such a key too when
     # the history retains no version of it at or before `as_of`, and reinstates the
-    # retained version of one written after `as_of`.
+    # retained version of one written after `as_of`. The shadow's reads test the shadow's
+    # own window (`_windows`), which this refusal does not: where it is shorter, `as_of`
+    # can fall before its start, and a shadow head past it is left, written after `as_of`
+    # or not, since the history retains no version of it.
     retention_days = await past_time.window_days(input.org, input.namespace)
     if retention_days and as_of < (window_start := now - timedelta(days=retention_days)):
         raise ValidationError(

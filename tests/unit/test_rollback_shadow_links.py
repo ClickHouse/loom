@@ -10,6 +10,7 @@ write itself is recorded."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -123,6 +124,7 @@ def _world(path: Path, *rows: str) -> KeptCH:
         ddl("memory_belief_sources"),
         ddl("memory_evidence"),
         ddl("memory_chunk_sources"),
+        ddl("erasure_requests"),
         *rows,
         _link(TURN_APART, _APART_LINKED),
         _link(TURN_HOME, "2024-10-02 09:00:00"),
@@ -130,6 +132,14 @@ def _world(path: Path, *rows: str) -> KeptCH:
         _turn(SHADOW, TURN_APART, APART_TEXT),
         _turn(NS, TURN_HOME, HOME_TEXT),
     )
+
+
+# A user erasure of alice in the org, running.
+_ERASING = (
+    "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status,"
+    " version) VALUES ('00000000-0000-0000-0000-0000000000c1', 'o', 'user', 'alice',"
+    " 'human:admin@x.io', 'in_progress', 1)"
+)
 
 
 def _move(version_now: int, version_at: int) -> dict[str, Any]:
@@ -378,6 +388,23 @@ async def test_a_write_that_may_have_landed_leaves_its_links_retired(
     assert await _served(monkeypatch, ch) == _RETIRED
 
 
+async def test_a_cancelled_batch_keeps_its_links_retired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """The batch's task is cancelled while its write runs: the restoration sends nothing,
+    and the links stay retired. Fails when a cancelled batch restores its links."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    cancelled = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(store, "insert_versions_over_heads", cancelled)
+    restored = AsyncMock(return_value=True)
+    monkeypatch.setattr(apart_turns, "restore_turn_links", restored)
+    with pytest.raises(asyncio.CancelledError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    restored.assert_not_awaited()
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
 async def test_a_restoration_that_fails_is_logged_and_the_refusal_answers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,6 +422,31 @@ async def test_a_restoration_that_fails_is_logged_and_the_refusal_answers(
         with pytest.raises(pg_memory.AdmissionContendedError):
             await _apply(SHADOW, ch, _move(3, 1))
     assert "links were not restored" in caplog.text and lost.await_count == 1
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_links_given_back_whose_recheck_fails_are_retired_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The restoration writes the links live, then its recheck of the heads fails: no link
+    written is known to stand, so the memory's links are retired again, the failure is
+    logged, and the write's own refusal reaches the caller. Fails when a failed recheck
+    leaves the restored links live."""
+    from server.memory.app import evidence
+
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    refused = pg_memory.AdmissionContendedError("the memory changed while it was read")
+    _refusing(monkeypatch, refused)
+    unread = AsyncMock(side_effect=TimeoutError("the heads could not be read"))
+    monkeypatch.setattr(evidence, "unlink_moved", unread)
+    with caplog.at_level(logging.WARNING, logger=rollback.__name__):
+        with pytest.raises(pg_memory.AdmissionContendedError):
+            await _apply(SHADOW, ch, _move(3, 1))
+    assert "links were not restored" in caplog.text and unread.await_count == 1
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
@@ -426,6 +478,96 @@ async def test_a_restoration_serves_no_link_an_erasure_took_since(
         " ORDER BY created_at DESC, tombstoned_at IS NOT NULL DESC LIMIT 1"
     )
     assert latest == ([] if erased == "the links" else [{"live": 0}])
+
+
+async def test_a_restoration_during_an_erasure_of_the_org_writes_no_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """A user erasure runs in the org while the batch's write is refused. Its delete of the
+    links does not reach a part inserted after it started, and its census counts them by
+    the user's keys, which it deletes next, so a link written live then would outlive it:
+    the restoration writes none, and the links stay retired. Fails when a restoration
+    writes links while the org is under erasure."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+
+    async def erasing_then_refused(batch: Any, read: Any, **_: Any) -> int:
+        await ch.execute(_ERASING)
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", erasing_then_refused)
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    live = await ch.query_all(
+        "SELECT count() AS n FROM loom.memory_belief_sources"
+        f" WHERE evidence_id = '{TURN_APART}' AND tombstoned_at IS NULL"
+        " AND created_at > '2024-10-03 00:00:00'"
+    )
+    assert live == [{"n": 0}]
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_a_restored_link_is_the_retired_one_a_second_above_its_tombstone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """The refused batch's restoration writes back the link its retirement took: every
+    column as the link held it, live, a second above its tombstone."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    monkeypatch.setattr(
+        store,
+        "insert_versions_over_heads",
+        AsyncMock(side_effect=pg_memory.AdmissionContendedError("the memory changed")),
+    )
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    rows = await ch.query_all(
+        "SELECT org, namespace, memory_key, toString(memory_id) AS memory_id,"
+        " toString(evidence_id) AS evidence_id, support_type, char_start, char_end,"
+        " created_at, tombstoned_at FROM loom.memory_belief_sources"
+        f" WHERE evidence_id = '{TURN_APART}' ORDER BY created_at"
+    )
+    linked, tomb, restored = rows
+    assert tomb["tombstoned_at"] is not None
+    assert restored == {
+        **linked,
+        "created_at": tomb["created_at"] + timedelta(seconds=1),
+        "tombstoned_at": None,
+    }
+    assert linked == {
+        "org": "o",
+        "namespace": SHADOW,
+        "memory_key": "fact",
+        "memory_id": FACT,
+        "evidence_id": TURN_APART,
+        "support_type": "extracted_from",
+        "char_start": 0,
+        "char_end": 10,
+        "created_at": datetime.fromisoformat(_APART_LINKED),
+        "tombstoned_at": None,
+    }
+
+
+async def test_a_retirement_in_the_restored_links_own_second_lands_above_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retirement that runs in the second a restored link was written at tombstones it a
+    second above, so the latest version retires it before and after a merge."""
+    now = datetime.fromisoformat(_APART_LINKED)
+    monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: now)
+    ch = _world(tmp_path, *_versions(SHADOW, (3, LEGAL, False)))
+    retired = await apart_turns.retire_links_of("o", SHADOW, [("fact", FACT)], ch=ch)
+    assert await apart_turns.restore_turn_links("o", SHADOW, retired, ch=ch)
+    restored_at = now + timedelta(seconds=2)
+    monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: restored_at)
+    (again,) = await apart_turns.retire_links_of("o", SHADOW, [("fact", FACT)], ch=ch)
+    assert (again["created_at"], again["tombstoned_at"]) == (
+        restored_at + timedelta(seconds=1),
+        restored_at,
+    )
+    _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+    await ch.execute("OPTIMIZE TABLE loom.memory_belief_sources FINAL")
+    assert await _served(monkeypatch, ch) == _RETIRED
 
 
 async def test_a_link_of_the_retirements_own_second_is_retired_and_restored_above_it(

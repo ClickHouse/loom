@@ -287,10 +287,11 @@ async def change_rows(
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`), those
     that take no place in the bound last (`bounded`): the ones the namespace's protection
     keeps from the caller (`plan_rollback` counts them) and those no plan writes.
-    `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
-    instant the handler tested `as_of` against it: a version past the window at `now` is not
-    read, and a live key whose history it removed is not one of the keys, since the plan
-    would read it as written after `version_at` and remove it.
+    `retention_days` is the window in force on `namespace` (the namespace's
+    `app.past_time.window_days`, the shadow's own stamped window) and `now` the instant the
+    handler tested `as_of` against the namespace's: a version past the window at `now` is
+    not read, and a live key whose history it removed is not one of the keys, since the
+    plan would read it as written after `version_at` and remove it.
 
     Of a name whose rows the caller may not read (`leaves_out`), only the keys the caller
     sees change (`label_terms`, `store.LabelTerms`), so the bound, `protected` and the plan
@@ -867,16 +868,18 @@ async def _links_kept(
     links of the ids of its rows `wider`, and gives those links back when the write raised
     with nothing landed: on ClickHouse, refused before its insert was sent, and under
     Postgres, a commit refused with no answer lost (the `Landing` not sent). The batch's
-    heads then stand as they were, each serving its id's links (`_links_back`). A
-    restoration that fails is logged, and the write's own error goes up: the round that
-    judges the batch again (`protection_gate.rejudged`) and a refusal's held rows read it.
+    heads then stand as they were, each serving its id's links (`_links_back`). A cancelled
+    batch keeps its links retired: the restoration sends no statement once its task is
+    cancelled. A restoration that fails is logged, and the write's own error goes up: the
+    round that judges the batch again (`protection_gate.rejudged`) and a refusal's held
+    rows read it.
     The restoration depends on the labels of versions the request may not be served, so it
     runs as private work (`labels.privately`)."""
     landing: labels.Landing | None = None
     try:
         async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
             yield landing
-    except BaseException:
+    except Exception:
         if landing is not None and landing.retired and not landing.sent:
             try:
                 with labels.privately(True):
@@ -898,13 +901,17 @@ async def _links_back(
     ch: Any,
 ) -> None:
     """The links of `retired`, tombstones a batch's retirement wrote, made live again where
-    the batch's write landed nothing (`apart_turns.restore_turn_links`): those of each live
-    head the batch read whose id a tombstone names under its key. A memory put back over a
-    head of another id, or over a deleted one, keeps its own retired: no head served them.
-    The links written are then judged as a capture's are (`evidence.unlink_moved`, at the
-    authority): a head written since that does not stand for the version read, such as a
-    version under a label admitting more readers, or one an erasure took, has them retired
-    again, and a writer's second retirement sees them (`labels.links_retired`)."""
+    the batch's write landed nothing (`apart_turns.restore_turn_links`, which writes none
+    under an erasure of the org): those of each live head the batch read whose id a
+    tombstone names under its key. A memory put back over a head of another id, or over a
+    deleted one, keeps its own retired: no head served them. The links written are then
+    judged as a capture's are (`evidence.unlink_moved`, at the authority): a head written
+    since that does not stand for the version read, such as a version under a label
+    admitting more readers, or a memory deleted or erased since, has them retired again,
+    and a writer's second retirement sees them (`labels.links_retired`). A recheck that
+    fails leaves no link written known to stand, so the ids' links are retired again, or
+    recorded for the repair where that fails too (`labels.retire_landed_rows`), and its
+    error goes up."""
     from server.memory.app.evidence import unlink_moved
 
     heads = {str(p.head.memory_id): p.head for p in batch if p.head.tombstoned_at is None}
@@ -914,15 +921,28 @@ async def _links_back(
         if (head := heads.get(str(r["memory_id"]))) is not None
         and head.memory_key == r["memory_key"]
     ]
-    if not back:
+    if not back or not await apart_turns.restore_turn_links(org, shadow, back, ch=ch):
         return
-    await apart_turns.restore_turn_links(org, shadow, back, ch=ch)
+    ids = {str(r["memory_id"]) for r in back}
     linked = {
-        mid: (head.memory_key, head.version, label_ids(head))
-        for mid, head in heads.items()
-        if any(str(r["memory_id"]) == mid for r in back)
+        mid: (h.memory_key, h.version, label_ids(h)) for mid, h in heads.items() if mid in ids
     }
-    await unlink_moved(org, shadow, linked, {str(r["evidence_id"]) for r in back}, ch=ch)
+    try:
+        await unlink_moved(org, shadow, linked, {str(r["evidence_id"]) for r in back}, ch=ch)
+    except Exception:
+        rows = [
+            {
+                "org": org,
+                "namespace": shadow,
+                "memory_key": heads[mid].memory_key,
+                "memory_id": mid,
+                "agent": heads[mid].agent,
+                "user_id": heads[mid].user_id,
+            }
+            for mid in sorted(ids)
+        ]
+        await labels.retire_landed_rows(rows, op="namespace.rollback", confirmed=True, ch=ch)
+        raise
 
 
 async def _remove(

@@ -35925,8 +35925,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       live head the batch read under the tombstone's key (`apart_turns.restore_turn_links`),
       then checks the links it wrote as a capture's (`evidence.unlink_moved`, rule 1355),
       which retires them again beside a head written since that does not stand for the
-      version the batch read. A restoration that fails leaves them retired and is logged,
-      and the write's own error reaches the caller. N-1 writes none back: a batch it refuses
+      version the batch read; a check that fails retires the ids' links again, or records
+      the repair (`labels.retire_landed_rows`). N writes none back while an erasure of the
+      org is queued, running or due a retry (`conflict_resolver.under_erasure`, read right
+      before the insert), or for a cancelled batch. A restoration that fails is logged, and
+      the write's own error reaches the caller. N-1 writes none back: a batch it refuses
       leaves retired the links it retired, and the memory's evidence loses those turns, as
       before. Both builds' readers judge a link by its latest row, so a link N writes back is
       served on both, and a later retirement on N reads it as live and retires it again.

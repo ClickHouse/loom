@@ -23,14 +23,20 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 @pytest.fixture(autouse=True)
 def no_retention_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace has no memory retention window: the handler reads it before the
-    history, and `test_namespace_rollback_window.py` holds the cases with one."""
+    """Neither the namespace nor its derived shadow has a memory retention window: the
+    handler reads both before the history (the shadow's stamp as 0 days), and
+    `test_namespace_rollback_window.py` holds the cases with one."""
+    from server.identity.app import retention_stamp
     from server.memory.app import past_time
 
     async def _none(org: str, namespace: str) -> None:
         return None
 
+    async def _no_days(table: str, scopes: Any) -> dict[Any, int]:
+        return dict.fromkeys(scopes, 0)
+
     monkeypatch.setattr(past_time, "window_days", _none)
+    monkeypatch.setattr(retention_stamp, "index_ttl_days", _no_days)
 
 
 @pytest.fixture(autouse=True)
@@ -1056,8 +1062,9 @@ async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_link
         order.append(("retire", (namespace, sorted(rows))))
         return tombs
 
-    async def _restore(org: str, namespace: str, retired: list, **_k: object) -> None:
+    async def _restore(org: str, namespace: str, retired: list, **_k: object) -> bool:
         order.append(("restore", (namespace, retired)))
+        return True
 
     async def _recheck(org: str, namespace: str, linked: dict, eids: Any, **_k: Any) -> None:
         order.append(("recheck", (namespace, sorted(linked), sorted(eids))))

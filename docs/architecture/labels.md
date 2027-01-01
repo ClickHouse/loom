@@ -4661,13 +4661,19 @@ A rollback batch whose write raised before it was sent, or whose Postgres commit
 refused with no answer lost, landed nothing and leaves each head as it was, so it writes back
 the links its first retirement took (`namespace_rollback._links_kept`,
 `apart_turns.restore_turn_links`): those of each live head the batch read whose id a
-tombstone names under its key, and only while that tombstone is stored, so a link an erasure
-deleted since is not written again. Each is written live a second above its tombstone, the
-latest row every reader and a merge keep, and the links written are then judged as a
-capture's are (`evidence.unlink_moved`): a head written since that does not stand for the
-version the batch read, or a memory an erasure took, has them retired again, and a writer's
-second retirement sees them. A restoration that fails leaves them retired and is logged, and
-the write's own error reaches the caller.
+tombstone names under its key, and only while that tombstone is stored. It writes none while
+an erasure of the org is queued, running or due a retry (`conflict_resolver.under_erasure`,
+read right before the insert, as the link repair reads it), and those links stay retired:
+the erasure's delete of the links does not reach a part inserted after it started, and a
+user erasure's census counts them by the user's keys, which it deletes next. Each is written
+live a second above its tombstone, the latest row every reader and a merge keep, and the
+links written are then judged as a capture's are (`evidence.unlink_moved`): a head written
+since that does not stand for the version the batch read, or a memory deleted or erased
+since, has them retired again, and a writer's second retirement sees them. A recheck that
+fails leaves no link known to stand, so the ids' links are retired again, or recorded for
+the repair where that fails too (`labels.retire_landed_rows`). A cancelled batch keeps its
+links retired. A restoration that fails is logged, and the write's own error reaches the
+caller.
 A restore retires per batch, around each batch's insert or commit, so a later batch's
 refusal leaves the earlier batches' second retirements done. Links name a key and an id, not
 an identity, and every head of the id under the key reads them. A link this build wrote
