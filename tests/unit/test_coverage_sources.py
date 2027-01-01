@@ -4,9 +4,9 @@ overfull read kept nowhere and answered as unread, an overfull read not sent aga
 the same namespaces, a failed read logged once, a mirrored source listed only to a
 request that searches its mirror, a search answered as unread once its grace is out
 while the read runs on to fill the cache, the live source ids answered by the same
-read, all of them or those of the kinds asked, and the sources' documents queued for a
-mining budget, counted in the background, never waited for, and counted again only once
-the count is old."""
+read, all of them or those of the kinds asked, and the documents of the sources shown to
+every reader queued for a mining budget, counted in the background, never waited for, and
+counted again only once the count is old."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ async def test_a_source_with_documents_queued_for_its_mining_budget_lists_them(
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert _queued(got) == {"archive": None, "wiki": 7}
     assert fake.calls == ["sources", "states"]  # the states kept: the count is listed apart
-    assert fake.queued_reads == [["id-archive", "id-drive", "id-wiki"]]
+    assert fake.queued_reads == [["id-archive", "id-wiki"]]
     assert "mining_queued" not in got[0].model_dump()  # type: ignore[index]
     assert degradations.current() == []
 
@@ -313,6 +313,20 @@ async def test_a_mirrored_source_is_listed_only_when_the_caller_reads_it(fake: _
         ORG, ["team"], mirrors={("mirror-1", "id-drive"): "ops"}
     )
     assert "drive" not in {s.name for s in elsewhere}  # type: ignore[union-attr]
+
+
+async def test_a_mirrored_source_is_listed_without_a_queued_count(fake: _Store) -> None:
+    """Fails when a request that reads a mirrored source's mirror lists its documents
+    queued for its mining budget, or the count reads its mining rows: the count covers
+    every copy, and each copy is read only by the people its own list admits, so it tells
+    a caller of copies it may not read. A source shown to every reader is counted."""
+    fake.queued = {"id-drive": 4, "id-wiki": 7}
+    mirrors = {("mirror-1", "id-drive"): "team"}
+    await coverage_sources.coverage_sources(ORG, ["team"], mirrors=mirrors)
+    await _counted()
+    got = await coverage_sources.coverage_sources(ORG, ["team"], mirrors=mirrors)
+    assert _queued(got) == {"archive": None, "drive": None, "wiki": 7}
+    assert fake.queued_reads == [["id-archive", "id-wiki"]]
 
 
 async def test_a_reserved_namespace_holds_no_source(fake: _Store) -> None:

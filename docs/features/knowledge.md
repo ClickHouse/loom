@@ -6414,9 +6414,10 @@ it counts what every earlier turn spent, and adds every document's spend as it g
 the next document's check counts it; a document started under the budget finishes past
 it, so a source overshoots by at most one document. Once the budget is spent, the
 source's ripe documents are queued instead of mined (`extract_error` `budget`, counted in
-`sync.mining_queued` and, in a read's coverage, in the source's `mining_queued`). A pass
-leaves the queued documents of a source with nothing left unchosen, and the passes of a
-later UTC day mine them with the pending ones, newest said first: none is dropped. A
+`sync.mining_queued` and, in a read's coverage, in the source's `mining_queued`, neither
+of which a mirrored or observed source answers). A pass leaves the queued documents of a
+source with nothing left unchosen, and the passes of a later UTC day mine them with the
+pending ones, newest said first: none is dropped. A
 budget of 0 pauses the source's mining the same way (`paused`), and the documents a pause
 queued are queued for the budget once a raised one is spent. The namespace's cap share
 and the org's holds above are checked first, and leave documents waiting with their own
@@ -6530,7 +6531,11 @@ budget and pending, and whether its stored documents are still being found
 (`discovering`); a source whose switch is off answers 0 and false for them, and costs no
 read, and so does a source with a shared connection or assigned to a worker subject with
 namespace access to a caller whose labels may hide a row of its namespace, whose `sync`
-shows no mining counts either, with `counts_withheld: true`. A Slack source that mines
+shows no mining counts either, with `counts_withheld: true`. A source whose copies are in
+a mirror, mirrored or observed, answers them, and its `sync` block's mining counts, as 0,
+`''` and false to every caller, a namespace admin included, and costs no read: each copy
+is read by the people its own list admits, the worker counts every document once, over
+every copy, and the source's turn counts go to no caller either. A Slack source that mines
 also answers `pending_notice` while some of its read channels wait for a notice that says
 a language model reads them: how many (`count`), their ids (`channels`, each listed in the
 source's `channels` with status `mining_pending_notice`) and the SHA-256 of the source's
@@ -6562,7 +6567,9 @@ Quiet period: 6 h (deployment default)
 Where the source's counts were withheld (`counts_withheld`), the day's spend and the
 queue, which read 0, are left out, and while its switch is on one line takes the place of
 the documents waiting: "Mining counts and today's spend are not shown: your labels may
-hide documents of this namespace."
+hide documents of this namespace." A mirrored or observed source's view prints the same
+way for every caller, with the line "Mining counts and today's spend are not shown: each
+item's list decides who reads its documents."
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace

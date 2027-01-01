@@ -1528,13 +1528,26 @@ _TURN_FIELDS_KEPT = frozenset(
 
 
 def _uncounted(found: Iterable[KnowledgeSource], counted: bool) -> frozenset[str]:
-    """The names of the sources of `found` whose turn and mining counts a read withholds:
-    each source whose counts every reader of its namespace may see (`counts_shown`: a
-    shared namespace source, or one assigned with namespace access) where the read does not
-    count over every document of the namespace (`counted` False, `_counts_decided`). Such
-    a source's document can carry a removal entry the caller does not hold, and its turns
-    and the mining worker count every document once, for every reader."""
+    """The names of the sources of `found` whose turn counts a read withholds, and with
+    them their mining counts (`_mining_uncounted`): each source whose counts every reader
+    of its namespace may see (`counts_shown`: a shared namespace source, or one assigned
+    with namespace access) where the read does not count over every document of the
+    namespace (`counted` False, `_counts_decided`). Such a source's document can carry a
+    removal entry the caller does not hold, and its turns and the mining worker count
+    every document once, for every reader."""
     return frozenset() if counted else frozenset(s.name for s in found if counts_shown(s))
+
+
+def _mining_uncounted(
+    found: Iterable[KnowledgeSource], uncounted: Collection[str]
+) -> frozenset[str]:
+    """The names of the sources of `found` whose mining counts a read withholds: those
+    whose turn counts it withholds (`uncounted`, `_uncounted`), and each one whose turn
+    counts no caller is shown (`counts_shown` false), such as a per-item source, whose
+    copies are each read by the people their own list admits (`mining.mines_per_item`).
+    The mining worker counts a source's documents once, over every copy, as its turns do,
+    so its counts, spend and discovery state go only where its turn counts go."""
+    return frozenset(uncounted) | frozenset(s.name for s in found if not counts_shown(s))
 
 
 def _withhold_shared_fields(sync: KnowledgeSourceSync) -> None:
@@ -7526,15 +7539,16 @@ async def _fill_mining(
     sync block takes and its `mining` view reads (`_fill_mining_views`). None with no such
     entry, and before then: an older process mines in its sync pass, and the counts its
     sync state holds stand, as they do when the read fails ({}). The pass counts every
-    document it mines, so a source whose counts the read withholds (`uncounted`,
-    `_uncounted`) is not read: its entry keeps none, as `_withhold_unserved` left its
-    block."""
+    document it mines, so a source whose mining counts the read withholds
+    (`_mining_uncounted` of `uncounted`, `_uncounted`) is not read: its entry keeps none,
+    as `_withhold_unserved` and the sync block of a per-item source left it."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
+    withheld = _mining_uncounted(found, uncounted)
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)
-        if e.mine_decisions and e.sync is not None and s.name in shown and s.name not in uncounted
+        if e.mine_decisions and e.sync is not None and s.name in shown and s.name not in withheld
     ]
     if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return None
@@ -7574,8 +7588,8 @@ async def _fill_mining_views(
     notice that names mining as the entry shows them, the mail sources among them by the
     page's cards (`mail`, `_mail_cards`, None when unread) and each source's window by name
     (`windows_shown`; `mining_view.views`), with no spend or discovery read for the sources
-    whose mining counts the read withholds (`uncounted`, `_uncounted`). A failed read is
-    noted for `op`."""
+    whose mining counts the read withholds (`_mining_uncounted` of `uncounted`,
+    `_uncounted`). A failed read is noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -7592,7 +7606,7 @@ async def _fill_mining_views(
         None if mail is None else {sid for _, sid in mail},
         waiting,
         windows=windows,
-        uncounted=uncounted,
+        uncounted=_mining_uncounted(found, uncounted),
         op=op,
     )
     for s, e in picked:

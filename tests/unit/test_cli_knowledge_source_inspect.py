@@ -372,6 +372,32 @@ def test_a_source_whose_counts_were_withheld_prints_no_mining_count_or_spend(
     assert "Spent today (UTC): $0" in answered and inspect_cli.MINING_WITHHELD not in answered
 
 
+@pytest.mark.parametrize("access", ["mirrored", "observed"])
+def test_a_per_item_source_prints_no_mining_count_or_spend(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], access: str
+) -> None:
+    """A source whose copies are in a mirror is answered the mining view's counts, spend
+    and backfill as 0 and false by every caller, as its turn counts. Fails when they print
+    as a real spend of $0 or a queue, or the line that says they are not shown, and why,
+    is missing or reads as for withheld labels."""
+    view = KnowledgeSourceMiningView(
+        mine_decisions=True,
+        origin="document",
+        default_reason="set_by_admin",
+        daily_budget_usd=10.0,
+        daily_budget_default=False,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(mining=view, access=access))
+    assert lines[-5:] == [
+        "Decision mining: on. Set by an admin.",
+        inspect_cli.MINING_PER_ITEM_WITHHELD,
+        "Mines everything",
+        "Daily budget: $10",
+        "Quiet period: none (deployment default)",
+    ]
+    assert not any(line.startswith("Spent today") for line in lines)
+
+
 def test_an_admin_s_unread_record_prints_under_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

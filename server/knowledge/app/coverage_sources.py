@@ -20,10 +20,12 @@ by their sources' cards reads the sources once.
 Each source's documents queued for its daily mining budget are counted apart
 (`_queued`): the count reads every mining row of the sources FINAL, many times what the
 states read costs, and what it counts changes only in the decision mining worker's
-passes. No search waits for a count: each lists the one this process holds for the
-namespace when it answers, and a states read counts a namespace again in the background
-once its count is `_RECOUNT_S` old, or when it holds none. Until a first count lands the
-namespace's sources are listed without one.
+passes. Only a source shown to every reader of its namespace is counted: a mirrored
+source's count would cover every copy, each read only by the people its own list admits,
+so it is listed without one. No search waits for a count: each lists the one this
+process holds for the namespace when it answers, and a states read counts a namespace
+again in the background once its count is `_RECOUNT_S` old, or when it holds none. Until
+a first count lands the namespace's sources are listed without one.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed when the request reads its mirror (`ReadPlan.searched_sources`): for
@@ -330,23 +332,27 @@ def _queued_in(org: str, namespace: str) -> Mapping[str, int]:
 
 
 def _recount(org: str, sources: Sequence[KnowledgeSource]) -> None:
-    """Count again in the background the queued documents of `sources` of each namespace
-    whose count is `_RECOUNT_S` old, or that has none: what one read starts, the next
-    lists."""
+    """Count again in the background the queued documents of the sources of `sources`
+    shown to every reader of their namespace, of each namespace whose count is
+    `_RECOUNT_S` old, or that has none: what one read starts, the next lists. A mirrored
+    source is not counted: its count covers every copy, and each copy is read only by the
+    people its own list admits."""
+    shown = [src for src in sources if src.access == NAMESPACE_ACCESS]
     now = time.monotonic()
     due = {
         namespace
-        for namespace in {src.namespace for src in sources}
+        for namespace in {src.namespace for src in shown}
         if (kept := _queued.get((org, namespace))) is None or now - kept.at >= _RECOUNT_S
     }
     if due:
-        counted = [src for src in sources if src.namespace in due]
+        counted = [src for src in shown if src.namespace in due]
         _counting.spawn(_count_queued(org, counted), name=f"{_TAG}.mining_queued")
 
 
 async def _count_queued(org: str, sources: Sequence[KnowledgeSource]) -> None:
-    """Keep the documents of `sources`, every active source of their namespaces, queued
-    for a mining budget, by namespace: one statement for a form field's worth of sources.
+    """Keep the documents of `sources`, every active source of their namespaces shown to
+    every reader there, queued for a mining budget, by namespace: one statement for a form
+    field's worth of sources.
     A count that fails keeps nothing, logged: the count before is listed until it expires,
     and the next states read counts again."""
     began = time.monotonic()

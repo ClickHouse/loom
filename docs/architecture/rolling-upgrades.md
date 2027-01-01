@@ -39492,6 +39492,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_sdk_cli_catalog.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1463. **A per-item source's mining counts go to no caller, as its turn counts do** (no
+      migration, no setting, no stored form, no wire field; `sources._mining_uncounted`,
+      `coverage_sources._recount`). Of a source whose copies are in its namespace's
+      mirror, mirrored or observed, whether it holds a shared credential or is assigned to
+      a worker subject, each copy is read by the people its own list admits, and the
+      mining worker counts its documents once, over every copy. N answers every caller, a
+      namespace admin included, its `sync` block's mining counts as 0 and `''` and its
+      `mining` view's `pending`, `queued`, `spent_today_usd` and `discovering` as 0 and
+      false, and reads none of them, as it shows no caller the source's turn counts; it
+      marks no `counts_withheld`, which says a caller's labels may hide a document. A
+      read's coverage on N lists such a source with no `mining_queued`, and N's count of a
+      namespace's queued documents reads only the mining rows of the sources shown to
+      every reader of the namespace, and sends no statement for a namespace with none. N-1
+      answers those figures to every caller shown the sync block, and lists the queued
+      count to every request that reads the source's mirror. While both builds serve, the
+      same caller can be shown a per-item source's mining counts by N-1 and none by N. A
+      list or inspect on N reads the mining counts, the day's spend and the discovery
+      state for the other sources of the page alone, so a page whose only mining source is
+      a per-item one sends none of those three statements. The dashboard and CLI of N say,
+      for a mirrored or observed source whose switch is on, "Mining counts and today's
+      spend are not shown: each item's list decides who reads its documents." in place of
+      the documents waiting, and leave out the day's spend and the queue, whichever build
+      answered. Those of N-1 read N's zeros as counts: no documents waiting, no queue and
+      `Spent today (UTC): $0`. Both builds store the same rows. A rollback needs no step.
+      `tests/unit/test_per_item_mining_counts.py`,
+      `tests/unit/test_shared_turn_counts_labels.py`,
+      `tests/unit/test_coverage_sources.py`, `tests/unit/test_mining_view_lines.py` and
+      `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

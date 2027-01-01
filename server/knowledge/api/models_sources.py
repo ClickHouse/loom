@@ -3688,7 +3688,8 @@ class KnowledgeSourceEntry(BaseModel):
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,
         description="The source's decision mining state, as its card shows it, to a caller "
-        "shown its sync block; null otherwise.",
+        "shown its sync block (null otherwise), whose counts, spend and discovery state read "
+        "0 and false to every caller for a source whose copies are in a mirror.",
     )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -5697,7 +5698,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,
         description="The source's decision mining state, as its card shows it, to a caller "
-        "shown its sync block; null otherwise.",
+        "shown its sync block (null otherwise), whose counts, spend and discovery state read "
+        "0 and false to every caller for a source whose copies are in a mirror.",
     )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show

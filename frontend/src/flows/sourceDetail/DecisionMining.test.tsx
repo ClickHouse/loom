@@ -8,7 +8,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
-import { MINING_WITHHELD, type MiningView, ROLLING_MINING_WARNING } from "../../lib/decisionMining";
+import {
+  MINING_PER_ITEM_WITHHELD,
+  MINING_WITHHELD,
+  type MiningView,
+  ROLLING_MINING_WARNING,
+} from "../../lib/decisionMining";
 import { type KnowledgeSourceDetail, PER_ITEM_MINING_LINE } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
@@ -456,6 +461,20 @@ describe("DecisionMining", () => {
     cleanup();
     shown(source({ mine_decisions: true }));
     expect(screen.queryByText(PER_ITEM_MINING_LINE)).toBeNull();
+  });
+
+  // Fails when a mirrored or observed source, whose mining counts no caller is shown, shows
+  // its 0 spend, queue or pending documents as counts, or says why as for withheld labels.
+  it("says a mirrored or observed source's mining counts are not shown to anyone", () => {
+    shown(source({ mine_decisions: true, spent_today_usd: 0 }, { access: "mirrored" }));
+    expect(screen.getByText(MINING_PER_ITEM_WITHHELD)).toBeInTheDocument();
+    expect(screen.queryByText(MINING_WITHHELD)).toBeNull();
+    expect(screen.queryByText(/^Spent today/)).toBeNull();
+    expect(screen.queryByText(/^Queued:/)).toBeNull();
+    cleanup();
+    shown(source({ mine_decisions: true, spent_today_usd: 0 }));
+    expect(screen.queryByText(MINING_PER_ITEM_WITHHELD)).toBeNull();
+    expect(screen.getByText("Spent today (UTC): $0")).toBeInTheDocument();
   });
 
   it("shows nothing for an answer without the view", () => {
