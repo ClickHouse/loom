@@ -395,8 +395,9 @@ def _refuse_unshareable(src: MemoryRow) -> None:
 
 def _refuse_anonymize_expiry(src: MemoryRow) -> None:
     """Refuse a row that carries an expiry whose action is `anonymize`: loom.shared has no
-    expiry column, so a copy could not carry it. Asked once a definition's own refusals
-    have answered, and before the shared layer is read or anything is embedded."""
+    expiry column, so a copy could not carry it. Asked after the refusals that read
+    nothing of the shared layer, a definition's among them, and before the shared layer
+    is read or anything is embedded."""
     from server.memory.app.expiry import effective_action
 
     if src.expires_at is not None and effective_action(src) == "anonymize":

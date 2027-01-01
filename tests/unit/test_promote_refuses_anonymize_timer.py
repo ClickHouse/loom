@@ -2,7 +2,7 @@
 loom.shared has no expiry column, so a copy could not carry it. A row whose expiry
 tombstones or demotes it, and a row with no expiry, is promoted as before. The refusal
 answers before the shared layer is read or anything is embedded, and after the refusals
-that a row of its class answers whatever its expiry."""
+that read nothing of the shared layer."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core.errors import LabelledCopyRefusedError
+from server.core.errors import DefinitionPromotionRefusedError, LabelledCopyRefusedError
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.app import promote
@@ -23,35 +23,34 @@ _ANONYMIZES: dict[str, Any] = {"expires_at": _DUE, "on_expire": "anonymize"}
 
 
 def _row(**columns: Any) -> MemoryRow:
-    return MemoryRow(
-        memory_id="11111111-1111-1111-1111-111111111111",
-        org="o",
-        namespace="n",
-        agent="a",
-        user_id="-",
-        session_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value="a note",
-        confidence=1.0,
-        version=1,
-        pinned=False,
-        created_at=datetime(2026, 9, 12, tzinfo=UTC),
-        **{"expires_at": None, **columns},
-    )
+    base: dict[str, Any] = {
+        "memory_id": "11111111-1111-1111-1111-111111111111",
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": "a note",
+        "confidence": 1.0,
+        "version": 1,
+        "pinned": False,
+        "created_at": datetime(2026, 9, 12, tzinfo=UTC),
+        "expires_at": None,
+    }
+    return MemoryRow(**{**base, **columns})
 
 
-async def _promoted(monkeypatch: pytest.MonkeyPatch, row: MemoryRow) -> list[str]:
-    """Promote `row` with every step past the refusals made to fail, and return the steps
-    the call reached: a read of the shared layer's admission, an embedder, an insert."""
-    reached: list[str] = []
+async def _promoted(monkeypatch: pytest.MonkeyPatch, row: MemoryRow) -> None:
+    """Promote `row` with every step past the refusals made to fail the case: the
+    embedder, the promotion's admission and each insert into the shared layer."""
 
     async def _get(*_a: Any, **_k: Any) -> MemoryRow:
         return row
 
     def _step(name: str) -> Any:
         def reach(*_a: Any, **_k: Any) -> Any:
-            reached.append(name)
             raise AssertionError(f"the promotion reached {name}")
 
         return reach
@@ -61,13 +60,9 @@ async def _promoted(monkeypatch: pytest.MonkeyPatch, row: MemoryRow) -> list[str
     monkeypatch.setattr(promote, "_promotion_admission", _step("the admission"))
     monkeypatch.setattr(shared, "insert_shared_row", _step("a shared row"))
     monkeypatch.setattr(shared, "insert_shared_embedding", _step("a shared embedding"))
-    try:
-        await promote.handle_memory_promote(
-            MemoryPromoteInput(org="o", namespace="n", agent="a", memory_key="k")
-        )
-    finally:
-        reached.append("returned")
-    return reached
+    await promote.handle_memory_promote(
+        MemoryPromoteInput(org="o", namespace="n", agent="a", memory_key=row.memory_key)
+    )
 
 
 @pytest.mark.asyncio
@@ -109,6 +104,19 @@ async def test_a_labelled_row_with_such_an_expiry_answers_as_any_labelled_row(
     when a labelled row that carries an `anonymize` expiry answers the expiry's code."""
     with pytest.raises(LabelledCopyRefusedError):
         await _promoted(monkeypatch, _row(label_set_id=7, **_ANONYMIZES))
+
+
+@pytest.mark.asyncio
+async def test_a_definition_with_such_an_expiry_answers_its_own_refusal_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definition is promoted only from its namespace-wide row. One stored under an
+    agent's own identity that also carries an `anonymize` expiry answers the definition's
+    refusal, which stands whatever is done about the expiry. Fails when the expiry's
+    refusal answers first, for a row that stays refused once the expiry is gone."""
+    row = _row(memory_type="definition", memory_key="definition/churn", **_ANONYMIZES)
+    with pytest.raises(DefinitionPromotionRefusedError):
+        await _promoted(monkeypatch, row)
 
 
 @pytest.mark.parametrize(

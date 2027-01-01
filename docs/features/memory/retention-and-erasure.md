@@ -227,7 +227,8 @@ expiries and observation timers.
 
 `memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
 (422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
-copy is a row of its own, and an expiry set on its source later does not change it.
+copy is a row of its own, and an expiry set on its source later leaves the copy's row as
+it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
