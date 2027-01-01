@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import asdict
 from typing import Any
 
 import pytest
@@ -13,7 +14,9 @@ from server.code.app.search.related_methods import place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.deadline import Budget
 from server.code.domain.extract import bounded_parse
-from server.code.domain.units import CodeUnit
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_go import parse_go
+from server.code.domain.units import CodeUnit, unit_from_chunk
 
 
 def _unit(name: str, line: int, body: str, path: str = "view.go") -> CodeUnit:
@@ -108,8 +111,10 @@ def test_the_error_handler_and_the_function_that_can_fail_follow_the_callback() 
 
 
 @pytest.mark.parametrize("expired", [False, True])
-async def test_the_search_keeps_the_direct_call_when_callback_parsing_expires(
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_the_search_keeps_the_direct_call_when_extras_cannot_fit(
     expired: bool,
+    pinned: bool,
 ) -> None:
     rows = [
         u.model_copy(update={"unit_id": str(i), "via": "both", "score": 1.0 - i / 10})
@@ -127,10 +132,14 @@ async def test_the_search_keeps_the_direct_call_when_callback_parsing_expires(
         True,
         fusion_signals=True,
     )
-    ordered = await place_related(st, rows, "What happens when I call v.Draw()?", [])
-    expected = ("0", "5") if expired else ("0", "5", "6", "4")
+    purpose = " to display the log" if pinned else ""
+    ordered = await place_related(st, rows, f"What happens when I call v.Draw(){purpose}?", [])
+    expected = ("0", "5") if expired or pinned else ("0", "5", "6", "4")
     assert st.body_group == expected
-    assert tuple(u.unit_id for u in ordered[: len(expected)]) == expected
+    if pinned:
+        assert [u.unit_id for u in ordered] == ["0", "1", "5", "3", "2", "4", "6"]
+    else:
+        assert tuple(u.unit_id for u in ordered[: len(expected)]) == expected
     assert [u.score for u in ordered] == [u.score for u in rows]
     assert sorted(u.unit_id for u in ordered) == [u.unit_id for u in rows]
 
@@ -208,6 +217,17 @@ def test_the_constructor_needs_a_unique_getter_and_setter_even_below_the_page() 
     for extra in (_GET, _SET, _MAKE, other, new):
         assert select_callback([*_POOL, extra], 0, 5) == (6, 3)
         assert select_callback(_POOL, 0, 5, [extra]) == (6, 3)
+
+
+@pytest.mark.parametrize("path", ["defaults.go", "other/defaults.go"])
+def test_a_package_variable_can_initialize_the_field_outside_a_function(path: str) -> None:
+    source = b'package display\n\nvar defaultView = &View{format: backup("fallback")}\n'
+    chunks = chunk_file(parse_go(path, source))
+    extra = next(unit_from_chunk(asdict(c)) for c in chunks if "defaultView" in c.content)
+    assert extra.kind == "other" and not extra.symbol
+    expected = (6, 4) if "/" in path else (6, 3)
+    assert select_callback([*_POOL, extra], 0, 5) == expected
+    assert select_callback(_POOL, 0, 5, [extra]) == expected
 
 
 def test_only_a_local_constructor_that_installs_the_returned_field_counts() -> None:

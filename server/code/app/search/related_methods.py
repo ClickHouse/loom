@@ -123,17 +123,34 @@ async def place_related(
     ):
         return ranked
     # Resolve the shared question parser here because it imports search.
-    from server.code.app.answer_excerpts import asks_for_named_callers
-    from server.code.app.search.function_question import _OTHER_SUBJECT, asks_for_wrapper
+    from server.code.app.search.function_question import _OTHER_SUBJECT
 
     query = " ".join(query.split())
     if _OTHER_SUBJECT.search(query):
         return ranked
     selected = _select(ranked, query, duplicates)
-    if ranked[0].path.endswith(".go"):
-        selected = await extend_callback(ranked, selected, duplicates, st.result.budget)
     if not selected:
         return ranked
+    if ranked[0].path.endswith(".go"):
+        extended = await extend_callback(ranked, selected, duplicates, st.result.budget)
+        if extended != selected:
+            order = _place(st, ranked, query, duplicates, extended)
+            if order is not ranked:
+                return order
+    # Extra evidence must not displace a direct call when other names are pinned.
+    return _place(st, ranked, query, duplicates, selected)
+
+
+def _place(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    selected: tuple[int, ...],
+) -> list[CodeUnit]:
+    from server.code.app.answer_excerpts import asks_for_named_callers
+    from server.code.app.search.function_question import asks_for_wrapper
+
     for i in selected:
         name = bare_name(ranked[i].symbol)
         if asks_for_named_callers(query, name) or asks_for_wrapper(query, name):

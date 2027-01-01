@@ -366,7 +366,8 @@ def select_callback(
         for u in units
         if u.path.endswith(".go")
         and u.path.rpartition("/")[0] == directory
-        and u.symbol.partition("::")[0] == package
+        # A package variable can initialize the field outside any named unit.
+        and (not u.symbol or u.symbol.partition("::")[0] == package)
     ]
     if (renderer := _renderer(local, getter, resolve)) is not None:
         return handler.position, renderer
