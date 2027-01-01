@@ -34025,7 +34025,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       range up to three times and the heads twice, groups by name and key the keys holding
       a hidden version counted at the record time and returns every readable head of the
       keys it reads for one, with more rows, bytes, memory and time than on N-1, so a
-      scope near the limit on time that N-1 answers can get the time-limit 422 on N
+      scope near a caller-shaped limit (rows or time; memory with the spill off) that N-1
+      answers can get its 422 on N
       ([past-time reads](../features/memory/past-time-reads.md)). `memory.history` on N
       checks a version below a hidden delete alone against every refusal, as a version of
       the key's live history, where N-1 checks it against erasures alone, so N can

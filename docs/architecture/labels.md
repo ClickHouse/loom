@@ -2350,8 +2350,10 @@ The other labelled tables follow the same placement:
   versions), which with `known_as_of` alone always holds. Of each such key it reads every
   head the condition admits under each name, a deleted one too, whenever it was first
   written, with each name's newest version and newest delete of the history rows the
-  condition admits (`past_time.HiddenKey`), and the page judges the key as a read by key
-  and that namespace judge it (`app.past_time.judge_names`): by the head a read by key
+  condition admits, and whether the key is `high` under a name whose head the condition
+  admits, another person's kept version left out, as a read by key takes it
+  (`past_time.HiddenKey`), and the page judges the key as a read by key and that
+  namespace judge it (`app.past_time.judge_names`): by the head a read by key
   serves today (`served_head`) and its name's head check. It counts the key as `pending`
   when that head is above every history row the condition admits under its name, and as
   `retention_window` when the window removes that head, a deleted one too, as the check
@@ -2360,7 +2362,12 @@ The other labelled tables follow the same placement:
   its life began by the bound, as a read by key adds `pending` for it
   (`app.past_time._hidden_answering`), and it counts each key once. The head check answers
   before the label check, so a read by key answers so, and that namespace counts the key
-  so. The statement returns only a key one of whose heads the check answers for, and its
+  so. With `known_as_of` alone and a tag filter that names a people tag the statement
+  follows the naming statement, which names no key with a `high` version under a name
+  under such a filter: it reads no such key, whether that version is hidden or not, so
+  the page counts the key in no gap, though a read by key, which takes no tag filter, can
+  answer `pending` for it. The statement returns only a key one of whose heads the check
+  answers for, and its
   limit takes every head of the last key it returns. Under a user erasure the fence drops
   such a key when a consolidation wrote a version of it under any name, hidden or not, but
   for another person's kept version, judging every version at or below the bound, where a
@@ -2375,7 +2382,7 @@ The other labelled tables follow the same placement:
   partitions, and the heads twice: the heads of the grouped keys, which it judges by key,
   and every head of the range. It holds the set of the history's keys, one row a grouped
   name and key and one a grouped key, the heads of the grouped keys, and the first 1,000
-  heads it returns, with the rest of the last key's. Beside the fence, four counts and one
+  heads it returns, with the rest of the last key's. Beside the fence, five counts and one
   read of a page still differ from that namespace's. A key so counted takes no place among
   the 1,000 keys a page judges without listing, where that namespace names and judges it,
   and its heads take places among the 1,000 heads the statement reads, which bound the
@@ -2384,7 +2391,9 @@ The other labelled tables follow the same placement:
   once, for another name's head above that name's history whose life began by the bound,
   though when no name serves a version at the bound a read by key can answer another
   name's `pending` or `not_retained` (`app.past_time._picked`), as that namespace counts
-  it. Under a per-item scope the statement keeps each head by its label columns (`keeps`)
+  it. Under a tag filter that names a people tag, a key whose `high` version is a hidden
+  one counts in no gap, where that namespace names the key and counts it. Under a per-item
+  scope the statement keeps each head by its label columns (`keeps`)
   before the page picks the one a read by key serves today, where that namespace's page
   judges the key by its newest readable version at the bound (`lists`), which differ when
   the key's label set changed between the two. A page that counts such a key reads the

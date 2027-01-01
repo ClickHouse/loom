@@ -376,14 +376,17 @@ under its name the caller may read, whenever that row was first written; a
 `retention_window` gap counts it instead when the retention window removes that row. Where
 a read serves that row, the key adds `pending` when another name's row is above every
 version of the key under that name the caller may read and was first written by the end of
-the settle window after the time asked. Each such key counts once. With `known_as_of`
-alone and a tag filter that names a people tag, a key with a `high` version, hidden or
-not, counts in no gap, as the statement names no such key. A read of the key by its key
-answers the same, and so does a namespace without the hidden versions, except while a user
-erasure is unfinished and a consolidation wrote a hidden version of the key at or below
-the time asked: a read by key then drops the key, and so does the list when a hidden
-version decides, where that namespace counts the key; a key whose versions are all hidden
-still adds `pending`. The other counts that can still differ from that namespace's are
+the settle window after the time asked. Each such key counts once. A read of the key by
+its key answers the same, and so does a namespace without the hidden versions, except
+while a user erasure is unfinished and a consolidation wrote a hidden version of the key
+at or below the time asked: a read by key then drops the key, and so does the list when a
+hidden version decides, where that namespace counts the key; a key whose versions are all
+hidden still adds `pending`. With `known_as_of` alone and a tag filter that names a people
+tag, the count of such a key follows the statement, which names no key with a `high`
+version under such a filter: a key with a `high` version, hidden or not, counts in no gap,
+though a read of it by its key, which takes no tag filter, can answer `pending`, and where
+that `high` version is hidden, a namespace without it names the key and counts it. The
+other counts that can still differ from that namespace's are
 listed under [reading labelled rows](../../architecture/labels.md#reading-labelled-rows).
 The statement also leaves out the keys of a user whose erasure is unfinished. It matches
 the user id as the erasure spells it: a key of that user under another spelling of the id,

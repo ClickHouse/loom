@@ -462,9 +462,10 @@ class HiddenKey:
     heads: ByName[Head]
     # Under each name that holds a version of the key the request may read, the newest
     # of those versions and their newest delete, as `bounds_and_heads` reads them, and
-    # `high` when a version of the key under any name is, which the check reads to drop
-    # a head past its own expiry. The head check reads nothing else of a key, so the
-    # other fields are empty.
+    # `high` when a version of the key is under a name whose head the request may read,
+    # another person's kept version left out, as a read by key takes it, which the check
+    # reads to drop a head past its own expiry. The head check reads nothing else of a
+    # key, so the other fields are empty.
     bounds: ByName[KeyBounds]
 
 
@@ -1426,10 +1427,12 @@ async def heads_behind(
     The key columns are the sort key's, so ClickHouse would build the set of the
     history's keys as a key condition, which `NOT IN` cannot narrow a read by: on a
     scope of 150,000 keys that costs thirty times the statement's time and seventeen
-    times its memory. The setting leaves each set a plain hash set. A head the request
-    may not read is left out. The history's rows are those the request may read, so
-    another person's kept version is no row of it: a head whose key the history holds
-    only such a version of under the head's name is named here."""
+    times its memory. The plain form's setting (`use_index_for_in_with_subqueries = 0`)
+    leaves each of its sets a plain hash set; the list form's sets are judged in
+    `_with_hidden_keys`. A head the request may not read is left out. The history's rows
+    are those the request may read, so another person's kept version is no row of it: a
+    head whose key the history holds only such a version of under the head's name is
+    named here."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
     where = _key_filters(query, scope, params)
@@ -1500,7 +1503,9 @@ def _with_hidden_keys(
     returns every head the request may read under each name, a deleted one too, whenever
     it was first written, with the bounds the head check reads under each name, as a read
     by key and that namespace judge the key (`app.past_time.judge_names`), and whether
-    the key is `high` in any version under any name: `_behind` makes them a `HiddenKey`.
+    the key is `high` in a version under a name whose head the request may read, another
+    person's kept version left out, as a read by key takes it (`bounds_and_heads`,
+    `app.past_time.key_wide`): `_behind` makes them a `HiddenKey`.
     Only a key one of whose heads the head check answers for before the label check is
     returned: one not deleted above every history row the request may read under its name
     (`pending`), or one the retention window removes (`_WINDOW_DUE`), deleted or not. Its
@@ -1516,9 +1521,11 @@ def _with_hidden_keys(
     heads the history holds no readable row of reach only the limit. It holds the set of
     the history's keys, one row a grouped name and key and one a grouped key, the heads
     of the grouped keys, and the first heads it returns in key order, which a partial
-    sort keeps. The primary index takes a set of up to `sql.INDEX_SET_CAP` keys: the
-    hidden keys of a range with few of them prune the grouping's read to their granules,
-    and a larger set, the history's keys among them, stays a plain hash set. It asks for
+    sort keeps. The history's keys are tested only in `plain`, after the read, so they
+    are no set the primary index could take. The sets that filter a read, the hidden keys
+    and the users under an unfinished erasure (`_UNFENCED`), go to the primary index up
+    to `sql.INDEX_SET_CAP` keys: a range with few hidden keys reads only their granules
+    in the grouping, and a larger set filters the read unpruned. It asks for
     one head past the cap and keeps that one only beside its own key's other head
     (`_whole_keys`): a key has at most two heads, under the namespace and under its
     derived shadow, so no key comes with part of its heads. A `WITH TIES` limit would
@@ -1535,7 +1542,9 @@ def _with_hidden_keys(
         unhidden = f", {_admitted(listed.world, params, _READABLE)} AS unhidden"
         tested = " AND unhidden"
     # Under a head tag filter that names a people tag no namespace names a key under a
-    # name with a `high` version, hidden or not, as the naming statement does not.
+    # name with a `high` version, hidden or not, as the naming statement does not: that
+    # test reads the names alone (`ever_high`), as the naming statement does, while the
+    # key's `high` leaves out another person's kept version (`high_here`).
     never_high = ""
     if query.head is not None and not keeps_high(query.head.tag_filter):
         never_high = f" AND {_NEVER_HIGH}"
@@ -1567,7 +1576,8 @@ def _with_hidden_keys(
                      AND {unread} AS plain
             FROM ({heads})
             LEFT ANY JOIN (
-                SELECT {_KEY_COLS}, 1 AS hidden, any(held_by) AS held_by, any(high) AS high,
+                SELECT {_KEY_COLS}, 1 AS hidden, any(held_by) AS held_by,
+                       max(high_by[namespace]) AS high,
                        any(deleted_by) AS deleted_by, any(consolidated) AS consolidated
                 FROM (
                     SELECT *, held_by[namespace] AS held
@@ -1578,7 +1588,9 @@ def _with_hidden_keys(
                                    AS held_by,
                                mapFromArrays(groupArray(namespace), groupArray(held_delete))
                                    AS deleted_by,
-                               max(consolidated_here) AS consolidated, max(ever_high) AS high
+                               mapFromArrays(groupArray(namespace), groupArray(high_here))
+                                   AS high_by,
+                               max(consolidated_here) AS consolidated
                         FROM (
                             SELECT namespace, {_KEY_COLS},
                                    {reduced.columns},
@@ -1589,7 +1601,8 @@ def _with_hidden_keys(
                                        AS held_delete,
                                    maxIf(has(tags, 'consolidated'),
                                          version <= {{k:UInt64}}{unkept})
-                                       AS consolidated_here
+                                       AS consolidated_here,
+                                   maxIf(sensitivity = 'high', 1{unkept}) AS high_here
                             FROM loom.memory_versions
                             WHERE org = {{org:String}} AND /*key*/{where}
                               AND ({_KEY_COLS}) IN (

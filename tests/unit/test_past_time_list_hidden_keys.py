@@ -762,6 +762,59 @@ async def test_a_hidden_version_changes_no_field_of_a_served_version(
     assert with_hidden == without
 
 
+async def _changes_of(clickhouse: Any, versions: tuple[str, ...], heads: tuple[str, ...]) -> Any:
+    """The keys `memory.changes` lists between the time asked and an hour after `_LATER`,
+    with their kinds and before and after versions, and its counts, over a namespace whose
+    history holds `versions` and whose heads are `heads`."""
+    ch = clickhouse(_setup(*versions, heads=heads))
+    query = past_time.store.ChangeQuery(
+        ORG,
+        NS,
+        None,
+        None,
+        None,
+        record_bound_ns(_ASKED),
+        record_bound_ns(_LATER + timedelta(hours=1)),
+        now_s=int(_NOW.timestamp()),
+    )
+    page = await past_time.store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=20, ch=ch
+    )
+    assert page is not None
+    counts = await past_time.store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch)
+    return [(k.key[3], k.kind, k.version_before, k.version_after) for k in page.keys], counts
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_delete_under_one_name_ends_the_key_under_neither(
+    clickhouse: Any, way: str
+) -> None:
+    """A key served at the time asked from a version the reader reads under one name,
+    whose other name then takes a version the reader reads, after which the first name's
+    version is deleted by a delete the reader reads, and the other name's by a hidden
+    delete, below that name's head today, which the reader reads: a read by key answers
+    every field, and `memory.changes` lists the key with its kind, as in the namespace
+    without the hidden delete, where no delete ended the key (`domain.past_time.
+    key_delete`): the readable delete was stamped while the other name held a version the
+    reader reads. Fails when a name's turns count a hidden delete as a delete: it ends the
+    key, as the first name's version is a delete then, so the read by key answers `since`
+    `deleted`, and `memory.changes` counts the key `restored`."""
+    served = _readable(way, across=True)
+    other = _readable(way, at=_ASKED + timedelta(hours=1))
+    deleted = _readable(way, across=True, at=_ASKED + timedelta(hours=2), deleted=True)
+    hidden = _hidden(way, at=_ASKED + timedelta(hours=3), deleted=True)
+    today = _readable(way, at=_LATER)
+    versions, heads = (served, other, deleted, today), (deleted, today)
+    with_hidden = await _read_key(clickhouse, (*versions, hidden), heads, _ASKED)
+    without = await _read_key(clickhouse, versions, heads, _ASKED)
+    assert without[0][:3] == ("value", record_bound_ns(_WRITTEN), "current")
+    assert with_hidden == without
+    changed = await _changes_of(clickhouse, (*versions, hidden), heads)
+    changed_without = await _changes_of(clickhouse, versions, heads)
+    assert changed_without[1] == {"revised": 1}
+    assert changed == changed_without
+
+
 @pytest.mark.parametrize("across", [False, True])
 @pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_read_by_key_dates_its_first_write_by_the_versions_it_reads(
