@@ -158,6 +158,108 @@ async def test_visitors_can_iterate_the_field_directly() -> None:
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "I use pack.EventLog as input. My output out is a pack.Archive.",
+        "I use pack.EventLog as input and pack.Archive as output.",
+        "I use pack.EventLog as input. My output out is an Archive.",
+    ],
+)
+async def test_an_input_type_does_not_bind_the_output_receiver(setup: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    for i, name in enumerate(("All", "Pending"), 3):
+        rows[i] = _unit(
+            f"Archive::{name}",
+            f"func (a *Archive) {name}(fn func(*Entry)) {{ for _, e := range a.list {{ fn(e) }} }}",
+            i + 60,
+        )
+    query = _VISIT.replace("I define two queues on a fresh pack.EventLog.", setup)
+    assert await _order(state, rows, query) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("setting", ["false", "false, then out.Sorted = true", "unknown"])
+async def test_an_appender_to_another_branch_cannot_displace_the_selected_writer(
+    setting: str,
+) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    rows[-1].body = rows[-1].body.replace("j.entries", "j.sortedentries")
+    rows[3] = _unit("EventLog::Set", "func (j *EventLog) Set(e []*Entry) { j.entries = e }", 65)
+    assert await _order(state, rows, _VISIT.replace("false", setting)) == rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("condition", "value", "selected"),
+    [("j.Sorted", "true", True), ("!j.Sorted", "false", True), ("!j.Sorted", "true", False)],
+)
+async def test_only_the_configured_visitor_branch_contributes_a_writer(
+    condition: str, value: str, selected: bool
+) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    for i in (0, 2):
+        rows[i].body = rows[i].body.replace("j.Sorted", condition)
+    for i, field in ((-2, "pending"), (-1, "entries")):
+        rows[i].body = rows[i].body.replace(f"j.{field}", f"j.sorted{field}")
+    order = await _order(state, rows, _VISIT.replace("false", value))
+    assert (order[4].unit_id == "EventLog::Register") is selected
+
+
+@pytest.mark.parametrize(
+    ("index", "old", "new"),
+    [
+        (0, "if j.Sorted", "j.Sorted = true; if j.Sorted"),
+        (-2, "j.pending =", "j.Sorted = true; j.pending ="),
+    ],
+)
+async def test_a_changed_option_cannot_select_the_writer(index: int, old: str, new: str) -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    rows[index].body = rows[index].body.replace(old, new)
+    assert await _order(state, rows, _VISIT) == rows
+
+
+async def test_a_boolean_expression_is_not_a_known_option() -> None:
+    rows, state = _visitors(), _state()
+    _pin(state, rows[1])
+    query = _VISIT.replace("false", "false || enabled")
+    assert await _order(state, rows, query) == rows
+
+
+@pytest.mark.parametrize("step", ["j.Reset()", "clear := j.Reset; clear()", "j.Replace()"])
+async def test_a_later_receiver_call_can_overwrite_the_update(step: str) -> None:
+    rows, state = _load(), _state()
+    _pin(state, rows[1])
+    rows[0].body = rows[0].body.replace("return err", f"{step}; return err")
+    rows[2] = _unit(
+        "EventLog::Reset", "func (j *EventLog) Reset() { j.names = nil; j.count = 0 }", 11
+    )
+    assert await _order(state, rows, _LOAD) == rows
+    assert not state.body_group
+
+
+async def test_reporting_an_error_through_a_read_only_getter_keeps_the_update() -> None:
+    rows, state = _load(), _state()
+    _pin(state, rows[1])
+    rows[0].body = rows[0].body.replace(
+        "return err", "if err != nil { report(j.Stream(), err) }; return err"
+    )
+    rows.append(
+        _unit(
+            "EventLog::Stream",
+            "func (j *EventLog) Stream() io.Writer { "
+            "if j.stream == nil { return os.Stderr }; return j.stream }",
+            61,
+        )
+    )
+    order = await _order(state, rows, _LOAD)
+    assert order[2].unit_id == "EventLog::collect"
+
+
+@pytest.mark.parametrize(
     "query",
     [
         _LOAD.replace("pack.OpenLog", "alt.OpenLog"),
@@ -186,6 +288,7 @@ async def test_other_calls_and_source_requests_do_not_move_the_page(query: str) 
         (0, "err :=", "j = other; err :="),
         (0, "err := j.collect(items, accept)", "later := func() { j.collect(items, accept) }"),
         (0, "err := j.collect", "go j.collect"),
+        (0, "err := j.collect", "defer j.Reset(); err := j.collect"),
         (0, "return err", "j.names = nil; return err"),
         (1, "*EventLog", "*Archive"),
         (-2, "*EventLog", "EventLog"),

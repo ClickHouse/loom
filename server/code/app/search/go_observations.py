@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from itertools import combinations
+from typing import NamedTuple
 
 from server.code.app.search.go_context import _read
 from server.code.app.search.go_evidence import (
@@ -15,7 +16,7 @@ from server.code.app.search.go_evidence import (
     go_source,
     package_selector,
 )
-from server.code.app.search.go_method_path import _members, receiver_body
+from server.code.app.search.go_method_path import _field, _members, receiver_body
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name
@@ -24,7 +25,14 @@ from server.code.domain.units import CodeUnit
 _SELECTOR = re.compile(r"(?<![\w.])(\w+)\.([A-Z]\w*)\b(?!\s*=(?!=))")
 
 
-def _request(query: str, first: CodeUnit, anchor: CodeUnit) -> tuple[list[str], str, str] | None:
+class _Request(NamedTuple):
+    names: list[str]
+    placement: str
+    subject: str
+    options: dict[str, bool]
+
+
+def _request(query: str, first: CodeUnit, anchor: CodeUnit) -> _Request | None:
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -49,8 +57,11 @@ def _request(query: str, first: CodeUnit, anchor: CodeUnit) -> tuple[list[str], 
     # Bind the local name to the type or its factory before following any fields.
     owner = first.symbol.rpartition("::")[0]
     if anchor.symbol == owner and anchor.kind == "class_skeleton":
-        if not re.search(rf"(?<![\w.]){re.escape(package)}\.{typ}\b", prose) or not re.fullmatch(
-            rf"type\s+{typ}\s+struct\s*{{[^{{}}]*}}", _clean(_lines(anchor))
+        # Another type can be the input to the receiver in the question.
+        if (
+            {s[2] for s in _SELECTOR.finditer(prose) if s[1] == package} != {typ}
+            or re.search(rf"(?<![\w.]){obj}\b(?!\.\w)", prose)
+            or not re.fullmatch(rf"type\s+{typ}\s+struct\s*{{[^{{}}]*}}", _clean(_lines(anchor)))
         ):
             return None
     else:
@@ -74,7 +85,13 @@ def _request(query: str, first: CodeUnit, anchor: CodeUnit) -> tuple[list[str], 
     placement = re.sub(rf"(?<![\w.]){obj}\.(?:{'|'.join(names)})\b", "it", prose)
     if called_names(placement) - {"it"}:
         return None
-    return [f"{owner}::{n}" for n in names], placement, subject
+    options: dict[str, bool] = {}
+    for setting in re.finditer(rf"(?<![\w.]){obj}\.(\w+)\s*=(?!=)\s*", prose):
+        value = re.match(r"(true|false)\s*(?=[,.;?!]|$)", prose[setting.end() :])
+        if setting[1] in options or not value:
+            return None
+        options[setting[1]] = value[1] == "true"
+    return _Request([f"{owner}::{n}" for n in names], placement, subject, options)
 
 
 def _writer(unit: CodeUnit) -> tuple[str, str] | None:
@@ -88,36 +105,73 @@ def _writer(unit: CodeUnit) -> tuple[str, str] | None:
     return method
 
 
+def _writes(receiver: str, body: str) -> set[str]:
+    return set(re.findall(rf"(?<![\w.]){receiver}\.(\w+)\s*=(?!=)", body))
+
+
+def _preserved(
+    units: dict[str, CodeUnit], owner: str, receiver: str, tail: str, fields: set[str]
+) -> bool:
+    """A later method can replace the update, even when saved as a callback."""
+    uses = list(re.finditer(rf"(?<![\w.]){receiver}\.(\w+)", tail))
+    if len(uses) > 12:
+        return False
+    for use in uses:
+        name = use[1]
+        if name in fields:
+            return False
+        if not tail.startswith("(", use.end()):
+            if not _field(units, owner, name, embedded=False):
+                return False
+            continue
+        # A diagnostic can read a destination through a getter with a nil default.
+        getter = units.get(f"{owner}::{name}")
+        if (
+            not tail.startswith("()", use.end())
+            or not getter
+            or not (decl := _declaration(getter))
+            or not (method := receiver_body(decl))
+        ):
+            return False
+        obj, body = method
+        read = re.fullmatch(
+            rf"(?:if {obj}\.\w+ == nil {{ return [\w.]+ }};? )?return {obj}\.(\w+) }}", body
+        )
+        if not read or read[1] in fields:
+            return False
+    return True
+
+
 def _delegate(units: dict[str, CodeUnit], action: CodeUnit, fields: set[str]) -> CodeUnit | None:
     if len(fields) != 2 or not (method := _writer(action)):
         return None
     receiver, source = method
+    owner = action.symbol.rpartition("::")[0]
     # A callback can name a different write. Only follow a top-level call.
     helpers = []
     calls = list(re.finditer(rf"(?<![\w.]){receiver}\.([a-z]\w*)\(", source))
-    if len(calls) > 12:
+    if len(calls) > 12 or re.search(r"\b(?:go|defer)\b", source):
         return None
     for call in calls:
         prefix = source[: call.start()]
-        if prefix.count("{") != prefix.count("}") or prefix.endswith(("go ", "defer ")):
+        if prefix.count("{") != prefix.count("}"):
             continue
-        helper = units.get(f"{action.symbol.rpartition('::')[0]}::{call[1]}")
+        helper = units.get(f"{owner}::{call[1]}")
         if not helper or not (target := _writer(helper)):
             continue
         obj, body = target
-        writes = set(re.findall(rf"(?<![\w.]){obj}\.(\w+)\s*=(?!=)", body))
         if (
-            fields <= writes
+            fields <= _writes(obj, body)
             and not re.search(r"\b(?:func|go|defer)\b", body)
-            and not any(re.search(rf"\b{receiver}\.{f}\b", source[call.end() :]) for f in fields)
+            and _preserved(units, owner, receiver, source[call.end() :], fields)
         ):
             helpers.append(helper)
     return helpers[0] if len(helpers) == 1 else None
 
 
-def _iterated(unit: CodeUnit) -> set[str]:
+def _iterated(unit: CodeUnit, options: dict[str, bool]) -> str:
     if not (decl := _declaration(unit, visitor=True)) or not (method := receiver_body(decl)):
-        return set()
+        return ""
     receiver, body = method
     callback = re.search(r"\((\w+) func\(", decl[1])
     if not callback or not (
@@ -125,45 +179,69 @@ def _iterated(unit: CodeUnit) -> set[str]:
             rf"\bfor _, (\w+) := range ({receiver}\.)?(\w+) {{ {callback[1]}\(\1\) }} }}$", body
         )
     ):
-        return set()
+        return ""
     prefix = body[: loop.start()]
-    if re.search(rf"\b{callback[1]}\b", prefix):
-        return set()
+    if re.search(rf"\b{callback[1]}\b", prefix) or options.keys() & _writes(receiver, prefix):
+        return ""
     if loop[2]:
-        return {loop[3]}
+        return loop[3]
     # Follow the local only when it always takes its value from the receiver.
     local = loop[3]
-    fields = re.findall(rf"\b{local} = {receiver}\.(\w+)(?= [}};])", prefix)
-    if len(re.findall(rf"\b{local}\b", prefix)) != len(fields) + 1 or f"var {local} " not in prefix:
-        return set()
-    return set(fields)
+    declaration = rf"\bvar {local} \S+;? "
+    assignment = rf"{local} = {receiver}\.(\w+)"
+    if direct := re.search(declaration + assignment + " $", prefix):
+        return direct[1]
+    # A visitor can choose between two lists. Follow a literal option on
+    # this receiver only when it identifies the branch that supplies the loop.
+    branch = re.search(
+        declaration + rf"if (!?){receiver}\.(\w+) {{ ([^{{}}]*{{[^{{}}]*}} )?"
+        rf"{assignment} }} else {{ {assignment} }} $",
+        prefix,
+    )
+    if not branch:
+        return ""
+    negated, option, preparation, yes, no = branch.groups()
+    if option not in options:
+        return ""
+    if options[option] != bool(negated):
+        # An intervening block can rebuild the list before it is read.
+        return "" if preparation else yes
+    return no
 
 
 def _appenders(
-    units: dict[str, CodeUnit], action: CodeUnit, left: set[str], right: set[str]
+    units: dict[str, CodeUnit],
+    action: CodeUnit,
+    first: CodeUnit,
+    second: CodeUnit,
+    options: dict[str, bool],
 ) -> CodeUnit | None:
-    if not left or not right or left & right:
+    left, right = _iterated(first, options), _iterated(second, options)
+    if not left or not right or left == right:
         return None
     owner = action.symbol.rpartition("::")[0]
-    writers: dict[int, CodeUnit] = {}
+    writers: dict[str, CodeUnit] = {}
     for symbol, unit in units.items():
         if (
             symbol.rpartition("::")[0] != owner
             or len(unit.body) > MAX_BODY_CHARS
-            or not any(f".{field} = append(" in unit.body for field in left | right)
+            or not any(f".{field} = append(" in unit.body for field in (left, right))
             or not (method := _writer(unit))
         ):
             continue
         obj, body = method
         added = set(re.findall(rf"(?<![\w.]){obj}\.(\w+) = append\({obj}\.\1,", body))
-        for i, fields in enumerate((left, right)):
-            if added & fields:
-                if i in writers or re.search(r"\b(?:func|go|defer)\b", body):
-                    return None
-                writers[i] = unit
-    if len(writers) != 2 or action not in writers.values() or writers[0] == writers[1]:
+        for field in added & {left, right}:
+            if (
+                field in writers
+                or re.search(r"\b(?:func|go|defer)\b", body)
+                or options.keys() & _writes(obj, body)
+            ):
+                return None
+            writers[field] = unit
+    if len(writers) != 2 or action not in writers.values() or writers[left] == writers[right]:
         return None
-    return writers[1] if writers[0] == action else writers[0]
+    return writers[right] if writers[left] == action else writers[left]
 
 
 def select_go_observations(
@@ -179,7 +257,6 @@ def select_go_observations(
         or not (request := _request(query, ranked[0], ranked[1]))
     ):
         return None
-    names, placement, subject = request
     anchor = package_selector(ranked[1])
     if any(
         package_selector(u) == anchor and u.symbol != ranked[1].symbol and go_source(u.path)
@@ -187,13 +264,13 @@ def select_go_observations(
     ):
         return None
     units = _members(ranked[0], ranked, duplicates)
-    if ranked[1].symbol not in units or not all(name in units for name in names):
+    if ranked[1].symbol not in units or not all(name in units for name in request.names):
         return None
-    action, left, right = (units[name] for name in names)
+    action, left, right = (units[name] for name in request.names)
     if (a := _read(units, left)) and (b := _read(units, right)):
         helper = _delegate(units, action, {a[0], b[0]})
     else:
-        helper = _appenders(units, action, _iterated(left), _iterated(right))
+        helper = _appenders(units, action, left, right, request.options)
     if not helper:
         return None
     selected = [action, helper, left, right]
@@ -205,4 +282,4 @@ def select_go_observations(
     order = tuple(ranked.index(u) for u in selected)
     if max(order) >= _POOL_KEEP:
         return None
-    return order, placement, subject
+    return order, request.placement, request.subject
