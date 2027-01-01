@@ -17,7 +17,7 @@ person, another writer's, or one stored under the namespace's name; one that mar
 erasure while a purge waits, or loses the key whose purge a run left unconfirmed; one
 that purges a decision outside the erasure's reach rather than record it; one that
 judges an erasure again once it is marked; a listing that answers an erasure marked,
-unfinished, superseded, reversed, of another scope or past its days.
+unfinished, superseded, of another scope or past its days.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from typing import Any
 import pytest
 
 from server.core.naming import shadow_of
-from server.erasure.app import ledger_reads, speaker_saga
+from server.erasure.app import speaker_saga
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import speaker_items
 from server.erasure.workers import recovery
@@ -103,6 +103,7 @@ def _row() -> dict[str, Any]:
         "actor": "human:ada",
         "reference": "T-1",
         "detail": "",
+        "completed_s": COMPLETED_S,
     }
 
 
@@ -132,9 +133,6 @@ async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the
         listed.append(kind)
         return [] if (sw.ERASURE_ID, kind, "", "") in w.item_store else [_row()]
 
-    async def completed(org: str, **_kw: Any) -> dict[str, int]:
-        return {sw.ERASURE_ID: COMPLETED_S}
-
     async def none(**_kw: Any) -> list[Any]:
         return []
 
@@ -144,7 +142,6 @@ async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", none)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none)
     monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged, raising=False)
-    monkeypatch.setattr(ledger_reads, "completed_speaker_erasures", completed, raising=False)
     monkeypatch.setattr(
         recovery, "record_pass", lambda name: contextlib.nullcontext(SimpleNamespace())
     )
@@ -305,13 +302,12 @@ def _eid(n: int) -> str:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_oldest_first() -> None:
-    """Listed: an unmarked completed speaker erasure, one whose judged keys are recorded
-    but not its mark, and another org's, oldest request first. Not listed: a marked one,
-    an unfinished one, one whose later version runs again, a reversed one, another
-    scope's, and one requested before the days asked."""
+    """Listed, with when it completed: an unmarked completed speaker erasure, one whose
+    judged keys are recorded but not its mark, and another org's, oldest request first.
+    Not listed: a marked one, an unfinished one, one whose later version runs again,
+    another scope's, and one requested before the days asked."""
     ch = LocalCH(
         ddl("erasure_requests"),
-        ddl("erasure_reversals"),
         ddl("speaker_erasure_items"),
         _request(_eid(1)),
         _request(_eid(2)),
@@ -322,9 +318,6 @@ async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_oldes
         _request(_eid(5), status="in_progress"),
         _request(_eid(6)),
         _request(_eid(6), status="in_progress", version=2),
-        _request(_eid(7)),
-        "INSERT INTO loom.erasure_reversals (erasure_id, org, scope_type, scope_value,"
-        f" memory_id, memory_key) VALUES ('{_eid(7)}', '{sw.ORG}', 'speaker', '', 'm1', 'k1')",
         _request(_eid(8), scope_type="user"),
         _request(_eid(9), days_ago=40),
     )
@@ -334,5 +327,7 @@ async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_oldes
         (sw.ORG, _eid(1)),
         (sw.ORG, _eid(2)),
     ]
+    requested = datetime.fromisoformat(str(listed[0]["requested_at"])).replace(tzinfo=UTC)
+    assert int(listed[0]["completed_s"]) == requested.timestamp() + 3600
     wider = await erasure_ledger.unjudged_speaker_erasures("shadow_judged", 89, 1, ch=ch)
     assert [r["eid"] for r in wider] == [_eid(9)]

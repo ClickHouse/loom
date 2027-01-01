@@ -467,8 +467,9 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), ch=ch)
     # The org's speaker erasures, whose completed sagas' decision items the lineage
-    # worker's residue pass reads.
+    # worker's residue pass reads, and the start of their decisions step.
     await erasure_ledger.speaker_erasures(ORG, ch=ch)
+    await erasure_ledger.decisions_started(ORG, [_ID], ch=ch)
     # The completed speaker erasures whose decisions in the derived shadow the recovery
     # worker has not judged again yet.
     await erasure_ledger.unjudged_speaker_erasures("shadow_judged", 89, 20, ch=ch)
