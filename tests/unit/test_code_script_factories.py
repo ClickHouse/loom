@@ -166,6 +166,22 @@ async def test_a_missing_or_ambiguous_closure_keeps_the_page() -> None:
         assert await place_related(_state(named=True), rows, _TOOL_QUERY, []) is rows
 
 
+@pytest.mark.parametrize("duplicate", ["makeTool", "createTools"])
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_numbered_declaration_can_replace_a_factory_or_its_helper(
+    duplicate: str,
+    hidden: bool,
+) -> None:
+    rows = _tools(path="src/menu.js")
+    body = f"function {duplicate}() {{ return () => 42; }}"
+    extra = _unit(duplicate + "#2", body, path=rows[0].path, start=60)
+    if not hidden:
+        rows[1] = extra
+    state = _state(named=True)
+    assert await place_related(state, rows, _TOOL_QUERY, [extra] if hidden else []) is rows
+    assert not state.body_group
+
+
 _SETUP = """export function buildCanvas(paint) {
   const visible = true;
 """

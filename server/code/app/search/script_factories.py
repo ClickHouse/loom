@@ -17,7 +17,7 @@ from server.code.app.search.script_evidence import (
     parse_script,
 )
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
-from server.code.domain.anchor import bare_name
+from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_typescript_nodes import _grammar_for, _unwrap
 from server.code.domain.extract.treesitter import ParsedFile
@@ -202,10 +202,16 @@ def _callbacks(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
             continue
         if len(parts) != 1 or parts[0] not in supplied:
             return ()
-        if any(bare_name(u.symbol) == parts[0] for u in ranked):
+        if any(bare_name(unnumbered(u.symbol)) == parts[0] for u in ranked):
             return ()
+    # Numbered declarations still bind the same local name, and a later
+    # declaration can replace the first one.
+    if any(u.path == root.path and unnumbered(u.symbol) == root.symbol for u in ranked[1:]):
+        return ()
     matches = [
-        i for i, u in enumerate(ranked) if u.path == root.path and bare_name(u.symbol) == helper
+        i
+        for i, u in enumerate(ranked)
+        if u.path == root.path and bare_name(unnumbered(u.symbol)) == helper
     ]
     if len(matches) != 1 or not matches[0]:
         return ()
@@ -252,7 +258,15 @@ def _nested(
     for unit in [*ranked, *duplicates]:
         if unit is impl or unit.kind != "function":
             continue
-        if bare_name(unit.symbol) == name or (name in unit.body and spelling.search(unit.body)):
+        if (
+            unit.path == impl.path
+            and unit.symbol != impl.symbol
+            and unnumbered(unit.symbol) == impl.symbol
+        ):
+            return None
+        if bare_name(unnumbered(unit.symbol)) == name or (
+            name in unit.body and spelling.search(unit.body)
+        ):
             if _production(unit):
                 return None
     return owner, name
@@ -284,7 +298,7 @@ async def select_factory(
         selected = _callbacks(ranked, query)
         # A pair can supply the answer only if both functions are served whole.
         if any(
-            u.path == ranked[i].path and u.symbol == ranked[i].symbol
+            u.path == ranked[i].path and unnumbered(u.symbol) == ranked[i].symbol
             for i in selected
             for u in duplicates
         ):
