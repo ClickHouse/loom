@@ -445,7 +445,8 @@ async def admit_review_rows(
         )
         if seen.parked:
             raise ProjectionBehindError(_PARKED)
-        # With no name apart, the wait starts after the barrier, as `admit`'s does.
+        # With no name apart and no shadow waited on for the caller's own writes, the wait
+        # starts after the barrier, as `admit`'s does.
         sequential = await admit_seen(
             org,
             split.whole,
