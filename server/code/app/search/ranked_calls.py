@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from itertools import pairwise
 
@@ -11,8 +12,10 @@ from server.code.app.search.called_helpers import (
     _SITES,
     _distinct_calls,
     _source,
+    definition_units,
     note_gap,
 )
+from server.code.app.search.direct_return import matches_return, returned_helper
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path, query_names_file
 from server.code.app.search.public_import import imported_function
@@ -137,6 +140,7 @@ async def _verify(
     units: list[CodeUnit],
     *,
     configured: bool = False,
+    direct: bool = False,
 ) -> bool:
     # Fetch both tiers in one bounded round. A line with competing targets
     # for the same call cannot justify moving either implementation.
@@ -148,12 +152,17 @@ async def _verify(
         direction="callees",
         edge_kinds=["calls"],
         with_revision=True,
-        min_confidence=0.8,
+        with_sites=direct,
+        min_confidence=0 if direct else 0.8,
         limit=limit + 1,
     )
     if len(edges) > limit:
         raise graph._Gap("edge limit")
     rows = _distinct_calls(edges)
+    if direct and (
+        len(rows) != 1 or not await asyncio.to_thread(matches_return, units[0], units[1], edges)
+    ):
+        return False
     path = []
     for i, (owner, target) in enumerate(pairwise(ids)):
         name = graph._leaf(units[i + 1].symbol)
@@ -191,6 +200,10 @@ async def _verify(
         org, ns, sorted({u.path for u in units})
     ):
         raise graph._Gap("stale compiler index")
+    if direct:
+        live = await definition_units(repo, org, ns, model, units[0], ids, nodes)
+        if not live or live[0].unit_id != units[1].unit_id or live[0].body != units[1].body:
+            raise graph._Gap("stale definition")
     return True
 
 
@@ -246,11 +259,17 @@ async def place_ranked_calls(
         return ranked
     candidates = _paths(ranked, query, names) if context == query else []
     configured = configuration(st, ranked, query, duplicates) if not candidates else None
+    direct = False
     selected: tuple[int, ...]
     if configured:
         selected = (1, 0, configured.helper)
     elif len(candidates) == 1:
         selected = candidates[0]
+    elif (
+        not candidates and context == query and (pair := returned_helper(st, ranked, query, names))
+    ):
+        selected = pair
+        direct = True
     else:
         return ranked
     units = [ranked[i] for i in selected]
@@ -279,7 +298,14 @@ async def place_ranked_calls(
 
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
         valid = await _verify(
-            repo, org, ns, st.model, [sids[0] for sids in ids], units, configured=bool(configured)
+            repo,
+            org,
+            ns,
+            st.model,
+            [sids[0] for sids in ids],
+            units,
+            configured=bool(configured),
+            direct=direct,
         )
         return ranked, frozenset(u.unit_id for u in units) if valid else frozenset()
 
@@ -300,7 +326,7 @@ async def place_ranked_calls(
             order[index] = order[index].model_copy(update={"signature": configured.signature})
             st.result.signature_parts[configured.definition.unit_id] = configured.parts
         return order
-    order = _place(st, ranked, query, duplicates, selected, fixed=3)
+    order = _place(st, ranked, query, duplicates, selected, fixed=_FIRST_PAGE - 1 if direct else 3)
     if order is not ranked:
         st.group_question = subject
     return order
