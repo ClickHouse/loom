@@ -18,6 +18,7 @@ from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.related_methods import _eligible, place_support
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract import bounded_parse, lang_go
 from server.code.domain.extract.go_implementors import compatible
 from server.code.domain.extract.go_receivers import GoReceiverTyper, go_receiver_chain
 from server.code.domain.extract.lang_go import go_build_constraint, parse_go
@@ -27,6 +28,7 @@ from server.code.domain.index.overlay_merge import build_constrained
 from server.code.domain.index.state import IndexState
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
+from server.core.background import read_beside
 
 
 class _Registration(NamedTuple):
@@ -418,9 +420,7 @@ def _input_helper(node: Any) -> str:
 
 
 def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
-    if any(
-        build_constrained(path, ()) or go_build_constraint(data) for path, data in sources.items()
-    ):
+    if any(go_build_constraint(data) for data in sources.values()):
         return []
     parsed = {path: parse_go(path, data) for path, data in sources.items()}
     if any(pf.tree is None or pf.tree.root_node.has_error for pf in parsed.values()):
@@ -470,6 +470,17 @@ def _steps(sources: dict[str, bytes], pair: _Comparison) -> list[Symbol]:
     return methods + (helpers if len(helpers) == 1 else [])
 
 
+def _prepare_parser() -> None:
+    # Load the grammar while the child starts and Git reads the sources.
+    # Only the caller that launched the child needs to load it.
+    try:
+        if bounded_parse.start_if_cold():
+            lang_go._parser()
+    except PermissionError as exc:
+        # Only a refusal to read the repository should abort the search.
+        raise graph._Gap("unavailable") from exc
+
+
 async def place_go_registrations(
     repo: CodeRepo,
     org: str,
@@ -497,12 +508,16 @@ async def place_go_registrations(
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
         paths = sorted({u.path for u in pair.seeds})
         allow = graph._eligible(org, ns, "", "")
-        if not all(map(allow, paths)):
+        if not all(map(allow, paths)) or any(build_constrained(path, ()) for path in paths):
             return ranked, frozenset()
         files = await repo.file_rows_for_paths(org, ns, paths)
-        sources = await script_bindings.verified_sources(
-            org, ns, pin["git_head"]["value"], files, paths
-        )
+        read = script_bindings.verified_sources(org, ns, pin["git_head"]["value"], files, paths)
+        if bounded_parse.cold():
+            sources, _ = await read_beside(
+                read, asyncio.to_thread(_prepare_parser), name="code.search.parser.cleanup"
+            )
+        else:
+            sources = await read
         if not script_bindings.matching_text(sources, pair.seeds):
             raise graph._Gap("stale seed")
         selected = await asyncio.to_thread(_steps, sources, pair)

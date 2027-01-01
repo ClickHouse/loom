@@ -130,17 +130,17 @@ def test_a_row_names_no_model_it_has_no_share_of(emitter: _Emitter) -> None:
     }
 
 
-@pytest.mark.parametrize(("length", "weights"), [(400, [1, 1]), (401, [101, 101])])
-def test_a_large_call_is_weighed_by_length(
-    monkeypatch: pytest.MonkeyPatch, length: int, weights: list[int]
-) -> None:
-    """Counting the tokens of a batch of thousands would hold the event loop, so past a
-    bound no text of the call is counted: one measure weighs every part."""
-    monkeypatch.setattr("server.embedding._provider.count_tokens", lambda text: 1)
-    monkeypatch.setattr(cost_event, "_COUNTED_CHARS", 800)
+def test_a_part_is_weighed_by_the_length_of_its_texts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bill may be any model's, so a share counts four characters a token and reads no
+    tokenizer file."""
+
+    def counted(text: str) -> int:
+        raise AssertionError("a share counted tokens")
+
+    monkeypatch.setattr("server.embedding._provider.count_tokens", counted)
     rows = [{"org": "acme", "namespace": "ns", "session_id": s} for s in ("s1", "s2")]
-    parts = parts_of_rows(rows, lambda i: ["x" * length])
-    assert [p.input_tokens for p in parts] == weights
+    parts = parts_of_rows(rows, lambda i: ["x" * 400 * (i + 1)])
+    assert [p.input_tokens for p in parts] == [101, 201]
 
 
 def test_a_bill_of_many_parts_names_the_heaviest(

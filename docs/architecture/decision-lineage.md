@@ -2587,13 +2587,35 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions in
   a mirror together), so a viewer of the collection the item's list leaves out is served
   neither the row nor the decision's key or id, and a decision purged or moved out of the
-  mirror serves it to nobody. On a restricted collection the read also leaves the
-  collection's `namespace.restricted_access` row, which every viewer of the collection can
-  list: it names the op, the caller and the time, not the decision. A check that could not
-  verify its answer serves the row to nobody and marks the answer the server's. Such a row
-  takes no place on a page of `audit.list`: the page reads on past it, as the paging rule
-  of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  mirror serves it to nobody. A check that could not verify its answer serves the row to
+  nobody and marks the answer the server's. Such a row takes no place on a page of
+  `audit.list`: the page reads on past it, as the paging rule of
+  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
   answer is marked as one that read a mirror only when a row it serves names an item.
+- **Access rows.** A read by key or through its history names the collection, so on a
+  restricted collection the gate leaves the collection's `namespace.restricted_access` row
+  whatever the read finds, and every viewer of the collection can list it: it names the
+  op, the caller and the time, not the decision. A read or review by id reaches the
+  collection only through the decision (`collection_of_id`), so the access rows it leaves
+  there, the `namespace.restricted_access` row of a restricted collection and the
+  `namespace.platform_access` row of each platform grant that admitted one of its checks
+  there (the collection's viewer check, or the read plan of the item's check), carry the
+  entry the call keeps for the collection (`request_work.note_access_item`), whatever it
+  answers. Before the viewer check that is an entry no label scope admits
+  (`audit_label.unread_entry`). Once the list of the item admits the caller it is the
+  decision's key and the entry of its item, beside the decision's own label where the call
+  read its head (`decision_mirror.note_admitted_item`), and the audit readers serve the
+  rows as they serve the sensitive read's row above: only to a caller the decision's own
+  check admits now, so a viewer the item's list leaves out lists neither the access nor
+  who made it or when. A call the list refuses, and one that fails before the list admits
+  its caller, leave their rows to no reader. A refused call answers as for an id no
+  namespace holds, so it leaves no restricted-access row, but it keeps its platform
+  grant's row, so the log still holds that the grant was used. A call the list admitted
+  and then answers as for such an id (a lapsed row, or one the request's marks refuse)
+  leaves no restricted-access row either, and its platform grant's row keeps the item's
+  entry. A repeat answered from a stored answer that served a mirrored item leaves its
+  rows under the entry no label scope admits, since the stored answer keeps no decision
+  key to judge an item entry by.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -3412,8 +3434,9 @@ sees nothing rather than a refusal.
   decision governs from that item. A viewer of the collection the item's list leaves out,
   a writer among them, is served neither the row nor the decision's key or id. On a
   restricted collection the call also leaves the collection's
-  `namespace.restricted_access` row, which every viewer of the collection can list: it
-  names the op, the caller and the time, not the decision. A decision purged or moved out
+  `namespace.restricted_access` row, which names the decision's key and carries the same
+  entry, so it is served as the audit row is
+  ([per-item decisions](#per-item-decisions), Access rows). A decision purged or moved out
   of the mirror serves the row to nobody. The entry rides every action's row, a
   correction's `dry_run` included. A review row that names its `review_rule`, which only a
   per-item decision's review row sets, and carries no item entry, as a build that wrote

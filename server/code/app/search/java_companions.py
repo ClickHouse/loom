@@ -73,11 +73,24 @@ def _companion(pool: list[CodeUnit], public: _Method) -> _Method | None:
     return helper
 
 
-def _same_outline(pool: list[CodeUnit], methods: list[_Method]) -> bool:
+def _same_outline(
+    pool: list[CodeUnit], methods: list[_Method], *, declared: CodeUnit | None = None
+) -> bool:
     # Separate declarations must be visible in the same outline. A second
     # chunk of one method cannot stand in for an overload.
-    root = pool[0]
+    root = declared or pool[0]
     header = root.body.removeprefix(continuation_prefix("//")).partition("\n")[0]
+    if declared is not None and (
+        re.search(r"\b(?:extends|implements)\b", header)
+        or (
+            root is not pool[0]
+            and (
+                root.start_line != pool[0].end_line + 1
+                or not root.body.startswith(continuation_prefix("//"))
+            )
+        )
+    ):
+        return False
     if not re.fullmatch(
         rf"(?:public )?(?:abstract |final )?class {methods[0].owner}\b[^{{}}]*{{ *", header
     ):
@@ -97,6 +110,9 @@ def _same_outline(pool: list[CodeUnit], methods: list[_Method]) -> bool:
         same = u.path == root.path
         if not same and u.path.rsplit("/", 1)[-1] == root.path.rsplit("/", 1)[-1]:
             return False
+        # A receiver declared in the question rules out unrelated classes.
+        if declared is not None and not same:
+            continue
         if (
             u.kind == "function"
             and u.unit_id not in ids
@@ -218,10 +234,21 @@ def select_java_companions(
     ):
         return None
 
+    return restore_overloads(ranked, pool, methods, calls, outline=True)
+
+
+def restore_overloads(
+    ranked: list[CodeUnit],
+    pool: list[CodeUnit],
+    methods: list[_Method],
+    calls: set[str],
+    *,
+    outline: bool = False,
+) -> tuple[list[CodeUnit], tuple[int, ...]] | None:
     # Only a confirmed overload shares a symbol slot. Keep every distinct
     # result and its rank, and let placement assign the new slot's score.
     trial = ranked.copy()
-    selected = [0]
+    selected = [0] if outline else []
     for method in methods:
         i = method.index
         if i >= len(ranked):

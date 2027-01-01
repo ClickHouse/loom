@@ -214,24 +214,29 @@ async def test_inspect_answers_the_reason_overlaps_and_covered_items(
         owner_subject="ada@example.com" if connected else "",
         duplicate_reason="" if connected else "support only",
     )
-    counted = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 12}
-    mirror_reads["s1"] = counted
+    kept = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 12}
+    mirror_reads["s1"] = kept
 
     async def shown(s: KnowledgeSource, detail: dict[str, Any]) -> list[KnowledgeSourceOverlap]:
-        assert detail == counted
+        assert detail == kept
         return [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
 
     monkeypatch.setattr(overlap, "shown", shown)
     output = _inspected()
-    await app._fill_overlaps(src, output, {} if connected else counted, details=True)
+    await app._fill_overlaps(src, output, {} if connected else kept, details=True, counted=True)
     assert output.overlaps == [KnowledgeSourceOverlap(namespace="eng", name="docs", items=4)]
     assert output.covered == (12 if connected else None)
     assert output.duplicate_reason == ("" if connected else "support only")
     # The owner of a connected source reads its own row under the mirror, once.
     assert mirror_reads["reads"] == ([MIRROR] if connected else [])
     hidden = _inspected()
-    await app._fill_overlaps(src, hidden, counted, details=False)
+    await app._fill_overlaps(src, hidden, kept, details=False, counted=True)
     assert (hidden.covered, hidden.overlaps, hidden.duplicate_reason) == (None, None, "")
+    # A shared source's turns count over every document: a caller whose labels may hide one
+    # is shown none of its overlaps; a connected source's owner reads every copy of it.
+    partial = _inspected()
+    await app._fill_overlaps(src, partial, {} if connected else kept, details=True, counted=False)
+    assert (partial.overlaps is None) is not connected
 
 
 @pytest.mark.parametrize(
@@ -257,7 +262,7 @@ async def test_inspect_answers_no_covered_count_where_no_turn_counted_one(
     )
     mirror_reads["s1"] = detail
     output = _inspected()
-    await app._fill_overlaps(src, output, {}, details=True)
+    await app._fill_overlaps(src, output, {}, details=True, counted=True)
     assert output.covered is None
     # A kind that never covers sends no read for counts it never answers.
     assert mirror_reads["reads"] == ([MIRROR] if kind == "notion" else [])
@@ -281,7 +286,7 @@ async def test_a_shared_per_item_source_s_overlaps_go_to_no_caller(
     )
     mirror_reads["s1"] = {overlap.OVERLAPS_KEY: {"s2": 5}}
     output = _inspected()
-    await app._fill_overlaps(channels, output, {}, details=True)
+    await app._fill_overlaps(channels, output, {}, details=True, counted=True)
     assert output.overlaps is None
     assert mirror_reads["reads"] == []
 
@@ -303,7 +308,7 @@ async def test_inspect_answers_an_observed_source_s_counts_to_no_caller(
     )
     mirror_reads["s1"] = {overlap.OVERLAPS_KEY: {"s2": 4}, source_covering.COVERED_KEY: 7}
     output = _inspected()
-    await app._fill_overlaps(src, output, {}, details=True)
+    await app._fill_overlaps(src, output, {}, details=True, counted=True)
     assert output.duplicate_reason == "support only"
     assert (output.covered, output.overlaps) == (None, None)
     assert mirror_reads["reads"] == []
