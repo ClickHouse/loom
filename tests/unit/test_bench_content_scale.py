@@ -2104,19 +2104,18 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
         if ch.current_query_tag():
             tags.append(("content.write", ch.current_query_tag()))
 
-    async def reads(servers: Any, tag: str) -> load.Reads:
-        return load.Reads(next(counts), 0, 0, 0, 0.0, 0)
+    async def counted(tag: str) -> int:
+        return next(counts)
 
     monkeypatch.setattr(load, "search_of", search_of)
     monkeypatch.setattr(run, "_get", get)
     monkeypatch.setattr(load, "write_batch", write_batch)
-    monkeypatch.setattr(load, "reads", reads)
     monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
     layout = corpus.Layout(400)
     start = 10**6
 
     found = await run.statement_counts(
-        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [], 0
+        ingest, KEYED_SPEC, layout, start, corpus.queries(KEYED_SPEC, 3), [7, 9], counted
     )
 
     # Each call under a tag of its own that names its op first; the most a call sent.
@@ -2132,6 +2131,39 @@ async def test_the_statements_section_holds_the_most_statements_a_call_of_each_o
     first = run.bucket_firsts(ingest, start)
     timed = [tag for op, tag in tags if op == "content.write"]
     assert writes == [("", first), (timed[0], [first[-1] + 1]), (timed[1], [first[-1] + 2])]
+
+
+async def test_an_op_with_no_call_is_left_out_of_the_section_as_not_measured(monkeypatch) -> None:
+    ingest = SimpleNamespace(namespace=run.INGEST, writer_buckets=3)
+
+    def search_of(namespaces, text, groups, *, whole_org, early, limit=rig.TOP):
+        async def search() -> None:
+            pass
+
+        return search
+
+    async def write_batch(entry: Any, docs: Any, layout: Any, *, group_index: int) -> None:
+        pass
+
+    async def counted(tag: str) -> int:
+        return 0
+
+    monkeypatch.setattr(load, "search_of", search_of)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(run, "STATEMENT_CALLS", 2)
+    queries = corpus.queries(KEYED_SPEC, 3)
+
+    found = await run.statement_counts(
+        ingest, KEYED_SPEC, corpus.Layout(400), 10**6, queries, [], counted
+    )
+
+    # With no document to get, content.get is left out: its gate fails as not measured
+    # rather than passing at zero statements.
+    assert found == {"content.search": 0, "content.write": 0}
+    model = gates.Model(statements=dict.fromkeys(run.STATEMENT_OPS, 10))
+    judged = gates.statements({"statements": found}, model)
+    assert judged.verdict == "fail"
+    assert [c.name for c in judged.checks if c.detail == "not measured"] == ["content.get"]
 
 
 def test_each_bucket_is_given_the_first_document_it_holds_from_a_start() -> None:

@@ -613,6 +613,20 @@ describe("ReviewQueue", () => {
     expect(listAuditLog).toHaveBeenCalledTimes(1);
   });
 
+  // Rows the entity pass re-emits share a version. Fails when the next page is asked with
+  // the version alone, which starts below it and never lists the rest of that version.
+  it("asks the next page within a version with the row cursor the page answered", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30, next_row_cursor: "after-b" })
+      .mockResolvedValue({ rows: pairOf("c", "d", 30), next_before_version: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(listConflicts).mock.calls[1][1]).toMatchObject({ before_version: 30, row_cursor: "after-b" });
+  });
+
   it("retries the failed history read without adding another page of conflicts", async () => {
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
