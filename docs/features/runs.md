@@ -1188,11 +1188,14 @@ read. The plugins send no key served with `access: "per_item"` in
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
 whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
-`run.complete` count in `recalled`, only the recalled keys whose rows, chunks, digests or
-summaries your labels read now, as `memory.search_trace_log` lists them
-([labels](../architecture/labels.md)); a key no row holds any more is left out too. A run
-whose stored `recalled_keys` are all hidden from you answers with no `recalled_keys` in its
-`metadata`, as one that stored none does.
+`run.complete` count in `recalled`, only the recalled keys whose served row your labels read
+now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md)). A key
+the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
+the search did not find, a key in the run's row, one an older build logged) is served only
+when your labels hide no row of the namespace, and is left out whatever rows are stored at
+it when they may hide one. A memory key, chunk or summary no row holds any more is left out
+too. A run whose stored `recalled_keys` are all hidden from you answers with no
+`recalled_keys` in its `metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
 namespace's rows at every key a page of runs stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
@@ -3035,7 +3038,9 @@ page alone cannot tell it.
 
 The full field lists are in the [operations reference](../reference/operations.md#run).
 `memory.outcome_run` records one helped / hurt outcome for every memory a run's
-searches returned, for callers that grade in bulk rather than naming keys.
+searches returned, for callers that grade in bulk rather than naming keys. Given only a
+`run_id`, it credits the rows the searches' hits came from, as the search trace log names
+them: no other row at their keys, and none for a key the log names no row for.
 
 ## Example
 
