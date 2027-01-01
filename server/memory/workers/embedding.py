@@ -795,6 +795,9 @@ def _replacement_rows(
         "embed_failed_at": None,
     }
     if fill is not None:
+        # A rollback can publish new cues for the same answer before its stub lands.
+        if common["applies_when"] != fill.applies_when:
+            common["conflict_checked_at"] = None
         common |= {
             "content_excerpt": fill.excerpt,
             "applies_when": fill.applies_when,

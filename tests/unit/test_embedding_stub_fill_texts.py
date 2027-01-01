@@ -496,3 +496,26 @@ async def test_cues_share_the_content_vector_on_write_fill_and_reindex(monkeypat
     assert filled["applies_when"] == written["applies_when"] == [cue]
     assert filled["content_excerpt"] == written["content_excerpt"] == excerpt
     assert writer.calls == embedder.calls == [[text, axis]]
+
+
+@pytest.mark.parametrize("cues", [["billing", "refund"], ["refund", "billing"], ["shipping"], []])
+async def test_a_fill_after_an_interrupted_rollback_keeps_only_a_matching_judgment(
+    monkeypatch: pytest.MonkeyPatch, cues: list[str]
+) -> None:
+    """The rollback wrote the head but failed before replacing the old stub."""
+    from server.memory.store.conflict_resolver import JUDGED_MARK
+
+    old = ["billing", "refund"]
+    row = _memory_row(
+        "semantic", "Keep the receipt.", "policy", status="conflicted", applies_when=old
+    )
+    run = _Pass(monkeypatch, _Embedder())
+    stub = run.queue(row, head=False)
+    stub["conflict_checked_at"] = JUDGED_MARK
+    run.heads.append(_head(row | {"applies_when": cues}))
+
+    await run.run()
+
+    filled = run.filled("policy")
+    assert filled["applies_when"] == cues
+    assert filled["conflict_checked_at"] == (JUDGED_MARK if cues == old else None)
