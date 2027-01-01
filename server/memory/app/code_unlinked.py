@@ -136,7 +136,9 @@ async def unlinked(
     yet; `link_pass`: the pass to read it). Read of the `SCANNED` last written, among
     those under `keys` when given. A memory whose repository the caller may not
     read counts as naming none: its cause must not tell what that repository holds.
-    Nothing is read, and nothing counted, in an org that indexes no repository."""
+    Nothing is read, and nothing counted, in an org that indexes no repository. The
+    memories are counted, so where every one listed has left the authority's heads the
+    read raises (`store.linkable_of_namespace`)."""
     out: dict[str, list[dict[str, str]]] = {cause: [] for cause in CAUSES}
     if not any(cfg.org == org for cfg in configured_repos()):
         return out  # the org indexes no repository: no memory of it could be linked
