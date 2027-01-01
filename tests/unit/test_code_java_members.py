@@ -154,6 +154,45 @@ async def test_both_qualified_calls_keep_their_owners() -> None:
     assert st.body_group == ("5", "7")
 
 
+async def test_a_type_in_the_question_still_names_the_receiver() -> None:
+    rows = _rows()
+    st = _state(1, 2)
+    question = "Is weight() the same on TreeBranch and TreeLeaf?"
+    order = await place_related(st, rows, question, [])
+    assert st.body_group == ("5", "7")
+    cards, _ = budget_units(order[:5], 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [order[0], *cards[1:]]))
+    await _serve_page(
+        _REPO,
+        "org",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        token_budget=cap,
+        bodies="auto",
+        track_path="",
+        embedder=None,
+        question=question,
+    )
+    assert [u.body for u in st.result.units[3:]] == [rows[i].body for i in (4, 6)]
+
+
+async def test_a_qualified_receiver_keeps_its_own_slot() -> None:
+    rows = _rows()
+    rows[2], rows[3] = rows[3], rows[2]
+    query = "What does TreeBranch.weight() return compared with TreeLeaf.weight()?"
+    assert await place_related(_state(), rows, query, []) is rows
+
+
+@pytest.mark.parametrize("close", ["", "}", 'System.out.println("}"); }', "/* } */ }", "} // }"])
+async def test_the_last_visible_brace_must_close_the_method(close: str) -> None:
+    rows = _rows()
+    body = "public int weight() {\n    if (flag) {\n        observe();\n    " + close + "\n"
+    rows[6] = rows[6].model_copy(update={"body": body, "end_line": 703})
+    assert await place_related(_state(), rows, _QUERY, []) is rows
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -167,6 +206,8 @@ async def test_both_qualified_calls_keep_their_owners() -> None:
         'What happens on TreeBranch and TreeLeaf with the string "weight()"?',
         "What happens on TreeBranch and TreeLeaf when I also call Tree() and weight()?",
         "What happens after TreeBranch.measure() and TreeLeaf.weight()?",
+        "I call weight() on TreeBranch and TreeLeaf. What does root.report() return?",
+        "I call weight() on TreeBranch and TreeLeaf. What does new TreeBranch() do?",
         "Is weight() the same in TreeBranch.java and TreeLeaf?",
     ],
 )

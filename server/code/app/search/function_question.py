@@ -385,6 +385,14 @@ def group_subject(query: str, page: list[CodeUnit], ids: tuple[str, ...]) -> boo
             if name and (asks_for_named_callers(query, name) or asks_for_wrapper(query, name)):
                 return False
         elif name in mentioned:
+            # A Java constructor shares the receiver's name. Naming a type
+            # in a comparison does not itself request construction.
+            if (
+                unit.path.endswith(".java")
+                and unnumbered(unit.symbol).rpartition("::")[2] == f"{name}.{name}"
+                and not re.search(rf"\b{re.escape(name)}\s*[(<]|\bconstructors?\b", query, re.I)
+            ):
+                continue
             return False
     return True
 

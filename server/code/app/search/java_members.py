@@ -14,6 +14,7 @@ from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
 _LITERAL = re.compile(r'"(?:\\.|[^"\\])*"' + "|" + r"'(?:\\.|[^'\\])*'")
+_INERT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|" + _LITERAL.pattern)
 _POLAR = re.compile(r"(?:^|[.?!,]\s+)(?:is|are|will|does|do|can|would)\s+[^?]+\?", re.I)
 
 
@@ -32,8 +33,26 @@ def _body(unit: CodeUnit, name: str) -> bool:
     )
     if not lines:
         return False
-    declaration = "".join(lines).partition("{")[0]
-    return bool(re.search(rf"\b{re.escape(name)}\s*\(", declaration))
+    # A split can fall just after a nested block. The continuation may
+    # never have entered the pool. Check where the outer block closes.
+    source = "".join(lines)
+    if '"""' in source or r"\u" in source:
+        return False
+    code = _INERT.sub(" ", source).rstrip()
+    if not code.endswith("}") or re.search(r"""["']|/\*|\*/""", code):
+        return False
+    declaration, opening, body = code.partition("{")
+    if not opening or not re.search(rf"\b{re.escape(name)}\s*\(", declaration):
+        return False
+    depth = 1
+    for char in body[:-1]:
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if not depth:
+                return False
+    return depth == 1
 
 
 def _owners(ranked: list[CodeUnit], query: str) -> dict[str, CodeUnit]:
@@ -93,6 +112,11 @@ def select_java_members(
         return ()
     (left, a), (right, b) = hits
     if (left != right and a != b) or ranked[0].symbol.rpartition("::")[2] not in (left, right):
+        return ()
+    # A setup can mention both methods and ask about a third, even when
+    # the third method did not enter the pool.
+    requests = [s for s in re.split(r"(?<=[.?!])\s+", text) if s.endswith("?")]
+    if called_names(" ".join(requests) if requests else text) - {a, b}:
         return ()
     # A call qualified by a different receiver need not refer to either outline.
     qualified = {

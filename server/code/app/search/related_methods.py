@@ -75,6 +75,9 @@ def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed:
     # every mentioned hit in place and fill the free slots around them.
     # A type alone cannot settle which competing method the caller means.
     mentioned = set(re.findall(r"\b\w+\b(?!\.\w)", query))
+    if ranked[0].path.endswith(".java"):
+        # In a qualified call the type before the dot can have its own slot.
+        mentioned.update(re.findall(r"\b\w+\b(?=\s*\.)", query))
     named = {
         i
         for i, unit in enumerate(ranked[:_POOL_KEEP])
