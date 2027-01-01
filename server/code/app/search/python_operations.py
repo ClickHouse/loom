@@ -8,13 +8,15 @@ from collections.abc import Sequence
 
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import asks_for_implementation
-from server.code.app.search.python_bindings import binding_counts, writes_attribute
+from server.code.app.search.python_bindings import binding_counts
 from server.code.app.search.ranked_python import production_source, source_lines
 from server.code.app.search.receiver_methods import (
     _calls,
     _consistent_outlines,
+    _Function,
     _method,
     _outline_source,
+    _unchanged,
 )
 from server.code.app.search.state import _POOL
 from server.code.domain.anchor import unnumbered
@@ -160,7 +162,12 @@ def _write(ranked: list[CodeUnit], methods: dict[str, int], query: str) -> tuple
         return ()
     first = ranked[0]
     module, _, name = first.symbol.rpartition("::")
-    if not re.search(rf"\b{name}\(", query[: write.start()]):
+    # A separate setup clause can switch to another object. Only follow a
+    # constructor immediately followed by the write, allowing literal data.
+    if not re.search(
+        rf"\b{name}\([^()]*\)(?: with ''[^.?!;()\[\]]*'')?(?:\. |, then | and )(?:I |we )?$",
+        query[: write.start()],
+    ):
         return ()
     parent = re.fullmatch(
         rf"class\s+{name}\s*\(\s*(\w+)\s*\)\s*:\s*", _outline_source(first).partition("\n")[0]
@@ -189,17 +196,8 @@ def _consistent(
     ranked: list[CodeUnit], hidden: Sequence[CodeUnit], indices: tuple[int, ...]
 ) -> bool:
     scopes = {ranked[i].symbol.rpartition("::")[0] for i in indices}
-    names = {ranked[i].symbol.rpartition("::")[2] for i in indices}
-    checked = list(indices)
-    for scope in scopes:
-        if not any(u.symbol == scope and u.path == ranked[0].path for u in ranked):
-            return False
-        methods = _methods(ranked, scope)
-        if not methods or methods.keys() & {"__getattribute__", "__setattr__", "__new__"}:
-            return False
-        if "__init__" in methods:
-            checked.append(methods["__init__"])
-    for i in checked:
+    functions: list[_Function] = []
+    for i in indices:
         unit = ranked[i]
         if not (source := "".join(source_lines(unit))):
             return False
@@ -211,7 +209,28 @@ def _consistent(
         ):
             unit = unit.model_copy(update={"body": source})
         fn = _method(unit)
-        if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
+        if not isinstance(fn, ast.FunctionDef):
+            return False
+        functions.append(fn)
+    checked = list(indices)
+    for scope in scopes:
+        outlines = [u for u in ranked if u.symbol == scope and u.path == ranked[0].path]
+        methods = _methods(ranked, scope)
+        if len(outlines) != 1 or not methods:
+            return False
+        header = _outline_source(outlines[0]).partition("\n")[0]
+        module, _, name = scope.rpartition("::")
+        base = re.fullmatch(rf"class\s+{name}\s*\(\s*(\w+)\s*\)\s*:\s*", header)
+        # A separate constructor in a parent we did not check can replace
+        # the selected method even if the subclass declares it directly.
+        if base and f"{module}::{base[1]}" not in scopes:
+            return False
+        if "__init__" in methods:
+            checked.append(methods["__init__"])
+        elif not base and not re.fullmatch(rf"class\s+{name}\s*:\s*", header):
+            return False
+        slots = {key: [i] for key, i in methods.items()}
+        if not _unchanged(ranked, slots, functions, hidden):
             return False
     return _consistent_outlines(ranked, hidden, scopes, checked)
 

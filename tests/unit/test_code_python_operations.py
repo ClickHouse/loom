@@ -193,6 +193,40 @@ async def test_leave_unrelated_hits_alone(form: _Example, question: str) -> None
     assert not st.body_group
 
 
+@pytest.mark.parametrize("prefix", ["In d, I", "I take d and", "With d, I", "I"])
+async def test_the_assignment_must_belong_to_the_named_mapping(prefix: str) -> None:
+    st = _state()
+    question = f"I use Ring(size=2) and a dict d. {prefix} overwrite one key. What happens?"
+    await _order(st, _write(), question)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("base", [True, False])
+async def test_construction_can_replace_an_instance_method(base: bool) -> None:
+    rows = _pair()
+    if base:
+        for u in (rows[0], rows[1], rows[-1]):
+            u.start_line += 10
+            u.end_line += 10
+        rows[1].body = rows[1].body.replace("Reader:", "Reader(Base):")
+        rows.extend(
+            _type("Base", 1, ("__init__", "(self, stream):\n        self.seek = stream.seek"))
+        )
+    else:
+        cls, read, write, init, bind = _type(
+            "Reader",
+            5,
+            ("tell", "(self):\n        return self.position"),
+            ("seek", "(self, offset):\n        self.position = offset"),
+            ("__init__", "(self, stream):\n        self._bind(stream)"),
+            ("_bind", "(self, stream):\n        self.seek = stream.seek"),
+        )
+        rows = [read, cls, *_other(), write, init, bind]
+    st = _state()
+    await _order(st, rows, _PAIR)
+    assert not st.body_group
+
+
 async def test_a_slice_deletion_keeps_the_deleter_on_the_first_page() -> None:
     rows = _slice()
     delete = rows[-2].model_copy(
