@@ -1,7 +1,6 @@
 import { Component, useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
 import type {
   InspectSubject,
   KnowledgeInspection,
@@ -15,6 +14,7 @@ import type {
 import { FINDINGS_HISTORY_DEFAULT_DAYS, FINDINGS_HISTORY_WINDOWS } from "../../../api";
 import { Loading, SectionHeading, Unavailable } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
+import { Select } from "../../../components/ui/Select";
 import { openGraphAt } from "../../../lib/graphLink";
 import { openMemoriesSearching } from "../../../lib/memoriesSearch";
 import { useStore, type View } from "../../../lib/state";

@@ -1,7 +1,6 @@
 import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import {
   searchConversations,
@@ -26,6 +25,7 @@ import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
+import { Select } from "../components/ui/Select";
 import { toast, toastError } from "../components/Toast";
 import { AgentBadge } from "../components/AgentBadge";
 import { displayAgent, truncate, sentenceCase } from "../lib/format";

@@ -64,7 +64,7 @@ describe("Board", () => {
     expect(cells).toHaveLength(4);
     expect([...cells].filter((c) => c.tabIndex === 0)).toHaveLength(1);
     expect(
-      screen.getByRole("gridcell", { name: "MergeTree medium: 27 open, 20 untested, 1 flaky, 8 bisected" }),
+      screen.getByRole("gridcell", { name: "MergeTree medium, open: 27, 74% untested (20), 1 flaky, 8 bisected" }),
     ).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -81,7 +81,7 @@ describe("Board", () => {
         daysLabel="all open"
       />,
     );
-    const cell = screen.getByRole("gridcell", { name: "MergeTree medium: 27 open, 1 flaky, 8 bisected" });
+    const cell = screen.getByRole("gridcell", { name: "MergeTree medium, open: 27, 1 flaky, 8 bisected" });
     expect(cell.textContent).toBe("27");
     expect(screen.getByRole("rowheader", { name: "MergeTree, 233 open" }).textContent).not.toMatch(/%/);
     expect(screen.getByText(/^cell = open; row = component/)).toBeInTheDocument();

@@ -674,7 +674,6 @@ export function HeaderSearch({
       <button
         type="button"
         {...optionProps(idx)}
-        aria-label={`Ask AI about "${parsed.raw}"`}
         onClick={() => {
           activate(idx);
           inputRef.current?.focus();

@@ -95,15 +95,15 @@ describe("Ask about this in the document preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview Billing notes" }));
     await settle();
     const preview = screen.getByRole("dialog", { name: "Billing notes" });
-    const ask = within(preview).getByRole("button", { name: "Ask AI about this document" });
+    const ask = within(preview).getByRole("button", { name: "Ask about this document with AI" });
     expect(ask).toHaveTextContent("Ask about this");
     // Secondary, then the report of the document, then the primary Download.
     const actions = within(preview)
       .getAllByRole("button")
       .map((b) => b.getAttribute("aria-label") || b.textContent);
-    const at = actions.indexOf("Ask AI about this document");
+    const at = actions.indexOf("Ask about this document with AI");
     expect(actions.slice(at, at + 3)).toEqual([
-      "Ask AI about this document",
+      "Ask about this document with AI",
       "Report a problem…: Billing notes",
       "Download text (.md)",
     ]);
@@ -129,7 +129,7 @@ describe("Ask about this in the document preview", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: /^Preview Say/ }));
     await settle();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Ask AI about this document" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Ask about this document with AI" }));
     await waitFor(() =>
       expect(useDock.getState().item?.line).toBe('document "notes/\\"q\\".md" (title "Say \\"hi\\" then stop")'),
     );
@@ -142,7 +142,7 @@ describe("Ask about this in the document preview", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Billing notes" }));
     await settle();
-    await userEvent.setup().click(screen.getByRole("button", { name: "Ask AI about this document" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Ask about this document with AI" }));
     await waitFor(() => expect(useDock.getState().item).not.toBeNull());
     expect(uri.length).toBeGreaterThan(200);
     expect(useDock.getState().item?.line).toBe(`document ${JSON.stringify(uri)} (title "Billing notes")`);
@@ -155,7 +155,7 @@ describe("Ask about this in the document preview", () => {
     expect(api.listKnowledge.mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "col-plans" });
     fireEvent.click(screen.getByRole("button", { name: "Preview Billing notes" }));
     await settle();
-    const ask = screen.getByRole("button", { name: "Ask AI about this document" });
+    const ask = screen.getByRole("button", { name: "Ask about this document with AI" });
     expect(ask).toHaveAttribute("aria-disabled", "true");
     // The collection by its title: its address is no name a person reads.
     expect(ask).toHaveAccessibleDescription("Ask AI answers about team; this document is in the collection Plans.");
@@ -175,7 +175,7 @@ describe("Ask about this in the document preview", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Preview Billing notes" }));
     await settle();
-    const ask = screen.getByRole("button", { name: "Ask AI about this document" });
+    const ask = screen.getByRole("button", { name: "Ask about this document with AI" });
     expect(ask).toHaveAttribute("aria-disabled", "true");
     expect(ask).toHaveAccessibleDescription("Ask AI answers about a memory namespace.");
   });
@@ -286,7 +286,7 @@ describe("Ask about this in the document preview", () => {
     await settle();
     const preview = screen.getByRole("dialog", { name: "Billing notes" });
     expect(within(preview).getByRole("button", { name: "Download text (.md)" })).toBeInTheDocument();
-    const ask = within(preview).getByRole("button", { name: "Ask AI about this document" });
+    const ask = within(preview).getByRole("button", { name: "Ask about this document with AI" });
     expect(ask).toHaveAttribute("aria-disabled", "true");
     expect(ask).toHaveAccessibleDescription(/^Needs viewer on .+\. An admin of it can grant that\.$/);
   });

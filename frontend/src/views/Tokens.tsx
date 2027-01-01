@@ -4,7 +4,6 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createToken,
@@ -33,6 +32,7 @@ import { rolePerRow, rowRole, tokenRolesUnread } from "../lib/role";
 import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
+import { Select } from "../components/ui/Select";
 import { IconButton } from "../components/IconButton";
 import { existedLine, takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
 import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";

@@ -287,7 +287,7 @@ describe("Memories at another time", () => {
     render(<Recent />);
     await screen.findByText("a/one");
     expect(screen.getByLabelText("Search memories")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Status" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Status / })).toBeDisabled();
     expect(screen.getByText(/read today's memories/)).toBeInTheDocument();
   });
 

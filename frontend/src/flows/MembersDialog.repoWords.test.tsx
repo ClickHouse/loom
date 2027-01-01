@@ -67,12 +67,12 @@ describe("MembersDialog on a repository", () => {
     const user = userEvent.setup();
     render(dialog());
     const bob = (await screen.findByText("bob")).closest("li") as HTMLElement;
-    expect(within(bob).getByLabelText("Reader")).toBeInTheDocument();
+    expect(within(bob).getByLabelText("Reader", { selector: "[aria-label='Reader']" })).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toHaveTextContent(/currently reader · requesting maintainer ·/);
     // dan's request card comes first; dan is listed as a member too, a reader meanwhile.
     const [asking, member] = screen.getAllByText("dan").map((e) => e.closest("li") as HTMLElement);
     expect(within(asking).getByLabelText("Maintainer")).toBeInTheDocument();
-    expect(within(member).getByLabelText("Reader")).toBeInTheDocument();
+    expect(within(member).getByLabelText("Reader", { selector: "[aria-label='Reader']" })).toBeInTheDocument();
     expect(member).toHaveTextContent(/Asked for maintainer/);
     expect(member).not.toHaveTextContent(/Granted/);
     expect(screen.getByRole("dialog")).toHaveTextContent("Readers (2)");

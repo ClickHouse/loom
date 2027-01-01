@@ -528,7 +528,6 @@ function ReviewTasks({
 }) {
   const [open, setOpen] = useState(false);
   const guide = useRef<HTMLDetailsElement>(null);
-  const taskId = useId();
   return (
     <details
       ref={guide}
@@ -545,8 +544,6 @@ function ReviewTasks({
                 type="button"
                 size="sm"
                 className="whitespace-normal text-left"
-                aria-label={task}
-                aria-describedby={`${taskId}-${destination}`}
                 onClick={() => {
                   if (guide.current) guide.current.open = false;
                   onPick(destination);
@@ -554,8 +551,8 @@ function ReviewTasks({
                 }}
               >
                 <span className="block">
-                  {task}
-                  <span id={`${taskId}-${destination}`} className="block text-xs text-text-muted">
+                  {task}{" "}
+                  <span className="block text-xs text-text-muted">
                     <span className="block">{QUEUE_TABS[destination]}</span>{" "}
                     {access[destination] && <span className="block">{access[destination]}</span>}
                   </span>

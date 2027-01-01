@@ -67,7 +67,7 @@ const row: MyNamespaceEntry = {
 
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 const toolbar = () => screen.getByLabelText("Search and filters");
-const status = () => within(toolbar()).getByRole("button", { name: "Status" });
+const status = () => within(toolbar()).getByRole("button", { name: /^Status / });
 const listed = () => KEYS.filter((k) => screen.queryByText(k));
 const statusParam = () => new URLSearchParams(location.search).get("status");
 const keptReads = () => vi.mocked(listMemories).mock.calls.filter(([, , opts]) => opts?.keptOnly);

@@ -342,7 +342,7 @@ describe("with no namespace picked", () => {
       "cost.agent_summary": { rows: [], total_turns: 0, total_sessions: 0, total_cost_usd: 0, unpriced_turns: 0 },
     };
     render(<Spending />);
-    fireEvent.click(await screen.findByRole("button", { name: "Break down by" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Break down by / }));
     await waitFor(() => expect(document.querySelector("[cui-select-item]")).not.toBeNull());
     const offered = [...document.querySelectorAll("[cui-select-item]")].map((o) => o.getAttribute("data-value"));
     expect(offered).toEqual(["namespace"]);

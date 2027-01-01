@@ -1457,6 +1457,18 @@ tr[data-row]:focus-visible {
     padding: 0;
     cursor: pointer;
   }
+  /* Under a coarse pointer the row's body is the 44 px target the open button stretches over,
+     so a button of one line keeps that line's height. */
+  @media (pointer: coarse) {
+    .row-body {
+      min-height: var(--spacing-hit);
+      align-content: center;
+    }
+    .row-body button.list-row-open:not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
+      min-height: 0;
+      min-width: 0;
+    }
+  }
   .list-row-open::after {
     content: "";
     position: absolute;

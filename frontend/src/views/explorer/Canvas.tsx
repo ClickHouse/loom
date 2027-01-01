@@ -671,7 +671,7 @@ export function Canvas({
                       key={e.value}
                       label={e.value}
                       count={e.count}
-                      ariaLabel={e.value}
+                      countLabel="memories"
                       onClick={() => onWalk(e.value)}
                     />
                   ))}

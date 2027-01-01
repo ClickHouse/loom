@@ -151,7 +151,7 @@ describe("Recent search why-line", () => {
     expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"], bodies: "excerpt" });
 
     // The hit that did not match carries no button and no score; the ranked one shows its
-    // scores inside its open button, so they open the row and are read with it.
+    // scores beside its open button, which they describe.
     const button = await screen.findByRole("button", { name: "Why this result" });
     expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(1);
     expect(screen.queryByTestId("search-why")).toBeNull();
@@ -160,7 +160,6 @@ describe("Recent search why-line", () => {
     expect(scores).toHaveLength(1);
     expect(scores[0]).toHaveTextContent("similarity 0.70 · score 0.80");
     const open = screen.getByRole("button", { name: "coffee_pref" });
-    expect(open).toContainElement(scores[0]);
     // jsdom drops the space that ends the similarity's own span; list-pages.spec.ts checks the
     // description a browser gives.
     expect(open).toHaveAccessibleDescription(/similarity 0\.70 · ?score 0\.80/);
@@ -1740,7 +1739,7 @@ describe("Recent search with a hit that names no session", () => {
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 const toolbar = () => screen.getByLabelText("Search and filters");
 async function pickStatus(value: string) {
-  await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+  await userEvent.click(within(toolbar()).getByRole("button", { name: /^Status / }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -1908,7 +1907,7 @@ describe("Recent search under Verified by another person", () => {
     // Clearing the search keeps the choice, which then asks for a search.
     await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByText("Search to see the memories another person verified")).toBeInTheDocument();
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Verified by another person");
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent("Verified by another person");
   });
 
   it("switching the choice runs the search again", async () => {
@@ -2033,7 +2032,7 @@ describe("Recent search under an entity type", () => {
     ({ results: [hit("coffee_pref")], embedding_model: "fake", ...over }) as never;
   const keywordReads = () => vi.mocked(listMemories).mock.calls.filter(([, , opts]) => opts?.contains);
   const lastSearch = () => must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call")[2];
-  const typeSelect = () => within(toolbar()).getByRole("button", { name: "Entity type" });
+  const typeSelect = () => within(toolbar()).getByRole("button", { name: /^Entity type / });
   async function pickType(value: string) {
     await userEvent.click(typeSelect());
     await waitFor(() => expect(item(value)).not.toBeNull());

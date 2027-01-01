@@ -192,8 +192,13 @@ describe("upstream words", () => {
       "Rest on assumption/x2 instead of assumption/x",
     );
     expect(U.forThese(U.STILL_HOLDS, 4)).toBe("Still holds after this change, for these 4");
-    // A button prints the key cut to 40 characters; its accessible name holds it whole.
-    expect(U.restOnInstead("k".repeat(60)).length).toBeLessThan(60);
+    // A button prints the key cut to 40 characters; its accessible name starts with what it
+    // prints and ends with the whole key.
+    const long = "k".repeat(60);
+    expect(U.restOnInstead(long).length).toBeLessThan(60);
+    expect(U.restOnName(long)).toBe(`${U.restOn(long)}, ${long}`);
+    expect(U.rowNames.restOnInstead("a", long)).toBe(`${U.restOnInstead(long)}: a, ${long}`);
+    expect(U.lineNames.keepResting(long)).toBe(`${U.keepResting(long)}, ${long}`);
   });
 
   it("asks what changed before a settle over several rows", () => {

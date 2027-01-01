@@ -69,7 +69,7 @@ async function shareWithGroup(page: Page, title: string): Promise<void> {
   await members
     .getByRole("textbox", { name: "Login handle, email, group, agent or everyone to share with" })
     .fill("group:support");
-  await pickOption(members, "Role for the new member", "viewer");
+  await pickOption(members, /^Role for the new member /, "viewer");
   await members.getByRole("button", { name: "Add", exact: true }).click();
   await expect(members.getByRole("button", { name: "Add member" })).toBeVisible();
   await page.keyboard.press("Escape");

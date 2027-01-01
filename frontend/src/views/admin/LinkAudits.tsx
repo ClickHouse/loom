@@ -1,6 +1,5 @@
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { useRef, useState, type RefObject } from "react";
 import {
   auditLinks,
@@ -13,6 +12,7 @@ import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { toast, toastError } from "../../components/Toast";
 import { Panel, SectionHeading, LoadingSkeleton } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { Select } from "../../components/ui/Select";
 import { Skeleton } from "../../components/Skeleton";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";

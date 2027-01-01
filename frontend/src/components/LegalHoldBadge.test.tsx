@@ -32,13 +32,13 @@ describe("LegalHoldBadge", () => {
 
   it("opens the lowest-numbered of several holds and takes no tab stop in a row", () => {
     render(<LegalHoldBadge holdIds={["H-12", "H-9"]} namespace="legal" inRow />);
-    const link = screen.getByRole("link", { name: "On legal holds H-9 and H-12, open H-9" });
+    const link = screen.getByRole("link", { name: "On legal hold under H-9 and H-12, open H-9" });
     expect(link).toHaveAttribute("tabindex", "-1");
     expect(link.getAttribute("href")).toContain("hold=H-9");
   });
 
   it("names three holds in a list", () => {
-    expect(holdBadgeName(["H-3", "H-1", "H-2"])).toBe("On legal holds H-1, H-2 and H-3, open H-1");
+    expect(holdBadgeName(["H-3", "H-1", "H-2"])).toBe("On legal hold under H-1, H-2 and H-3, open H-1");
   });
 
   it("says since when, by whom and for what matter once the page read the hold", () => {

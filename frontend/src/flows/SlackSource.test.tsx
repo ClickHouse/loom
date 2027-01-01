@@ -802,11 +802,11 @@ describe("a slack source's stopped channels", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("#old-proj is archived. Its threads stay, and nothing new is read.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Read #leadership again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Read again: #leadership" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Read #old-proj again" })).toBeNull();
     expect(screen.queryByRole("button", { name: `Read ${GONE} again` })).toBeNull();
-    expect(screen.getByRole("button", { name: `Remove ${GONE} from this source` })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remove #design from this source" })).toBeNull();
+    expect(screen.getByRole("button", { name: `Remove from this source: ${GONE}` })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove from this source: #design" })).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
@@ -829,7 +829,7 @@ describe("a slack source's stopped channels", () => {
     const { onChanged } = details();
     // The Content section's read of the source's extractors, then the reload's one call.
     await waitFor(() => expect(listKnowledgeSources).toHaveBeenCalledTimes(1));
-    await userEvent.click(await screen.findByRole("button", { name: `Remove ${GONE} from this source` }));
+    await userEvent.click(await screen.findByRole("button", { name: `Remove from this source: ${GONE}` }));
     expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
       remove_items: [{ type: "channel", id: GONE }],
     });
@@ -855,7 +855,7 @@ describe("a slack source's stopped channels", () => {
       vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
       details();
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const remove = await screen.findByRole("button", { name: `Remove ${GONE} from this source` });
+      const remove = await screen.findByRole("button", { name: `Remove from this source: ${GONE}` });
       // The dialog's next read of the details is in flight when the channel is removed.
       let answer: (detail: KnowledgeSourceDetail) => void = () => {};
       inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
@@ -890,7 +890,7 @@ describe("a slack source's stopped channels", () => {
     const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
     vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: read }] });
     details();
-    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Read again: #leadership" }));
     const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
     await userEvent.click(await within(dialog).findByRole("checkbox"));
@@ -928,14 +928,14 @@ describe("a slack source's stopped channels", () => {
     // The list read that Read again starts stays in flight.
     let answer: (listed: Awaited<ReturnType<typeof listKnowledgeSources>>) => void = () => {};
     list.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
-    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Read again: #leadership" }));
     const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
     await userEvent.click(await within(dialog).findByRole("checkbox"));
     await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await userEvent.click(screen.getByRole("button", { name: `Remove from this source: ${GONE}` }));
     await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
     expect(list).toHaveBeenCalledTimes(3);
     // It answers the channels the source held when it started: before the removal.
@@ -965,7 +965,7 @@ describe("a slack source's stopped channels", () => {
   }
 
   async function readLeadershipAgain() {
-    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Read again: #leadership" }));
     const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
     await userEvent.click(await within(dialog).findByRole("checkbox"));
@@ -989,7 +989,7 @@ describe("a slack source's stopped channels", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     // The list read that the removal starts fails.
     list.mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
-    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await userEvent.click(screen.getByRole("button", { name: `Remove from this source: ${GONE}` }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     await act(async () => answer({ enabled: true, sources: [{ ...SOURCE, channels: read }] }));
     expect(onChanged).toHaveBeenCalledTimes(2);
@@ -1009,7 +1009,7 @@ describe("a slack source's stopped channels", () => {
     list.mockImplementationOnce(() => new Promise((_, reject) => void (fail = reject)));
     await readLeadershipAgain();
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await userEvent.click(screen.getByRole("button", { name: `Remove from this source: ${GONE}` }));
     await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
     await act(async () => fail(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" })));
     expect(screen.queryByRole("alert")).toBeNull();

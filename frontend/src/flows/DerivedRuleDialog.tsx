@@ -1,7 +1,6 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import {
@@ -15,6 +14,7 @@ import {
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 import { fieldError } from "../components/ui/fieldError";
+import { Select } from "../components/ui/Select";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";

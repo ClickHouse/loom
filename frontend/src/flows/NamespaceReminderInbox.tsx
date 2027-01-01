@@ -1,11 +1,11 @@
 import { useId, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Select } from "@clickhouse/click-ui/Select";
 import { getNamespace, reregisterNamespace, type NamespaceInfo } from "../api";
 import { listInboxes, type Inbox } from "../api/tasks";
 import { Loading, Summary, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
+import { Select } from "../components/ui/Select";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";

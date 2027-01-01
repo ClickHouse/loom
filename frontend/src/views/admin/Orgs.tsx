@@ -1,7 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -43,6 +42,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, PageHeader } from "../../components/ui";
+import { Select } from "../../components/ui/Select";
 import { PageContainer } from "../../layout/PageContainer";
 import { LimitDialog, LimitsCell, NO_COUNTED_LIMITS, useOrgLimits } from "./OrgLimits";
 import { DeleteOrgDialog, ReceiptDialog } from "./DeleteOrg";
@@ -824,7 +824,7 @@ function ClaimDialog({ claim, reissued, onClose }: { claim: OrgClaimed; reissued
           .
         </p>
         <code className="block break-all rounded-lg bg-surface-2 p-3 font-mono text-xs">{claim.owner_claim}</code>
-        <CopyButton text={claim.owner_claim} label="Copy claim" ariaLabel="Copy the owner claim" />
+        <CopyButton text={claim.owner_claim} label="Copy claim" ariaLabel="Copy claim for the owner" />
         <p className="text-sm">
           Claim page: <span className="font-mono text-xs break-all">{page}</span>
         </p>

@@ -103,7 +103,7 @@ test.describe("1440 px", () => {
     await open(page, "/documents");
     const tree = page.getByRole("navigation", { name: "Document places" });
     await expect(tree.getByRole("link", { name: "Namespace bench" })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByLabel("Show the documents of")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Show the documents of / })).toHaveCount(0);
     await expect(page).toHaveTitle("Namespace bench · Documents · Loom");
     await tree.getByRole("link", { name: "Engineering" }).click();
     await expect(page).toHaveURL(/collection=col-eng/);
@@ -306,7 +306,7 @@ test.describe("1280 px", () => {
       )
       .toBe(true);
     await expect(tree).toBeVisible();
-    await expect(page.getByLabel("Show the documents of")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Show the documents of / })).toHaveCount(0);
     // Beside the tree the search keeps its room (277 px drawn).
     expect((await page.getByLabel("Search documents").boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(250);
   });
@@ -330,7 +330,7 @@ for (const [width, tree, search] of [
       await open(page, "/documents?collection=col-eng");
       await expect(page.locator("[data-assistant-panel][data-open]")).toBeVisible();
       await expect(page.getByRole("navigation", { name: "Document places" })).toHaveCount(tree ? 1 : 0);
-      await expect(page.getByLabel("Show the documents of")).toHaveCount(tree ? 0 : 1);
+      await expect(page.getByRole("button", { name: /^Show the documents of / })).toHaveCount(tree ? 0 : 1);
       await expect
         .poll(async () => (await page.getByLabel("Search documents").boundingBox())?.width ?? 0)
         .toBeGreaterThanOrEqual(search);
@@ -358,7 +358,7 @@ test.describe("1100 px", () => {
     await dialog.getByRole("textbox", { name: "Title" }).fill("Q4");
     await dialog.getByRole("button", { name: "Create" }).click();
     // The select names Q4 only once the list read after the create lists it.
-    await expect(page.getByLabel("Show the documents of")).toContainText("Q4");
+    await expect(page.getByRole("button", { name: /^Show the documents of / })).toContainText("Q4");
     await expect(page.getByRole("navigation", { name: "Collection path" })).toContainText("Engineering");
     // The list read before the create never sent the page back to the namespace.
     expect(page.url()).toContain("collection=col-q4");
@@ -367,7 +367,7 @@ test.describe("1100 px", () => {
 
   test("a wider window draws the tree and hands it the picker's focus", async ({ page }) => {
     await open(page, "/documents?collection=col-runbooks");
-    const picker = page.getByLabel("Show the documents of");
+    const picker = page.getByRole("button", { name: /^Show the documents of / });
     await expect(picker).toContainText("Runbooks");
     // The list open, its search field (portalled outside <main>) holding the focus.
     await picker.click();
@@ -382,7 +382,7 @@ test.describe("1100 px", () => {
   test("no tree: the select and the chips stand in", async ({ page }) => {
     await open(page, "/documents?collection=col-eng");
     await expect(page.getByRole("navigation", { name: "Document places" })).toHaveCount(0);
-    await expect(page.getByLabel("Show the documents of")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Show the documents of / })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Inside Engineering" }).getByRole("link")).toHaveCount(2);
     // The chips list them: no second list below the documents.
     await expect(page.getByRole("region", { name: /Collections/ })).toHaveCount(0);

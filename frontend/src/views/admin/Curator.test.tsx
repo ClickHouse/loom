@@ -1649,7 +1649,7 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
     expect(screen.getByText("loom curator run --org=acme --namespace=team")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Copy team review command" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy command for team review" })).toBeVisible();
     const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
     expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
     expect(summary.queryByText(/Worth pinning/)).toBeNull();

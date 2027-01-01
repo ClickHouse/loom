@@ -914,7 +914,7 @@ export const DOCS_TEXT = {
   "ui.structure.inherited.stop_using_for_memory_facts": "Stop using for memory facts",
   // Offered only while the org layer is in play (`inheritedActions`).
   "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use from org {org}",
-  "ui.structure.inherited_show_named": "Show {name} again",
+  "ui.structure.inherited_show_named": "Show again: {name}",
   "ui.structure.inherited_done.follow": "{name} follows the seed again in {namespace}.",
   "ui.structure.inherited_done.follow_org": "{name} follows the org again in {namespace}.",
   "ui.structure.inherited_done.hide": "{name} is hidden in {namespace}.",
@@ -941,7 +941,7 @@ export const DOCS_TEXT = {
   "ui.structure.verbs.retry": "Retry",
   "ui.structure.verbs.row": "{stored}: {n} facts in {memories} memories",
   "ui.structure.verbs.row_one": "{stored}: 1 fact in {memories} memories",
-  "ui.structure.verbs.add_named": "Add a term for {stored}",
+  "ui.structure.verbs.add_named": "Add term for {stored}",
   "ui.structure.verbs.more": "More verbs are outside the vocabulary.",
   "ui.structure.verbs.stored_as": "Facts store this verb as {stored}; write it as people say it.",
   "ui.structure.verbs.stored_other":
@@ -1154,7 +1154,7 @@ export const DOCS_TEXT = {
     "An edit here is kept until the file changes the same field; then the next apply reports a conflict.",
   // A parent type and its subtypes, changed in one apply.
   "ui.structure.accept_parent": "Accept {parent} too",
-  "ui.structure.accept_parent_named": "Accept {name} and its parent type {parent}",
+  "ui.structure.accept_parent_named": "Accept {parent} too, the parent type of {name}",
   "ui.structure.accept_parent_title": "Accept {parent} and {name}?",
   "ui.structure.accept_parent_body": "Both are accepted in one change, {parent} first.",
   "ui.structure.accepted_both": "Accepted {parent} and {name}.",

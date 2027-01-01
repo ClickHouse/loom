@@ -68,7 +68,7 @@ export function AskAboutThis({
         type="secondary"
         htmlType="button"
         iconLeft="sparkle"
-        aria-label={`Ask AI about this ${what}`}
+        aria-label={`Ask about this ${what} with AI`}
         onClick={(e) => {
           e.stopPropagation();
           const st = useStore.getState();

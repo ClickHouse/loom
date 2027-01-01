@@ -118,7 +118,7 @@ describe("Runs rows", () => {
     listRunsPage.mockResolvedValue({ runs: [run("r-1", "fix the thing", "s-1")], total: 1, paged: true });
     render(<Runs />);
     await screen.findByRole("button", { name: "fix the thing" });
-    await userEvent.click(screen.getByRole("button", { name: "Sort runs" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Sort runs / }));
     // Click UI's Select items carry no option role; they are addressed by value.
     const item = await waitFor(() => {
       const el = document.querySelector<HTMLElement>('[cui-select-item][data-value="duration_desc"]');
@@ -137,7 +137,7 @@ describe("Runs rows", () => {
     render(<Runs />);
     await screen.findByRole("button", { name: "fix the thing" });
     expect(screen.queryByRole("checkbox", { name: "Group by session" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Sort runs" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Sort runs / })).toBeNull();
     const view = screen.getByRole("button", { name: "View" });
     await userEvent.click(view);
     const menu = await screen.findByRole("menu", { name: "View" });

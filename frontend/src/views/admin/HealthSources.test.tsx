@@ -1437,8 +1437,9 @@ describe("Retry failed on a source row", () => {
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Item failures (3)" }));
-    expect(await menu("handbook")).toBeDisabled();
-    expect((await menu("handbook")).textContent).toBe("Retrying…");
+    const busy = await screen.findByRole("button", { name: "Retrying… failed items of handbook" });
+    expect(busy).toBeDisabled();
+    expect(busy.textContent).toBe("Retrying…");
     const err = new ApiError({ status: 403, code: "FORBIDDEN", message: "no" });
     await act(async () => refuse(err));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't retry the failed items of handbook", err));

@@ -768,7 +768,12 @@ function RetryFailed({
     <div className="mt-1">
       <Dropdown modal={false}>
         <MenuTrigger disabled={busy}>
-          <Button type="secondary" htmlType="button" aria-label={label} disabled={busy}>
+          <Button
+            type="secondary"
+            htmlType="button"
+            aria-label={busy ? `Retrying… failed items of ${row.name}` : label}
+            disabled={busy}
+          >
             {busy ? "Retrying…" : "Retry failed"}
           </Button>
         </MenuTrigger>

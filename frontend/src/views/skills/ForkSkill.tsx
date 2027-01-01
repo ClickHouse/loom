@@ -4,7 +4,6 @@
 // would refuse, and its refusal is shown when the two disagree.
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import {
   checkSkill,
   forkSkill,
@@ -23,6 +22,7 @@ import { errorToastMs, toast } from "../../components/Toast";
 import { Alert, Loading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { Select } from "../../components/ui/Select";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isSelectableNamespace } from "../../lib/namespace";

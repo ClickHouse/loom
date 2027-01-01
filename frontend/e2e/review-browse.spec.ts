@@ -1089,7 +1089,7 @@ for (const width of [1400, 375]) {
     await check();
     await visit("curator");
     await expect(page.getByText("Schedule off")).toBeVisible();
-    const copy = button("Copy team review command");
+    const copy = button("Copy command for team review");
     await expect(copy).toBeVisible();
     // The copy button can wrap below the command. It must stay in the same row container.
     const command = page.locator("code").filter({ hasText: "loom curator run", visible: true });

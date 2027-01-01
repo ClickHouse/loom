@@ -125,7 +125,7 @@ const NamespaceTrigger = forwardRef<
         ref={ref}
         type="button"
         className="workspace-namespace inline-flex items-center gap-1.5 max-w-full min-w-0 h-8 px-2 sm:px-3 rounded-sm hover:bg-surface-2 transition-colors text-sm text-text"
-        aria-label={`Namespace: ${name}${isCode ? ", repository" : ""}`}
+        aria-label={`Namespace: ${name}${isCode ? ", code repository" : ""}`}
         {...rest}
       >
         {isCode ? (
@@ -135,12 +135,12 @@ const NamespaceTrigger = forwardRef<
             <Icon name="cards" size="sm" aria-hidden="true" className="shrink-0 max-[359px]:hidden xl:hidden" />
             <span className={NS_LABEL} aria-hidden="true">
               Namespace
-            </span>
+            </span>{" "}
           </>
         )}
         <span ref={setNameEl} className="font-medium truncate">
           {name}
-        </span>
+        </span>{" "}
         {isCode && <Badge text="code" state="neutral" size="sm" aria-hidden="true" />}
         <Icon name="chevron-down" size="xs" aria-hidden="true" className="shrink-0" />
       </button>

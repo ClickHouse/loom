@@ -50,8 +50,8 @@ export function QuestionsTile({
         if (!none) onPress();
       }}
     >
-      <span className="lbl">Questions for you</span>
-      <span className="n tabular">{settled ? questions.forMe : "–"}</span>
+      <span className="lbl">Questions for you</span>{" "}
+      <span className="n tabular">{settled ? questions.forMe : "–"}</span>{" "}
       {(words.oldest || words.inAll) && (
         <span className="hint">
           {words.oldest}

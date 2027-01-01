@@ -329,7 +329,7 @@ test("a long copy destination wraps inside the dialog at phone and desktop width
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 850 });
     const dialogWidth = await dialog.evaluate((el) => el.clientWidth);
-    await dialog.getByLabel("Destination namespace").click();
+    await dialog.getByRole("button", { name: /^Destination namespace / }).click();
     const choice = page.locator(`[cui-select-item][data-value="${namespace}"]`);
     await expect(choice).toBeVisible();
     await expect(choice).toHaveText(namespace);
@@ -365,8 +365,8 @@ test("the open skill filters show the full choices at phone and desktop widths",
   });
   await installSkills(page);
   await page.goto("/skills");
-  const scope = page.getByRole("button", { name: "Namespace", exact: true });
-  const state = page.getByRole("button", { name: "State", exact: true });
+  const scope = page.getByRole("button", { name: /^Namespace / });
+  const state = page.getByRole("button", { name: /^State / });
   await expect(scope).toContainText(namespace);
   await page.evaluate(() => document.fonts.ready.then(() => true));
   for (const width of [320, 390, 1440]) {
@@ -452,7 +452,7 @@ test("the mixed skill count leaves room for the search and filters in a long nam
     await expect(toolbar).toContainText(shown + " of 103 skills");
     await load.click();
   }
-  await expect(page.getByRole("button", { name: "Namespace", exact: true })).toContainText(namespace);
+  await expect(page.getByRole("button", { name: /^Namespace / })).toContainText(namespace);
   await expect(toolbar).toContainText("100 saved skills");
   await expect(toolbar).toContainText("3 built-in skills");
   await expect(load).toHaveCount(0);
@@ -515,7 +515,7 @@ test("a partial skill search keeps keyboard focus on its filter when the results
     });
   });
   await page.goto("/skills");
-  await page.getByRole("button", { name: "Namespace", exact: true }).click();
+  await page.getByRole("button", { name: /^Namespace / }).click();
   await page.locator('[cui-select-item][data-value="all_mine"]').click();
   await expect(page.getByText("1 of your namespaces is not shown")).toBeVisible();
   const filter = page.getByRole("checkbox", { name: "Has draft" });

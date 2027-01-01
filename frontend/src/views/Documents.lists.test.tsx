@@ -274,7 +274,7 @@ describe("Library list", () => {
 
   // Click UI's Select items carry no option role; they are addressed by value.
   const pickSort = async (value: string) => {
-    await userEvent.click(screen.getAllByRole("button", { name: "Sort documents" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Sort documents / })[0]);
     const item = await waitFor(() => {
       const el = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
       expect(el).not.toBeNull();
@@ -573,7 +573,7 @@ describe("Library list", () => {
     await pickSort("source");
     expect(await screen.findByText("Newest at the source is not available on this deployment yet.")).toBeVisible();
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Sort documents" })[0]).toHaveTextContent("Latest upload"),
+      expect(screen.getAllByRole("button", { name: /^Sort documents / })[0]).toHaveTextContent("Latest upload"),
     );
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "ingested" });
   });

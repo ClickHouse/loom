@@ -26,7 +26,6 @@ import { lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
@@ -49,6 +48,7 @@ import {
 import { Chip, ListRow, MetaList, MetaRow, TipTarget } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { Select } from "../components/ui/Select";
 import { ScopeBadge } from "../components/ScopeBadge";
 import {
   branchCreatorJoins,
@@ -1612,7 +1612,7 @@ function LinkedTracker({
             type="secondary"
             htmlType="button"
             disabled={busy}
-            aria-label={`Make ${name} primary`}
+            aria-label={`Make primary: ${name}`}
             onClick={onPrimary}
           >
             Make primary

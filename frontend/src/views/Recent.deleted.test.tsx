@@ -103,7 +103,7 @@ describe("Recently deleted status", () => {
     await screen.findByText("live/key");
     expect(screen.queryByRole("group", { name: "Memories shown" })).toBeNull();
     const toolbar = screen.getByLabelText("Search and filters");
-    const status = within(toolbar).getByRole("button", { name: "Status" });
+    const status = within(toolbar).getByRole("button", { name: /^Status / });
     expect(status).toHaveTextContent("Live");
     status.focus();
     await userEvent.click(status);
@@ -117,7 +117,7 @@ describe("Recently deleted status", () => {
       deletedOnly: true,
       fields: expect.arrayContaining(["expires_at"]),
     });
-    const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" });
+    const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: /^Status / });
     expect(after).toBe(status);
     expect(after).toHaveTextContent("Recently deleted");
     await waitFor(() => expect(after).toHaveFocus());
@@ -132,7 +132,7 @@ describe("Recently deleted status", () => {
     );
     render(<Recent />);
     await screen.findByText("live/key");
-    await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Status / })[0]);
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     expect(await screen.findByText("No recently deleted memories")).toBeInTheDocument();
@@ -154,7 +154,7 @@ describe("Recently deleted status", () => {
     );
     render(<Recent />);
     await screen.findByText("live/key");
-    await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Status / })[0]);
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     await screen.findByText("No recently deleted memories");
@@ -177,7 +177,7 @@ describe("Recently deleted status", () => {
     });
     render(<Recent />);
     await screen.findByText("live/key");
-    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     await screen.findByText("gone/key");
@@ -210,7 +210,7 @@ describe("Recently deleted status", () => {
     await userEvent.type(screen.getByLabelText("Search memories"), "other");
     await waitFor(() => expect(keywordReads()).toHaveLength(1));
     expect(screen.queryByText("other/key")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     await screen.findByText("other/key");
@@ -241,7 +241,7 @@ describe("Recently deleted status", () => {
     vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
     render(<Recent />);
     await screen.findByText("live/key");
-    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     const row = async (key: string) => (await screen.findByText(key)).closest<HTMLElement>(".list-row") as HTMLElement;
@@ -279,7 +279,7 @@ describe("Recently deleted status", () => {
     vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
     render(<Recent />);
     await screen.findByText("live/key");
-    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Status / }));
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     const row = (await screen.findByText("dec/retired")).closest<HTMLElement>(".list-row") as HTMLElement;
@@ -304,7 +304,7 @@ describe("Recently deleted status", () => {
       );
       render(<Recent />);
       await screen.findByText("live/key");
-      await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+      await userEvent.click(screen.getAllByRole("button", { name: /^Status / })[0]);
       await waitFor(() => expect(item("deleted")).not.toBeNull());
       await userEvent.click(item("deleted") as HTMLElement);
       expect(await screen.findByText(/13 days left to restore, unless its text is refused$/)).toBeInTheDocument();
@@ -349,7 +349,7 @@ describe("an expired memory whose deletion is not written yet", () => {
     render(<Recent />);
     await screen.findByText("live/key");
     expect(screen.queryByText("gone/key")).toBeNull();
-    await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Status / })[0]);
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     const row = (await screen.findByText("gone/key")).closest<HTMLElement>(".list-row") as HTMLElement;
@@ -400,7 +400,7 @@ describe("Memories list writes by role", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
   async function showDeleted() {
-    await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Status / })[0]);
     await waitFor(() => expect(item("deleted")).not.toBeNull());
     await userEvent.click(item("deleted") as HTMLElement);
     await screen.findByText("gone/key");

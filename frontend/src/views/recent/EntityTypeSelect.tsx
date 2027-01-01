@@ -1,5 +1,5 @@
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
+import { Select } from "../../components/ui/Select";
 import type { TypeCheck } from "../../api";
 import { OpenStructure } from "../explorer/FollowRelation";
 import { NO_TYPES, TYPES_UNREAD, typeOptionText, type EntityTypesRead } from "../explorer/useEntityTypes";

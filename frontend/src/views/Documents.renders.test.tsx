@@ -67,8 +67,10 @@ describe("Library row renders", () => {
     render(<Documents />);
     const first = await screen.findByRole("button", { name: "Preview Handbook 1" });
     // The row shows the source's date, and a row without one its upload time as before.
-    expect(first).toHaveTextContent("Source date");
-    expect(screen.getByRole("button", { name: "Preview Handbook 3" })).not.toHaveTextContent("Source date");
+    expect(first.closest(".list-row")).toHaveTextContent("Source date");
+    expect(screen.getByRole("button", { name: "Preview Handbook 3" }).closest(".list-row")).not.toHaveTextContent(
+      "Source date",
+    );
 
     fireEvent.click(first);
     const detail = await screen.findByRole("dialog");

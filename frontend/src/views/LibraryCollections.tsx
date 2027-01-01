@@ -1,6 +1,5 @@
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { deleteCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { RoleChip } from "../components/RoleChip";
@@ -8,6 +7,7 @@ import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { PopoverTrigger } from "../components/ui/Menu";
+import { Select } from "../components/ui/Select";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { type ClaimCreateVersion, CreateCollectionDialog } from "../flows/CreateCollectionDialog";

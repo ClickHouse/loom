@@ -7,7 +7,6 @@ import { useCallback, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { listQuotas, setQuota, type QuotaList, type QuotaStanding, type QuotaUnit } from "../../api/orgs";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
@@ -16,6 +15,7 @@ import { toastError } from "../../components/Toast";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { fieldError } from "../../components/ui/fieldError";
 import { Alert } from "../../components/ui";
+import { Select } from "../../components/ui/Select";
 
 const UNIT_WORDS: Record<QuotaUnit, string> = {
   memories: "Memories",

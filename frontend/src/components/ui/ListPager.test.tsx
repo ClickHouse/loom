@@ -265,7 +265,7 @@ describe("ListPager, page size", () => {
       />,
     );
     expect(screen.getByRole("navigation", { name: "Memories pages" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rows per page" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rows per page: 100 rows" })).toBeInTheDocument();
   });
 
   it("says the new page size after paging, not only the page it starts again from", async () => {
@@ -290,8 +290,9 @@ describe("ListPager, page size", () => {
     render(<Paged />);
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByRole("status")).toHaveTextContent("Page 2 of 20");
-    await userEvent.click(screen.getByRole("button", { name: "Rows per page" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rows per page: 50 rows" }));
     await userEvent.click(await screen.findByText(/^100/));
+    expect(screen.getByRole("button", { name: "Rows per page: 100 rows" })).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("100 rows per page, page 1");
   });
 

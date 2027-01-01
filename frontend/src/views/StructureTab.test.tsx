@@ -577,7 +577,7 @@ describe("StructureTab", () => {
     vi.mocked(api.planOntology).mockResolvedValue(planned);
     vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
     render(<StructureTab />);
-    const both = await screen.findByRole("button", { name: "Accept microservice and its parent type service" });
+    const both = await screen.findByRole("button", { name: "Accept service too, the parent type of microservice" });
     expect(both).toHaveTextContent("Accept service too");
     await userEvent.click(both);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted service and microservice.", "ok"));
@@ -615,7 +615,9 @@ describe("StructureTab", () => {
       "Accept service too",
       [pendingFrom("service"), pendingFrom("microservice", { parent_type: "service" })],
       async () =>
-        userEvent.click(await screen.findByRole("button", { name: "Accept microservice and its parent type service" })),
+        userEvent.click(
+          await screen.findByRole("button", { name: "Accept service too, the parent type of microservice" }),
+        ),
       "Couldn't change microservice",
     ],
   ])("words a failed export of %s as a read", async (_action, entries, press, context) => {
@@ -2455,7 +2457,7 @@ describe("StructureTab team vocabulary", () => {
       expect(within(row).getByText("Hidden")).toBeInTheDocument();
       // Off here, it is used for nothing.
       expect(row).not.toHaveTextContent("memory facts");
-      expect(within(row).getByRole("button", { name: "Show caused_by again" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Show again: caused_by" })).toBeInTheDocument();
       toastAction("caused_by is hidden in team.").run();
       await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by applies in team again.", "ok"));
       expect(vi.mocked(api.setInherited).mock.lastCall?.[2]).toBe("show");
@@ -2865,7 +2867,7 @@ describe("StructureTab team vocabulary", () => {
       it.each([
         ["Hide in org acme", {}, "", "hide", "Hide caused_by for 14 namespaces?", "caused_by is hidden in org acme."],
         [
-          "Show caused_by again",
+          "Show again: caused_by",
           { status: "tombstoned" as const, hidden: true, sha256: "e".repeat(64) },
           "&filter=retired",
           "show",
@@ -2967,7 +2969,7 @@ describe("StructureTab team vocabulary", () => {
           render(<StructureTab />);
           if (control === "Show again")
             await userEvent.click(
-              within(await rowOf("caused_by")).getByRole("button", { name: "Show caused_by again" }),
+              within(await rowOf("caused_by")).getByRole("button", { name: "Show again: caused_by" }),
             );
           else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
           await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
@@ -3623,7 +3625,9 @@ describe("StructureTab team vocabulary", () => {
         vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
         signInOrgAdmin();
         render(<StructureTab />);
-        const accept = await screen.findByRole("button", { name: "Accept microservice and its parent type service" });
+        const accept = await screen.findByRole("button", {
+          name: "Accept service too, the parent type of microservice",
+        });
         const row = must(accept.closest("li"), "the row of microservice");
         await userEvent.click(accept);
         const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
@@ -3669,7 +3673,7 @@ describe("StructureTab team vocabulary", () => {
           () => typeTree("pending"),
           async () => {
             await userEvent.click(
-              await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
+              await screen.findByRole("button", { name: "Accept service too, the parent type of microservice" }),
             );
           },
           "Could not check where service and microservice reach. Nothing was saved.",
@@ -3756,7 +3760,7 @@ describe("StructureTab team vocabulary", () => {
       expect(await within(panel).findByText("manag_by: 12 facts in 9 memories")).toBeInTheDocument();
       expect(panel).toHaveTextContent("More verbs are outside the vocabulary.");
       expect(api.ontologyVerbs).toHaveBeenCalledWith(expect.objectContaining(scope), { limit: 5 }, expect.anything());
-      await userEvent.click(within(panel).getByRole("button", { name: "Add a term for manag_by" }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Add term for manag_by" }));
       const dialog = await screen.findByRole("dialog", { name: "Add term" });
       expect(dialog).toHaveTextContent("Facts store this verb as manag_by");
     });
@@ -4392,7 +4396,7 @@ describe("StructureTab team vocabulary", () => {
       await pick("Retired, rejected and hidden");
       const row = await rowWith(RESERVED);
       expect(within(row).queryByRole("button", { name: "Actions for restates" })).toBeNull();
-      await userEvent.click(within(row).getByRole("button", { name: "Show restates again" }));
+      await userEvent.click(within(row).getByRole("button", { name: "Show again: restates" }));
       await waitFor(() => expect(toast).toHaveBeenCalledWith("restates applies in team again.", "ok", undefined));
       expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([hidden, "show"]);
     });

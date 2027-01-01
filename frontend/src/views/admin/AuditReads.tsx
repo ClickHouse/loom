@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -18,6 +17,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { Loading } from "../../components/ui/Loading";
 import { Modal } from "../../components/ui/Modal";
+import { Select } from "../../components/ui/Select";
 import * as words from "../../lib/auditWords";
 import { parseChTime } from "../../lib/chTime";
 import { ApiError } from "../../lib/errors";

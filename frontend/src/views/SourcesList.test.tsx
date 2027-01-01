@@ -339,7 +339,7 @@ describe("SourcesList", () => {
       sources: [{ ...LISTED.sources[0]!, on_hold: true, hold_ids: ["H-9", "H-7"] }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
-    const badge = await screen.findByRole("link", { name: "On legal holds H-7 and H-9, open H-7" });
+    const badge = await screen.findByRole("link", { name: "On legal hold under H-7 and H-9, open H-7" });
     expect(badge).toHaveAttribute("tabindex", "-1");
     await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
     const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
@@ -3753,7 +3753,7 @@ describe("a slack source's row", () => {
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Read a channel again…" }));
     await screen.findByRole("dialog", { name: "eng-slack" });
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
-    expect(screen.getByRole("button", { name: "Read #leadership again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Read again: #leadership" })).toBeInTheDocument();
   });
 
   it("offers no Read a channel again… while every channel is readable", async () => {

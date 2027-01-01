@@ -7,7 +7,7 @@
  * Refresh keeps them on screen until its answer lands, and keeps them when it fails. The
  * server decides who sees which session; the list draws what it answers.
  */
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import type { CodeRepoSummary } from "../../api";
@@ -283,7 +283,7 @@ export function AgentSessions({
   );
 }
 
-/** Who ran a session, as its row and its checkbox name it. */
+/** Who ran a session, as its checkbox names it. */
 function whose(row: AgentSessionRow): string {
   return `the session of ${row.own ? "you" : row.actor}, ${sessionClient(row.client)}, last active ${listTime(row.last_ts)}`;
 }
@@ -312,6 +312,7 @@ const SessionRow = memo(function SessionRow({
 }) {
   const branches = row.namespaces.map((ns) => branchLabel(ns, siblings));
   const hidden = branches.length - BRANCHES_SHOWN;
+  const whereId = useId();
   return (
     <ListRow
       checked={checked}
@@ -334,19 +335,21 @@ const SessionRow = memo(function SessionRow({
         data-focus-key={`code-session:${row.session_id}`}
         onClick={() => onOpen(row)}
         className="list-row-open block w-full"
-        aria-label={`Open ${whose(row)}`}
+        aria-describedby={whereId}
       >
+        {/* The button's name: "Open", then what the row shows. */}
+        <span className="sr-only">Open</span>{" "}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {/* The key leads: the session id, cut to 12. */}
-          <code className="font-mono text-xs text-text">{row.session_id.slice(0, 12)}</code>
-          <span className="min-w-0 break-words text-sm">{sessionClient(row.client)}</span>
+          <code className="font-mono text-xs text-text">{row.session_id.slice(0, 12)}</code>{" "}
+          <span className="min-w-0 break-words text-sm">{sessionClient(row.client)}</span>{" "}
           <span className="basis-full text-xs text-text-muted sm:ml-auto sm:basis-auto">
             <ListTime time={row.last_ts} quiet />
           </span>
-        </span>
+        </span>{" "}
         <span className="mt-1 block text-xs text-text-muted tabular">{counts(row)}</span>
       </button>
-      <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+      <span id={whereId} className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
         {row.own ? <Badge text="you" state="neutral" size="sm" /> : <NameBadge name={row.actor} quiet />}
         <span>{branches.slice(0, BRANCHES_SHOWN).join(", ")}</span>
         {hidden > 0 && <span>{`+${hidden}`}</span>}

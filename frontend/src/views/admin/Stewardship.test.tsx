@@ -476,7 +476,7 @@ describe("the Stewardship tab", () => {
   it("waits for the owner count while clearing a server filter", async () => {
     seed("admin");
     render(<StewardshipPanel />);
-    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    const owners = await screen.findByRole("button", { name: /^Filter by review owner: / });
     await userEvent.click(owners);
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     const problems = screen.getByRole("button", { name: "Problems only" });
@@ -574,7 +574,7 @@ describe("the Stewardship tab", () => {
     seed("admin");
     vi.mocked(getStewardship).mockResolvedValue({ found: true, item: ITEMS[1] });
     render(<StewardshipPanel />);
-    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    const owners = await screen.findByRole("button", { name: /^Filter by review owner: / });
     await userEvent.click(owners);
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     const row = screen.getByRole("button", { name: "on-call-rota" });
@@ -608,7 +608,7 @@ describe("the Stewardship tab", () => {
     seed("writer");
     render(<StewardshipPanel />);
     const table = await screen.findByRole("table", { name: "Owners & review dates" });
-    const owners = screen.getByRole("button", { name: "Filter by review owner" });
+    const owners = screen.getByRole("button", { name: /^Filter by review owner: / });
     await userEvent.click(owners);
     await userEvent.click(await screen.findByRole("menuitemradio", { name: "group ops" }));
     expect(within(table).getAllByRole("row")).toHaveLength(2);

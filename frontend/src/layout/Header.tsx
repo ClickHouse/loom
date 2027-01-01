@@ -231,12 +231,13 @@ export function Header() {
             trigger={
               <button
                 type="button"
-                aria-label={`Account: ${whoami.subject}`}
                 className="inline-flex items-center gap-2 h-8 pl-1 pr-2 rounded-sm hover:bg-surface-2 data-[state=open]:bg-surface-2 transition-colors"
               >
                 <Avatar text={(whoami.subject || "?").charAt(0)} aria-hidden="true" />
-                <span className="hidden xl:grid min-w-0 max-w-32 text-left" aria-hidden="true">
-                  <span className="truncate text-xs font-medium text-text">{whoami.subject}</span>
+                {/* The name holds what a wide screen shows: the person and the org. */}
+                <span className="sr-only">Account:</span>{" "}
+                <span className="sr-only xl:not-sr-only xl:grid min-w-0 max-w-32 text-left">
+                  <span className="truncate text-xs font-medium text-text">{whoami.subject}</span>{" "}
                   <span className="truncate text-xs text-text-muted">{shownOrg}</span>
                 </span>
               </button>

@@ -86,7 +86,7 @@ const toolbar = () => screen.getByLabelText("Search and filters");
 const listed = () => [...MIXED, ended].map((r) => r.memory_key).filter((k) => screen.queryByText(k));
 
 async function pick(select: string, value: string) {
-  await userEvent.click(within(toolbar()).getByRole("button", { name: select }));
+  await userEvent.click(within(toolbar()).getByRole("button", { name: new RegExp(`^${select} `) }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -224,7 +224,7 @@ describe("Memories Applies-to statuses", () => {
     expect(opts).toMatchObject({ applies });
     // Named, the scope fields would 422 on a replica a release behind: they come with every entry.
     expect(opts?.fields).not.toContain("fact_scope");
-    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent(label);
+    expect(within(toolbar()).getByRole("button", { name: /^Status / })).toHaveTextContent(label);
     expect(screen.getByText(badge)).toBeInTheDocument();
   });
 

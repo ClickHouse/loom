@@ -162,7 +162,7 @@ describe("NamespacePicker groups", () => {
   it("names a current code index on the trigger and opens its group", async () => {
     seed("idx-ch");
     render(<NamespacePicker />);
-    const trigger = screen.getByRole("button", { name: "Namespace: idx-ch, repository" });
+    const trigger = screen.getByRole("button", { name: "Namespace: idx-ch, code repository" });
     expect(within(trigger).getByText("code")).toBeInTheDocument();
     const dialog = await openPicker();
     expect(group(dialog, /^Repositories/)).toHaveAttribute("aria-expanded", "true");

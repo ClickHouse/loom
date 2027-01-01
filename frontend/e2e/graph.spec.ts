@@ -35,7 +35,7 @@ test("opening /graph reads nothing until a gesture", async ({ page }) => {
   // are drawn the mount effects have run. (The rail lists the same entities,
   // so the chip is looked up inside the fixed-aspect card.)
   const card = page.locator('[class*="aspect-"]');
-  await expect(card.getByRole("button", { name: "alpha", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "alpha, 900 memories" })).toBeVisible();
   expect(await card.getByRole("button").count()).toBeGreaterThanOrEqual(3);
   await expect(page.getByRole("button", { name: "Walk" })).toBeDisabled();
   await page.waitForTimeout(500);

@@ -49,6 +49,7 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
+import { RowBody } from "../components/ui/RowBody";
 import { RowMenu } from "../components/ui/RowMenu";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
@@ -767,17 +768,17 @@ const SectionRow = memo(function SectionRow({
 
   return (
     <div className="flex items-start gap-2">
-      <button
-        type="button"
-        data-row-open=""
-        onClick={() => onOpen(section.label)}
-        // Named as the section it opens; the text it shows is read in the dialog.
-        aria-label={section.label}
-        className="list-row-open block min-w-0 flex-1"
-      >
+      <RowBody className="min-w-0 flex-1">
         {/* Line 1: the section and how full it is; right, who last wrote it and when. */}
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <span className="min-w-0 truncate font-mono text-text">{section.label}</span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <button
+            type="button"
+            data-row-open=""
+            onClick={() => onOpen(section.label)}
+            className="list-row-open min-w-0 truncate font-mono text-text"
+          >
+            {section.label}
+          </button>
           <span className="font-mono tabular-nums text-text-muted whitespace-nowrap">
             {fmtInt(valueLen)} / {fmtInt(cap)}
           </span>
@@ -794,12 +795,12 @@ const SectionRow = memo(function SectionRow({
               </>
             )}
           </span>
-        </span>
+        </div>
         {/* Line 2: the text, two lines at most; the section's dialog shows all of it. */}
         <span className="mt-1 text-sm text-text leading-normal line-clamp-2 whitespace-pre-line break-words">
           {section.value.slice(0, 400)}
         </span>
-      </button>
+      </RowBody>
       {/* Edit is the row's one inline action; the rest are in its More menu. */}
       <div className="list-row-control -my-1 flex shrink-0 items-center">
         <GatedIconButton

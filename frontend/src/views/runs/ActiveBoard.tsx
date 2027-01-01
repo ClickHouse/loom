@@ -4,7 +4,6 @@
 // is done here.
 import { type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   ApiError,
@@ -22,6 +21,7 @@ import { RowSkeleton } from "../../components/Skeleton";
 import { LoadingSkeleton, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { ListToolbar } from "../../components/ui/ListToolbar";
+import { Select } from "../../components/ui/Select";
 import { FLEET_LIMIT, fleetNamespaces, fleetView } from "../../lib/fleet";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect, useVisiblePoll } from "../../lib/hooks";

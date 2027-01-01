@@ -3,7 +3,6 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { NameBadge } from "../components/AgentBadge";
@@ -33,6 +32,7 @@ import { Alert, Chip, ListTime, Loading, PageHeader, SectionHeading, TabTrigger,
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
+import { Select } from "../components/ui/Select";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { errorLine, humanizeError } from "../lib/errorWords";

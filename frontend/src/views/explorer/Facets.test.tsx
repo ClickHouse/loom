@@ -96,10 +96,10 @@ describe("Facets Entity type", () => {
       .filter((name) => name?.includes("entities"));
     expect(names).toEqual([
       "service, about 30 entities",
-      "microservice, a kind of service, about 12 entities",
+      "microservice, about 12 entities, a kind of service",
       "team, about 0 entities",
     ]);
-    expect(service).toHaveTextContent("serviceabout 30");
+    expect(service).toHaveTextContent("service about 30");
     expect(entityTypes).toHaveBeenCalledTimes(1);
     expect(entityTypes.mock.calls[0][0]).toEqual(ID);
     expect(entityTypes.mock.calls[0][1]).toMatchObject({ counts: true });

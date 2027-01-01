@@ -96,9 +96,9 @@ test("on a phone the status and agent filters sit under the 48 px toolbar, nothi
   await open(page, "/runs?runs_tab=history");
   const toolbar = page.getByRole("search", { name: "Search and filters" });
   expect((await toolbar.boundingBox())?.height).toBe(48);
-  const statuses = page.getByLabel("Filter runs by status");
+  const statuses = page.getByRole("button", { name: /^Filter runs by status / });
   await expect(statuses).toBeVisible();
-  expect(await toolbar.getByLabel("Filter runs by status").count()).toBe(0);
+  expect(await toolbar.getByRole("button", { name: /^Filter runs by status / }).count()).toBe(0);
   for (const control of [statuses, page.getByRole("button", { name: "Agent" })]) {
     const box = await control.boundingBox();
     expect(box && box.x >= 0 && box.x + box.width <= 375).toBe(true);
@@ -283,7 +283,7 @@ test.describe("a phone with a touch pointer", () => {
       expect(await first.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThanOrEqual(360);
       // Every control on the filters' row is a 44 px target, and fits the width.
       for (const name of ["Filter runs by status", "Agent", "View"]) {
-        const control = page.getByRole("button", { name, exact: true });
+        const control = page.getByRole("button", { name: new RegExp(`^${name}( |$)`) });
         const box = await control.boundingBox();
         expect(box, name).not.toBeNull();
         expect(box?.height ?? 0, name).toBeGreaterThanOrEqual(MIN_TARGET_PX);

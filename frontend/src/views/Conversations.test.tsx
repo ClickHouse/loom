@@ -1297,7 +1297,7 @@ describe("Conversations: thread pages", () => {
       within(screen.getByRole("navigation", { name: "Thread pages" })).getByRole("button", { name: "Next page" }),
     );
     expect(await screen.findByText("Thread 30")).toBeInTheDocument();
-    await userEvent.click(screen.getAllByRole("button", { name: "Agent" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: /^Agent / })[0]);
     // The open list renders last, after the rows that also name the agent.
     await userEvent.click((await screen.findAllByText("beta")).at(-1)!);
     await waitFor(() =>

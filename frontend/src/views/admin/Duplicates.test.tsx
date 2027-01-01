@@ -454,7 +454,7 @@ describe("DuplicatesPanel", () => {
     useStore.setState({ openDocument: open });
     try {
       render(<DuplicatesPanel />);
-      await userEvent.click(await screen.findByRole("button", { name: "Open document Runbook (a.md)" }));
+      await userEvent.click(await screen.findByRole("button", { name: "Open document Runbook, a.md" }));
       expect(screen.getByText(/Loom ignores differences in spacing/)).toHaveTextContent("check the formatting");
       await userEvent.click(screen.getByRole("button", { name: "Open document b.md" }));
       expect(open.mock.calls).toEqual([["a.md"], ["b.md"]]);

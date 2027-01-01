@@ -14,7 +14,6 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -31,6 +30,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { fieldError } from "../../components/ui/fieldError";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Summary } from "../../components/ui/Summary";
+import { Select } from "../../components/ui/Select";
 import { LIVE_TIER_HINT, tierNeedsReason, tierRefusal } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";

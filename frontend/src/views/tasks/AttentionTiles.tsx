@@ -40,8 +40,7 @@ export function AttentionTiles({
           >
             {/* The button's name is its aria-label. A phone has no tiles: the Filters menu
                 holds them (FiltersMenu), so the label is never cut short. */}
-            <span className="lbl">{meta.label}</span>
-            <span className="n tabular">{n ?? "–"}</span>
+            <span className="lbl">{meta.label}</span> <span className="n tabular">{n ?? "–"}</span>
           </button>
         );
       })}

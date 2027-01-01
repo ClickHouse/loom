@@ -2,10 +2,10 @@
 // lowered confidence): the choice among them, the chosen change's form, the block the
 // form states for the request, and what Preview still needs of it.
 import { NumberField } from "@clickhouse/click-ui/NumberField";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { APPLY_MAX_TAGS, type MemoryApplyChange } from "../api";
 import { ChoiceGroup } from "../components/ui";
+import { Select } from "../components/ui/Select";
 import {
   AMOUNT_HINT,
   AMOUNT_LABEL,

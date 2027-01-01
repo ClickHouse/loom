@@ -485,7 +485,7 @@ for (const width of [1440, 1024, 390]) {
     const key = "alerts/2026-09-19/0001";
     await page.goto(`/memories?memory=${encodeURIComponent(key)}`, { waitUntil: "domcontentloaded" });
     const drawer = page.getByRole("dialog", { name: key });
-    const ask = drawer.locator("footer").getByRole("button", { name: "Ask AI about this memory" });
+    const ask = drawer.locator("footer").getByRole("button", { name: "Ask about this memory with AI" });
     await expect(ask).toHaveText("Ask about this");
     await ask.click();
     await expect(drawer).toBeHidden();
@@ -525,7 +525,7 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
   const uri = "docs/runbooks/handbook-000.md";
   await page.goto(`/documents?doc=${encodeURIComponent(uri)}`, { waitUntil: "domcontentloaded" });
   const preview = page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" });
-  const ask = preview.getByRole("button", { name: "Ask AI about this document" });
+  const ask = preview.getByRole("button", { name: "Ask about this document with AI" });
   await expect(ask).toHaveText("Ask about this");
   await ask.click();
   await expect(preview).toBeHidden();

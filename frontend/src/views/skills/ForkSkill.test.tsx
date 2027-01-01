@@ -119,7 +119,7 @@ const FORKED: SkillForkResponse = {
 const items = () => [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 async function pick(value: string) {
-  await userEvent.click(screen.getByRole("button", { name: "Destination namespace" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Destination namespace / }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -183,7 +183,7 @@ describe("Fork a skill", () => {
       "Copy the published files of platform/deploy-notes as a draft in the namespace you pick. The original stays in place. Later changes are separate.",
     );
     expect(fork(dialog)).toHaveAccessibleDescription("Choose a destination namespace.");
-    await userEvent.click(screen.getByRole("button", { name: "Destination namespace" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Destination namespace / }));
     await waitFor(() => expect(items()).toEqual(["team-b", "apps"]));
     await userEvent.keyboard("{Escape}");
     expect(await axeViolations(container)).toEqual([]);

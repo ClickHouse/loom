@@ -1,7 +1,7 @@
 import { Fragment } from "react";
-import { Select } from "@clickhouse/click-ui/Select";
 import type { Inbox, InboxCount } from "../../api/tasks";
 import { Tip } from "../../components/ui";
+import { Select } from "../../components/ui/Select";
 import { type Group, groupOf } from "../../lib/tasks";
 
 /**

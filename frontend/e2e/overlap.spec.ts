@@ -176,8 +176,8 @@ test.describe("phone library", () => {
     await page.goto("/documents");
     const row = page.locator("[data-doc-row]").first();
     await expect(row).toBeVisible();
-    const title = row.getByRole("button", { name: /^Preview / });
-    const box = await title.boundingBox();
+    await expect(row.getByRole("button", { name: /^Preview / })).toBeVisible();
+    const box = await row.locator(".row-body").boundingBox();
     expect(box?.width ?? 0, "the row's body has room").toBeGreaterThan(200);
   });
 });
@@ -274,8 +274,8 @@ for (const [width, dock, folded] of [
       /tag:work.*agent:name.*loom:/,
     );
     // Status fits before Entity type. Check both sides of each fold.
-    const status = page.getByLabel("Status", { exact: true }).filter({ visible: true });
-    const type = page.getByLabel("Entity type", { exact: true }).filter({ visible: true });
+    const status = page.getByRole("button", { name: /^Status / }).filter({ visible: true });
+    const type = page.getByRole("button", { name: /^Entity type / }).filter({ visible: true });
     const filters = bar.getByRole("button", { name: "Filters" });
     await expect(status).toHaveCount(folded === "all" ? 0 : 1);
     await expect(type).toHaveCount(folded === "none" ? 1 : 0);

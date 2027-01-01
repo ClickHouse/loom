@@ -249,7 +249,10 @@ test("a sort over a partly loaded library says it covers the loaded documents", 
   await page.goto("/documents");
   const bar = page.getByRole("search", { name: "Search and filters" });
   await expect(bar).toContainText("3 shown");
-  await page.getByLabel("Sort documents").first().click();
+  await page
+    .getByRole("button", { name: /^Sort documents / })
+    .first()
+    .click();
   await page.getByRole("dialog", { name: "Options" }).getByText("Title (A–Z)").click();
   await expect(bar).toContainText("The first 3, sorted");
 });
@@ -614,7 +617,9 @@ test("a source archived in its Edit card dialog labels its passages Archived", a
   await expect(hits).toHaveCount(1);
   const hit = hits.first();
   await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
-  await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
+  await expect(hit.getByRole("button", { name: /^Open .* Archived$/ })).toHaveAccessibleDescription(
+    / Archived on 2026-01-31\.$/,
+  );
 });
 
 // The keyboard alone undoes a chat source's history import from its details. Escape in the

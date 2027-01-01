@@ -2,13 +2,7 @@ import { cleanup, render, screen } from "../test/rtl";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DiscussionHit, DiscussionTurn } from "../api";
 import { axeViolations } from "../test/axe";
-import {
-  DiscussionCitation,
-  DiscussionCitationLink,
-  DiscussionExcerpt,
-  discussionLabel,
-  LowConfidenceLine,
-} from "./DiscussionCitation";
+import { DiscussionCitation, DiscussionCitationLink, DiscussionExcerpt, LowConfidenceLine } from "./DiscussionCitation";
 
 // Who said a search row's passage and when: the speakers the agent's label lists, where the
 // passage plays, a chat's time in words a screen reader reads, and the link with the time to
@@ -101,7 +95,6 @@ describe("DiscussionCitation", () => {
     const { container } = render(<DiscussionCitation discussion={chat} />);
     expect(container.textContent).toMatch(/^Ana · /);
     expect(container.textContent).toContain("14:12 UTC");
-    expect(discussionLabel(chat)).toMatch(/^Ana · .*14:12 UTC$/);
     expect(await axeViolations(container)).toEqual([]);
   });
 });

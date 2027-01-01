@@ -12,7 +12,6 @@ import {
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -74,6 +73,7 @@ import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EmptyState } from "../components/EmptyState";
 import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
+import { Select } from "../components/ui/Select";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
 import { EntityKindEditor } from "./EntityKindEditor";
 import { TermDialog, pastCap, statusWord, termKey } from "../flows/TermDialog";

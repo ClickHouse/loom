@@ -726,7 +726,7 @@ describe("the collection header", () => {
       [
         "role change",
         async (dialog) => {
-          await user.click(within(dialog).getByRole("button", { name: "Role for bob" }));
+          await user.click(within(dialog).getByRole("button", { name: /^Role for bob / }));
           // Click UI's Select items carry no option role; they are addressed by value.
           const viewer = () => document.querySelector<HTMLElement>('[cui-select-item][data-value="viewer"]');
           await waitFor(() => expect(viewer()).not.toBeNull());

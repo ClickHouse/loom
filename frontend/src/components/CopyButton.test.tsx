@@ -34,7 +34,7 @@ describe("CopyButton", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     });
-    expect(screen.getByRole("button", { name: "Copy" }).textContent).toContain("Copy failed");
+    expect(screen.getByRole("button", { name: /^Copy: Copy failed/ }).textContent).toContain("Copy failed");
   });
 });
 
@@ -97,7 +97,7 @@ describe("CopyButton with text that arrives later", () => {
     expect(writeText).toHaveBeenCalledWith("flowchart LR");
   });
 
-  it("reads Copying… while the text is on its way, ignores a click meanwhile, and keeps its name", async () => {
+  it("reads Copying… while the text is on its way, ignores a click meanwhile, and ends its name with the answer", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     const { text, answer } = later();
@@ -115,13 +115,14 @@ describe("CopyButton with text that arrives later", () => {
     expect(text).toHaveBeenCalledTimes(1);
     await act(async () => answer("flowchart LR"));
     expect(live().textContent).toBe("Copied");
-    expect(screen.getByRole("button", { name: "Copy diagram" })).toBe(btn);
+    expect(screen.getByRole("button", { name: "Copy diagram: Copied" })).toBe(btn);
     expect(btn).not.toHaveAttribute("aria-live");
     await act(async () => {
       vi.advanceTimersByTime(2100);
     });
     expect(live().textContent).toBe("");
     expect(btn.textContent).toContain("Copy diagram");
+    expect(btn).toHaveAccessibleName("Copy diagram");
   });
 
   it("says the copy failed when the text never arrives, and tells the caller", async () => {
@@ -131,7 +132,9 @@ describe("CopyButton with text that arrives later", () => {
     render(<CopyButton text={text} label="Copy diagram" className="" onCopy={onCopy} />);
     fireEvent.click(screen.getByRole("button", { name: "Copy diagram" }));
     await act(async () => refuse(new Error("boom")));
-    expect(screen.getByRole("button", { name: "Copy diagram" }).textContent).toContain("Copy failed — select the text");
+    expect(screen.getByRole("button", { name: /^Copy diagram: Copy failed/ }).textContent).toContain(
+      "Copy failed — select the text",
+    );
     expect(live().textContent).toBe("Copy failed — select the text");
     expect(onCopy).toHaveBeenCalledWith(false);
   });

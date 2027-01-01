@@ -141,11 +141,11 @@ export function typePicksLine(picks: number): string {
     : "Type picks filter the walk; Expand and Path show every type.";
 }
 
-/** A type chip's spoken name: "microservice, a kind of service, about 12 entities". */
+/** A type chip's spoken name: "microservice, about 12 entities, a kind of service". */
 function typeChipName(t: EntityTypeOption, count: number | undefined): string {
   const kind = t.parent_type ? `, a kind of ${t.parent_type}` : "";
   const about = count === undefined ? "" : `, about ${count} ${count === 1 ? "entity" : "entities"}`;
-  return `${t.name}${kind}${about}`;
+  return `${t.name}${about}${kind}`;
 }
 
 function EntityTypeSection({

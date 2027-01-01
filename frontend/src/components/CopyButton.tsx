@@ -18,7 +18,8 @@ function writeWhenReady(text: Promise<string>): Promise<void> {
  *  viewport would slide under the mint dialog, so the person could not tell whether the
  *  click had taken. Falls back to "Copy failed" when the clipboard refuses. Text that
  *  arrives later (a read) reads "Copying…" until it is written, and a click meanwhile is
- *  ignored. The button keeps its name; a polite live region beside it says each answer. */
+ *  ignored. The button's name ends with the answer it shows; a polite live region beside it
+ *  says each one. */
 export function CopyButton({
   text,
   label,
@@ -75,7 +76,7 @@ export function CopyButton({
         iconLeft={state === "done" ? "check" : state === "idle" ? "copy" : undefined}
         onClick={onClick}
         className={className ?? "absolute top-2 right-2"}
-        aria-label={ariaLabel ?? label}
+        aria-label={`${ariaLabel ?? label}${status && `: ${status}`}`}
       >
         {status || label}
       </Button>

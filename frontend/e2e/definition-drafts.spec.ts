@@ -100,7 +100,7 @@ for (const width of [1400, 375]) {
     });
     await page.goto("/documents");
     await page.getByRole("button", { name: "Draft definition for How is revenue measured?" }).click();
-    await expect(page.getByRole("button", { name: "Draft definition for How is revenue measured?" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Draft queued for How is revenue measured?" })).toBeDisabled();
     await expect(page.getByRole("status").filter({ hasText: "Review the draft" })).toBeVisible();
     expect(draftCalls).toBe(1);
     const tools = page.getByRole("button", { name: "Tools", exact: true });

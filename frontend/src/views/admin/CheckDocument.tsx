@@ -1,7 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
-import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { AuditEntry } from "../../api";
 import { listDocumentAudit } from "../../api/auditDocument";
@@ -12,6 +11,7 @@ import { typeNoun } from "../../lib/knowledgeSources";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { Select } from "../../components/ui/Select";
 import { dayGroups, documentVerdict, isZoomLink, timeline, type KnownHashes, type SourceKinds } from "./auditGroups";
 
 export const CHECK_DOCUMENT = "Check a document";
