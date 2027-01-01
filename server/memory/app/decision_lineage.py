@@ -10,6 +10,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -73,6 +74,9 @@ REMOVAL_EFFECTS_MAX = 1000
 RESTORE_DECISIONS_MAX: Final = 200  # not a setting: a request's bound
 RESTORE_CONCURRENCY: Final = 8  # not a setting: memory.restore calls at once
 RESTORABLE_IDS_MAX: Final = 50  # not a setting: the ids one deleted document's row names
+# Set for memory.restore calls a document's restore makes (`restore_row`), which leave the
+# stamp on the row's edges for the live write after them (`clear_person_restore`).
+_DOCUMENT_RESTORE_CALL: ContextVar[bool] = ContextVar("decision_document_restore", default=False)
 # The edge states a removal acts on: the others are not served.
 _SERVED_EDGES = ("live", "kept")
 
@@ -888,9 +892,10 @@ async def restore_for_document(
     restores the key's head, a later row mined from another document. An edge whose row is
     gone counts in none, as in `restorable_counts`, and so does a restore that failed: its
     edge stays `retired`, and the cascade's next pass revives the row under the same
-    conditions (R3). Each row is restored under its review lease, its edge here stamped a
-    document's restore first (`_restore_stamped`), and the edges of the rows back are turned
-    live in one write over the stamped versions: a write that does not land leaves the row
+    conditions (R3). Each row is restored under its review lease, taken without waiting: a
+    busy one defers the decision, as the revive does. Its edge here is stamped a document's
+    restore first (`_restore_stamped`), and the edges of the rows back are turned live in
+    one write over the stamped versions: a write that does not land leaves the row
     answering to its documents, never as a person's restore. With a caller, the request's
     store figures are held back before the first read (`_hold_figures`)."""
     _hold_figures()
@@ -948,16 +953,18 @@ async def _restore_stamped(
     """`_restore_one` of the edge's row under the decision's review lease, the edge stamped
     a document's restore first (`stamp_restore`), unless another writer holds a live
     record of the key (restoring would serve the decision twice): the outcome, with the
-    stamped edge when the row is back, for the live write. A stamp that does not land (the
-    edge moved since the read) restores nothing and defers it. Any other outcome clears
-    the stamp, and so does a restore that raised while the row reads as not served after
-    it (`_clear_unless_back`): a stamp left on a row no restore brought back would read a
-    person's later restore of it as a document's."""
+    stamped edge when the row is back, for the live write. The lease is taken without
+    waiting, so a busy one raises OverloadedError before anything is written and the
+    caller defers the decision: 200 busy leases add no wait to the request. A stamp that
+    does not land (the edge moved since the read) restores nothing and defers it. Any other
+    outcome clears the stamp, and so does a restore that raised while the row reads as not
+    served after it (`_clear_unless_back`): a stamp left on a row no restore brought back
+    would read a person's later restore of it as a document's."""
     from server.memory.app.decision_review import review_lease
 
     if await other_writer(org, e.key[0], e.key[4]):
         return "replaced", None
-    async with review_lease(org, e.memory_id):
+    async with review_lease(org, e.memory_id, wait_s=0):
         stamped = await stamp_restore([e])
         if stamped is None:
             degradations.partial("knowledge.restore", "decisions_deferred", "edge moved")
@@ -1061,6 +1068,7 @@ async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestor
     the pinned one that holds its key (409 PINNED_CONFLICT)."""
     from server.memory.app.restore import handle_memory_restore
 
+    call = _DOCUMENT_RESTORE_CALL.set(True)
     try:
         return await handle_memory_restore(
             MemoryRestoreInput(
@@ -1079,6 +1087,31 @@ async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestor
         if e.status_code != 422 and not pinned:
             raise
         return None
+    finally:
+        _DOCUMENT_RESTORE_CALL.reset(call)
+
+
+async def clear_person_restore(org: str, key: MemoryKey, memory_id: str) -> None:
+    """After memory.restore undeleted the extractor's row `memory_id` of the decision `key`
+    outside a document's restore (`restore_row`): clear a document restore's stamp on the
+    row's own `retired` edges, which a restore cut short between its stamp and the row
+    left, so those edges mark this person's restore (`lineage.restore_marked`). A document
+    restore racing it then misses its live write over the stamped version, and the row
+    reads as the person's restore. One edge read; best effort, as `clear_restore_stamps`."""
+    if _DOCUMENT_RESTORE_CALL.get():
+        return
+    try:
+        edges = (await store.edges_of_decisions(org, [key])).get(key, [])
+    except Exception as err:  # noqa: BLE001 — best effort: the person's restore is written already
+        log.warning("reading the edges of restored decision %s failed: %s", memory_id, err)
+        return
+    stamped = [
+        e
+        for e in edges
+        if e.memory_id == memory_id and (e.state, e.kept_by) == ("retired", DOCUMENT_RESTORE)
+    ]
+    if stamped:
+        await clear_restore_stamps(stamped)
 
 
 async def _audit_restored(org: str, edges: Sequence[LineageEdge]) -> None:

@@ -33,6 +33,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import review_policy
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
+from server.memory.domain.lineage import EXTRACTOR_WRITER, extractor_key
 from server.memory.domain.temporal_sql import PROPOSED_STATUS
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.rows import (
@@ -841,6 +842,10 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     Idempotent: an already-live row returns restored=False, unless it is an Undo's restore
     (whose answer may have been lost): the call finishes it, again if need be, and answers
     restored.
+
+    An undelete of the decision extractor's row, other than a document restore's own
+    (`decision_lineage.restore_row`), then clears a document restore's stamp on the row's
+    edges (`decision_lineage.clear_person_restore`), so they mark a person's restore.
     """
     import server.memory.store as memory_repo
 
@@ -923,6 +928,15 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             input, restore_row, existing, row.memory_type, version=new_version, status=status, ch=ch
         )
         await _supersede_other_name(input, existing, new_version, status)
+
+    if (input.agent, input.user_id, input.session_id) == EXTRACTOR_WRITER:
+        # A decision's row: a document's restore cut short may have stamped its edges, which
+        # would read this restore as that document's (`clear_person_restore`).
+        from server.memory.app import decision_lineage
+
+        await decision_lineage.clear_person_restore(
+            input.org, extractor_key(input.namespace, input.memory_key), str(existing.memory_id)
+        )
 
     # A fact the row states may have closed while it was deleted.
     await _reopen_facts(input, existing, new_version, ch=ch)

@@ -39112,6 +39112,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1451. **A document's restore stamps a decision's `retired` edge before it restores the
+      row** (no migration, no setting, no wire field; a new value of an existing column:
+      `kept_by = document` on a `retired` edge of `loom.decision_sources`,
+      `lineage.DOCUMENT_RESTORE`). N's `knowledge.restore` and N's revive (R3) write it
+      under the decision's review lease before the row's restore and clear it with the
+      live write after, and N's `memory.restore` of the row clears it, so a `retired` edge
+      with it marks no person's restore in N. N-1 ignores it: its frozen rule reads
+      `kept_by` of a `kept` edge alone, and its R7 and its check of a restore read only the
+      edges' states, so N-1 reads a stamped edge as `retired`. N-1's retire, release, keep
+      and mining rewrite replace the stamp, and N-1's restores write none. While both
+      builds serve, three cases differ from N alone: a row a restore cut short, which N
+      answers by its documents, is kept by N-1's R7 once every document is gone, and N-1's
+      keep writes its edges `kept_by = restored`, which N then reads as a person's restore;
+      an N-1 plan does the same; and N-1's `memory.restore` clears no stamp, so a process
+      that stops between a stamp and the row's restore, followed by a person's restore of
+      that row on N-1, leaves a row N answers by its documents: a privacy mark that
+      reaches the key purges it (R9), and R10 retires it once every document is gone
+      again, where that person's restore on N keeps it (R8). A rollback needs no step:
+      N-1 reads a stamped edge as `retired`. `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_document_restore_cut_short_answers_to_its_documents`,
+      `test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass`),
+      `tests/unit/test_decision_lineage_app.py`
+      (`test_a_restore_stamps_the_edge_under_the_lease_before_it_restores_the_row`) and
+      `tests/unit/test_decision_counts_served_rows.py`
+      (`test_a_persons_restore_clears_the_stamp_a_document_restore_cut_short_left`) check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

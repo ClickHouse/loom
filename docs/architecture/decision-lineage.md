@@ -1012,25 +1012,34 @@ document names tells them apart (`_restored_rows`). A row a restore of another o
 documents brought back marks no restore: its edge at this document is turned live, and
 it counts as restored.
 
-Each decision is restored under its review lease: its edge at the document is first
-stamped `kept_by = document` (`lineage.DOCUMENT_RESTORE`, on a `retired` edge, its state,
-cause and `changed_at` unchanged), then its row restored, and the edges of the rows back
-are turned live in one write over the stamped versions, which clears the stamp. A
-`retired` edge with the stamp marks no person's restore (`lineage.restore_marked`), so a
-restore cut short between the row and that write leaves a row that answers to its
-documents: while one is still gone the pass leaves it, under the privacy mark R9 purges
-it, once every one is gone again R10 retires it, and a retried restore of the document
-or the document's next mining turns the edge live. A stamp that does not land restores
-nothing (`decisions_deferred`). A restore that does not bring the row back clears the
-stamp again, and so does one that raised while the row, read again, is not served; one
-that raised after the row was written keeps it. The cascade's revive (R3) takes the
-review lease before it restores the row and stamps and clears the row's own `retired`
-edges the same way. A process that stops between the stamp and the row's restore leaves
-the stamp on a tombstoned row: the next pass that leaves the key as it is clears it
-under the lease, while the row, read again, is still that tombstone
-(`decision_cascade_acts._nothing`). One window stays: a person's `memory.restore` of such
-a row before that pass reads as a document's restore, and the row then answers to its
-documents.
+Each decision is restored under its review lease, taken without waiting: a busy lease
+defers the decision (`decisions_deferred`) before anything is written, so a restore of 200
+decisions adds no wait for leases. Its edge at the document is first stamped
+`kept_by = document` (`lineage.DOCUMENT_RESTORE`, on a `retired` edge, its state, cause
+and `changed_at` unchanged), then its row restored, and the edges of the rows back are
+turned live in one write over the stamped versions, which clears the stamp. A `retired`
+edge with the stamp marks no person's restore (`lineage.restore_marked`), so a restore cut
+short between the row and that write leaves a row that answers to its documents: while one
+is still gone the pass leaves it, under the privacy mark R9 purges it, once every one is
+gone again R10 retires it, and a retried restore of the document or the document's next
+mining turns the edge live. A stamp that does not land restores nothing
+(`decisions_deferred`). A restore that does not bring the row back clears the stamp again,
+and so does one that raised while the row, read again, is not served; one that raised
+after the row was written keeps it. The cascade's revive (R3) takes the review lease
+before it restores the row and stamps and clears the row's own `retired` edges the same
+way. A process that stops between the stamp and the row's restore leaves the stamp on a
+tombstoned row: the next pass that leaves the key as it is clears it under the lease,
+while the row, read again, is still that tombstone (`decision_cascade_acts._nothing`). A
+person's `memory.restore` that undeletes the row then clears the stamp on the row's own
+`retired` edges, whether a pass ran or not (`decision_lineage.clear_person_restore`: one
+edge read, best effort), so those edges mark that person's restore. The restores a
+document's restore makes itself (`restore_row`, marked by a context variable) clear none,
+and a restore of a row already served does nothing, so a restore cut short after the row
+was written still answers to its documents. A person's restore that lands between a
+document restore's stamp and its live write moves the edge's version first: the live write
+misses, and the row reads as the person's restore. While build N-1 serves, its
+`memory.restore` clears no stamp ([rolling upgrades](rolling-upgrades.md#the-rules),
+rule 1451).
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a

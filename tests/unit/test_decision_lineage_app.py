@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import OverloadedError
 from server.erasure.store import steps_lineage
 from server.knowledge.app import document_removals, document_state
 from server.knowledge.app.document_state import HeadFacts
@@ -467,9 +468,11 @@ class _Restore:
     author, the caller's namespaces, another writer's records and memory.restore, for
     `restorable_counts` and `restore_for_document`. The edge writes land on what the reads
     answer after them (`stored`, by memory id and address), but with `lose_live` a write of
-    `live` edges, which lands none; a restore serves its row from then on, and an answer
-    `("written", error)` raises once it has. `events` orders the review leases taken, the
-    stamps, restores, clears and live writes."""
+    `live` edges, and with `lose_stamp` a stamp, which lands none; a restore serves its row
+    from then on, and an answer `("written", error)` raises once it has. A review lease of a
+    memory id in `busy` is held elsewhere and raises OverloadedError; `waits` lists each
+    lease's wait. `events` orders the review leases taken, the stamps, restores, clears and
+    live writes."""
 
     def __init__(
         self,
@@ -485,6 +488,9 @@ class _Restore:
         self.audited: list[tuple[str, list[str]]] = []
         self.events: list[tuple[str, str]] = []
         self.lose_live = False
+        self.lose_stamp = False
+        self.busy: set[str] = set()
+        self.waits: list[float] = []
         self.stored = {(e.memory_id, e.source_uri): (e.state, e.kept_by) for e in edges}
         by_key = {decision_lineage.memory_key_of(h): h for h in heads}
         self.heads = by_key
@@ -542,7 +548,7 @@ class _Restore:
             kept_by = kw.get("kept_by", "")
             kind = "live" if kw["state"] == "live" else "stamp" if kept_by else "clear"
             self.events.extend((kind, e.memory_id) for e in edges)
-            if self.lose_live and kind == "live":
+            if (self.lose_live and kind == "live") or (self.lose_stamp and kind == "stamp"):
                 return 0
             self.written.append(([e.memory_id for e in edges], kw))
             for e in edges:
@@ -550,7 +556,12 @@ class _Restore:
             return len(edges)
 
         @contextlib.asynccontextmanager
-        async def review_lease(org: str, memory_id: str, **kw: Any) -> AsyncIterator[None]:
+        async def review_lease(
+            org: str, memory_id: str, *, wait_s: float = 5.0
+        ) -> AsyncIterator[None]:
+            self.waits.append(wait_s)
+            if memory_id in self.busy:
+                raise OverloadedError("busy", retry_after_s=1)
             self.events.append(("lease", memory_id))
             yield
 
@@ -718,6 +729,42 @@ async def test_a_restore_that_did_not_bring_the_row_back_clears_its_stamp(
         (M3, "a.md"): ("retired", ""),
     }
     assert [kind for kind, _id in fake.events if kind == "live"] == []
+
+
+@pytest.mark.parametrize("why", ["busy lease", "stamp lost"])
+async def test_a_decision_deferred_before_its_restore_keeps_its_edge_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Another review holds one decision's review lease, or that decision's edge moved
+    since the read so its stamp does not land. Fails when the document's restore waits for
+    the lease (200 busy leases would add minutes to the request), restores that row or
+    leaves a stamp on its edge, fails the other decision, or counts the deferred one
+    rather than noting it (`decisions_deferred`): the cascade's next pass revives it
+    (R3)."""
+    gone = {"tombstoned_at": datetime.now(UTC), "source_trace": "decision_cascade:deleted"}
+    held, free = _row("decision:held", memory_id=M1, **gone), _row("decision:free", **gone)
+    edges = [_edge(r, state="retired", changed_at=datetime.now(UTC)) for r in (held, free)]
+    noted: list[str] = []
+    monkeypatch.setattr(
+        decision_lineage.degradations, "partial", lambda op, effect, e: noted.append(effect)
+    )
+    fake = _Restore(monkeypatch, edges, [held, free])
+    if why == "busy lease":
+        fake.busy = {M1}
+        expected = (1, 0, 0)
+    else:
+        fake.lose_stamp = True
+        expected = (0, 0, 0)
+    assert await decision_lineage.restore_for_document("o", "docs", "a.md") == expected
+    assert fake.waits == [0, 0]
+    assert "decision:held" not in fake.restored
+    assert fake.stored[(M1, "a.md")] == ("retired", "")
+    if why == "busy lease":
+        assert fake.restored == ["decision:free"]
+        assert fake.stored[(M2, "a.md")] == ("live", "")
+        assert noted == ["decisions_deferred"]
+    else:
+        assert fake.restored == [] and noted == ["decisions_deferred"] * 2
 
 
 async def test_a_restore_cut_short_is_finished_by_a_retry(monkeypatch: pytest.MonkeyPatch) -> None:

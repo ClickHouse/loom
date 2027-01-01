@@ -1136,15 +1136,24 @@ async def test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass(
     restore; b.md is still gone. The pass finds the stamp on the tombstoned row's edge and
     clears it, under the decision's review lease, so a person's `memory.restore` of the
     row then reads as one and R8 keeps it. Fails when the stamp stays and the person's
-    restore reads as a document's, or when the pass clears the stamp of a row a restore
-    brought back since its read, which then answers to its documents."""
+    restore reads as a document's, when the read and the clear run outside the lease, or
+    when the pass clears the stamp of a row a restore brought back since its read, which
+    then answers to its documents."""
     head = _frozen_head(pinned=False, tombstoned_at=T0, source_trace="decision_cascade:deleted")
     now = _frozen_head(pinned=False) if back else head
 
     async def rows_now(idents: Any, **kw: Any) -> Any:
+        fake.calls.append(("read", None))
         return {ident: now for ident in idents}
 
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+        fake.calls.append(("lease", wait_s))
+        yield
+        fake.calls.append(("let_go", memory_id))
+
     monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_now)
+    monkeypatch.setattr(acts, "review_lease", lease)
     edges = [
         _edge("a.md", state="retired", cause="deleted", kept_by="document", judged_version=8),
         _edge("b.md", state="retired", cause="deleted", judged_version=8),
@@ -1154,16 +1163,112 @@ async def test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass(
     verdict, _frozen = acts.verdict_of(batch, KEY, authors, set(), NOW)
     assert verdict == Verdict("none")
     assert await acts.act(batch, KEY, verdict)
+    clear = {"state": "retired", "cause": "deleted", "pass_id": ""}
+    written = [] if back else [("set_edge_state", (["a.md"], clear))]
+    assert fake.calls == [("lease", 0), ("read", None), *written, ("let_go", M2)]
     if back:
-        assert fake.named("set_edge_state") == []
         return
-    assert fake.named("set_edge_state") == [
-        (["a.md"], {"state": "retired", "cause": "deleted", "pass_id": ""})
-    ]
     stored = _as_written(edges, fake.named("set_edge_state"))
     fake.calls.clear()
     restored = _batch(_frozen_head(pinned=False), stored, gone={"b.md"}, causes=CAUSES_TWICE)
     assert await _keep_by_rule(restored) == Verdict("keep", "deleted", "restored")
+
+
+def _busy(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The decision's review lease held elsewhere: taking it raises OverloadedError, and
+    each try is recorded with its wait."""
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
+        fake.calls.append(("lease", wait_s))
+        raise acts.OverloadedError("busy", retry_after_s=1)
+        yield  # an async generator, as the real lease is
+
+    monkeypatch.setattr(acts, "review_lease", lease)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["revive", "none"])
+async def test_a_busy_lease_leaves_the_key_with_nothing_written(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A review, a move or a document's restore holds the decision's review lease. The
+    revive (R3) and the clear of a stamp a restore cut short left (`_nothing`) each try it
+    once, without waiting, and leave the key for the next pass. Fails when either waits,
+    writes a stamp, restores the row or clears a stamp outside the lease, or answers the
+    key done."""
+    restored: list[str] = []
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        restored.append(key)
+        return MemoryRestoreOutput(restored=True, memory_id=M2, version=10)
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    _busy(fake, monkeypatch)
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    edges = _retired_twice()
+    if action == "none":
+        edges[0] = replace(edges[0], kept_by="document")
+    batch = _batch(head, edges, gone=set() if action == "revive" else {"b.md"})
+    assert not await acts.act(batch, KEY, Verdict(action, "deleted" if action == "revive" else ""))
+    assert (fake.calls, restored) == ([("lease", 0)], [])
+    assert batch.counts == Counter() and batch.subjects == []
+
+
+@pytest.mark.asyncio
+async def test_a_revive_whose_stamp_does_not_land_restores_nothing(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One of the own edges was rewritten since the pass read it, so the revive's stamp
+    lands on one edge of two. Fails when the revive restores the row all the same, whose
+    unstamped edge a cut-short live write would leave reading as a person's restore, or
+    answers the key done: it is judged again at the next pass."""
+    restored: list[str] = []
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        restored.append(key)
+        return MemoryRestoreOutput(restored=True, memory_id=M2, version=10)
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    fake.short = True
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    batch = _batch(head, _retired_twice(), gone=set())
+    assert not await acts.act(batch, KEY, Verdict("revive", "deleted"))
+    stamp = {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}
+    assert (fake.named("set_edge_state"), restored) == ([(["a.md", "b.md"], stamp)], [])
+    assert batch.counts == Counter()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("back", [False, True], ids=["still tombstoned", "written first"])
+async def test_a_revive_whose_restore_raised_clears_its_stamp_only_off_a_served_row(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, back: bool
+) -> None:
+    """The revive stamped the row's edges and its memory.restore raised, before or after
+    it wrote the row. Fails when the stamp stays on a row still tombstoned, which would
+    read a person's later restore of it as a document's, or is cleared off a row the
+    restore wrote before it failed, which must answer to its documents."""
+    failures: list[str] = []
+    monkeypatch.setattr(acts.pass_context, "note_failure", lambda e, what: failures.append(what))
+
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput:
+        raise RuntimeError("the restore's mirror write failed")
+
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
+    now = _head() if back else head
+
+    async def rows_now(idents: Any, **kw: Any) -> Any:
+        return {ident: now for ident in idents}
+
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
+    monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_now)
+    batch = _batch(head, _retired_twice(), gone=set())
+    assert not await acts.act(batch, KEY, Verdict("revive", "deleted"))
+    stamp = {"state": "retired", "cause": "deleted", "kept_by": "document", "pass_id": ""}
+    clear = {"state": "retired", "cause": "deleted", "pass_id": ""}
+    cleared = [] if back else [(["a.md", "b.md"], clear)]
+    assert fake.named("set_edge_state") == [(["a.md", "b.md"], stamp), *cleared]
+    assert failures == ["revive"] and batch.counts == Counter()
 
 
 def test_only_a_key_r3_may_revive_is_checked_for_another_writer() -> None:
