@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.called_helpers import _SCRIPT
-from server.code.app.search.factory_member import select_decorator
+from server.code.app.search.factory_member import VerifyFactory, select_decorator
 from server.code.app.search.go_callbacks import extend_callback
 from server.code.app.search.go_evidence import select_go
 from server.code.app.search.priors import query_names_file
@@ -113,13 +113,16 @@ def _select(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> t
         return select_go(ranked, query, duplicates)
     if root.path.endswith(_SCRIPT):
         return select_script(ranked, query)
-    if "@" in query:
-        return select_decorator(ranked, query, duplicates)
     return select_receiver(ranked, query, duplicates)
 
 
 async def place_related(
-    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    *,
+    verify_factory: VerifyFactory | None = None,
 ) -> list[CodeUnit]:
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if (
@@ -135,6 +138,8 @@ async def place_related(
     if _OTHER_SUBJECT.search(query):
         return ranked
     selected = _select(ranked, query, duplicates)
+    if not selected and "@" in query and ranked[0].path.endswith(".py"):
+        selected = await select_decorator(ranked, query, duplicates, verify_factory)
     if not selected:
         return ranked
     if ranked[0].path.endswith(".go"):

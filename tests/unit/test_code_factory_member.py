@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
 import pytest
 
+from server.code.app.index import gitrepo
+from server.code.app.search import public_import
 from server.code.app.search.related_methods import _order, place_related
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.git_blob import blob_sha
+from server.code.domain.index.repos import WHOLE_TREE
 from server.code.domain.units import CodeUnit
+from server.settings import settings
 
 _QUERY = "I set width = forms.option(check=small) and use @width.check. How does the decorated method receive its input?"
 
@@ -117,6 +127,82 @@ async def test_a_sibling_package_cannot_import_the_name_from_another_module() ->
     exports.kind, exports.symbol = "other", ""
     rows.append(exports)
     assert await _place(rows, hidden, _QUERY.replace("forms.", "public.")) is rows
+
+
+@pytest.mark.parametrize("header", ["", "from another import ("])
+async def test_a_later_import_cannot_prove_the_owner_of_a_split_export(header: str) -> None:
+    rows, hidden = _rows()
+    for i, text in enumerate([header, "    option,\n)\nfrom forms.api import describe"], 1):
+        if text:
+            extra = _row("", i, text)
+            extra.path = "src/public/__init__.py"
+            extra.kind, extra.symbol = "other", ""
+            extra.unit_id = f"public-{i}"
+            rows.append(extra)
+    assert await _place(rows, hidden, _QUERY.replace("forms.", "public.")) is rows
+
+
+@pytest.mark.parametrize("case", ["match", "different", "changed", "missing"])
+async def test_a_sibling_package_needs_the_export_and_factory_at_one_revision(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    rows, _ = _rows()
+    source = "def option(check=None):\n    return build(check=check)\n"
+    rows[0] = _row("option", 2, source, module="api")
+    owner = "another" if case == "different" else "forms"
+    files = {
+        "src/public/__init__.py": (
+            f"from {owner} import (\n    option,\n)\nfrom forms.api import describe\n"
+        ).encode(),
+        "src/forms/__init__.py": b"from .api import option\n",
+        "src/forms/api.py": ("from .model import build\n" + source).encode(),
+    }
+    if case == "changed":
+        files[rows[0].path] = files[rows[0].path].replace(b"build(", b"other(")
+    if case == "missing":
+        del files["src/public/__init__.py"]
+    head = "c" * 40
+    index: Any = SimpleNamespace(
+        get_state=AsyncMock(return_value=head),
+        file_rows_for_paths=AsyncMock(
+            return_value={
+                path: dict(
+                    indexed_commit=head,
+                    index_error="",
+                    blob_sha=blob_sha(data),
+                    loc=data.count(b"\n"),
+                )
+                for path, data in files.items()
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        public_import, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(public_import, "present_dir", AsyncMock(return_value="checkout"))
+    read = AsyncMock(side_effect=lambda commit, path, **kw: files[path])
+    monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
+    monkeypatch.setattr(public_import, "_RANK_SECONDS", 10.0)
+    monkeypatch.setattr(settings, "code_search_file_saturation", 0.0)
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    ranked = await _order_window(
+        index,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=_QUERY.replace("forms.", "public."),
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    index.file_rows_for_paths.assert_awaited_once()
+    assert ranked == ([rows[0], *rows[5:], *rows[1:5]] if case == "match" else rows)
 
 
 @pytest.mark.parametrize(

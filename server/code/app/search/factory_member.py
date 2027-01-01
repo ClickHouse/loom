@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Awaitable, Callable
 from itertools import islice
 
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
@@ -21,6 +22,8 @@ from server.code.domain.extract.py_member_reads import call_bindings
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.symbol_body import python_function, retained_source_lines
 from server.code.domain.units import CodeUnit
+
+VerifyFactory = Callable[[str, CodeUnit], Awaitable[bool]]
 
 _DECORATOR = re.compile(r"(?<![\w.])@(\w+)\.(\w+)\b(?!\s*(?:\(|\.\w))")
 _CALL = re.compile(r"\s*(\w+)\.(\w+)\s*\(")
@@ -86,28 +89,12 @@ def _production(unit: CodeUnit) -> bool:
     )
 
 
-def _listed_export(text: str, owner: str, name: str) -> bool:
-    # A file header can end just after the opening parenthesis. Only use a
-    # continuation made up entirely of names, followed by an import from the owner.
-    names, close, rest = text.partition("\n)")
-    return bool(
-        close
-        and all(re.fullmatch(r"[ \t]+\w+,\s*", line) for line in names.splitlines())
-        and name in re.findall(r"\w+", names)
-        and re.search(rf"(?m)^from {re.escape(owner)} import ", rest)
-        and not re.search(rf"\b{re.escape(name)}\b", rest)
-    )
-
-
-def _imports(
-    ranked: list[CodeUnit], path: str, target: str, name: str, *, required: bool = False
-) -> bool:
+def _imports(ranked: list[CodeUnit], path: str, target: str, name: str) -> bool:
     module = module_scope(target)
     owner = module.removeprefix("src.")
     allowed = {module, owner}
     if target.rpartition("/")[0] == path.rpartition("/")[0]:
         allowed.add("." + module.rpartition(".")[2])
-    found = False
     for unit in ranked:
         if unit.path != path or unit.symbol or name not in unit.body:
             continue
@@ -118,9 +105,6 @@ def _imports(
         try:
             tree = ast.parse(unit.body)
         except (SyntaxError, ValueError, RecursionError):
-            if required and unit.start_line > 1 and _listed_export(unit.body, owner, name):
-                found = True
-                continue
             return False
         if not binding_counts(ast.walk(tree))[name] and not any(
             isinstance(item, ast.alias) and item.name in {name, "*"} for item in ast.walk(tree)
@@ -129,25 +113,10 @@ def _imports(
         binding = call_bindings(path, unit.body).imports.get(name)
         if not binding or binding[0] not in allowed or binding[1] != name:
             return False
-        found = True
-    return found or not required
+    return True
 
 
-def _package(ranked: list[CodeUnit], package: str, name: str) -> bool:
-    root = ranked[0]
-    folder = root.path.rpartition("/")[0]
-    if (
-        not _production(root)
-        or not root.symbol.endswith("::" + name)
-        or root.symbol.count("::") != 1
-    ):
-        return False
-    parent, sep, _ = folder.rpartition("/")
-    entry = f"{parent}{sep}{package}/__init__.py"
-    return _imports(ranked, entry, root.path, name, required=folder.rpartition("/")[2] != package)
-
-
-def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
+def _joined(unit: CodeUnit, hidden: list[CodeUnit]) -> CodeUnit | None:
     name = bare_name(unit.symbol)
     pieces = [unit, *(v for v in hidden if (v.path, v.symbol) == (unit.path, unit.symbol))]
     if len(pieces) > 3 or len({p.unit_id for p in pieces if p.unit_id}) != len(pieces):
@@ -175,7 +144,18 @@ def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
         if not source:
             return None
         lines.extend(source)
-    fn = python_function("".join(lines))
+    return unit.model_copy(
+        update={
+            "body": "".join(lines),
+            "start_line": pieces[0].start_line,
+            "end_line": pieces[-1].end_line,
+        }
+    )
+
+
+def _parse(unit: CodeUnit) -> ast.FunctionDef | None:
+    name = bare_name(unit.symbol)
+    fn = python_function(unit.body)
     if not isinstance(fn, ast.FunctionDef) or fn.name != name or fn.decorator_list:
         return None
     if any(
@@ -186,6 +166,10 @@ def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
     ):
         return None
     return fn
+
+
+def _function(unit: CodeUnit, hidden: list[CodeUnit]) -> ast.FunctionDef | None:
+    return _parse(joined) if (joined := _joined(unit, hidden)) else None
 
 
 def _creates(fn: ast.FunctionDef) -> str:
@@ -292,16 +276,29 @@ def _available(method: CodeUnit, ranked: list[CodeUnit], hidden: list[CodeUnit])
     return True
 
 
-def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]) -> tuple[int, ...]:
+async def select_decorator(
+    ranked: list[CodeUnit],
+    query: str,
+    hidden: list[CodeUnit],
+    verify: VerifyFactory | None,
+) -> tuple[int, ...]:
     """Rank existing method bodies. A return path supplies evidence of the receiver type."""
     if not ranked or not (request := _request(query)):
         return ()
     package, factory, member = request
     root = ranked[0]
     folder = root.path.rpartition("/")[0]
-    if not _package(ranked, package, factory) or _one(ranked, folder, factory) != 0:
+    if (
+        root.symbol.partition("::")[2] != factory
+        or _one(ranked, folder, factory) != 0
+        or not (definition := _joined(root, hidden))
+        or not (fn := _parse(definition))
+        or not (made := _creates(fn))
+    ):
         return ()
-    if not (fn := _function(root, hidden)) or not (made := _creates(fn)):
+    parent, sep, owner = folder.rpartition("/")
+    entry = f"{parent}{sep}{package}/__init__.py"
+    if package == owner and not _imports(ranked, entry, root.path, factory):
         return ()
     source = root
     # A public wrapper may forward to a single private factory.
@@ -326,6 +323,10 @@ def select_decorator(ranked: list[CodeUnit], query: str, hidden: list[CodeUnit])
         return ()
     calls = _storage(fn)
     if calls is None:
+        return ()
+    # A split import can omit the package name. Only the indexed export
+    # chain can establish that a different package binds this factory.
+    if package != owner and (not verify or not await verify(package, definition)):
         return ()
     if len(calls) == 1:
         compose = _one(ranked, folder, calls.pop())

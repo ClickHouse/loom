@@ -99,6 +99,17 @@ def test_the_called_method_and_its_iterator_follow_the_leader_in_call_order() ->
     assert rows == original
 
 
+async def test_an_at_sign_in_prose_does_not_change_the_receiver() -> None:
+    rows = _parts()
+    rows[0].via = "both"
+    st = _SearchState(
+        CodeSearchResult(), {}, "m", None, False, "issue", "hybrid", True, True, fusion_signals=True
+    )
+    query = "What does Packet.render_text() return if the text contains @?"
+    assert select_receiver(rows, query) == (0, 4, 2)
+    assert (await place_related(st, rows, query, []))[:3] == [rows[0], rows[4], rows[2]]
+
+
 @pytest.mark.parametrize("extra", ["", "header", "method", "constructor"])
 async def test_the_named_type_keeps_its_place_before_the_inherited_helper(extra: str) -> None:
     rows = _signed()

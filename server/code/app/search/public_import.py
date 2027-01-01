@@ -629,6 +629,14 @@ async def _ranked_export(
     return await _verified_symbol(repo, org, ns, plan, seconds, deadline=deadline)
 
 
+async def binds_factory(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, owner: str, unit: CodeUnit
+) -> bool:
+    """Check the complete definition and its export at the same indexed revision."""
+    plan = _plan((owner, unit.symbol.partition("::")[2]), [unit])
+    return bool(plan and await _ranked_export(repo, org, ns, st, plan) == unit.symbol)
+
+
 async def binds_helper(
     repo: CodeRepo,
     org: str,

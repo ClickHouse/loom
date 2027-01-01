@@ -12,7 +12,7 @@ from server.code.app.search import delivery
 from server.code.app.search.called_helpers import place_called
 from server.code.app.search.go_delegation import place_forwarded
 from server.code.app.search.priors import asks_for_tests, query_names_file
-from server.code.app.search.public_import import place_imported
+from server.code.app.search.public_import import binds_factory, place_imported
 from server.code.app.search.python_behavior import place_python_behavior
 from server.code.app.search.registration_path import place_registration
 from server.code.app.search.related_methods import place_related
@@ -206,7 +206,13 @@ async def _focus_window(
             route=st.result.route, path_prefix=st.result.path_prefix, query=query, head=ranked
         ):
             return ranked
-        related = await place_related(st, ranked, query, duplicates)
+        related = await place_related(
+            st,
+            ranked,
+            query,
+            duplicates,
+            verify_factory=lambda owner, unit: binds_factory(repo, org, ns, st, owner, unit),
+        )
         if related is ranked:
             return ranked
         return await place_registration(repo, org, ns, st, related, query)
