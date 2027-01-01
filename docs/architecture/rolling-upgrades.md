@@ -37251,6 +37251,91 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_past_time_name_lines.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1397. **The decision extractor, the decision cascade, the re-derivation worker, a narrowed
+      source's split, the code link worker's revisions and the close of a correction the
+      curator prepared judge their peers beside only the rows every reader of the
+      namespace reads** (no migration, no setting, no stored form, no wire field;
+      `label_scope.peers_judged_as`, `label_scope.judging_peers`,
+      `namespace_labels.unattended_loader`, `decision_extract._frozen_restatement`,
+      `conflict_candidates.pinned_key_holders`). N binds the label scope of no principal
+      around each of these writes for the reads of its peers alone: the conflict check's
+      candidates, the other rows of the key, a pinned row that holds the key under another
+      agent, user or session, a restored row's duplicate original and conflict peers, and
+      the frozen decisions the extractor reads a candidate as a restatement of. Both builds
+      read the writes' own rows with the plain filter. N-1 judges the peers with the plain
+      filter too, and weighs every row, one that carries a removal entry whose rule lapsed
+      included. While both serve, a decision that N-1's extractor, cascade or
+      re-derivation writes, restores or revises, or that a split N-1 runs rewrites, can be
+      flagged `conflicted` beside such a row, and flag it; N-1's extractor can leave a
+      candidate unwritten as `already_recorded` by a pinned or attested decision that
+      carries one; a revision N-1's code link worker makes can be refused beside one, and
+      the memory keeps its old name; and a correction N-1's curator prepares can be
+      cancelled `already_stated` or `pinned_conflict`, where N judges each as beside no
+      such row. Beside a pinned row of the key under another agent, user or session that
+      carries one, a write of these writers that N-1 makes of the row's own text lands, and
+      one of another text is refused naming the row, where N refuses both and names no
+      row. A row N-1 judged so keeps its status and links after the upgrade. Neither build
+      stores anything new, so a rollback needs no step.
+      `tests/unit/test_peer_judged_writes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1398. **`reflection_distill` passes over a failed session for its own reflection, for a
+      reflection or an accepted fact with no removal entry at its key, and for a fact the
+      write's guard reads there** (no migration, no setting, no stored form, no wire field;
+      the pick in `session_outcomes._NEGATIVE_SQL` and the point check
+      `session_outcomes._key_holds_fact`). N leaves out a session whose key, in the namespace
+      itself, holds the session's own reflection whatever removal entries it carries, a
+      reflection of the same agent and user whose `reach_removed` is empty, or an accepted
+      fact of any agent, user, session or type whose `reach_removed` is empty
+      (`reads.ESTABLISHED_FACT_SQL`, the condition of the write's fact guard). For each
+      session it picks, N then asks the write's fact guard
+      (`reads.key_holds_established_fact`) in the label scope of no principal before the
+      model call, and skips the session when it finds an accepted fact, counted
+      `keys_holding_facts` in the pass's outcome. N-1 leaves out a session whose key holds
+      any live reflection of the same agent and user, and asks no guard before the model
+      call. While both serve, a pass N-1 runs still leaves out a session whose key holds
+      only a reflection of another session of that agent and user that carries a removal
+      entry, where N writes the session its reflection beside it unless it is an accepted
+      fact the guard reads; and N-1 still picks a session whose key holds an accepted fact
+      of another agent, user or type that the write's guard reads, makes its model call and
+      meets the write's 409, where N leaves it out or skips it. Once N has
+      written a session's reflection, both builds find it at the session's identity and
+      leave the session out. A worker status row of a pass N-1 ran has no
+      `keys_holding_facts`. Neither build stores anything else new, so a rollback needs no
+      step; a reflection N wrote stays. `tests/unit/test_reflection_pick_label_scope.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1399. **The scans by namespace name of documents, conversation and evidence turns and
+      records, and the `loom.memory` scans of a namespace's tuning and taxonomy and of a
+      run's derivations, hold the request's store figures back as rule 1169's reads do**
+      (no migration, no setting, no stored form, no wire field;
+      `request_work.decided_scope`, `request_work.decided_terms`,
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
+      From N, these reads also hold back the statement count, rows and bytes read of their
+      request, under either memory authority: a scan by namespace name of the documents,
+      chunks, document copies, parses, marks or links other than rule 1394's list, folder,
+      stale-page and repository reads, a conversation import's turns, the evidence turns,
+      the records or the record fields, and the namespace tuning reads, the taxonomy's
+      counts, the run derivations and the precedents' evidence read over `loom.memory`,
+      each under a scope whose condition reads a label column, or under any scope in an
+      org that may hold a labelled row (the merged granule that holds a target's last rows
+      can hold a shadow's first rows): `knowledge.search`, `knowledge.inspect`,
+      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
+      checks of `knowledge.add`, `conversation.undo_import`, `memory.recall`,
+      `memory.ask`, `namespace.taxonomy`, `namespace.tune`, `run.complete` and `run.get`
+      among them. Such a request's `Server-Timing` carries no `ch` or `pg` part and its
+      ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 holds the figures back for these reads only where another
+      read of the same request does, so while both builds serve, a request N-1 serves
+      whose other reads hold nothing keeps those figures, which grow with a row the caller
+      is not served, and the same request served by N reports none. `namespace.summary`
+      also decides before its type counts, its first reads, on N; on both builds its
+      served sum decides before its own statement (`served.read_sum`), so a summary that
+      completes reports the same figures on either. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -141,6 +141,13 @@ class _Meetings:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return [str(c) for (c,) in self.ch.query(_ROWS, parameters=params).result_rows]
 
+    def kept(self, uri: str) -> list[str]:
+        """The document's texts in every revision stored and in every chunk: a merge can
+        drop a replaced revision at any time, and its chunks stay until their own purge."""
+        params = {"org": self.org, "ns": self.ns, "uri": uri}
+        chunks = self.ch.query(_ROWS.replace("loom.documents", "loom.chunks"), parameters=params)
+        return self.rows(uri) + [str(c) for (c,) in chunks.result_rows]
+
     def head(self, uri: str) -> str:
         params = {"org": self.org, "ns": self.ns, "uri": uri}
         return str(self.ch.query(_HEAD, parameters=params).result_rows[0][0])
@@ -200,7 +207,7 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     # The next sync of the first meeting holds Ben's line alone; the revision below keeps
     # Ana's.
     meetings.sync(first, [("Ben Ortiz", DEMO)], [BEN], 1)
-    assert any(SHIP in content for content in meetings.rows(gone))
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
@@ -209,6 +216,7 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     rows = meetings.rows(gone)
     assert rows and all(SHIP not in content and DEMO in content for content in rows), rows
+    assert all(SHIP not in content for content in meetings.kept(gone))
     assert status["unattributed"] == UNATTRIBUTED_CLAUSE
     assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]
 
@@ -271,7 +279,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
         {"org": org, "namespace": ns, "source_uri": gone},
     )
     assert deleted["deleted"] is True, deleted
-    assert any(SHIP in content for content in meetings.rows(gone))
+    assert any(SHIP in content for content in meetings.kept(gone))
 
     started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
     status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
@@ -279,6 +287,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
     assert meetings.rows(gone) == []
+    assert all(SHIP not in content for content in meetings.kept(gone))
 
 
 # A thread of Ana and Ben, as a chat source of the namespace keeps it and as a mirrored

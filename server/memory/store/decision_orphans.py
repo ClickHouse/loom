@@ -8,7 +8,10 @@ the orphaned purge's mark: a key whose edge carries it is left out, so a purged 
 the count at once. No edge address or source is read, so a decision whose source was
 removed, or one a narrowing moved or copied into the mirror, is orphaned by the same test.
 Under the Postgres memory authority the statements read ClickHouse's copy of the records
-and heads, as the decision cascade does."""
+and heads, as the decision cascade does. Each scans the mirror by name, and a merged
+granule at the edge of its rows can hold rows of a derived shadow sorted beside it, so each
+holds the request's store figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`)."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import request_work
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, ORPHANED_CAUSE
@@ -75,6 +79,7 @@ def _params(org: str, mirror: str) -> dict[str, Any]:
 async def exists(org: str, mirror: str, *, ch: _CHClient | None = None) -> bool:
     """Whether `mirror` holds an orphaned decision: one row of the predicate, with no sort
     or count; its join and its set of marked keys are still read in full."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         f"SELECT 1 AS found FROM ({_ORPHANED}) LIMIT 1", _params(org, mirror)
     )
@@ -86,6 +91,7 @@ async def count(
 ) -> tuple[int, datetime | None]:
     """How many of the first `limit` orphaned decisions of `mirror`, oldest written first,
     there are, and when the oldest was last written (None for none)."""
+    await request_work.withhold_store_parts_in(org)
     row = await (ch or _default_client()).query_one(
         f"""SELECT count() AS n, minOrNull(updated_at) AS oldest
         FROM ({_ORPHANED}
@@ -101,6 +107,7 @@ async def ids(
 ) -> list[tuple[str, str]]:
     """The first `limit` orphaned decisions of `mirror` in memory-id order, each as
     (memory id, key)."""
+    await request_work.withhold_store_parts_in(org)
     rows = await (ch or _default_client()).query_all(
         f"{_ORPHANED}\nORDER BY memory_id\nLIMIT {{limit:UInt32}}",
         {**_params(org, mirror), "limit": limit},
