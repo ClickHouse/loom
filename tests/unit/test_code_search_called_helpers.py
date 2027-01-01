@@ -445,7 +445,9 @@ async def test_a_refusal_during_an_optional_read_reaches_the_caller() -> None:
 )
 async def test_a_parameter_can_hide_a_same_file_declaration(parameter: str) -> None:
     repo = _Packets()
-    repo.root["content"] = repo.root["content"].replace("bytes: number[]", f"bytes: number[], {parameter}")
+    repo.root["content"] = repo.root["content"].replace(
+        "bytes: number[]", f"bytes: number[], {parameter}"
+    )
     result = await _find(repo)
     assert not any(u.via == "connectivity" for u in result.pool)
     assert not repo.reads
@@ -453,7 +455,9 @@ async def test_a_parameter_can_hide_a_same_file_declaration(parameter: str) -> N
 
 async def test_a_helper_can_bind_its_own_parameter() -> None:
     repo = _Packets()
-    repo.defs[1]["content"] = repo.defs[1]["content"].replace("offset()", "offset(framed = fallback)")
+    repo.defs[1]["content"] = repo.defs[1]["content"].replace(
+        "offset()", "offset(framed = fallback)"
+    )
     result = await _find(repo)
     assert not any(u.via == "connectivity" for u in result.pool)
 

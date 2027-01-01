@@ -8,7 +8,7 @@ from typing import Any
 
 from server.code.app.search import connectivity as graph
 from server.code.app.search.priors import _noise_path, query_names_file
-from server.code.app.search.python_bindings import function_bindings
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.index.state import IndexState
@@ -79,7 +79,7 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> _Sites:
     if len(children) != 1:
         return set()
     child = children[0]
-    bindings = function_bindings(fn)
+    bindings = binding_counts(ast.walk(fn))
     if bindings["self"] != 1 or bindings[child.name] != 1 or child.decorator_list:
         return set()
     if any(isinstance(n, ast.arg) for n in ast.walk(child)):
@@ -106,6 +106,8 @@ def _nested_sites(unit: CodeUnit, lines: list[str]) -> _Sites:
                 and isinstance(method.value, ast.Name)
                 and method.value.id == "self"
             ):
+                if writes_attribute(ast.walk(fn), {method.attr}):
+                    return set()
                 sites.add(
                     (f"{unit.symbol}::{child.name}", unit.start_line + call.lineno - 1, method.attr)
                 )
@@ -157,6 +159,32 @@ def _site(edge: _Row) -> tuple[str, int, str]:
     return edge["from_qualified_name"], edge["line"], graph._leaf(edge["to_qualified_name"])
 
 
+def _distinct_calls(rows: list[_Row]) -> list[_Row]:
+    """Corroboration from another tier is one call. Keep the compiler freshness check."""
+    found: dict[tuple[str, ...], _Row] = {}
+    for edge in rows:
+        key = (
+            edge["from_symbol_id"],
+            edge["to_symbol_id"],
+            edge["path"],
+            str(edge["line"]),
+            edge["from_qualified_name"],
+            edge["to_qualified_name"],
+            edge["edge_kind"],
+        )
+        previous = found.get(key)
+        if previous:
+            if _indexed_commit(previous["indexed_commit"]) != _indexed_commit(
+                edge["indexed_commit"]
+            ):
+                raise graph._Gap("stale call")
+            if {previous["tier"], edge["tier"]} != {"treesitter", "scip"}:
+                return rows
+        if not previous or edge["tier"] == "scip":
+            found[key] = edge
+    return list(found.values())
+
+
 async def _steps(
     repo: CodeRepo, org: str, ns: str, root: str, sites: _Sites, nested: bool
 ) -> list[_Row]:
@@ -177,6 +205,7 @@ async def _steps(
         )
         if len(rows) > _SITES:
             raise graph._Gap("edge limit")
+        rows = _distinct_calls(rows)
         matches = [e for e in rows if _site(e) in sites] if nested or not hop else rows
         if len(matches) != 1:
             return [] if nested else path

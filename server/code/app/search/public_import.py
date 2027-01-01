@@ -18,7 +18,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search.priors import _noise_path, asks_for_implementation
-from server.code.app.search.python_bindings import binding_counts, identity_check
+from server.code.app.search.python_bindings import binding_counts, identity_check, writes_attribute
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
@@ -107,27 +107,9 @@ def _changes_export(
     # An initializer can call a function that replaces a helper or marker.
     # Check explicit writes through any alias, but a dynamic setter in an
     # unrelated function need not change the module.
-    for node in ast.walk(tree) if bindings is None or related else scope:
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            and node.attr in names
-        ):
-            return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, (ast.Name, ast.Attribute))
-            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
-            in ("setattr", "delattr")
-            and len(node.args) >= 2
-            and (
-                node.args[1].value in names
-                if isinstance(node.args[1], ast.Constant)
-                else not related
-            )
-        ):
-            return True
-    return False
+    return writes_attribute(
+        ast.walk(tree) if bindings is None or related else scope, names, dynamic=not related
+    )
 
 
 def _explicit_module(path: str, source: str, name: str, names: set[str]) -> str | None:
