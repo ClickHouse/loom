@@ -150,6 +150,24 @@ def _base(ranked: list[CodeUnit], scope: str) -> tuple[str, CodeUnit] | None:
     return f"{module}::{match[1]}", outline
 
 
+def _class_rebinding(ranked: list[CodeUnit], selected: list[int]) -> bool:
+    # Method bodies are separate chunks. A class outline retains assignments
+    # but can have incomplete signatures, so it need not parse as Python.
+    names = {ranked[i].symbol.rpartition("::") for i in selected}
+    for row in ranked:
+        if row.kind != "class_skeleton" or row.path != ranked[0].path:
+            continue
+        for parent, _, name in names:
+            if unnumbered(row.symbol) != parent:
+                continue
+            if row.elided or len(row.body) > _BODY_CHARS:
+                return True
+            target = rf"\b{re.escape(name)}\b"
+            if re.search(rf"{target}\s*(?:[,:=]|[-+*/%&|^@<>]+=)|\bdel\s+{target}", row.body):
+                return True
+    return False
+
+
 def _unchanged(
     ranked: list[CodeUnit], methods: dict[str, list[int]], chain: list[_Function]
 ) -> bool:
@@ -189,7 +207,7 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
     key = _question(root, fn, owner, query)
     if key is None:
         return ()
-    base = _base(ranked, scope) if key else None
+    base = _base(ranked, scope)
     methods: dict[str, list[int]] = {}
     words = set(re.findall(r"\w+", query)) - {name}
     for i, unit in enumerate(ranked[1:], 1):
@@ -204,7 +222,13 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
             return ()
         if unit.path != root.path:
             continue
-        if parent == scope or (base and parent == base[0]):
+        # A base constructor can override even a method defined in this class.
+        inherited = (
+            base
+            and parent == base[0]
+            and (key or leaf in {"__init__", "__getattribute__", "__setattr__"})
+        )
+        if parent == scope or inherited:
             if leaf in words:
                 return ()
             methods.setdefault(leaf, []).append(i)
@@ -236,6 +260,7 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
             return ()
         if unit.symbol != f"{scope}::{fn.name}" and (
             not base
+            or (fn.name.startswith("__") and not fn.name.endswith("__"))
             or unit.end_line >= base[1].start_line
             or re.search(rf"\b{re.escape(fn.name)}\b", base[1].body)
         ):
@@ -246,4 +271,6 @@ def select_receiver(ranked: list[CodeUnit], query: str) -> tuple[int, ...]:
         chain.append(fn)
         if key:
             break
-    return tuple(selected) if len(selected) > 1 and _unchanged(ranked, methods, chain) else ()
+    if len(selected) == 1 or _class_rebinding(ranked, selected):
+        return ()
+    return tuple(selected) if _unchanged(ranked, methods, chain) else ()

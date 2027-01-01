@@ -267,6 +267,50 @@ def test_an_instance_override_in_the_constructor_can_hide_a_method() -> None:
     assert select_receiver(rows, _QUESTION) == ()
 
 
+@pytest.mark.parametrize("inherited", [False, True])
+def test_a_rebinding_in_the_declaring_class_hides_the_old_method(inherited: bool) -> None:
+    rows = _signed() if inherited else _parts()
+    name = "should_refresh" if inherited else "collect"
+    rows.append(
+        CodeUnit(
+            path=rows[0].path,
+            start_line=2,
+            end_line=18 if inherited else 38,
+            symbol="src.message::Packet",
+            kind="class_skeleton",
+            body=f"class Packet:\n    def {name}(self):\n    # …\n    {name} = replacement",
+        )
+    )
+    assert select_receiver(rows, _SETTING if inherited else _QUESTION) == ()
+
+
+def test_a_base_constructor_can_replace_a_subclass_method() -> None:
+    rows = _parts()
+    rows.append(
+        CodeUnit(
+            path=rows[0].path,
+            start_line=8,
+            end_line=38,
+            symbol="src.message::Packet",
+            kind="class_skeleton",
+            body="class Packet(Base):\n    def render_text(self):\n    def collect(self):",
+        )
+    )
+    assert select_receiver(rows, _QUESTION) == (0, 4, 2)
+    rows.append(
+        _method("__init__", 4, "    def __init__(self): self.collect = other", owner="Base")
+    )
+    assert select_receiver(rows, _QUESTION) == ()
+
+
+def test_a_private_method_in_the_base_has_a_different_mangled_name() -> None:
+    rows = _signed()
+    for row in (rows[0], rows[-1]):
+        row.symbol = row.symbol.replace("should_refresh", "__should_refresh")
+        row.body = row.body.replace("should_refresh", "__should_refresh")
+    assert select_receiver(rows, _SETTING) == ()
+
+
 def test_a_second_class_with_the_same_name_makes_the_owner_uncertain() -> None:
     rows = _parts()
     rows.append(
