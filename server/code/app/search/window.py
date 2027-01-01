@@ -28,6 +28,7 @@ from server.code.app.search.related_methods import (
     place_python_operations,
     place_related,
 )
+from server.code.app.search.script_assignments import reserve_methods
 from server.code.app.search.script_options import uses_options
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
@@ -169,6 +170,9 @@ async def _order_window(
         distinct=distinct,
         duplicates=duplicates,
     )
+
+    if allow_forwarded and not refillable and not path_prefix:
+        await reserve_methods(st, ranked, query, duplicates)
 
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
