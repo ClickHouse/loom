@@ -554,7 +554,7 @@ async def test_an_evidence_read_under_one_agent_and_any_session_lists_that_rows_
                 return [x for x in links if x["memory_id"] == params["mid"]]
             if "FROM loom.memory FINAL" in sql:
                 hit = await self.query_one(sql, params)
-                return [] if hit is None else [{**hit, "mid": str(hit["memory_id"])}]
+                return [] if hit is None else [hit]
             return []
 
     async def _get(identity: Identity, memory_key: str, **kw: Any) -> MemoryRow | None:

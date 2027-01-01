@@ -832,6 +832,10 @@ name, which a move's tombstone or a row the purge read there records, or the nam
 move of decisions copied the edge from) counts for no caller. The `deleted` edges a
 decision move's own clean-up writes (cause `moved`, `lineage.MOVED_CAUSE`) count for no
 caller either: the decision lives on in another namespace, or held no row here already.
+A key keeps one address-less row per document namespace, and the clean-up writes none
+where that row records an earlier decision at the key purged for good, so that deletion
+still counts. A move copies no `deleted` edge, so the namespace it writes to counts none
+of the deletions made where it read: each counts once, in the namespace where it happened.
 
 A caller whose scope leaves no row of the namespace out counts every other edge, those
 whose decision has no row to judge under either name included: an earlier incarnation's at
@@ -2440,7 +2444,8 @@ what an earlier one left.
   at a time; the search documents and a long value's chunks through the paths that write
   their index copies; the proposals, their record JSON restamped as the records' are; the
   review records, lexical statistics, reinforcement row, pending re-derivations and
-  reference rows; the edges, with `scope` emptied and `doc_namespace` kept; and last every
+  reference rows; the edges but the `deleted` ones, with `scope` emptied and
+  `doc_namespace` kept; and last every
   extractor record of the key with its record id, status, validity and field rows, the
   record's `scope` and `origin_item` emptied (`records.copy_records`; under the Postgres
   authority the key's record lock is taken in both namespaces, the head copied as the
@@ -2484,18 +2489,25 @@ what an earlier one left.
   neither, for the next call to wait and check again. A request filed since the copy stops
   the purge (`decision_purge.AsksLeft`); the move copies the key's requests written since
   the stamp into the namespace, each labelled ask's label recorded there first, and purges
-  again. That copy draws a stamp of its own first, as the move does, and once it lands the
-  key's stamp is raised to it: a request it copied that the namespace lacks later was
-  deleted there since, as a redaction deletes one, and is not brought back. A
-  `closed` decision, which a reader of the mirror's open changes writes once the memory
-  settled the change or is gone, is the mirror's verdict against its own head: it is
+  again. A `closed` decision, which a reader of the mirror's open changes writes once the
+  memory settled the change or is gone, is the mirror's verdict against its own head: it is
   neither counted nor copied, and the namespace reaches its own. A request written before
-  the stamp was in the mirror for the copy, so the namespace lacks it only where a
-  redaction there, which takes no lease either, deleted it since, and the move does not
-  bring it back. The move keeps its stamp in the control state (`loom.control_state`, key
-  `decision_move_stamp:<org>/<memory id>`, holding the mirror's name and the stamp) from
-  before its copy until the purge is confirmed, the copy is removed or the key is found
-  `gone`, and raises and deletes only the stamp it stored; the org's deletion deletes any
+  the stamp was in the mirror for the copy, so the namespace lacks it only where a redaction
+  there, which takes no lease either, deleted it since, and the move does not bring it back.
+  Under ClickHouse alone the move copies the requests inside the fence a forget takes over
+  the mirror, which holds their writes back, and raises the mirror's stamp to one drawn
+  after the copy, and each carry does the same (`decision_purge.copied_stamp`): no request is versioned between a copy and
+  its stamp, so one a copy brought that a redaction in the namespace deleted since is not
+  brought back. Under the Postgres authority, where a request takes no fence, a carry draws
+  its stamp before its copy, as the move does, and a request written in the mirror between a
+  stamp and its copy, which the copy brought, is carried back once a redaction in the
+  namespace deleted it: the redaction keeps no record of the requests it deleted. A raise
+  bounds the checks of the mirror's requests alone, and the removal of a copy checks the
+  namespace's from the move's own stamp (below). The move keeps its stamp in the control
+  state (`loom.control_state`, key `decision_move_stamp:<org>/<memory id>`, holding the
+  mirror's name, the stamp and each store's raise) from before its copy until the purge is
+  confirmed, the copy is removed or the key is found `gone`, and raises and deletes only the
+  stamp it stored; the org's deletion deletes any
   left, under the Postgres authority in the ClickHouse control state too
   ([deleting an org](cells.md#deleting-an-org)), and the removal that ends the org's move
   to another cell deletes them there ([removal](cells.md#removal)). A key whose stamp is
@@ -2537,14 +2549,18 @@ what an earlier one left.
   holds of the key: a copy keeps both and every other write draws them afresh, and the two
   stores' stamps say nothing of which write came last. Any other head is a write made
   there since the copy, which keeps its rows; where it finds only the copy's edges, the
-  removal writes those `deleted` and purges nothing, since the purge would take that
-  write's rows. A change request an agent filed in the namespace on the copy since the
-  move's stamp, whose head serves it there, is carried back to the mirror, where the
-  decision stays, before the removal's deletes run, as the mirror's purge carries one the
-  other way, and raises the stamp as that carry does. The move's stamp stays stored while
-  its copy is left, and the removal a later widening makes carries with the stamp; with
-  none stored that removal carries none, and a copy holding a request the mirror lacks is
-  left there, as is that request.
+  removal writes those `deleted` and purges nothing, since the purge would take that write's
+  rows. A change request an agent filed in the namespace on the copy since the move's stamp,
+  whose head serves it there, is carried back to the mirror, where the decision stays,
+  before the removal's deletes run, as the mirror's purge carries one the other way, and
+  raises the namespace's stamp as that carry raises the mirror's. This check counts from the
+  move's own stamp, drawn before the copy, whatever a carry out of the mirror raised the
+  mirror's to, so an ask filed on the copy below that raise is carried too. A request
+  written in the mirror between the move's stamp and its copy, which the copy brought here
+  and a redaction in the mirror deleted since, is carried back with them. The move's stamp
+  stays stored while its copy is left, and the removal a later widening makes carries with
+  the stamp; with none stored that removal carries none, and a copy holding a request the
+  mirror lacks is left there, as is that request.
   A key that holds other decisions' history, records or edges with no row of
   theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
   own earlier move left there, and only while it holds no head but the copy that move
@@ -2565,9 +2581,10 @@ what an earlier one left.
   purge and to its removal of the decision's own copy at another key
   (`decision_moves.remove_moved`), which carries with it and leaves it stored. Each checks
   and carries the requests of every memory id of the decision, whichever its key holds: a
-  carry raises the stamp, which then stands for each id a later key counts from it. It
-  deletes the stamp, as their carries raised it, only once every key is clear, so a key
-  left `busy` finds it at a later run. The purge is confirmed only once none is left; each
+  carry raises the stamp's raise for the mirror, which then stands for each id a later
+  key's check of the mirror counts from it. It deletes the stamp, as their carries raised
+  it, only once every key is clear, so a key left `busy` finds it at a later run. The
+  purge is confirmed only once none is left; each
   link another decision holds to the key is dropped, and the key stays `busy` while one
   still names it or its holders cannot be read, since the decision moved there next would
   be named by it. Such leftovers are no live decision's: a removal not confirmed

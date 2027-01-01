@@ -1,7 +1,6 @@
-"""The envelope of a paged read's cursor that is bound to its request's filters
-(`knowledge.search` by date, `knowledge.catalog`, `code.agent_sessions`,
-`code.session_timeline`, `session.receipt`, `session.list`): URL-safe base64 of JSON
-`{"v": 1, <the read's own fields>, "f": <the filters digest>}`. Pure: no I/O.
+"""The envelope of a paged read's cursor that is bound to its request's filters: URL-safe
+base64 of JSON `{"v": 1, <the read's own fields>, "f": <the filters digest>}`. Pure: no
+I/O.
 
 A cursor holds a position and a digest, never a scope: each read works out what a page
 may read from the token on every page, so a forged position reads nothing its caller
@@ -83,7 +82,9 @@ def unpack(
     try:
         raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
         fields = json.loads(raw.decode())
-    except (binascii.Error, ValueError):  # not base64, not UTF-8 or not JSON
+    # Not base64, not UTF-8, not JSON, or JSON nested deeper than the decoder recurses,
+    # which a long enough bound lets through.
+    except (binascii.Error, ValueError, RecursionError):
         raise CursorInvalidError(f"{_RESTART} The cursor cannot be decoded.") from None
     if not isinstance(fields, dict):
         raise CursorInvalidError(f"{_RESTART} The cursor cannot be decoded.")

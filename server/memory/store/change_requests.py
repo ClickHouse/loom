@@ -277,20 +277,20 @@ async def not_held_in(
     held_in: str,
     memory_ids: Collection[str],
     *,
-    since: int | Mapping[str, int],
+    since: Mapping[str, int],
     ch: _CHClient | None = None,
 ) -> set[str]:
     """The memory ids of `memory_ids` with an ask or a decision in `namespace`, at a version
-    newer than `since` (one for every id, or by memory id, 0 for one it leaves out), that
+    newer than the id's stamp in `since` (0, every row, for one it leaves out), that
     `held_in` holds at no version as new: what a decision purge of `namespace`, which takes
     every row of the ids, would delete that `held_in` lacks, of the rows written since the
-    move's stamp (0 for every row). `held_in` is the store the decision moves to, or, for
-    the removal of a move's copy, the one it stays in. A row `held_in` holds newer stands
-    over it there. Read with sequential consistency, as the purge's deletes follow it."""
+    move's stamp. `held_in` is the store the decision moves to, or, for the removal of a
+    move's copy, the one it stays in. A row `held_in` holds newer stands over it there.
+    Read with sequential consistency, as the purge's deletes follow it."""
     if not memory_ids:
         return set()
     ids = sorted(set(memory_ids))
-    sinces = [since.get(i, 0) if isinstance(since, Mapping) else since for i in ids]
+    sinces = [since.get(i, 0) for i in ids]
     params = {"org": org, "ns": namespace, "to": held_in, "ids": ids, "sinces": sinces}
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(

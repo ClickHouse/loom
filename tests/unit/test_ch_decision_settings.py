@@ -2821,7 +2821,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
     )
     await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
-    await change_request_store.not_held_in("acme", "team-items", "team", ["m1"], since=1, ch=c)
+    await change_request_store.not_held_in(
+        "acme", "team-items", "team", ["m1"], since={"m1": 1}, ch=c
+    )
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2853,20 +2855,24 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
         [], 0, {str(head.memory_id)}
     )
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
     mid = str(head.memory_id)
 
     @asynccontextmanager
-    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
-        raise lease_writes.FenceUnavailableError("busy", kind="busy")
-        yield
+    async def open_fence(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        yield lambda _: None
 
-    # The carry's stamp finds the fence busy: it carries and raises no stamp.
+    async def unraised(*_: Any, **__: Any) -> None:
+        return None
+
+    # The fence that holds the change requests' writes back admits the copies, and their
+    # stamps are raised in the control state, which `test_decision_moves.py` checks.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(lease_writes, "fenced_many", busy)
-        stamps = m._Stamps("team-items", {mid: 1}, {"k": mid})
+        patch.setattr(lease_writes, "fenced_many", open_fence)
+        patch.setattr(m, "_raise_stamps", unraised)
+        await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="")
+        stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
-    assert (carried, stamps.since) == ({"k"}, {mid: 1})
+    assert carried == {"k"}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -4173,9 +4179,33 @@ async def _backlinks_evidence_links(client: _SettingsRecorder) -> None:
         assert await evidence_support.key_support_count("acme", "team", "k", ch=client) == 0  # type: ignore[arg-type]
 
 
+async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
+    """The reads the redacted operand sweep decides its walk and its delete by: the next
+    namespace that holds an operand, where none ends the walk, and a page of the walk: its
+    read of a namespace's keys, where a short one ends the namespace, the head read of
+    each key, which says whether the key's head still holds a redacted text, and the
+    count its delete runs on."""
+    from server.memory.store import reads, redaction
+    from server.memory.workers import redacted_operands
+
+    recorder: Any = client
+    await redaction.next_operand_namespace(("", ""), ch=recorder)
+    # A key with a version stored with no content hash: its operands stored with none.
+    key = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k", "stamped": ["0"]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(redaction, "_default_client", lambda: recorder)
+        patch.setattr(reads, "_default_client", lambda: recorder)
+        async with _reads_answer(client, [key]):
+            found, deleted = await redacted_operands._swept("acme", "ns", ("", "", "", ""))
+    assert ([held.memory_key for held in found], deleted) == (["k"], 0)
+    assert len(client.sent) == 4  # the namespace, the page's keys, the key's head, the count
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision narrowing reads": _decision_narrowing_reads,

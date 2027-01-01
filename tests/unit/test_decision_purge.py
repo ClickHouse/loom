@@ -760,6 +760,8 @@ async def test_a_moves_purge_deletes_no_change_request_the_other_store_lacks(
     deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
     assert not [step for step in world.log if step.startswith(deletes)]
     assert world.edge_writes == [] and world.released == [True]
+    # Under ClickHouse alone nothing was deleted, so nothing is announced gone.
+    assert ("announce" in world.log) == postgres
     # Last before the ClickHouse deletes: inside the fence, past the wait for content sends.
     fenced = [step for step in world.log if step.endswith("@fence")]
     assert fenced[-1] == "asks@fence"
@@ -843,7 +845,8 @@ async def test_a_purge_of_a_copy_beside_leftovers_with_a_content_send_left_delet
     ClickHouse deletes by memory id. Fails when the purge of a key beside leftovers, which
     drops the links to the key (no `moved_to`) and checks the copy's requests against the
     store the decision stays in (`asks_in`), checks them or runs a ClickHouse delete with
-    such a send left: the group answers unconfirmed, as a move's purge does."""
+    such a send left: the group answers unconfirmed, as a move's purge does, and announces
+    once the heads the authority's deletes took."""
     moved: list[str | None] = []
 
     async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **kw: Any) -> list[str]:
@@ -874,7 +877,7 @@ async def test_a_purge_of_a_copy_beside_leftovers_with_a_content_send_left_delet
     assert world.asks_read == []
     deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
     assert not [step for step in world.log if step.startswith(deletes)]
-    assert "announce" not in world.log and "residue" not in world.log
+    assert "residue" not in world.log and world.log.count("announce") == 1
     assert (moved, world.edge_writes, world.released) == ([], [], [True])
 
 
@@ -887,8 +890,10 @@ async def test_a_moves_purge_with_a_content_send_left_checks_and_deletes_nothing
     ends may land after the check of the requests the target lacks and go with the
     ClickHouse deletes by memory id, never carried, while its caller was told recorded.
     Fails when a decision move's purge (`asks_in`) checks the requests or runs a
-    ClickHouse delete, or announces the heads gone, with such a send left: the group
-    answers unconfirmed, and the next call, the send landed, waits, checks and deletes."""
+    ClickHouse delete with such a send left: the group answers unconfirmed, and the next
+    call, the send landed, waits, checks and deletes. Fails too when the heads the
+    authority's deletes took are not announced gone exactly once: the next call's read
+    finds none, so the call whose deletes took them announces them."""
 
     async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **__: Any) -> list[str]:
         return list(keys)
@@ -915,13 +920,54 @@ async def test_a_moves_purge_with_a_content_send_left_checks_and_deletes_nothing
     assert world.asks_read == []
     deletes = ("embeddings", "rows", "after_graph", "reviews", "heads_delete", "mutations")
     assert not [step for step in world.log if step.startswith(deletes)]
-    assert "announce" not in world.log and "residue" not in world.log
+    assert "residue" not in world.log
     assert world.edge_writes == [] and world.released == [True]
+    # The authority's deletes took the head: a later read finds none.
+    assert world.heads == {}
+    announced = world.log.count("announce")
     world.log.clear()
     assert await app.purge_keys(ORG, keys, **args) == keys
     assert world.asks_read == [("team", "docs", ["m-a"], {"m-a": 100})]
     fenced = [step for step in world.log if step.endswith("@fence")]
     assert fenced.index("sends@fence") < fenced.index("asks@fence") < fenced.index("rows@fence")
+    assert (announced, world.log.count("announce")) == (1, 0)
+
+
+async def test_a_moves_purge_whose_requests_are_left_announces_the_heads_it_took_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres a decision move's purge deletes the authority's heads before it
+    checks the change requests the target lacks. Fails when a group the check stops
+    (`AsksLeft`) does not announce the heads it took gone, or when the next call, whose
+    read finds none, announces them again: exactly one `memory.tombstoned` in all."""
+
+    async def erase_purged(org: str, ns: str, keys: list[str], *_: Any, **__: Any) -> list[str]:
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    monkeypatch.setattr(app.pg, "enabled", lambda: True)
+    world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m-a")}
+    world.incarnations = {"decision:a": {"m-a"}}
+    world.asks_left = {"m-a"}
+    args: dict[str, Any] = {
+        "identity": store.EXTRACTOR,
+        "lineage": True,
+        "cause": MOVED_CAUSE,
+        "pass_id": "p",
+        "vectors": "now",
+        "moved_to": "docs",
+        "asks_in": "docs",
+        "asks_since": {"decision:a": 100},
+    }
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(app.AsksLeft):
+        await app.purge_keys(ORG, keys, **args)
+    assert world.heads == {}
+    announced = world.log.count("announce")
+    world.asks_left = set()
+    world.log.clear()
+    assert await app.purge_keys(ORG, keys, **args) == keys
+    assert (announced, world.log.count("announce")) == (1, 0)
 
 
 async def test_a_key_the_named_ids_leave_out_counts_its_own(world: _World) -> None:
@@ -997,6 +1043,47 @@ async def test_a_moves_stamp_is_drawn_once_no_change_request_below_it_can_still_
         assert await app.request_stamp(ORG, "team") is None
     world.fence_fails = set(fence.gates)
     assert await app.request_stamp(ORG, "team") is None
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_copys_stamp_stands_for_every_request_the_copy_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A decision move raises a key's stamp to the one a copy of its change requests draws
+    (`copied_stamp`), and its next check counts only requests newer than it. Under
+    ClickHouse alone fails when the copy runs outside the forget fence of the namespace at
+    user id '-', which holds back every request's write, or the stamp is drawn before the
+    copy: a request versioned between the two would be in the copy, and once a redaction
+    deleted it at the target, carried back. Under Postgres, where a request takes no fence,
+    fails when the stamp is not drawn and the namespace's content sends waited out before
+    the copy, which would then miss a request below it. Fails too when it copies while the
+    fence is busy or a send is left, answering a stamp."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: postgres)
+
+    def next_version() -> int:
+        world.log.append(f"stamp{'@fence' if world.inside else ''}")
+        return 100
+
+    async def copy() -> None:
+        world.log.append(f"copy{'@fence' if world.inside else ''}")
+
+    monkeypatch.setattr(app, "next_version", next_version)
+    assert await app.copied_stamp(ORG, "team", copy) == 100
+    fence = app.refusals.forget_fence([{"org": ORG, "namespace": "team", "user_id": "-"}])
+    (taken,) = world.fences
+    assert (taken["names"], taken["gates"]) == (sorted(fence.names), fence.gates)
+    if postgres:
+        assert world.log == ["stamp@fence", "sends@fence", "copy"]
+        world.sends_left = [["row"]]
+        world.log.clear()
+        assert await app.copied_stamp(ORG, "team", copy) is None
+        assert "copy" not in world.log
+    else:
+        assert world.log == ["copy@fence", "stamp@fence"]
+    world.fence_fails = set(fence.gates)
+    world.log.clear()
+    assert await app.copied_stamp(ORG, "team", copy) is None
+    assert world.log == []
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:

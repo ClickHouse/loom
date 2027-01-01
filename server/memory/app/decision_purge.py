@@ -169,9 +169,9 @@ class AsksLeft(Exception):
     authority's deletes ran before the check, which follows the wait for the namespace's
     content sends. `ids`: each such key with every memory id whose requests count for it
     (those it holds, or those `purge_keys`'s `asks_of` names), for the caller to copy the
-    requests of before it calls again: a carry raises the key's stamp
-    (`decision_moves._raise_stamps`), which then stands for every request of those ids
-    below it."""
+    requests of before it calls again: a carry raises the key's stamp for this store's
+    checks (`decision_moves._raise_stamps`), which then stands for every request of those
+    ids below it."""
 
     def __init__(self, ids: Mapping[str, Collection[str]]) -> None:
         super().__init__(f"change requests not carried: {', '.join(sorted(ids))}")
@@ -311,16 +311,17 @@ async def purge_keys(
     decision under its list origin). `asks_in`: a namespace in which a group runs its
     ClickHouse deletes only while it holds every change request of its keys' ids written
     at a version newer than the key's stamp `asks_since` holds (a move's, drawn before its
-    copy or raised once a carry of the key landed; 0 for a key it leaves out, for every
-    one), else AsksLeft names the keys it lacks one of (`_asks_held`): the one a decision
-    move carries the keys to, or, for the removal of a move's copy, the one the decision
-    stays in. `asks_of`: the memory ids whose requests count for each key it names, in place
-    of those the key holds (a key it leaves out counts its own): a copy's decision's every
-    id, at a key that also holds other decisions' leftovers or whose copy holds only some of
-    its ids, so a carry that raises the decision's stamp stands for each id a later key
-    counts from it. `with_ids`: memory ids the caller found at each key beyond those its
-    versions and head hold, as records and edges keep them once a retention window took the
-    versions (`_purge_group`). Answers the keys confirmed."""
+    copy, or raised once a copy of the key's requests out of this namespace landed
+    (`copied_stamp`); 0 for a key it leaves out, for every one), else AsksLeft names the
+    keys it lacks one of (`_asks_held`): the one a decision move carries the keys to, or,
+    for the removal of a move's copy, the one the decision stays in. `asks_of`: the memory
+    ids whose requests count for each key it names, in place of those the key holds (a key
+    it leaves out counts its own): a copy's decision's every id, at a key that also holds
+    other decisions' leftovers or whose copy holds only some of its ids, so a carry that
+    raises the decision's stamp stands for each id a later key counts from it. `with_ids`:
+    memory ids the caller found at each key beyond those its versions and head hold, as
+    records and edges keep them once a retention window took the versions
+    (`_purge_group`). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -742,7 +743,8 @@ async def _purge_group(
     # The group's keys in parts whose keys, ids and record ids each fit one form field;
     # the deletes and the residue check bind one part at a time.
     parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
-    sends: list[content_deliveries.InFlight] = []
+    # The content sends left once the authority's deletes ran (None until they run).
+    sends: list[content_deliveries.InFlight] | None = None
     read = {i for held in ids.values() for i in held}
 
     async def deletes(uncertain: Uncertain) -> None:
@@ -788,8 +790,18 @@ async def _purge_group(
         await _unmoved(identities, held_at)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
-    if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
+    try:
+        fenced = await _fenced(org, namespace, rows, deletes, waiting="the group")
+    except AsksLeft:
+        if sends is not None:
+            # The authority's deletes took the heads: the next call's read finds none.
+            await _downgrade_and_announce(org, namespace, group, heads.values())
+        raise
+    if not fenced:
         return []
+    # On the call whose deletes ran, under Postgres the authority's, which took the heads
+    # whether or not this call confirms: a later call's read finds none to announce.
+    await _downgrade_and_announce(org, namespace, group, heads.values())
     if asks_in is not None and sends:
         # Its ClickHouse deletes did not run (`deletes`); the next call runs them.
         log.info(
@@ -800,7 +812,37 @@ async def _purge_group(
             org,
         )
         return []
-    await _downgrade_and_announce(org, namespace, group, heads.values())
+    return await _after_deletes(
+        org,
+        namespace,
+        identity,
+        parts,
+        ids,
+        identities,
+        names=names,
+        read=read,
+        sends=sends or [],
+        schemas=schemas,
+        by_id=with_ids is not None,
+    )
+
+
+async def _after_deletes(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    parts: Sequence[list[str]],
+    ids: Mapping[str, Collection[str]],
+    identities: Sequence[IdentityKey],
+    *,
+    names: Collection[str],
+    read: Collection[str],
+    sends: Sequence[content_deliveries.InFlight],
+    schemas: Sequence[str] | None,
+    by_id: bool,
+) -> list[str]:
+    """A group's steps once its deletes ran: the names its rows held pruned again, then,
+    with no content send left, its residue check (`_clean`): the keys with nothing left."""
     if names:
         # Again once the rows are gone: a purge of other keys beside this one, whose prune
         # ran while these rows held its names, left them to this one.
@@ -817,14 +859,7 @@ async def _purge_group(
         )
         return []
     return await _clean(
-        org,
-        namespace,
-        identity,
-        parts,
-        ids,
-        identities,
-        schemas=schemas,
-        by_id=with_ids is not None,
+        org, namespace, identity, parts, ids, identities, schemas=schemas, by_id=by_id
     )
 
 
@@ -975,15 +1010,15 @@ async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]
 
 async def request_stamp(org: str, namespace: str) -> int | None:
     """A version below which no change request of `namespace` is still on its way, for a
-    decision move to draw before its copy, or before a carry of the requests its purge
-    found missing (`purge_keys`'s `asks_since`), so the copy reads every request written
-    below it. A request draws its version once its write holds its place
-    (`change_requests.put`'s `admit`). Under ClickHouse alone that place is a stripe of the
-    namespace's scope, and the stamp is drawn inside the forget fence of the namespace at
-    user id '-', which takes every stripe. Under Postgres it is a content delivery row
-    committed before the version, and the stamp is drawn before the namespace's rows are
-    read and waited out (`_content_sends_left`). None when the fence is busy, an erasure
-    holds the org, or a send is left at the wait's end."""
+    decision move to draw before its copy (`purge_keys`'s `asks_since`), and under Postgres
+    for a carry of the requests its purge found missing to draw before its own
+    (`copied_stamp`), so the copy reads every request written below it. A request draws its
+    version once its write holds its place (`change_requests.put`'s `admit`). Under
+    ClickHouse alone that place is a stripe of the namespace's scope, and the stamp is drawn
+    inside the forget fence of the namespace at user id '-', which takes every stripe. Under
+    Postgres it is a content delivery row committed before the version, and the stamp is
+    drawn before the namespace's rows are read and waited out (`_content_sends_left`). None
+    when the fence is busy, an erasure holds the org, or a send is left at the wait's end."""
     drawn: list[int] = []
 
     async def draw(_: Uncertain) -> None:
@@ -991,10 +1026,41 @@ async def request_stamp(org: str, namespace: str) -> int | None:
         if not pg.enabled() or not await _content_sends_left(org, namespace):
             drawn.append(stamp)
 
-    rows = [{"org": org, "namespace": namespace, "user_id": "-"}]
-    if not await _fenced(org, namespace, rows, draw, waiting="the move"):
+    if not await _fenced(org, namespace, _all_stripes(org, namespace), draw, waiting="the move"):
         return None
     return drawn[0] if drawn else None
+
+
+async def copied_stamp(org: str, namespace: str, copy: Callable[[], Awaitable[None]]) -> int | None:
+    """Run `copy`, a copy of change requests of `namespace` into another store, and answer a
+    stamp below which every request of `namespace` is one the copy read, for a decision move
+    to raise the key's stamp to for the checks of `namespace` (`purge_keys`'s `asks_since`).
+    Under ClickHouse alone both run inside the forget fence of the namespace at user id '-',
+    which holds back every request's write, and the stamp is drawn after the copy: no
+    request versioned between the two exists, so one the other store lacks later below the
+    stamp was deleted there since. Under Postgres, where a request is a content send that
+    takes no fence, the stamp is drawn first (`request_stamp`), and a request versioned
+    between it and the copy's read is in the copy. None, with nothing copied, when the fence
+    is busy, an erasure holds the org or a send is left. Raises what `copy` raises."""
+    if pg.enabled():
+        stamp = await request_stamp(org, namespace)
+        if stamp is not None:
+            await copy()
+        return stamp
+    drawn: list[int] = []
+
+    async def step(_: Uncertain) -> None:
+        await copy()
+        drawn.append(next_version())
+
+    if not await _fenced(org, namespace, _all_stripes(org, namespace), step, waiting="the copy"):
+        return None
+    return drawn[0]
+
+
+def _all_stripes(org: str, namespace: str) -> list[dict[str, str]]:
+    """The row the forget fence takes every stripe of `namespace` for (user id '-')."""
+    return [{"org": org, "namespace": namespace, "user_id": "-"}]
 
 
 async def _asks_held(

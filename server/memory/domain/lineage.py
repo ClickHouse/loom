@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.datetimes import UNIX_EPOCH
-from server.core.naming import key_names
+from server.core.naming import other_key_name
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -112,7 +112,8 @@ ERASURE_CAUSE: Final = "erasure"
 # The cause of the `deleted` edges a decision move's own clean-up writes (`decision_moves`):
 # at the key a decision left, at a stray copy's key, and at the leftovers of a decision
 # whose rows were gone. The decision lives on in another namespace, or held no row
-# there already, so it was not deleted for good and no cascade count takes such an edge.
+# there already, so it was not deleted for good and no cascade count takes such an edge;
+# none is written over the `deleted` edge of a decision purged for good, which counts.
 MOVED_CAUSE: Final = "moved"
 # The control-state keys of the stamps decision moves keep (`decision_moves._keep_stamps`),
 # one a decision, `<prefix><org>/<memory id>`: an org's deletion deletes those of the org
@@ -161,7 +162,7 @@ def purged_label(head: Any) -> PurgedLabel:
     rows admits the other name."""
     namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
-        return (next(n for n in key_names(namespace) if n != namespace), ())
+        return (other_key_name(namespace), ())
     return (namespace, tuple(str(e) for e in column(head, "reach_removed") or ()))
 
 

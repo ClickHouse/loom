@@ -97,7 +97,7 @@ from tests.unit._field_class_world import (
     parties_world,
     requests_with_another_party,
 )
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
 from tests.unit.switch_state import switch_off, switch_stale
@@ -495,6 +495,7 @@ def _store(
     pinned: list[tuple[int, int]] | None = None,
     served: list[tuple[int, int]] | None = None,
     broad: list[tuple[str, int, int]] | Exception | None = None,
+    row_broad: dict[int, tuple[int, int]] | None = None,
     used: dict[int, int] | None = None,
     labelled: bool = True,
     guide: NamespaceGuideGetOutput | None = None,
@@ -529,7 +530,9 @@ def _store(
     value is read, `served` as (row number, days served on) with the most days first
     (the days the served-read log holds, whether or not they reach the day rule),
     `broad` as (key, readers, sessions) for each key the read record counts, the most
-    readers first, or the error that read raises,
+    readers first, or the error that read raises, and `row_broad` as the (readers,
+    sessions) of each row number whose receipts name one of its versions, where a row
+    left out takes the counts of its key (each row a key holds read by the same readers),
     `used` as the `used` labels of a row number inside the window, `labelled` as whether
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
@@ -670,6 +673,35 @@ def _store(
         ][:limit]
 
     monkeypatch.setattr(curator_status, "broad_readers", broad_readers)
+
+    async def row_readers(
+        org: str,
+        ns: str,
+        keys: list[str],
+        *,
+        window_days: int,
+        min_readers: int,
+        min_days: int,
+        limit: int,
+        statuses: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """The served rows stored under the namespace's own name at `keys`, each with the
+        counts of its own receipts."""
+        assert (window_days, min_readers, min_days) == (7, 3, 3)
+        assert tuple(statuses) == SERVED_STATUSES
+        by_key = {key: (readers, sessions) for key, readers, sessions in broad or []}
+        by_row = {_id(n): counts for n, counts in (row_broad or {}).items()}
+        counted = []
+        for r in live:
+            if r["memory_key"] not in keys or r["status"] not in statuses:
+                continue
+            if r.get("namespace", NS) != NS:
+                continue
+            readers, sessions = by_row.get(r["id"]) or by_key[r["memory_key"]]
+            counted.append(r | {"readers": readers, "sessions": sessions, "days": 0})
+        return counted[:limit]
+
+    monkeypatch.setattr(curator_status, "row_readers", row_readers)
 
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
@@ -1688,6 +1720,7 @@ _READS = (
     (store, "served_days"),
     (store, "served_days_of"),
     (curator_status, "broad_readers"),
+    (curator_status, "row_readers"),
     (store, "unpinned_ids"),
     (store, "pinned_rows"),
     (store, "shown_chars"),
@@ -2245,14 +2278,16 @@ async def test_a_breadth_candidate_takes_its_days_from_the_served_log(
         rows=live,
         # Rows 1 and 2 are below the day rule; the log holds nothing for row 4.
         served=[(1, 2), (2, 1)],
-        # `c` is held by two live rows, `d` was read by evaluations alone, `e` has two
+        # `c` is held by two live rows, each counting its own receipts: four readers
+        # read row 3 and two row 7. `d` was read by evaluations alone, `e` has two
         # readers and `f` is pinned.
-        broad=[("a", 5, 9), ("c", 4, 4), ("d", 3, 0), ("f", 3, 3), ("b", 2, 2), ("e", 2, 1)],
+        broad=[("a", 5, 9), ("c", 6, 6), ("d", 3, 0), ("f", 3, 3), ("b", 2, 2), ("e", 2, 1)],
+        row_broad={3: (4, 4), 7: (2, 2)},
         pinned=[(6, 40)],
     )
     pin = (await _status(sections=["pin"])).pin
     assert pin is not None and pin.partial is None
-    assert _pinnable(pin) == [("a", 2, 5, 9), ("d", 0, 3, 0)]
+    assert _pinnable(pin) == [("a", 2, 5, 9), ("c", 0, 4, 4), ("d", 0, 3, 0)]
     assert {i.code for i in pin.items} == {"served_often"}
     assert all(i.apply is not None and i.apply.op == "memory.pin" for i in pin.items)
 
@@ -2294,7 +2329,7 @@ async def test_more_broad_keys_than_the_scan_cap_say_breadth_unread(
     if over == "keys":
         broad = [("a", 5, 5), ("b", 4, 4), ("c", 3, 3)]
     else:
-        # Two keys, and three live rows under them.
+        # Two keys, and three live rows under them whose receipts count.
         live.append(_row(4, "b"))
         broad = [("a", 5, 5), ("b", 4, 4)]
     _store(monkeypatch, rows=live, served=[(3, 3)], broad=broad)
@@ -4544,13 +4579,15 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
 
 def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
     """One receipt of a read of `key` by the token subject `actor`; `user` and `session`
-    are the ones the read named, `op` its operation and `consumer` the client's name."""
+    are the ones the read named, `op` its operation, `consumer` the client's name and
+    `version` the version of the row it served, the one `_fact` writes unless given."""
     cols = {
         "ts": f"now() - toIntervalDay({days_ago})",
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
         "kind": f"'{kw.get('kind', 'memory')}'",
         "item_key": f"'{key}'",
+        "version": kw.get("version", "1"),
         "operation": f"'{kw.get('op', 'memory.search')}'",
         "actor": f"'{actor}'",
         "user_id": f"'{kw.get('user', '-')}'",
@@ -6867,7 +6904,8 @@ def _past_the_cap(cap: str) -> LocalCH:
     """Facts 1 and 2 at keys `k1` and `k2`, named under the namespace's name by what reaches
     the `cap`: a failed run, three days of the served-read log or three readers in the read
     record. Fact 1 is the namespace's own, and fact 2 is only held by a person's kept
-    version in the shadow under `_READ_SET`."""
+    version in the shadow under `_READ_SET`. The search documents' table is there, empty,
+    for the read of each row's readers."""
     named = {
         "failed keys": [_run("r1", "fail", ["k1", "k2"])],
         "served days": [_served_on(n, day) for n in (1, 2) for day in range(3)],
@@ -6880,6 +6918,7 @@ def _past_the_cap(cap: str) -> LocalCH:
         ddl("namespaces"),
         ddl("memory_served_daily"),
         ddl("read_receipts"),
+        *EMBEDDINGS,
         _fact(1, "k1"),
         _fact(2, "k2", ns=_SHADOW, label=_READ_SET),
         *named,

@@ -256,7 +256,9 @@ async def test_source_publication_takes_its_source_keys_write_fence(
     key_fence = write_fence.lease_name(rows.identity_key(head))
     async with refusals.source_publication(Replica([head]), source, "k"):
         held = set(memory_insert_keeper.keys)
-        assert key_fence in held and len(held) == 4
+        # The key fence, and a stripe of the organization, of the namespace under both
+        # names its keys are held under, and of the user.
+        assert key_fence in held and len(held) == 5
         assert _one_stripe_of_each_scope(held, [head])
     memory_insert_keeper.seed(key_fence, "a-value-writer")
     with pytest.raises(lease_writes.FenceUnavailableError):
@@ -325,7 +327,7 @@ async def test_uncertain_insert_keeps_every_key_fenced(memory_insert_keeper: Any
         await insert_memory_versions(batch, ch=LostAnswer(table))
     keys = {write_fence.lease_name(rows.identity_key(row)) for row in batch}
     held = set(memory_insert_keeper.keys)
-    assert keys <= held and len(held) == len(keys) + 3
+    assert keys <= held and len(held) == len(keys) + 4
     assert _one_stripe_of_each_scope(held, batch)
     with pytest.raises(lease_writes.FenceUnavailableError):
         await insert_memory_versions(batch[:1], ch=Replica(table))
@@ -484,10 +486,11 @@ async def test_memory_insert_respects_its_admission_deadline(
             await insert_memory_versions([row], ch=client)
     assert client.insert.await_count == int(admitted)
     # Key and consent admission share this deadline: one take holds the key fence and a
-    # stripe of each refusal scope.
-    assert taken[0][0] == write_fence.lease_name(rows.identity_key(row)) and len(taken[0]) == 4
+    # stripe of each refusal scope: the organization, the namespace under both names its
+    # keys are held under, and the user.
+    assert taken[0][0] == write_fence.lease_name(rows.identity_key(row)) and len(taken[0]) == 5
     assert len(taken) == (2 if stage == "retry" and admitted else 1)
-    expected_releases = 4 if stage == "take" or admitted else 0
+    expected_releases = 5 if stage == "take" or admitted else 0
     assert release.await_count == expected_releases
 
 

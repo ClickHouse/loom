@@ -208,7 +208,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
 
 
 @contextmanager
-def request_memos_apart(shared: str | None = None) -> Iterator[None]:
+def request_memos_apart(shared: str | None = None, *, seeded: bool = False) -> Iterator[None]:
     """Inside the block, each memo `set_current_auth` binds for the request is one of the
     block's own, and the request's are bound again at its end. A read inside starts from
     a copy of the fan-outs, the creator grants, the repository answers, the caller's
@@ -217,13 +217,14 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     running reads and locks; the item loads share the request's `ApartLoads`. For work
     whose reads the rows a caller may not read decide (a write's citation,
     `namespace_labels.citing`): no later read of the request takes an answer read
-    inside, so none runs fewer statements for it. With `shared`, the memos are those of
-    every block of the request under that name while it reads as one principal
-    (`request_work.kept_apart`): the first takes the copies, and the others, a block
-    inside one too, read and fill them. Their gate checks and item loads start from
-    copies of what the request judged (`GateChecks.seeded`, `ItemMemo.seeded`), and each
-    block entered from the request adds to the copies what the request judged since
-    (`_take_newer`), so a scope a block builds again loads and checks nothing the
+    inside, so none runs fewer statements for it. With `seeded`, the block's gate checks
+    and item loads start from copies of what the request judged (`GateChecks.seeded`,
+    `ItemMemo.seeded`), so a scope it builds again loads and checks nothing the request
+    judged. With `shared`, the memos are those of every block of the request under that
+    name while it reads as one principal (`request_work.kept_apart`): the first takes the
+    copies, and the others, a block inside one too, read and fill them. They are seeded,
+    and each block entered from the request adds to the copies what the request judged
+    since (`_take_newer`), so a scope a block builds again loads and checks nothing the
     request judged before the blocks or between them; nothing goes the other way."""
     held = None if shared is None else request_work.kept_apart(shared)
     auth, bound = current_auth_var.get(), namespace_labels.items_memo.get()
@@ -231,7 +232,7 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
     # for: `set_current_auth` binds a new one, and so does `renew_items_memo`.
     kept: _Copies | None = None if held is None else held.principal
     if kept is None or kept.auth is not auth or not (bound is kept.taken_from or bound is kept.own):
-        kept = _copies(auth, bound, seeded=held is not None)
+        kept = _copies(auth, bound, seeded=seeded or held is not None)
         if held is not None and bound is not None:
             held.principal = kept
     elif bound is kept.taken_from:

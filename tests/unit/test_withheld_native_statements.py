@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch
+from server.core import ch, label_scope
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import copy_freshness, lexical_leg, list_living, search
 from server.knowledge.app.copy_freshness import Withheld
@@ -38,6 +38,8 @@ from tests.unit.withheld_copies import SOURCE_ID
 
 ORG, NS, OTHER = "acme", "docs", "ops"
 T0 = datetime(2026, 3, 1, 9, 0, 0)
+# The plain filter of NS, which leaves out no draft (`document_drafts._served`).
+_PLAIN = label_scope.LabelScope(targets=(NS,))
 COPY = assigned_uri(SOURCE_ID, "doc-1")
 TAGGED = Withheld(org=ORG, tagged=frozenset({(NS, "source:wiki")}))
 UNREAD = Withheld(org=ORG, unread_native=frozenset({NS}))
@@ -217,10 +219,17 @@ STATEMENTS: dict[str, Call] = {
         ORG, [NS], limit=10, exclude=held.sql, ch=client
     ),
     "drafts of namespaces": lambda held, client: document_drafts.of_namespaces(
-        ORG, [NS], since=T0, limit=10, exclude=held.sql, ch=client
+        ORG, [NS], since=T0, limit=10, scope=_PLAIN, exclude=held.sql, ch=client
     ),
     "drafts of actor": lambda held, client: document_drafts.of_actor(
-        ORG, [NS], actor="agent:bot", since=T0, limit=10, exclude=held.sql, ch=client
+        ORG,
+        [NS],
+        actor="agent:bot",
+        since=T0,
+        limit=10,
+        scope=_PLAIN,
+        exclude=held.sql,
+        ch=client,
     ),
     "drafts open counts": lambda held, client: document_drafts.open_counts(
         ORG, [NS], exclude=held.sql, ch=client
