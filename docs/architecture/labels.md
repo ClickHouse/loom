@@ -1882,6 +1882,57 @@ A write's own head read takes the org check before the conflict check and the ke
 so what their scope adds is a hold under a scope that reads a label column where this
 replica's check has seen no label yet.
 
+A read of one document at an address first asks whether the namespace withholds the
+address (`copy_freshness.hidden`, `copy_freshness.served`), then reads the document
+`source_claims.served_document` serves (below): `knowledge.get`, at a past time too, the
+passages a run at a past time was served (`past_time.passages_as_served`),
+`knowledge.outline`, the chunks `knowledge.synthesize` reads of a document, both reads of a
+citation check (`citations.served_revision_heads`, `citations._compared`), the check of
+what a row every reader of the namespace reads may cite (`citations.first_unshared`), a
+proposal's document sources (`source_claims.served_document_heads`), a write's label of
+the documents it cites (`document_reads.readable_heads`) and a get's read of the address's
+drafts. Under a native withhold that check reads the tags at the address, and a withheld
+source's tag leaves the address out. Each of these readers passes the request's label
+scope of the target to the check; a write's label builds that scope only where a native
+withhold reads the tags. Where that scope's condition reads a label column, the tags are
+those of the one name whose head a read under the scope serves, as `served_document` picks
+it: of the target and the derived shadows the scope reads, the name whose head (`FINAL`) the
+condition admits, a live head before a deleted one, then the newest, then the target's. To
+them the check adds those of the target whenever the condition admits the target's head, a
+deleted one included (`documents.served_tags`). A name whose head the caller's labels hide
+gives none of its versions a say, and so does a shadow whose document the caller is not
+served: a tagged document there withholds nothing of the target's document served. The
+target's tags are those of every version, one the caller's labels hide included, so a
+document that carried a withheld source's tag stays withheld after an untagged revision,
+under its own name or moved to the shadow by a labelled revision that deleted the target's.
+A shadow's are those of the versions the condition admits: a version there the condition
+hides, of a label set the caller does not read or carrying a removal they do not hold, is
+served to them at no revision, so its tag withholds nothing of the shadow's document they
+read. The drafts of an address are the target document's, and the same check withholds them
+where `knowledge.get` withholds the address. The heads judged are the ones ClickHouse holds,
+as for the statements that leave held addresses out, and under the Postgres authority the
+authority's heads as well, read as `served_document` reads them
+(`documents._said_by_authority`): a name either gives a say has one, and each head the
+authority's judgement picks adds its own tags. So a revision Postgres committed and
+ClickHouse does not hold yet withholds what its own tags and the versions ClickHouse holds
+of the names it gives a say withhold, and what the head it replaces withholds: a readable
+revision over a hidden head with a tagged version below it keeps the address withheld, as
+the label-blind check withholds it, and so does a tagged first revision. The tags of a
+revision committed between the published one and the authority's head are in neither until
+it is published. The tags read reads every row of the scope's names in its range, hidden
+ones included, and the authority's head reads take the target's head whatever label columns it
+carries, so each of these readers holds the request's store figures back by the scope and
+the org before the check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline`
+and the chunks read before their first statement, and `knowledge.get` before it starts its
+reads of the address side by side. The request's time and the ledger row's
+`out_ch_share_wait_ms` and `out_ch_share_peak` still grow with the rows these reads take.
+Under a scope whose condition reads no label column, and for the other callers of the check,
+the hit filter of `knowledge.search` at a past time among them (`past_time._kept`), the tags
+are those of every row of the target at the address (`documents.tags_of`). The statements
+that leave the held addresses out of a search or a list (`documents.held_addresses_sql`)
+take the target's rows alone, a row the caller's labels hide among them, so a document of
+the shadow that carries a withheld source's tag is not left out there.
+
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
 request's scope of the target after the read: `source_claims.served_document`
@@ -1971,17 +2022,21 @@ are dropped, as in any read of a mirror.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
-(`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out
-answers before the reads that an address holding nothing goes on to, and those reads are
-the ones that hold: `knowledge.get`, at a revision or a past time too, `knowledge.outline`,
-the chunks `knowledge.synthesize` reads of a document and `GET /v1/knowledge.download` read
-no document at a withheld address. So the check holds the request's store figures back
-before its tags read, in an org that may hold a labelled row
+(`documents.tags_of`), counted, whatever label columns they carry, or, under a scope whose
+condition reads a label column that a reader of one document passes, of the versions of the
+names that scope's document is judged by (`documents.served_tags`, above), a hidden one of
+the target included. An address it leaves out answers before the reads that an address
+holding nothing goes on to, and those reads are the ones that hold: `knowledge.get`, at a
+revision or a past time too, `knowledge.outline`, the chunks `knowledge.synthesize` reads of
+a document and `GET /v1/knowledge.download` read no document at a withheld address. So the
+check holds the request's store figures back before its tags read, by the scope and the org
+where a reader passes one, as that reader held them
+(`request_work.withhold_store_parts_under`), else in an org that may hold a labelled row
 (`request_work.withhold_store_parts_in`), whichever reader calls it, and a hidden document
 at a withheld address answers with the figures of an address that holds nothing. A release
 or a purge of `knowledge.source.held` reads the held row its item id names before that
-check, whatever the caller may read of the row's document, and holds before that read by
-its scope of the namespace the row lives in (`documents.judged_scope`), as below.
+check, whatever the caller may read of the row's document, and holds before that read by its
+scope of the namespace the row lives in (`documents.judged_scope`), as below.
 
 A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
 in the namespace the source's documents live in. A held row carries the label set and
@@ -3261,9 +3316,11 @@ those reads label the item. When it stands, the label's declaration is `implicit
 An upload is labelled only where its copy is about to be written, so one answered
 `unchanged` or `over_cap` reads no run record, and one whose write is then refused
 (`over_budget`, a required suite) counts no declaration and stores no removal entry: its
-label's are stored once the write is judged and prepared. Whether a mirror's upload stores
-a copy depends on the copy the mirror holds, so its count is private work, which the
-mirror's scope keeps from every public metric to the end of the request. The token run's
+label's are stored once the write is judged and prepared, and a `put_batch` entry's right
+before the batch's bulk write, past its page fetches and embedding call. Whether a
+mirror's upload stores a copy depends on the copy the mirror holds, so its count is
+private work, which the mirror's scope keeps from every public metric to the end of the
+request. The token run's
 record is read for each copy written, never kept across uploads: a read recorded between
 two uploads labels the later one. A put of an original that asks for its bytes computes
 the label first, so a declaration the put would refuse is refused before the upload. An
@@ -4069,13 +4126,23 @@ for every live build to store labelled rows, and a removal for every build to ap
 (503 `rollout_incomplete`). Once the rows are in, the live version of each restored key
 under the other name (the shadow for a row restored into the target, the target for one
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
-key has one current version. The restore writes no incarnation. The payload of a build
-that does not run migration 420 has no label fields: a row of it takes the label of the
-stored version it matches, and any other row is written as the caller's content, as for
-any row no version or seal verifies (below). Such a build ignores the label fields and
-restores every row into the target unlabelled. So a snapshot holds labelled rows only once
-every live build runs the migration, and one taken since is restored only by a build that
-runs it, after a rollback too: no check sees a payload its client keeps
+key has one current version. A row the insert left out, because its key turned protected
+since the restore judged it, supersedes nothing. The versions under the other name are
+read whatever the caller may read, in one read, and split by the request's label scope of
+the target, which is read whatever they hold: one the caller is served is tombstoned on
+the request, and one it is not served the same way as private work
+(`labels.supersede_unserved`), so the request sends and counts what the same restore of
+keys with no such version does (**Supersede** in [one current version per
+key](#one-current-version-per-key)). A version a person pinned or verified stays, as does
+a kept one. A failure to tombstone a version the caller is served fails the restore, and
+one of a version it is not served is logged from no request and leaves that version for
+the key's next write. The restore writes no incarnation. The payload of a build that does
+not run migration 420 has no label fields: a row of it takes the label of the stored
+version it matches, and any other row is written as the caller's content, as for any row
+no version or seal verifies (below). Such a build ignores the label fields and restores
+every row into the target unlabelled. So a snapshot holds labelled rows only once every
+live build runs the migration, and one taken since is restored only by a build that runs
+it, after a rollback too: no check sees a payload its client keeps
 ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
 
 `loom instance export` exports the memories of each namespace and of its shadow, and in
@@ -4497,6 +4564,39 @@ after its review, quota, precondition, blacklist and conflict check, a `knowledg
 once the write is judged and prepared, so a write refused by then leaves none. A write only
 its commit refuses (a required suite, a deleted value) leaves them: a set no row carries
 serves nothing, and an entry only adds a predicate.
+
+Before either, `labels.record_write` (and `record_carried` and `record_removals` alike)
+reads the incarnation of every namespace the label's entries and removal entries name, in
+the statement that reads the target's (`namespace_labels.facts`). An entry whose
+incarnation is not its name's current one refuses the write 503 `derivation_pending`
+before anything of it is stored: its label was computed before an erasure of that name
+moved the incarnation, so no reader would hold the row, and the erasure's
+`label_reached.erase` step may already have read what the name reaches
+([erasure](#erasure)). A label of person entries alone reads the target's incarnation
+alone. A writer that stores the labels stored rows carry, an earlier incarnation's
+included, stores them as they are: a restore and its reconcile
+(`snapshot_rows.record_labels`, `restore_reconcile.record_carried_removals`) and a
+declassify rewrite (`declassify._rewrite`), whose rows keep their entries.
+
+A writer whose rows land long after its label was checked asks again right before their
+insert. A capture whose turns are stored apart checks their label after its model call,
+before their evidence rows (`labels.erased_since`), and its raw-turn chunks are checked
+after the embedding call, before their insert, against the entries of their label set
+(`labels.set_erased_since`), as a retry of a failed chunk write is: a turn's label that
+moved stores no evidence row and no chunk and notes `projection_skipped`, and the retry
+gives its failure up as `label_erased`. The chunks' set is read from this process's copy
+of the shadow's live sets, or alone by id when the copy lacks it
+(`namespace_labels.live_sets_by_id`). A set the shadow holds no more counts as moved: only
+an erasure deletes a set from a shadow (one of the shadow's target, of a person the set's
+entries name, or of the org), and no read serves a row of a deleted set. When the label
+state cannot be read right before the insert, the turns stored apart are skipped for good
+with `label state unread`, since an evidence row has no retry, and with no evidence ids
+the capture stores none of their raw-turn chunks either; a chunk check that cannot read
+it refuses retryable instead, so the capture records the failure and its retry stores the
+chunks once the state reads. A source worker's `put_batch` stores each entry's
+label state right before the bulk write stores its rows, past the page fetches and the
+embedding call (`SourceBatch.before_store`), so a moved entry refuses the batch there with
+nothing stored.
 
 Everything else the write decides runs on the target: its key lock, blacklist, conflict
 check, dedupe, policies and checks. The conflict check, dedupe and the pinned rows that
@@ -6948,11 +7048,12 @@ tombstoned one included.
   a crash or failure between the two leaves two live versions, which reads resolve by the
   served one; the reverse order could remove a version without its replacement. Every
   other write or delete that removes what a key, block, record or address holds under the
-  other name, but `namespace.restore` (**Residuals**, below), removes a row there the
-  caller is not served on the request, before its answer, as private work
-  (`labels.remove_unserved`): `memory.copy_to`, `memory.cross_promote`, a copy rule's
-  proposal, a share, `memory.restore`, `memory.record.write`, the working-memory writes
-  and deletes, `knowledge.delete` and `memory.delete` (**Delete** and **Restore**,
+  other name removes a row there the caller is not served on the request, before its
+  answer, as private work (`labels.remove_unserved`): `memory.copy_to`,
+  `memory.cross_promote`, a copy rule's proposal, a share, `memory.restore`,
+  `namespace.restore` ([snapshots](#snapshots-restores-and-transfers)),
+  `memory.record.write`, the working-memory writes and deletes, `knowledge.delete` and
+  `memory.delete` (**Delete** and **Restore**,
   below). It runs where the removal of a served row runs, before the answer, so no row
   written after the answer is at risk from it; a pass with no caller runs it as its own
   work. Its statements, under the Postgres authority its commits included, count in no
@@ -6980,8 +7081,9 @@ tombstoned one included.
   (`labels.key_pair`, `key_pairs` and `record_pair`, and `source_claims.document_pair`),
   `memory.set`'s read of its key, the working-memory writes' and deletes' reads of their
   block, the copies' and a copy rule's reads of the destination, and the reads of
-  `memory.consolidate`'s summary key, a move's version chain and the stewardship ops'
-  memory targets. Each holds the request's store figures back where the org may hold a row
+  `memory.consolidate`'s summary key, a move's version chain, `namespace.restore`'s
+  restored keys under the other name and the stewardship ops' memory targets. Each holds
+  the request's store figures back where the org may hold a row
   not every reader of its namespace reads, decided before the read and whatever it finds,
   in the read it goes through (`request_work.withhold_store_parts_in`, as in
   [reading labelled rows](#reading-labelled-rows)): its `Server-Timing` and ledger row
@@ -7048,6 +7150,13 @@ tombstoned one included.
   - **The 423 over a protected version.** Where only people change what a person pinned or
     verified, an agent's write that would replace such a version under the other name is
     refused 423 whether or not the agent is served that version (**Protect**).
+  - **`namespace.restore`'s `skipped_protected`.** Where only people change what a person
+    pinned or verified, `namespace.restore` leaves out a restored row whose key's head
+    under the row's own name such a person stands behind, and a restored fact row over
+    such a head under the other name unless the head under its own name is newer and
+    served, and counts each in its answer's `skipped_protected`, whether or not the caller
+    is served that head (`snapshot_rows.without_protected`, which reads both names
+    whatever the caller reads).
   - **A share's protection-rule read.** A share reads the namespace's protection rules for
     a version under the other name that a person stands behind, served or not
     (`protection_gate.refuse_early`), a statement its request counts.
@@ -7092,10 +7201,6 @@ tombstoned one included.
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there
     ([accepted](#every-rewrite-carries-them) with the move's rule).
-  - **`namespace.restore`'s supersede.** Once a snapshot's rows are in, the restore
-    tombstones each restored key's live head under the other name on the request, as
-    statements its call counts, whether or not the caller is served that head
-    (`snapshot_rows.supersede_other_names`).
   - **A consolidation's key.** `memory.consolidate` writes its summary at the model's key
     only when no live row the merge did not read holds that key under either name, one its
     caller cannot read included (`consolidate._summary_target`). Otherwise the summary
@@ -9021,8 +9126,49 @@ once, in `item_links`, less the versions a held document's wait row names, which
 release takes. An episode a hold keeps at its address is not counted: the requester
 reaches it. `erasure.status` answers the count as `derived_outside_scope`. An org admin's
 later erasure of the name erases those rows. A rerun recomputes the same rows whatever
-merged since, and the residue census counts the scope alone, since those rows live outside
-it.
+merged since, and the residue census does not count them, since the requester does not
+reach them.
+
+A write whose label was computed before the bump is refused once the incarnation moved
+([storing a labelled write](#storing-a-labelled-write)): it checks where it stores its
+label state, and a writer whose insert comes long after checks again right before the
+insert. A write that checked right before the bump can still store its row after the step
+read what the name reaches, and so can a restore, its reconcile or a declassify rewrite,
+which store the labels rows carry as they are, and a derivation (an embedding, a record, a
+summary) that read a reached row before the step deleted it and copies the row's label.
+So the namespace's residue census reads the reached rows again as the step reads them and
+counts those the request's plan admits that are still stored (`label_reach.residue`): the
+rows of each table the step erases from (`steps_labels.count_reached`), the document
+versions at an address no hold covers, and under the Postgres authority the heads
+(`steps_pg.count_pg_reached`), each as `label_reached:<table>`. A count fails the
+erasure's try and reopens `label_reached.erase`, whose next run erases them. An episode is
+not counted, since a version that stays may still carry its label. A row of such a write
+or derivation stored after the census stays once the erasure completed: that needs its
+check, or its read, and its insert further apart than the erasure's steps from the bump to
+the census. No reader holds its label, and it stays until
+`loom erasure-re-verify --completed-since` counts it for the completed erasure and, with
+`--resume`, runs the step again under the request's plan
+([maintenance](../operations/maintenance.md#erasure)), or a later erasure of the name
+erases it. A plan that names the label sets it admits fixes them when the erasure is
+requested (`labels.reach_plan`), so a late row stored under a set first stored after the
+request is outside it: the step, its census and the re-verify leave the row, which
+`derived_outside_scope`, counted by the step before it landed, does not count either, and
+it stays until an erasure whose plan admits its set.
+
+A document a content shard holds is reached by neither the step nor its census, though
+its head carries the label (`content.heads`, `label_scope.CONTENT_HEAD_TABLES`): the
+step's document legs take a cell document through the document steps, and a shard's
+document leaves only through that shard's own steps, under its namespace's writer leases
+and document keys ([content shards](content-shards.md)), which an erasure of another
+namespace does not take. Such a document stays, served to no one once the incarnation
+moved, until an erasure of its own namespace drops it.
+
+A capture's turns stored apart stay too: their evidence rows (`loom.memory_evidence`)
+carry no label column and are not among the tables the step reaches
+(`steps_labels.REACH_TABLES`), so an erasure of a name their label names erases the facts
+and the raw-turn chunks that copy them and leaves the turns, which no read serves once
+those facts are gone, until an erasure of the target's namespace, the session or the
+person.
 
 An erasure's counts take rows no reader is served whole: the shadow's rows of every label
 set, which each namespace and user step deletes and each census counts, the reached rows
@@ -9204,6 +9350,13 @@ later migration, a `namespace` or `namespace_list` erasure whose reach names ano
 namespace answers 503 `OVERLOADED`, reason `rollout_incomplete`, and starts no saga; one
 that reaches none runs at once. The reach is read from the label state, which outlives the
 rows an earlier erasure deleted, so such a name waits for the rollout too.
+
+The build before this one stores a write whose label names an earlier incarnation of a
+namespace, and its census does not count the reached rows, so while it serves a namespace
+erasure can complete beside such a row, served to no one. `loom erasure-re-verify
+--completed-since` from this build counts it, and with `--resume` erases it
+([rolling upgrades](rolling-upgrades.md), the rule on label entries an erasure
+replaced).
 
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries
