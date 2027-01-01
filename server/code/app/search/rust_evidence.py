@@ -24,6 +24,11 @@ _METHOD = re.compile(r"(?<![\w.])([a-z_]\w*)\.([a-z_]\w*)\(")
 _OUTPUT = re.compile(
     r"(?:\([^()]*\)\s*\.\s*|(?:\([^()]*\))?\s+(?:and(?: call)?|followed by)\s+)to_string\(\)"
 )
+_OTHER_FORMAT = re.compile(
+    r"[{}]|\b(?:fmt|debug|lowerhex|upperhex|lowerexp|upperexp|pointer|octal|binary|"
+    r"hex(?:adecimal)?|compare[ds]?|comparing|versus|vs|differ(?:s|ent|ence)?|same \w+ as)\b",
+    re.I,
+)
 _CALL = re.compile(r"(?<![.:\w])([a-z_]\w*)\(")
 _INERT = re.compile(r"""//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""")
 
@@ -103,13 +108,19 @@ class _Pool:
         crate = first.path.split("/")
         if "src" not in crate:
             return
-        prefix = "/".join(crate[: crate.index("src") + 1]) + "/"
+        prefix = first.path.rpartition("src/")[0] + "src/"
         paths: dict[str, str] = {}
         for u in hits:
             path = u.path
             if (
                 not path.startswith(prefix)
                 or path.startswith(prefix + "bin/")
+                or "src" in path[len(prefix) :].split("/")
+                # The library and the default executable are separate crates.
+                or (
+                    path != first.path
+                    and (path == prefix + "main.rs" or first.path == prefix + "main.rs")
+                )
                 or not path.endswith(".rs")
                 or not u.symbol
             ):
@@ -301,7 +312,7 @@ def select_rust(
         # Each formatter needs its own conversion on the result.
         factories = list(_ASSOCIATED.finditer(prose))
         if (
-            re.search(r"\b(?:fmt|debug)\b|[{}]", query, re.I)
+            _OTHER_FORMAT.search(query)
             or len(factories) != prose.count("to_string()")
             or not all(_OUTPUT.match(prose, m.end()) for m in factories)
         ):

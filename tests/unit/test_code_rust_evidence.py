@@ -146,6 +146,14 @@ async def test_an_ambiguous_callee_cannot_move() -> None:
     assert await _order(_state(), rows, _READ) == rows
 
 
+@pytest.mark.parametrize("index", [0, 5])
+async def test_library_and_binary_do_not_share_a_crate_root(index: int) -> None:
+    rows = _forwarded()
+    rows[index].path = "src/main.rs"
+    rows[index].symbol = rows[index].symbol.replace("crate::reader::", "crate::")
+    assert await _order(_state(), rows, _READ) == rows
+
+
 async def test_a_second_call_can_compare_the_fields_of_the_named_type() -> None:
     query = "Given a shop::Invoice, what does bill.same_id(&next) return? What does bill.eq(&next) return?"
     rows = [
@@ -352,6 +360,8 @@ async def test_a_pinned_definition_cannot_change_its_trait_on_the_second_hit() -
         "What does Ticket::issue().to_string() print compared with {:?}?",
         'What does Ticket::issue().to_string() print compared with "{:?}"?',
         'What does Ticket::issue().to_string() print compared with "{:#?}"?',
+        "Does Ticket::issue().to_string() produce the same text as LowerHex?",
+        "Does Ticket::issue().to_string() implement UpperExp?",
         "I used shop::Ticket::issue followed by to_string(). What does cache.read() return?",
         "Does shop::Ticket::issue followed by to_string() return the same value as format_text()?",
     ],
