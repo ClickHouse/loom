@@ -524,7 +524,7 @@ async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
     every: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
     parent = RowKey(NS, "bot", "-", "-", "k")
     await pg_memory.parent_heads(ORG, NS, [parent], ["k"], agent=None, run_id=None, **every)
-    await pg_memory.usage_rows(ORG, [NS], ["k"], **every)
+    await pg_memory.usage_rows(ORG, [NS], ["k"], agent=None, run_id=None, **every)
     assert len(calls) == 5
     for sql, args in calls:
         assert "?|" in sql and [ENTRY] in args and [NS] in args, sql

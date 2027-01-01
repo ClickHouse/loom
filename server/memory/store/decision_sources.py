@@ -487,12 +487,13 @@ async def set_edge_state(
     key's address-less row and deletes each edge's read version and older; with cause
     `erasure` (a purge the residue check confirmed) every edge of the keys goes, unless
     `left_there`: the purge left each key's rows under its other name, which the lineage
-    worker's residue pass finds by these `deleted` edges (`decision_residue`). The address-less row
-    records no label, or with `recorded_label`, a purge's, the one its key's edges record
-    (`_kept_labels`). A move's clean-up (cause `moved`) writes no address-less row where
-    that row holds a deletion the counts take, an earlier decision's purge for good, which
-    stays (`_COUNTED_DELETION_HELD`). Answers the edges written, read back: an edge
-    rewritten since its read is not, and the caller leaves it to its next read."""
+    worker's residue pass finds by these `deleted` edges (`decision_residue`). The
+    address-less row records no label, or with `recorded_label`, a purge's, the one its
+    key's edges record (`_kept_labels`). A move's clean-up (cause `moved`) writes no
+    address-less row where that row holds a deletion the counts take, an earlier
+    decision's purge for good, which stays (`_COUNTED_DELETION_HELD`). Answers the edges
+    written, read back: an edge rewritten since its read is not, and the caller leaves it
+    to its next read."""
     if not edges:
         return 0
     _read_copies(edges)

@@ -1,24 +1,25 @@
 """The residue of a decision purge in a namespace's derived shadow
-(docs/architecture/decision-lineage.md, "Residue in the derived shadow"): a purge that
-took a decision's rows under the namespace's name alone (a build that read no other name,
-or one confirmed before the purge took both names) wrote the key's edges `deleted` and
-left the rows a labelled write stored in the shadow. The lineage worker's pass finds such
-a row by the shadow's history and the key's edges, read on clickhouse-local, and purges it
-there as the purge of both names would, over fakes of the purge, the head read and the
-audit: a key with an edge standing, one a decision move wrote `deleted`, another
+(docs/architecture/decision-lineage.md, "Residue in the derived shadow"): a purge that took
+a decision's rows under the namespace's name alone (a build that read no other name, or one
+confirmed before the purge took both names) wrote the key's edges `deleted` and left the
+rows a labelled write stored in the shadow. The lineage worker's pass finds such a row by
+the shadow's history and the key's edges, read on clickhouse-local, and purges it there as
+the purge of both names would, over fakes of the purge, the head read and the audit: a key
+with an edge standing, one a decision move wrote `deleted` with no mark, another
 incarnation's and a row written in the last hour are no residue; a served row a person
 stands behind stays unless a provider's terms or the orphaned purge took the decision; a
-served row whose author is not read waits; a purge is put off while the mutation tables
-are behind, goes over the head version the pass judged and leaves a key written since;
-each head the purge took is audited under its row's label; the page's cursor and the leg's
-schedule; a purge of the cascade or the expiry that keeps a restored row there marks its
-edges, and the turn keeps that row while it is served and takes it once it is tombstoned,
-rejected or gone; a key whose head there is a move's tombstone is judged by its row under
-the namespace's name where the memory lives on there, and otherwise as a delete's
-tombstone."""
+served row whose author is not read waits; a purge is put off while the mutation tables are
+behind, goes over the head version the pass judged and leaves a key written since; each head
+the purge took is audited under its row's label; the page's cursor and the leg's schedule; a
+purge of the cascade, the expiry or a move that keeps a row there marks its edges with why,
+and the turn keeps a restored row while it is served, takes it once it is tombstoned,
+rejected or gone, and takes one whose pin was removed; a key whose head there is a move's
+tombstone is judged by its row under the namespace's name where the memory lives on there,
+and otherwise as a delete's tombstone."""
 
 from __future__ import annotations
 
+import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -38,6 +39,7 @@ from server.memory.app import decision_cascade as dc
 from server.memory.app import (
     decision_cascade_acts,
     decision_lineage,
+    decision_moves,
     decision_purge,
     decision_rederive,
     decision_residue,
@@ -70,6 +72,9 @@ M1, M2, M3, M4, M5, M6, M7, M9 = (f"00000000-0000-0000-0000-0000000000a{i}" for 
 OLD = 1_700_000_000_000_000_000
 # when a move stored a row of the shadow under the namespace's name
 MOVED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+# the real reads and purge the harness fakes, for the cases that run them
+CONTENT_AUTHORS_OF = decision_lineage.content_authors_of
+PURGE_KEYS = decision_purge.purge_keys
 
 
 def _version(
@@ -161,16 +166,17 @@ class _Clock:
 
 
 class _Pass:
-    """One namespace's turn of the lineage worker over the shadow's history and the
-    key's edges on clickhouse-local, the backfill and the cascade's candidates standing
-    in for none, and fakes of what the pass reads of the heads (`heads` in the shadow,
-    `here` under the namespace's name) and authors, of the purge under the key's other
-    name and of both names, of the derived purge, of the redaction of a version and of the
-    audit it writes. `moved`: the keys whose head a write moved since the pass read it,
-    which the purge answers with HeadsMoved; `stuck`: those whose rows the purge leaves (a
-    busy fence), unconfirmed; `raising`: those whose purge raises once their rows are
-    gone; `derived_rows`: those with rows derived from them, which the derived purge takes
-    and audits, unless they are of `derived_left`, which it leaves."""
+    """One namespace's turn of the lineage worker over the shadow's history and the key's
+    edges on clickhouse-local, the backfill and the cascade's candidates standing in for
+    none, and fakes of what the pass reads of the heads (`heads` in the shadow, `here`
+    under the namespace's name) and authors, of the purge under the key's other name and
+    of both names, of the derived purge, of the redaction of a version and of the audit it
+    writes. `moved`: the keys whose head a write moved since the pass read it, which the
+    purge under the key's other name leaves out of its group, unconfirmed, and the purge of
+    both names answers with HeadsMoved; `stuck`: those whose rows the purge leaves (a busy
+    fence), under the key's other name, unconfirmed; `raising`: those whose purge raises
+    once their rows are gone; `derived_rows`: those with rows derived from them, which the
+    derived purge takes and audits, unless they are of `derived_left`, which it leaves."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
         self.local = LocalCH(ddl("memory_versions"), ddl("decision_sources"), *rows)
@@ -233,9 +239,8 @@ class _Pass:
             }
 
         async def purge_other_name(org: str, keys: Any, **kw: Any) -> list[Any]:
-            names = [k[4] for k in keys]
-            if moved := sorted(self.moved & set(names)):
-                raise decision_purge.HeadsMoved(moved)
+            # a key whose head moved since is left out of the group and not answered
+            names = [k[4] for k in keys if k[4] not in self.moved]
             self.purged.append(names)
             self.held.append(dict(kw.get("held_at") or {}))
             gone = [name for name in names if name not in self.stuck]
@@ -263,8 +268,9 @@ class _Pass:
             self.purged_both.append((names, kw["cause"], dict(kw["held_at"])))
             for name in names:
                 self.here.pop(name, None)
-                self.heads.pop(name, None)
-            return list(keys)
+                if name not in self.stuck:
+                    self.heads.pop(name, None)
+            return [k for k in keys if k[4] not in self.stuck]
 
         async def purge_derived_of(batch: Any, keys: Any, **kw: Any) -> set[str]:
             heads = [k for k in keys if k in batch.heads]
@@ -322,7 +328,7 @@ class _Pass:
         """`key`'s head in the shadow a move's tombstone, and its row under the namespace's
         name, where the move stored the memory with id `memory_id`."""
         self.head(key, memory_id, tombstoned_at=MOVED_AT, source_trace=SUPERSEDED_TRACE)
-        self.here[key] = _row(key, memory_id, namespace=NS, version=OLD + 1, **over)
+        self.here[key] = _row(key, memory_id, **({"namespace": NS, "version": OLD + 1} | over))
         return self.here[key]
 
     async def run(self, namespace: str = NS) -> Counter[str]:
@@ -366,13 +372,13 @@ async def test_a_pass_purges_the_rows_a_purge_of_the_namespace_s_name_left_in_th
 async def test_a_key_is_residue_only_while_every_edge_is_the_purge_of_its_row() -> None:
     """The page names each extractor key of the shadow, in key order from the cursor, with
     its newest version and its edges under the namespace. Fails when a key with an edge
-    still standing (the cascade judges its row there), one a decision move wrote
-    `deleted` (the decision lives on where it moved), one whose `deleted` edges name
-    another incarnation, one with no edge, or one written in the last hour (its edges may
-    be on their way) reads as residue, when a key whose purge kept its row there for a
-    person's restore (`kept_by`: the cascade's keep beside a purge of the namespace's
-    name) reads without that restore, or when rows of the namespace's own name or of
-    another org join the page."""
+    still standing (the cascade judges its row there), one a decision move wrote `deleted`
+    with no mark (the decision lives on where it moved), one whose `deleted` edges name
+    another incarnation, one with no edge, or one written in the last hour (its edges may be
+    on their way) reads as residue, when a key whose purge kept its row there for a person's
+    restore (`kept_by`: the cascade's keep beside a purge of the namespace's name) reads
+    without that restore, or when rows of the namespace's own name or of another org join
+    the page."""
     recent = decision_residue.time.time_ns()
     local = LocalCH(
         ddl("memory_versions"),
@@ -523,8 +529,9 @@ async def test_a_key_whose_head_there_is_a_move_s_tombstone_is_judged_where_it_l
     """Keys whose head in the shadow is a move's tombstone (`superseded:label`): a
     declassify, a copy or a keyed write stored the row under the namespace's name. Where
     that name holds a row with the tombstone's memory id, the memory lives on there, and
-    that row is judged: pinned (k1), or restored and marked so (k2), it stays, and with
-    nothing freezing it (k6) it goes with the key's rows under both names. Where the name
+    that row is judged in place of the tombstone: pinned (k1), or restored and marked so
+    (k2), it stays, and with nothing freezing it (k6), or tombstoned there (k7), it goes
+    with the key's rows under both names. Where the name
     holds no such row, none at all (k4) or another incarnation's (k5), a purge of the name
     alone took the memory after the move, and the tombstone is a delete's, taken with the
     history under it, as the plain residue row k3 is. Fails when the pass leaves every
@@ -541,6 +548,7 @@ async def test_a_key_whose_head_there_is_a_move_s_tombstone_is_judged_where_it_l
         *_residue("decision:k4", M4),
         *_residue("decision:k5", M5),
         *_residue("decision:k6", M6),
+        *_residue("decision:k7", M7),
     )
     world.moved_here("decision:k1", M1, pinned=True)
     world.moved_here("decision:k2", M2)
@@ -549,15 +557,19 @@ async def test_a_key_whose_head_there_is_a_move_s_tombstone_is_judged_where_it_l
     world.moved_here("decision:k5", M5)
     world.here["decision:k5"] = _row("decision:k5", M9, namespace=NS)
     world.moved_here("decision:k6", M6)
+    world.moved_here("decision:k7", M7, tombstoned_at=MOVED_AT)
     counts = await world.run()
     assert world.purged == [["decision:k3", "decision:k4", "decision:k5"]]
-    assert world.purged_both == [(["decision:k6"], "retention", {"decision:k6": OLD + 1})]
-    movers = ["decision:k1", "decision:k2", "decision:k4", "decision:k5", "decision:k6"]
+    taken_here = ["decision:k6", "decision:k7"]
+    assert world.purged_both == [(taken_here, "retention", dict.fromkeys(taken_here, OLD + 1))]
+    movers = ["decision:k1", "decision:k2", "decision:k4", "decision:k5", *taken_here]
     # One read of the names for the page's moves, then the audit's of the group taken there.
-    assert world.here_reads == [movers, ["decision:k6"]]
-    assert world.author_reads == [["decision:k1", "decision:k3", "decision:k6"]]
-    assert sorted(s["memory_id"] for s in world.audited) == [M3, M4, M5, M6]
-    assert counts["deleted"] == 4 and world.redacted == []
+    assert world.here_reads == [movers, taken_here]
+    # The authors of the rows in the shadow, then of those living on, whose read starts
+    # in the shadow.
+    assert world.author_reads == [["decision:k3"], ["decision:k1", "decision:k6"]]
+    assert sorted(s["memory_id"] for s in world.audited) == [M3, M4, M5, M6, M7]
+    assert counts["deleted"] == 5 and world.redacted == []
     assert set(world.here) == {"decision:k1", "decision:k2", "decision:k5"}
     # The rows that stay leave no key behind: the next turn waits for the forced interval.
     await world.run()
@@ -584,6 +596,180 @@ async def test_a_row_living_on_under_the_namespace_s_name_goes_once_its_pin_is_r
         (M1, "source_removed:retention")
     ]
     assert counts["deleted"] == 1 and world.here == {}
+
+
+async def test_a_pinned_row_living_on_is_judged_by_its_author_before_the_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extractor wrote the decision in the shadow and a person pinned it there; the
+    purge of the namespace's name kept it, and a move stored it under the namespace's
+    name, whose first version there carries the pinner, the last writer before the move.
+    The authors are read from the history on clickhouse-local. Fails when the author is
+    read under the namespace's name first: the pinner reads as the row's editor, so the
+    row stays after its pin is removed, where the cascade deletes a row nothing freezes
+    (R9)."""
+    moved: dict[str, Any] = {"actor": "user:pinner", "sha": KEPT}
+    world = _Pass(
+        monkeypatch,
+        _version("decision:k1", M1, version=OLD - 2, actor=SYNC_WORKER_ACTOR, sha=KEPT),
+        _version("decision:k1", M1, version=OLD - 1, **moved),  # the pin
+        _version("decision:k1", M1, **moved),  # the move's tombstone
+        _version("decision:k1", M1, namespace=NS, version=OLD + 1, **moved),
+        _edge("decision:k1", M1),
+    )
+    monkeypatch.setattr(decision_lineage, "content_authors_of", CONTENT_AUTHORS_OF)
+    world.moved_here("decision:k1", M1, pinned=True, content_sha256=KEPT, value="Decided pin.")
+    await world.run()
+    assert world.purged_both == [] and world.audited == [] and world.redacted == []
+    world.here["decision:k1"].pinned = False
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
+    counts = await world.run()
+    assert world.purged_both == [(["decision:k1"], "retention", {"decision:k1": OLD + 1})]
+    assert counts["deleted"] == 1 and world.here == {}
+
+
+async def test_a_row_living_on_kept_for_privacy_loses_the_extractor_s_text_under_both_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The extractor wrote T1 in the shadow; a move stored the row under the namespace's
+    name with T1, and a person then edited it to T2 there. The privacy removal's purge of
+    the namespace's name alone left the move's tombstone, and the turn keeps the edited
+    row. Fails when T1 stays in the history under the namespace's name, where the move
+    carried it and a person's version wrote it, or in the shadow, or when T2 is
+    redacted."""
+    world = _Pass(
+        monkeypatch,
+        _version("decision:k1", M1, version=OLD - 1, actor=SYNC_WORKER_ACTOR, sha=MINED),
+        _version("decision:k1", M1, actor="user:u-1", sha=MINED),  # the move's tombstone
+        _version("decision:k1", M1, namespace=NS, version=OLD + 1, actor="user:u-1", sha=MINED),
+        _version("decision:k1", M1, namespace=NS, version=OLD + 2, actor="user:u-1", sha=KEPT),
+        _edge("decision:k1", M1, cause="optout"),
+    )
+    world.moved_here("decision:k1", M1, content_sha256=KEPT, value="Decided pin.", version=OLD + 2)
+    world.authors["decision:k1"] = "user:u-1"
+    counts = await world.run()
+    assert world.purged == [] and world.purged_both == [] and world.audited == []
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 1, OLD]),
+        ((NS, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD + 1]),
+    ]
+    assert counts["other_name_refused"] == 0
+    await world.run()  # nothing left: the next turn waits for the forced interval
+    assert world.pages == [""] and len(world.redacted) == 2
+
+
+async def test_a_key_living_on_is_audited_once_neither_name_holds_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The purge of both names takes the row living on under the namespace's name and
+    leaves the move's tombstone in the shadow (a busy fence there), and the next turn
+    takes the tombstone. Fails when the first turn audits the key `deleted` while its
+    tombstone stands in the shadow, which audits it twice."""
+    world = _Pass(monkeypatch, *_residue("decision:k1", M1))
+    world.moved_here("decision:k1", M1)
+    world.stuck = {"decision:k1"}
+    await world.run()
+    assert world.purged_both == [(["decision:k1"], "retention", {"decision:k1": OLD + 1})]
+    assert world.audited == [] and world.here == {}
+    world.stuck = set()
+    counts = await world.run()
+    assert world.purged == [["decision:k1"]]
+    assert [(s["memory_id"], s["reason"]) for s in world.audited] == [
+        (M1, "source_removed:retention")
+    ]
+    assert counts["deleted"] == 1
+
+
+async def test_a_key_living_on_taken_under_an_erasure_cause_loses_its_edges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A speaker erasure's purge of the namespace's name alone kept the row, which a move
+    then stored under the namespace's name, and nothing freezes it now. The turn takes it
+    with the key's rows under both names through the real purge on clickhouse-local, over
+    fakes of its deletes, its lineage link erase and its pages' focus. Fails when the key's
+    `deleted` edges stay: an erasure that took both names leaves no edge of its keys."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
+    await ch.execute(_version("decision:k1", M1))
+    await ch.execute(_edge("decision:k1", M1, cause="erasure"))
+    world = _Pass(monkeypatch)
+    world.local = ch  # type: ignore[assignment]
+    world.moved_here("decision:k1", M1)
+
+    async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
+        for name in group:
+            world.here.pop(name, None)
+        return list(group)
+
+    async def purge_there(org: str, ns: str, identity: Any, done: Any, **kw: Any) -> list[str]:
+        for name in done:
+            world.heads.pop(name, None)
+        return list(done)
+
+    async def erase_purged(org: str, ns: str, keys: Any, *args: Any, **kw: Any) -> list[str]:
+        return list(keys)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(decision_purge, "purge_keys", PURGE_KEYS)
+    monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
+    monkeypatch.setattr(decision_purge, "_purge_other_name", purge_there)
+    monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
+    monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
+    counts = await world.run()
+    assert not any((await decision_sources.edges_of_decisions(ORG, [key])).values())
+    assert [(s["memory_id"], s["reason"]) for s in world.audited] == [
+        (M1, "source_removed:erasure")
+    ]
+    assert counts["deleted"] == 1 and world.here == {} and world.heads == {}
+
+
+async def test_of_the_keys_a_move_wrote_deleted_the_pass_judges_only_those_a_mark_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five keys a decision move wrote `deleted`, each with its row left in the source's
+    shadow. A move of an earlier build left k1's served row there unjudged and deleted the
+    `kept` edge that may have recorded a person's restore, so nothing on the row or its
+    edges says why it stays. A move of this build kept k2's and k3's rows for a restore
+    and k4's and k5's for a pin, and marked their edges so; the person has since deleted
+    k2's row and removed k4's pin, and k3's and k5's are as they were. Fails when the pass
+    takes k1's row, which a restore no longer recorded may keep, when it leaves k2's
+    tombstone or k4's row, whose history keeps the decision's text in the source's shadow
+    once its edges read `deleted`, out of reach of a later erasure of the decision at the
+    target, when it takes k3's or k5's served row, or when it reads an author for a key
+    whose restore is marked."""
+    world = _Pass(
+        monkeypatch,
+        *_residue("decision:k1", M1, cause=MOVED_CAUSE),
+        *(
+            statement
+            for key, memory_id, mark in (
+                ("decision:k2", M2, RESTORED),
+                ("decision:k3", M3, RESTORED),
+                ("decision:k4", M4, "pinned"),
+                ("decision:k5", M5, "pinned"),
+            )
+            for statement in (
+                _version(key, memory_id),
+                _edge(key, memory_id, cause=MOVED_CAUSE, kept_by=mark),
+            )
+        ),
+    )
+    world.head("decision:k1", M1)
+    deleted = world.head("decision:k2", M2, tombstoned_at=datetime(2026, 1, 1, tzinfo=UTC))
+    world.head("decision:k3", M3)
+    unpinned = world.head("decision:k4", M4)
+    world.head("decision:k5", M5, pinned=True)
+    counts = await world.run()
+    assert world.purged == [["decision:k2", "decision:k4"]]
+    assert world.author_reads == [["decision:k4", "decision:k5"]]
+    assert world.redacted == []  # a move's cause is no privacy cause
+    assert [s["memory_id"] for s in world.audited] == [deleted.memory_id, unpinned.memory_id]
+    assert {s["reason"] for s in world.audited} == {f"source_removed:{MOVED_CAUSE}"}
+    assert counts["deleted"] == 2
+    assert {"decision:k1", "decision:k3", "decision:k5"} <= world.heads.keys()
 
 
 async def test_each_head_the_purge_took_is_audited_under_its_row_s_label(
@@ -839,8 +1025,9 @@ async def _kept_world(
     await ch.execute(_version(edge.key[4], edge.memory_id))
     there: list[Any] = []
 
-    async def nothing_stated(org: str, key: Any) -> decision_purge.Stated:
-        return decision_purge.Stated([], [])
+    async def stated_elsewhere(org: str, key: Any) -> decision_purge.Stated:
+        # A text the row's history there does not hold, and no memory version under NS.
+        return decision_purge.Stated([frozenset({"ab" * 32})], [1])
 
     async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
         return list(group)
@@ -855,7 +1042,7 @@ async def _kept_world(
         there.append(keys)
         return list(keys)
 
-    monkeypatch.setattr(decision_purge, "stated_by_key", nothing_stated)
+    monkeypatch.setattr(decision_purge, "stated_by_key", stated_elsewhere)
     monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
     monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
     monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
@@ -900,14 +1087,15 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
     the shadow: a restore the cascade wrote on its edge, a pin, or a restore and then a
     pin, which `lineage.frozen_reason` names first. The cascade keeps that row and purges
     the namespace's name alone (`act_deletes`), whose confirm writes every edge of the key
-    `deleted`, on clickhouse-local, a restore in `kept_by` whatever reason came first. Then
-    the lineage worker's residue turn reads the shadow, where the row is pinned no longer.
-    Fails when that turn purges a restored row, whose restore lived on the edge the purge
-    wrote `deleted` and which the row itself cannot show, or leaves the row whose pin was
-    removed and that no one restored: with nothing freezing it and its document removed
-    for privacy, the cascade deletes such a row (R9). Fails too when an erasure's confirm
-    deletes the key's edges, as it does where the purge takes both names: no `deleted`
-    edge then tells the pass that the row there is residue."""
+    `deleted`, on clickhouse-local, why the row stays in `kept_by`, a restore whatever
+    reason came first. Then the lineage worker's residue turn reads the shadow, where the
+    row is pinned no longer. Fails when that turn purges a restored row, whose restore
+    lived on the edge the purge wrote `deleted` and which the row itself cannot show, or
+    leaves the row whose pin was removed and that no one restored: with nothing freezing
+    it and its document removed for privacy, the cascade deletes such a row (R9). Fails
+    too when an erasure's confirm deletes the key's edges, as it does for a key whose rows
+    the purge took under both names: no `deleted` edge then tells the pass that the row
+    there is residue."""
     key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
     edge = _edge_of(key, restored=restored)
     ch, there = await _kept_world(monkeypatch, tmp_path, edge)
@@ -928,7 +1116,7 @@ async def test_a_row_the_cascade_kept_beside_its_purge_is_judged_at_the_residue_
     assert await decision_cascade_acts.act_deletes(batch, ready, now) == []
     assert there == [] and batch.counts["deleted"] == 1
     [found] = await decision_sources.shadow_keys(ORG, NS, 10)
-    mark = RESTORED if restored else ""
+    mark = RESTORED if restored else "pinned"
     assert (found.standing_edges, found.purges) == (0, ((M1, cause, mark),))
 
     world = await _residue_turn(monkeypatch, ch)
@@ -1007,6 +1195,42 @@ async def test_an_expiry_that_keeps_a_restored_then_pinned_row_there_writes_the_
 
     world = await _residue_turn(monkeypatch, ch)
     assert world.purged == [] and world.audited == []
+
+
+async def test_a_row_a_move_kept_for_a_pin_goes_at_the_residue_turn_once_the_pin_is_removed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A decision move purges its source under both names of the key
+    (`decision_moves._purge`) through the real purge on clickhouse-local while a person
+    pins the decision's row in the source's shadow: the move keeps that row, takes the
+    source's name alone and writes every edge of the key `deleted`, cause `moved`, the pin
+    in `kept_by`. Then the person removes the pin. A privacy removal of the decision works
+    on its key at the target and never reaches the source's shadow, so the lineage
+    worker's residue turn is what takes the row once nothing freezes it. Fails when the
+    move's confirm writes no mark, or the turn leaves a key a move wrote `deleted` and
+    marked for a pin: the row, with the decision's text, would stay in the source's shadow
+    for good."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    ch, there = await _kept_world(monkeypatch, tmp_path, _edge_of(key, restored=False))
+
+    async def pinned_there(idents: Any) -> dict[Any, Any]:
+        return {i: _row("decision:k1", M1, pinned=True) for i in idents}
+
+    async def authors(org: str, ns: str, rows: Any) -> dict[str, str]:
+        return {r.memory_key: SYNC_WORKER_ACTOR for r in rows}
+
+    monkeypatch.setattr(decision_purge, "rows_under_other_name", pinned_there)
+    monkeypatch.setattr(decision_moves, "content_authors_of", authors)
+    done = await decision_moves._purge(
+        ORG, NS, ["decision:k1"], until=time.monotonic() + 5, moved_to="docs", both_names=True
+    )
+    assert done == ({"decision:k1"}, set()) and there == []
+    [found] = await decision_sources.shadow_keys(ORG, NS, 10)
+    assert (found.standing_edges, found.purges) == (0, ((M1, MOVED_CAUSE, "pinned"),))
+
+    world = await _residue_turn(monkeypatch, ch)
+    assert world.purged == [["decision:k1"]]
+    assert [s["reason"] for s in world.audited] == [f"source_removed:{MOVED_CAUSE}"]
 
 
 async def test_a_row_the_residue_turn_kept_goes_once_its_pin_is_removed(

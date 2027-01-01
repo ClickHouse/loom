@@ -331,6 +331,7 @@ from server.memory.app import (
     projection_failures,
     records,
     run_reads,
+    sensitivity_sweep,
     snapshot_rows,
     speaker_decisions,
 )
@@ -340,7 +341,7 @@ from server.memory.app.search import payload as search_payload
 from server.memory.domain import refusals as refusal_domain
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
-from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.lineage import AUTHOR_UNREAD, EXTRACTOR_WRITER, LineageEdge
 from server.memory.domain.rollback import RollbackAction
 from server.memory.domain.search_types import RowKey
 from server.memory.store import (
@@ -2835,8 +2836,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed; and those stating a text the extractor wrote there, which
-    # the lineage worker's residue pass redacts from the history of a row it keeps.
+    # tell whether it landed; and those stating a text the extractor wrote under either
+    # name, which the lineage worker's residue pass redacts from the history of a row it
+    # keeps, in the shadow and, for a row living on, under the namespace's name.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2853,6 +2855,12 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         written_by=["worker:knowledge-source-sync"],
         ch=c,
+    )
+    await decision_purge.stating_under_own_name(
+        "acme",
+        ("team", "agent-x", "u1", "s1", "k"),
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
     )
     # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
     # residue a purge of the namespace's name alone left there.
@@ -2881,7 +2889,8 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     whether a kept decision's documents have a copy in the mirror or the collection, a key
     with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, and the records a copy reads at both ends."""
+    versions, every keyed copy's count, the records a copy reads at both ends, and what
+    judges a row the purge finds under the source's derived shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2903,6 +2912,31 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         [], 0, {str(head.memory_id)}
     )
     await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
+    # The row a move's purge finds under the source's derived shadow, and for a served one
+    # the edges and the author of its content that tell whether a person stands behind it.
+    there: Any = SimpleNamespace(
+        memory_key="k",
+        memory_id=str(head.memory_id),
+        namespace="team-items~derived",
+        version=3,
+        tombstoned_at=None,
+        status="active",
+        pinned=False,
+        verified_by="",
+        verified_sha256="",
+        tags=[],
+        content_sha256="sha-a",
+    )
+
+    async def under_other_name(idents: list[Any]) -> dict[Any, Any]:
+        return {i: there for i in idents}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_purge, "rows_under_other_name", under_other_name)
+        # No author read: the frozen rule is never guessed, so the row stays.
+        assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
+            {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
+        )
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -4234,6 +4268,14 @@ async def _operand_sweep_reads(client: _SettingsRecorder) -> None:
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
+    # Which live `high` heads have a live embedding row, whose rows the sweep retires.
+    "high rows with an embedding row": lambda c: sensitivity_sweep.retire_under_high(
+        org="acme",
+        namespace="team",
+        page_size=10,
+        max_keys=None,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "duplicate preview": _duplicate_preview,
     "redacted operand sweep reads": _operand_sweep_reads,
     "decision purge reads": _decision_purge_reads,

@@ -1543,7 +1543,7 @@ async def test_an_act_on_the_namespace_s_row_alone_is_served_to_its_plain_reader
     purges = _deleting(monkeypatch, [shadow])
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
-    assert shadow.redacted == [] and purges == [([MKEY], "pinned")]
+    assert shadow.redacted == [] and purges == [([MKEY], [KEY])]
     (deleted,) = batch.subjects
     assert deleted["action"] == "deleted" and batch.acted_there == set()
     assert await served_plain(monkeypatch, "decision.cascade", "acme", NS, deleted)
@@ -1889,11 +1889,11 @@ def _deleting(
     nothing once the namespace's head is tombstoned, since the tombstone of the delete's
     first phase closes the active record it reads; the decision's records (`held`) and its
     memory versions under the namespace's name (`history`) stay until the purge. Answers
-    each purge's keys and the reason the row there stays ('' for none)."""
+    each purge's keys and those of them whose row there stays."""
     purges: list[Any] = []
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
-        purges.append((list(keys), kw["kept_there"]))
+        purges.append((list(keys), list(kw["kept_there"])))
         return len(keys)
 
     async def versions(org: str, ns: str, keys: Any, **kw: Any) -> Any:
@@ -1967,7 +1967,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
         assert shadow.redacted == [[2, 3, 4]] and batch.counts["other_name_refused"] == 0
         assert world.named("purge_versions") == []
         if lands:
-            assert shadow.left() == [5, 9] and purges == [([MKEY], "pinned")]
+            assert shadow.left() == [5, 9] and purges == [([MKEY], [KEY])]
             (subject,) = batch.subjects
             assert subject["action"] == "deleted" and res.left == 0
             stored = audit_label.stored_subject("acme", NS, subject)
@@ -1978,7 +1978,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     for v in (2, 3, 4):
         shadow.history[v][1] = True  # the mutation finished
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
-    assert shadow.redacted == [[2, 3, 4]] and purges == [([MKEY], "pinned")]
+    assert shadow.redacted == [[2, 3, 4]] and purges == [([MKEY], [KEY])]
 
 
 async def test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_beside(
@@ -2007,7 +2007,7 @@ async def test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_be
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
     assert shadow.redacted == [[3]] and shadow.left() == [5, 9]
-    assert purges == [([MKEY], "pinned")] and batch.counts["other_name_refused"] == 0
+    assert purges == [([MKEY], [KEY])] and batch.counts["other_name_refused"] == 0
 
 
 async def test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_namespace(
@@ -2028,7 +2028,7 @@ async def test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_names
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
     assert shadow.redacted == [[3, 10]] and shadow.left() == [9, 10]
-    assert purges == [([MKEY], "pinned")] and batch.counts["other_name_refused"] == 1
+    assert purges == [([MKEY], [KEY])] and batch.counts["other_name_refused"] == 1
     assert shadow.failures == ["redact_other_name:HEAD_REFUSED"] and len(shadow.logged) == 1
 
 
