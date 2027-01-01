@@ -123,8 +123,8 @@ from server.knowledge.app import (
     org_lists,
     vector_training,
 )
-from server.knowledge.domain import content_metering, content_replay, vector_lists
-from server.knowledge.domain.content_postings import TermCount
+from server.knowledge.domain import content_metering, vector_lists
+from server.knowledge.domain.content_postings import POSTING_TABLES, TermCount
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_moves as moves
@@ -139,15 +139,15 @@ log = logging.getLogger(__name__)
 POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes no outcome
 # Step 9 starts the target's backup under the backup pass's own lease.
 LEASE_KINDS: Final = ("content-backup",)
-# The tables no range copies: `postings`, `pair_postings` and `term_df` carry no `ins_time`,
-# and the first two are copied by ranges of their key instead (`_postings`); the metering
-# hours, and `access_principal_groups`, whose merges fold rows of several inserts into one,
-# are copied whole under the leases; the passes' own rows start from nothing on the
-# target; the move writes the `placement` rows itself; and the org lists list the
-# namespace's code rows on the target again (`org_lists`).
+# The tables no insert-time range copies: `postings`, `pair_postings` and `term_df` carry
+# no `ins_time`, and the first two are copied by ranges of their key instead (`_postings`);
+# the metering hours, and `access_principal_groups`, whose merges fold rows of several
+# inserts into one, are copied whole under the leases; the passes' own rows start from
+# nothing on the target; the move writes the `placement` rows itself; and the org lists
+# list the namespace's code rows on the target again (`org_lists`).
 _NOT_RANGED: Final = frozenset(
     {
-        *content_replay.POSTING_TABLES,
+        *POSTING_TABLES,
         "term_df",
         "term_changes",
         "metering",
@@ -183,7 +183,7 @@ class Report:
     ranges: int = 0
     rows: int = 0
     copied_again: int = 0
-    # The logged postings the run inserted.
+    # The logged rows of both posting tables, words' and pairs', the run inserted.
     postings: int = 0
     waiting: str = ""
 
@@ -499,40 +499,35 @@ async def _postings(run: _Run) -> None:
     (`moves.postings_bound`), however its rows spread over terms, of a split's buckets
     alone. No range is checked: the source takes writes meanwhile, and the batch logs from
     an hour before `t0` hold every row a copy did not read (steps 3 and 5)."""
-    for table in await moves.tables(run.target, run.source, content_replay.POSTING_TABLES):
-        await _key_ranges(run, table)
-
-
-async def _key_ranges(run: _Run, table: moves.Table) -> None:
-    """The ranges of `_postings` of one table."""
     e = run.entry
-    after: moves.PostingKey | None = None
-    while True:
-        with ch.statement_timeout(settings.content_move_statement_seconds):
-            upto = await moves.postings_bound(
-                run.source,
-                table.name,
+    for table in await moves.tables(run.target, run.source, POSTING_TABLES):
+        after: moves.PostingKey | None = None
+        while True:
+            with ch.statement_timeout(settings.content_move_statement_seconds):
+                upto = await moves.postings_bound(
+                    run.source,
+                    table.name,
+                    e.org_id,
+                    e.ns_id,
+                    after,
+                    settings.content_move_postings_rows,
+                )
+            copy = partial(
+                moves.copy_postings,
+                run.target,
+                table,
+                run.reach,
                 e.org_id,
                 e.ns_id,
                 after,
-                settings.content_move_postings_rows,
+                upto,
+                run.buckets,
             )
-        copy = partial(
-            moves.copy_postings,
-            run.target,
-            table,
-            run.reach,
-            e.org_id,
-            e.ns_id,
-            after,
-            upto,
-            run.buckets,
-        )
-        run.report.rows += await _write(run, copy)
-        run.report.ranges += 1
-        if upto is None:
-            return
-        after = upto
+            run.report.rows += await _write(run, copy)
+            run.report.ranges += 1
+            if upto is None:
+                break
+            after = upto
 
 
 async def _postings_since(run: _Run, since: datetime) -> content_restore.Logged:

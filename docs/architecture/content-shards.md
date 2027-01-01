@@ -228,6 +228,17 @@ and `vectors` set `merge_max_bytes_to_prewarm_cache` to their ceiling and
 `merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
 writer service caches the compact parts it merges.
 
+Every replica that loads a table's parts, writer and search alike, holds their primary
+index, and the hourly masking delete reads every part of its namespace's partition, so lazy
+loading would not make it smaller. The index holds one entry a granule, of the key's leading
+columns up to the first whose values mostly differ from one granule to the next: 24 B for
+`(org_id, ns_id, term)` in `postings` and `pair_postings`, up to 46 B where a common term's
+rows span granules and the entry keeps `level` and `doc_key8` too. At granularity 256 that
+is about 0.094 B a pair row, eight times a posting's at 2,048. At 123 pairs and 74 postings
+a chunk, a full shard of a billion chunks holds about 11.5 GB of `pair_postings` index, up
+to 22 GB, against 0.9 GB of `postings` index, which [the warehouse's
+sizing](../operations/cell-administration.md#size-a-content-warehouses-services) counts.
+
 Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the writer
 service's merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse
 lowers the largest merge once fewer entries are free and about six merges run at the ceiling

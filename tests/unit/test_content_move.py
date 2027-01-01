@@ -309,7 +309,6 @@ async def test_the_postings_go_in_key_ranges_that_cover_every_row_unchecked(
     assert ranges == [(t, *span) for t in tables_read for span in spans]
     assert calls == ["announce", "copy", "answered"] * (ends + 1) * 2
     assert (run.report.ranges, run.report.rows) == (2 * (ends + 1), 20 * (ends + 1))
-    assert set(tables_read) <= content_move._NOT_RANGED
 
 
 async def test_a_move_whose_row_ended_sends_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:

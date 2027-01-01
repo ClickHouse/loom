@@ -57,6 +57,7 @@ from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.content_batch import StoredHead
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.memory.domain.trust import principal_subject
 
 BATCH: Final = "batch"
@@ -91,10 +92,7 @@ class Table:
 _IDS: Final = ("org_id", "ns_id")
 _DOC: Final = (("doc_key",), "FixedString(16)")
 _VERSION: Final = (("content_version",), "UInt64")
-# The tables keyed by term: they carry no insert time, so a move copies them by ranges of
-# their key and replays their logged rows (`content_move`).
-POSTING_TABLES: Final = ("postings", "pair_postings")
-# Their key, and the prefix of it a presence read filters by, up to `doc_key8`.
+# The key of both posting tables, and the prefix of it a presence read filters by.
 _POSTING_KEY: Final = (*_IDS, "term", "level", "doc_key8", "content_version", "chunk")
 _POSTING: Final = (("term", "level", "doc_key8"), "Tuple(UInt64, UInt16, UInt64)")
 
@@ -114,8 +112,7 @@ TABLES: Final[Mapping[str, Table]] = {
         _table("segments", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
         _table("vectors", ("content_version", *_IDS, "doc_key", "chunk", "model"), KEY, _VERSION),
         _table("chunk_terms", ("content_version", *_IDS, "doc_key", "chunk"), KEY, _VERSION),
-        _table("postings", _POSTING_KEY, KEY, _POSTING),
-        _table("pair_postings", _POSTING_KEY, KEY, _POSTING),
+        *(_table(t, _POSTING_KEY, KEY, _POSTING) for t in POSTING_TABLES),
         _table(
             "dataset_rows",
             (*_IDS, "doc_key", "content_version", "dataset_id", "snapshot_id", "row_id"),
@@ -399,7 +396,6 @@ __all__ = [
     "KEY",
     "NEWEST",
     "NOT_REPLAYED",
-    "POSTING_TABLES",
     "TABLES",
     "WHOLE",
     "Batch",

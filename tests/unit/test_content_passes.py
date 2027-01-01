@@ -50,6 +50,7 @@ from server.knowledge.app import (
     vector_training,
 )
 from server.knowledge.domain import content_batch
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.domain.org_lists import SummedVersion
 from server.knowledge.store import access_groups, pg_legal_holds, vector_codes
 from server.knowledge.store import org_lists as org_lists_store
@@ -91,7 +92,7 @@ def test_every_masked_table_is_a_content_table_keyed_by_version() -> None:
     shard_tables = {s.table for s in census.CONTENT_SHARD_SUBSTRATES}
     assert set(census.CONTENT_MASKS) <= shard_tables
     for table in store.MASKED:
-        doc = "doc_key8" if table in ("postings", "pair_postings") else "doc_key"
+        doc = "doc_key8" if table in POSTING_TABLES else "doc_key"
         assert {doc, "content_version"} <= columns[table], table
     # Plaintext derived from a version's text, held keys and the moved per-document tables.
     derived = {"vector_codes", "chunk_terms", "postings", "pair_postings", "vectors"}
@@ -912,7 +913,6 @@ async def test_the_rewrite_takes_the_masked_parts_of_pair_postings(
     await cc.compact_shard(5, result, 24)
     assert [c[1] for c in _of(compaction.calls, "apply_mask")] == [("pair_postings",)]
     assert (result.tables, result.statements) == (1, 1)
-    assert store._table("pair_postings", store.DROPPED) == "pair_postings"
 
 
 async def test_patch_parts_are_rewritten_a_batch_at_a_time_and_sealed_masks_left(

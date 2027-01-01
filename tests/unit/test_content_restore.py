@@ -253,7 +253,7 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert entries == ["new"]
 
 
-def test_a_splits_replay_keeps_the_postings_and_heads_of_its_buckets_documents() -> None:
+def test_a_splits_replay_keeps_the_postings_pairs_and_heads_of_its_buckets_documents() -> None:
     # A bucket's log from before a change of bucket count holds other buckets' documents.
     inside, outside = b"\x80" + bytes(15), b"\x10" + bytes(15)
     keyed = [{"doc_key8": int.from_bytes(k[:8], "big")} for k in (inside, outside)]

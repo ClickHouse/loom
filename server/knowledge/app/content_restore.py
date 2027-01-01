@@ -111,6 +111,7 @@ from server.knowledge.app import (
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_replay
+from server.knowledge.domain.content_postings import POSTING_TABLES
 from server.knowledge.store import (
     access_groups,
     batch_logs,
@@ -583,7 +584,7 @@ async def replay_postings(
 
     async def insert(page: Sequence[content_replay.Batch]) -> None:
         await before_page()
-        out.postings += await _insert_missing(c, entry, page, content_replay.POSTING_TABLES)
+        out.postings += await _insert_missing(c, entry, page, POSTING_TABLES)
         if recode:
             out.recoded |= await _recoded(c, entry, page)
 
@@ -614,7 +615,7 @@ def _in_buckets(
         key = row["doc_key8"].to_bytes(8, "big") if "doc_key8" in row else bytes(row["doc_key"])
         return content_directory.doc_bucket(key, writer_buckets) in buckets
 
-    names = (*content_replay.POSTING_TABLES, "heads")
+    names = (*POSTING_TABLES, "heads")
     rows = {name: [r for r in batch.rows.get(name, ()) if kept(r)] for name in names}
     return dataclasses.replace(batch, rows=rows)
 

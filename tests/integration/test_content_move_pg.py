@@ -323,7 +323,8 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
 ) -> None:
     """Every chunk has a posting of the corpus term, 0, and these documents share their
     words too: a range ends at the key the bound's rows reach, inside a term as well, of
-    `postings` and of `pair_postings` alike, whose rows are the postings' here."""
+    `postings` and of `pair_postings` alike. The pair rows are the postings' with each term
+    one more, so a pair range bounded or copied from `postings` lands other rows."""
     org = unique_org("cm-terms")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -331,7 +332,8 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
     assert await cw.submit(entry, docs) == [None] * 5
     c = await content_directory.writer_client(source)
     params = {"org_id": entry.org_id, "ns_id": entry.ns_id}
-    await c.execute(f"INSERT INTO pair_postings SELECT * FROM postings WHERE {_NS}", params)
+    pairs = "SELECT * REPLACE (term + 1 AS term) FROM postings"
+    await c.execute(f"INSERT INTO pair_postings {pairs} WHERE {_NS}", params)
     copied: list[int] = []
     copy = content_moves.copy_postings
 
@@ -351,14 +353,15 @@ async def test_the_postings_go_in_ranges_of_a_bound_number_of_rows_whatever_thei
 
     held = await _rows(source, entry)
     assert sum(r["term"] == 0 for r in held["postings"]) == 5
-    assert held["pair_postings"] == held["postings"]
+    assert sum(r["term"] == 1 for r in held["pair_postings"]) == 5
+    assert not {r["term"] for r in held["pair_postings"]} & {r["term"] for r in held["postings"]}
     # No range holds more than the bound's 2 rows: each document has one chunk, so no two
     # rows share a key, and the corpus term's 5 rows take several ranges.
     rows = len(held["postings"]) + len(held["pair_postings"])
     assert max(copied) <= 2 and sum(copied) == rows
     assert len(copied) >= rows // 2
     moved = await _rows(target, entry)
-    assert (moved["postings"], moved["pair_postings"]) == (held["postings"], held["postings"])
+    assert (moved["postings"], moved["pair_postings"]) == (held["postings"], held["pair_postings"])
 
 
 async def test_a_write_between_the_postings_ranges_copies_reaches_the_target(
