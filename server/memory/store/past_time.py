@@ -1722,7 +1722,10 @@ def _with_hidden_keys(
     deciding version hidden. It reads the history's range three times, the third time
     only those partitions, and the heads twice: the heads of the grouped keys, which it
     judges by key in the join's right side, and every head of the range, of which the
-    heads the history holds no readable row of reach only the limit. It holds the set of
+    heads the history holds no readable row of reach only the limit. Where `heads` takes a
+    head from the history (`_heads_taken`), each read of the heads also reads the history
+    of the range's shadow row keys whose stored head is another person's kept version,
+    and `loom.memory` once more for the subquery that names them. It holds the set of
     the history's keys, one row a grouped name and key and one a grouped key, the heads
     of the grouped keys, and the first heads it returns in key order, which a partial
     sort keeps. The history's keys are tested only in `plain`, after the read, so they
