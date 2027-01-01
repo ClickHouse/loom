@@ -145,6 +145,96 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
     assert _helpers([*rows, other], _QUESTION, []) == ()
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    return 42\n",
+        "    try: return validate(address)\n    except PostalCodeError: return None\n",
+        "    try: return validate(address)\n    except PostalCodeError: raise ValueError\n",
+    ],
+)
+def test_the_public_function_can_rule_out_a_failure(body: str) -> None:
+    rows = _pool()
+    rows[0] = _unit("route", 1, "def route(address):\n" + body)
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_a_method_can_also_raise_the_error() -> None:
+    rows = _pool()
+    rows[0] = _unit("route", 1, "def route(address):\n    return Router().dispatch(address)\n")
+    rows.append(
+        _unit(
+            "Router::dispatch",
+            46,
+            "    def dispatch(self, address):\n        raise PostalCodeError('missing')\n",
+        )
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[-1] = _unit(
+        "Router::dispatch",
+        46,
+        '    def dispatch(self, address):\n        """May raise PostalCodeError."""\n'
+        "        return validate(address)\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+def test_a_handler_can_pass_the_error_to_the_caller() -> None:
+    rows = _pool()
+    rows[0] = _unit(
+        "route",
+        1,
+        "def route(address):\n    try: return validate(address)\n    except PostalCodeError: raise\n",
+    )
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+@pytest.mark.parametrize(
+    ("source", "helpers"),
+    [
+        ("from elsewhere import PostalCodeError", ()),
+        ("route = replacement", ()),
+        ("validate = replacement", ()),
+        ("populate = replacement", (4,)),
+        ("region = lambda value: 'fixed'", (4, 3)),
+        ("registered = [route, validate, populate, region]", (4, 3, 2)),
+    ],
+)
+def test_a_module_binding_can_replace_a_definition(source: str, helpers: tuple[int, ...]) -> None:
+    rows = _pool()
+    rows.append(_unit("", 50, source + "\n", kind="other"))
+    assert _helpers(rows, _QUESTION, []) == helpers
+
+
+def test_an_explicit_export_can_point_to_a_different_module() -> None:
+    rows = _pool()
+    rows.append(
+        _unit("", 1, "from .wire import route\n", kind="file_header", path="parcel/__init__.py")
+    )
+    assert _helpers(rows, _QUESTION, []) == ()
+    rows[-1].body = "from .rules import route\n"
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        "any(valid(address.zone) for address in others)",
+        "(address := backup()) and valid(address.zone)",
+    ],
+)
+def test_the_condition_must_check_the_same_receiver(test: str) -> None:
+    rows = _pool()
+    rows[4].body = _RAISE.replace("valid(address.zone)", test)
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
+def test_an_unreachable_raise_cannot_supply_the_failure() -> None:
+    rows = _pool()
+    rows[4] = _unit("validate", 30, _RAISE.replace("raise ", "return\n        raise "))
+    assert _helpers(rows, _QUESTION, []) == ()
+
+
 def test_a_later_piece_can_shadow_the_exception_but_cannot_supply_the_raise() -> None:
     rows = _pool()
     header = continuation_prefix("#") + "def validate(address):\n"
@@ -271,6 +361,25 @@ def test_a_constant_attribute_name_can_identify_a_default_writer() -> None:
     rows[3].body = "def populate(item):\n    setattr(item, 'zone', region(item.code))\n"
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
     rows[3].body = rows[3].body.replace("'zone'", "key")
+    assert _helpers(rows, _QUESTION, []) == (4,)
+
+
+def test_a_module_can_replace_the_builtin_setter() -> None:
+    rows = _pool()
+    rows[3].body = "def populate(item):\n    setattr(item, 'zone', region(item.code))\n"
+    rows.append(_unit("", 8, "setattr = custom\n", kind="other"))
+    assert _helpers(rows, _QUESTION, []) == (4,)
+    rows[-1] = _unit("setattr", 8, "def setattr(*args): pass\n")
+    assert _helpers(rows, _QUESTION, []) == (4,)
+
+
+@pytest.mark.parametrize(
+    "overwrite",
+    ["item.zone = item.city = 'fixed'", "object.__setattr__(item, 'zone', 'fixed')"],
+)
+def test_a_second_write_can_replace_the_converted_value(overwrite: str) -> None:
+    rows = _pool()
+    rows[3] = _unit("populate", 20, _WRITE + f"    {overwrite}\n")
     assert _helpers(rows, _QUESTION, []) == (4,)
 
 

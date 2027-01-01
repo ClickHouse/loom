@@ -24,14 +24,15 @@ from server.code.domain.units import CodeUnit
 
 _MAX_CANDIDATES = 6
 _MAX_PIECES = 4
+_EXITS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 _FAILURE = re.compile(r"\b(?:exceptions?|errors?|raises?|raised)\b", re.I)
 
 
-def _production(unit: CodeUnit) -> bool:
+def _production(unit: CodeUnit, *, methods: bool = False) -> bool:
     return (
         unit.path.endswith(".py")
         and unit.symbol.partition("::")[0] == module_scope(unit.path)
-        and unit.symbol.partition("::")[2].isidentifier()
+        and (methods or unit.symbol.partition("::")[2].isidentifier())
         and _source_mention(unit.path)
         and not is_vendored(unit.path)
     )
@@ -120,12 +121,31 @@ def _raises(stmt: ast.AST, name: str) -> bool:
     return isinstance(exc, ast.Name) and exc.id == name
 
 
+def _can_propagate(fn: ast.FunctionDef, error: str) -> bool:
+    # A decorator can delegate through a nested wrapper returned to the caller.
+    calls = False
+    for node in ast.walk(ast.Module(body=fn.body, type_ignores=[])):
+        if isinstance(node, ast.Call) or _raises(node, error):
+            calls = True
+        if (
+            isinstance(node, ast.ExceptHandler)
+            and node.type
+            and any(isinstance(n, ast.Name) and n.id == error for n in ast.walk(node.type))
+        ):
+            last = node.body[-1]
+            if not isinstance(last, ast.Raise) or (last.exc and not _raises(last, error)):
+                return False
+    return calls
+
+
 def _reads(expr: ast.AST, terms: set[str]) -> set[tuple[str, str]]:
+    bound = binding_counts(ast.walk(expr))
     return {
         (n.value.id, n.attr)
         for n in ast.walk(expr)
         if isinstance(n, ast.Attribute)
         and isinstance(n.value, ast.Name)
+        and not bound[n.value.id]
         and n.attr.casefold() in terms
     }
 
@@ -138,7 +158,11 @@ def _site(
     matches = []
     for body in [fn.body, *(b.body for b in nodes if isinstance(b, ast.For | ast.If))]:
         for i, check in enumerate(body):
+            if isinstance(check, _EXITS):
+                break
             if not isinstance(check, ast.If) or not _raises(raised := check.body[-1], error):
+                continue
+            if any(isinstance(s, _EXITS) for s in check.body[:-1]):
                 continue
             fields = _reads(check.test, terms)
             if not raised.end_lineno or raised.end_lineno > visible or len(fields) != 1:
@@ -162,28 +186,46 @@ def _site(
     return matches[0] if len(matches) == 1 else None
 
 
-def _binding(ranked: list[CodeUnit], path: str, name: str, module: str = "") -> bool:
-    """Check a direct import or an alias of the built-in instance setter."""
-    chunks = [
-        u
-        for u in ranked
-        if u.path == path and u.kind in {"file_header", "other"} and name in u.body
-    ]
-    if len(chunks) != 1 or not (lines := _lines(chunks[0])):
-        return False
+def _module_chunk(unit: CodeUnit) -> ast.Module | None:
+    if not (lines := _lines(unit)):
+        return None
     # A chunk can start in the preceding import list.
-    if module and lines[0][:1].isspace():
+    if lines[0].startswith((" ", "\t")) and lines[0].strip():
         for i, line in enumerate(lines):
             if line.rstrip() == ")":
                 lines = lines[i + 1 :]
                 break
             if not line.strip().removesuffix(",").isidentifier():
-                return False
+                return None
     try:
-        tree = ast.parse("".join(lines))
+        return ast.parse("".join(lines))
     except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
+def _binding(
+    ranked: list[CodeUnit], path: str, name: str, module: str = "", *, after: int | None = None
+) -> bool:
+    """Require a direct import or setter, or check for a replacement after a definition."""
+    symbol = f"{module_scope(path)}::{name}"
+    chunks = []
+    for unit in ranked:
+        if unit.path != path or (after is not None and unit.end_line <= after):
+            continue
+        if unit.symbol == symbol:
+            return False
+        if unit.kind in {"file_header", "other"} and name in unit.body:
+            chunks.append(unit)
+    if len(chunks) > _MAX_CANDIDATES or (after is None and len(chunks) != 1):
         return False
-    counts = binding_counts(ast.walk(tree))
+    body = [stmt for u in chunks if (chunk := _module_chunk(u)) for stmt in chunk.body]
+    tree = ast.Module(body=body, type_ignores=[])
+    counts = binding_counts(_binding_nodes(tree))
+    if after is not None:
+        if not counts[name]:
+            return True
+        if not module:
+            return False
     if counts[name] != 1:
         return False
     for stmt in tree.body:
@@ -200,6 +242,10 @@ def _binding(ranked: list[CodeUnit], path: str, name: str, module: str = "") -> 
     return False
 
 
+def _retained(ranked: list[CodeUnit], unit: CodeUnit) -> bool:
+    return _binding(ranked, unit.path, bare_name(unit.symbol), after=unit.end_line)
+
+
 def _value(
     fn: ast.FunctionDef, obj: str, field: str, ranked: list[CodeUnit], path: str
 ) -> ast.expr | None:
@@ -209,9 +255,9 @@ def _value(
     if len(fn.body) > _MAX_CANDIDATES:
         return None
     for stmt in fn.body:
-        if not isinstance(stmt, ast.Assign | ast.Expr):
-            return None
         match stmt:
+            case ast.Expr(value=ast.Constant(value=str())):
+                continue
             case ast.Assign(
                 targets=[ast.Name(id=local)],
                 value=ast.Call(
@@ -222,24 +268,30 @@ def _value(
             ) if receiver == obj and bindings[local] == 1 and not bindings[setter]:
                 if _binding(ranked, path, setter):
                     bound.add(local)
+                continue
             case ast.Expr(
                 value=ast.Call(
                     func=ast.Name(id=call), args=[ast.Constant(value=key), value], keywords=[]
                 )
-            ) if call in bound and key == field:
-                values.append(value)
+            ) if call in bound:
+                pass
             case ast.Expr(
                 value=ast.Call(
                     func=ast.Name(id="setattr"),
                     args=[ast.Name(id=receiver), ast.Constant(value=key), value],
                     keywords=[],
                 )
-            ) if receiver == obj and key == field and not bindings["setattr"]:
-                values.append(value)
+            ) if receiver == obj and not bindings["setattr"]:
+                if not _binding(ranked, path, "setattr", after=0):
+                    return None
             case ast.Assign(
                 targets=[ast.Attribute(value=ast.Name(id=receiver), attr=key)], value=value
-            ) if receiver == obj and key == field:
-                values.append(value)
+            ) if receiver == obj:
+                pass
+            case _:
+                return None
+        if key == field:
+            values.append(value)
     return values[0] if len(values) == 1 else None
 
 
@@ -259,6 +311,7 @@ def _helper(
     index, unit = match
     if (
         not _ranked(unit)
+        or not _retained(ranked, unit)
         or unit.body.startswith(continuation_prefixes())
         or not (helper := _function(unit, duplicates))
         or (helper.end_lineno or 0) > unit.end_line - unit.start_line + 1
@@ -365,12 +418,22 @@ def select_failure(
         or len(cls.body) > MAX_BODY_CHARS
         or not re.search(rf"^class {re.escape(error)}\(\w*(?:Error|Exception)\):", cls.body, re.M)
         or any(u.symbol == cls.symbol for u in duplicates)
-        or not _function(entry, duplicates)
+        or not (public_fn := _function(entry, duplicates))
+        or not _can_propagate(public_fn, error)
+        or not _retained(ranked, entry)
+        or not _retained(ranked, cls)
     ):
         return None
     spelling = re.compile(rf"\b{re.escape(owner)}\.{re.escape(api)}\b")
     if owner not in module_scope(entry.path).split(".") and not any(
         u.path == entry.path and spelling.search("".join(_lines(u))) for u in ranked[:_FIRST_PAGE]
+    ):
+        return None
+    initializer = f"{package}/__init__.py"
+    if (
+        owner == package.rpartition("/")[2]
+        and initializer != entry.path
+        and not _binding(ranked, initializer, api, bare_name(module_scope(entry.path)), after=0)
     ):
         return None
     # A competing raise can be in a continuation omitted from the page.
@@ -381,7 +444,7 @@ def select_failure(
         and u.path.rpartition("/")[0] == package
         and error in u.body
         and "raise" in u.body
-        and _production(u)
+        and _production(u, methods=True)
     }
     if not candidates or len(candidates) > _MAX_CANDIDATES:
         return None
@@ -390,6 +453,16 @@ def select_failure(
         if not (row := _one(ranked, path, symbol)):
             return None
         i, unit = row
+        if not _production(unit):
+            # An instance method can compete but cannot supply the group.
+            method = python_function("".join(_lines(unit)))
+            if (
+                not method
+                or any(_raises(node, error) for node in ast.walk(method))
+                or any(u.path == path and u.symbol == symbol for u in duplicates)
+            ):
+                return None
+            continue
         fn = _function(unit, duplicates)
         if not fn:
             return None
@@ -400,6 +473,7 @@ def select_failure(
     i, unit, fn = found[0]
     if (
         is_generated_file(unit.path)
+        or not _retained(ranked, unit)
         or unit.via != "both"
         or not _ranked(unit)
         or (
