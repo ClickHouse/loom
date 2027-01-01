@@ -207,8 +207,8 @@ async def put(
     unfinished. `admit` runs once the write holds its place (`refusals.publication`), before
     the rows are read for the insert; what it raises refuses them. Each row but a `closed`
     one is versioned then, after `admit`: a decision move draws its stamp once no write
-    holding its place is left (`decision_purge.request_stamp`), so its copy reads every row
-    versioned below the stamp."""
+    holding its place is left (`decision_purge.request_stamp`), so its copy, bounded by the
+    stamp, reads every row versioned at or below it."""
     if not rows:
         return
     ch = ch or _default_client()

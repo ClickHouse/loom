@@ -721,8 +721,8 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     back, being set back or being dropped, before the lock or under it, or a restore of the
     target unfinished, writes nothing on the source copy, and says which it waits for; a
     claimed run goes on without waiting for the backup again. One that finds the name under
-    a fresh id an erasure gave it ends the move `dropped` unclaimed: the erasure drops both
-    copies."""
+    a fresh id an older build's erasure gave it, leaving the move open, ends the move
+    `dropped` unclaimed: the erasure drops both copies."""
     calls: list[str] = []
     run = _flip_run(monkeypatch, calls)
     on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
@@ -782,6 +782,47 @@ async def test_the_source_copy_drops_only_after_the_runs_claim(
     assert run.report.waiting == waiting
 
 
+async def test_a_claim_that_finds_the_name_under_a_fresh_id_raises_move_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure gave the name a fresh id after the run read its row, and ended the move in
+    that transaction: the claim's end of the move finds it ended, and the claim raises
+    MoveEnded and writes nothing on the source copy."""
+    calls: list[str] = []
+    run = _flip_run(monkeypatch, calls)
+    on_target = replace(ENTRY, state="active", shards=ENTRY.target, target=(), generation=4)
+    run.entry = on_target
+    run.move = replace(run.move, step="flipped", flipped_at=T0)
+
+    async def placed(_c: str, _org_id: int, _ns_ids: Any) -> dict[int, Any]:
+        return {11: content_placement.Placed(7, 11, 4, "draining", 0, "acme", "docs")}
+
+    async def backed_up(_run: Any, _backup: str) -> str:
+        calls.append("backup?")
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def lock_entry(_conn: Any, _org: str, _namespace: str) -> Entry:
+        calls.append("locked")
+        return replace(on_target, ns_id=ENTRY.ns_id + 1, generation=6)
+
+    async def ended(move: moves.Move, step: str, **_kw: Any) -> moves.Move:
+        calls.append(f"finish:{step}")
+        raise moves.MoveEnded(f"the move of {move.quoted()} ended meanwhile")
+
+    monkeypatch.setattr(content_placement, "rows", placed)
+    monkeypatch.setattr(content_move, "_backed_up", backed_up)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "lock_entry", lock_entry)
+    monkeypatch.setattr(moves, "finish", ended)
+    with pytest.raises(moves.MoveEnded):
+        await content_move._drop_source(run, "")
+    assert calls == ["backup?", "locked", "finish:dropped"]
+
+
 async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_new_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -810,6 +851,51 @@ async def test_a_move_an_erasure_aborted_has_its_target_copy_dropped_before_a_ne
     with pytest.raises(ShardRefused, match="stop here"):
         await content_move.move("acme", "docs", 3)
     assert calls == ["drop_aborted", "start:3:None"]
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "left_open"])
+async def test_a_run_that_finds_its_namespace_renumbered_only_ends_the_move(
+    monkeypatch: pytest.MonkeyPatch, ended: bool
+) -> None:
+    """An erasure that gives the namespace a fresh id after the flip ends the move in the
+    same transaction. A run that read the open move before that commit and then finds the
+    fresh id stops with MoveEnded; one that finds a move an older build's erasure left open
+    ends it `dropped`. Neither writes another step of the move or a `placement` row, since a
+    `draining` row would name the fresh id."""
+    calls: list[str] = []
+    run, _ = _run(monkeypatch)
+    flipped: moves.Move = replace(run.move, step="flipped", flipped_at=T0)
+    run.move = flipped
+    run.entry = replace(
+        ENTRY, ns_id=12, state="active", shards=ENTRY.target, target=(), generation=1
+    )
+
+    async def open_move(_org: str, _ns: str) -> moves.Move:
+        return flipped
+
+    async def opened(move: moves.Move) -> Any:
+        assert move == flipped
+        return run
+
+    async def finish(move: moves.Move, step: str, **_kw: Any) -> moves.Move:
+        calls.append(f"finish:{step}")
+        if ended:
+            raise moves.MoveEnded(f"the move of {move.quoted()} ended meanwhile")
+        return replace(move, step=step)
+
+    async def insert(c: str, placed: Any) -> None:
+        calls.extend(f"{c}:{p.ns_id}:{p.state}" for p in placed)
+
+    monkeypatch.setattr(moves, "open_move", open_move)
+    monkeypatch.setattr(content_move, "_open", opened)
+    monkeypatch.setattr(moves, "finish", finish)
+    monkeypatch.setattr(content_placement, "insert", insert)
+    if ended:
+        with pytest.raises(moves.MoveEnded):
+            await content_move.move("acme", "docs")
+    else:
+        assert (await content_move.move("acme", "docs")).step == "dropped"
+    assert calls == ["finish:dropped"]
 
 
 @pytest.mark.parametrize(

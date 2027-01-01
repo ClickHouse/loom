@@ -1,8 +1,8 @@
 """What knowledge.inspect reports of living documents: the namespace's anchors and open
 marks, each repository the caller reads that its documents describe (check state, open
 code marks and a 30-day trend across the namespaces the caller reads), and the anchors
-and open marks of the documents it lists. Every count of marks and mark events takes
-only those the caller's label scope serves, as a `repo` list serves them.
+and open marks of the documents it lists. Every count of anchors, marks and mark events
+takes only those the caller's label scope serves, as a `repo` list serves them.
 
 Both totals take the repositories the namespace's live parse records are scoped to, read
 once for both. The anchor totals count every one, since they name none; a repository the
@@ -38,9 +38,10 @@ _OP = "knowledge.inspect"  # the op unread rules are noted under
 
 
 async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorTotals:
-    """The namespace's live anchors by state and channel, in every repository of its
-    scope (`repo_ids`) and in none, and the open marks by cause and state the caller's
-    label scope serves of it (`document_marks.namespace_states`)."""
+    """The live anchors by state and channel of the namespace's live documents the
+    caller's label scope serves (`document_anchors.totals`), in every repository of its
+    scope (`repo_ids`) and in none, and the open marks by cause and state that scope
+    serves of it (`document_marks.namespace_states`)."""
     names = repo_display_names(org)
     trunks = {names[rid] for rid in repo_ids if rid in names} | {""}
     rows, states = await asyncio.gather(

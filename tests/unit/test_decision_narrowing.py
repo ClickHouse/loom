@@ -1803,13 +1803,15 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
             COLLECTION,
             KEY,
         )
-        carried.append((sorted(ids), kw["since"]))
-        asks[COLLECTION] |= {(a, i, v) for a, i, v in asks[MIRROR] if i in ids and v > kw["since"]}
+        since, until = kw["since"], kw["until"]
+        carried.append((sorted(ids), since))
+        asks[COLLECTION] |= {
+            (a, i, v) for a, i, v in asks[MIRROR] if i in ids and since < v <= until
+        }
         return True
 
-    async def copied_stamp(_org: str, namespace: str, copy: Any) -> int:
+    async def request_stamp(_org: str, namespace: str) -> int:
         assert namespace == MIRROR
-        await copy()
         return 90
 
     async def no_labels(*_a: Any) -> list[Any]:
@@ -1823,7 +1825,7 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
     monkeypatch.setattr(moves, "_strays", strays)
     monkeypatch.setattr(moves, "_leased", leased)
     monkeypatch.setattr(moves.decision_purge, "purge_keys", purge_keys)
-    monkeypatch.setattr(moves.decision_purge, "copied_stamp", copied_stamp)
+    monkeypatch.setattr(moves.decision_purge, "request_stamp", request_stamp)
     monkeypatch.setattr(moves.store, "copy_change_requests", copy_asks)
     monkeypatch.setattr(moves.change_requests, "labelled_asks", no_labels)
     monkeypatch.setattr(moves.change_requests, "not_held_in", not_held_in)
@@ -5154,7 +5156,7 @@ async def test_a_move_left_where_the_authority_alone_holds_its_head_is_removed(
 
     async def identities_at_keys(_org: str, namespace: str, keys: list[str]) -> list[Any]:
         assert namespace == MIRROR
-        return [(*dn.purge_store.EXTRACTOR, k, None, "m-1") for k in keys if k == _UNDER]
+        return [(*dn.purge_store.EXTRACTOR, k, None, "m-1", False) for k in keys if k == _UNDER]
 
     async def remove_moved(_org: str, _copies: Any, **kw: Any) -> str:
         removed.append(kw["to_key"])

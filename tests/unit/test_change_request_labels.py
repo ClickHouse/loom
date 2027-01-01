@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -809,34 +809,33 @@ MIRROR = "acl-" + "0" * 24
 @dataclasses.dataclass
 class Moved:
     """A decision move's keyed copy on clickhouse-local: the label sets each shadow holds
-    (`held`), the item reads the move made and the labels it recorded at the target."""
+    (`held`), the item reads the move made, the labels it recorded at the target, and the
+    stamps its carries draw, in order (`decision_purge.request_stamp`)."""
 
     ch: KeptCH
     held: dict[str, set[int]]
     read: list[tuple[str, int]] = dataclasses.field(default_factory=list)
     carried: list[tuple[str, LabelSet]] = dataclasses.field(default_factory=list)
+    stamps: list[int] = dataclasses.field(default_factory=list)
 
     def labels(self) -> list[tuple[str, tuple[str, ...], int]]:
         return [(target, label.entries, label.label_set_id) for target, label in self.carried]
-
-
-async def _unfenced(org: str, namespace: str, copy: Callable[[], Awaitable[None]]) -> int:
-    """A copy of change requests run outside the fence that holds their writes back (the
-    move tests check it), answering a stamp below every key's: no stamp is raised."""
-    await copy()
-    return 0
 
 
 @pytest.fixture
 def moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Moved:
     """The tables a keyed copy writes, with the label sets of `Moved.held` read through
     `labels.items_of_set` (LabelStateUnavailable for one the shadow does not hold), each
-    carried label recorded under its target's shadow, and each copy of change requests run
-    outside the fence (`_unfenced`)."""
+    carried label recorded under its target's shadow, and each carry's stamp the next of
+    `Moved.stamps`, drawn outside the fence the move tests check."""
     w = Moved(WrittenCH(tmp_path, *(ddl(t) for t in _MOVED_TABLES)), {})
     monkeypatch.setattr(move_store, "_default_client", lambda: w.ch)
-    monkeypatch.setattr(decision_moves.decision_purge, "copied_stamp", _unfenced)
     monkeypatch.setattr(change_store, "_default_client", lambda: w.ch)
+
+    async def request_stamp(org: str, namespace: str) -> int:
+        return w.stamps.pop(0)
+
+    monkeypatch.setattr(decision_moves.decision_purge, "request_stamp", request_stamp)
 
     async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[()]]:
         w.read.append((shadow, label_set))
@@ -861,6 +860,8 @@ def moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Moved:
 
 
 R_SET = label_scope.label_identity(("r#5",), 0)
+# A move's stamp above every request these tests write before it.
+STAMP = 3
 _COPIES = (
     "SELECT namespace, requester FROM loom.memory_change_requests ORDER BY namespace, requester"
 )
@@ -892,7 +893,14 @@ async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mi
 
         monkeypatch.setattr(move_store, "copy_rows", filing)
     await decision_moves._copy_keyed(
-        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, to_key=OLD, scope=""
+        ORG,
+        OLD,
+        [row["memory_id"]],
+        from_store=COLLECTION,
+        to_store=MIRROR,
+        to_key=OLD,
+        scope="",
+        stamp=STAMP,
     )
     assert moved.read == [(naming.shadow_of(COLLECTION), R_SET)]
     assert moved.labels() == [(MIRROR, ("r#5",), R_SET)]
@@ -922,7 +930,14 @@ async def test_an_ask_filed_on_a_moved_decisions_copy_keeps_the_label_its_write_
     there = _ask(COLLECTION, "r2", input_namespaces=["q#5"], label_set_id=q_set)
     await ch.insert(domain.TABLE, [row, there])
     await decision_moves._copy_keyed(
-        ORG, OLD, [row["memory_id"]], from_store=MIRROR, to_store=COLLECTION, to_key=OLD, scope=""
+        ORG,
+        OLD,
+        [row["memory_id"]],
+        from_store=MIRROR,
+        to_store=COLLECTION,
+        to_key=OLD,
+        scope="",
+        stamp=STAMP,
     )
     assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
     assert moved.read == [
@@ -956,10 +971,97 @@ async def test_a_move_of_an_ask_whose_set_no_shadow_holds_fails_and_records_noth
             to_store=MIRROR,
             to_key=OLD,
             scope="",
+            stamp=STAMP,
         )
     assert moved.carried == []
     assert moved.read == [(naming.shadow_of(COLLECTION), R_SET), (naming.shadow_of(MIRROR), R_SET)]
     assert await ch.query_all(_COPIES) == [{"namespace": COLLECTION, "requester": "r1"}]
+
+
+async def test_a_moves_copy_of_the_change_requests_writes_none_above_its_stamp(
+    moved: Moved,
+) -> None:
+    """Fails when a move's copy of the change requests (`_copy_keyed`) writes one at a
+    version above the move's stamp, which may have landed after the stamp was drawn: a
+    redaction in the target could delete it there, and the purge's check, which counts the
+    source's requests above the stamp, would then carry it back. It stays at the source
+    alone, for that check to find and carry."""
+    ch = moved.ch
+    below, above = _ask(MIRROR, "r1"), _ask(MIRROR, "r2", version=STAMP + 1)
+    await ch.insert(domain.TABLE, [below, above])
+    await decision_moves._copy_keyed(
+        ORG,
+        OLD,
+        [below["memory_id"]],
+        from_store=MIRROR,
+        to_store=COLLECTION,
+        to_key=OLD,
+        scope="",
+        stamp=STAMP,
+    )
+    assert await ch.query_all(_COPIES) == [
+        {"namespace": MIRROR, "requester": "r1"},
+        {"namespace": MIRROR, "requester": "r2"},
+        {"namespace": COLLECTION, "requester": "r1"},
+    ]
+
+
+class AskedAgainCH(KeptCH):
+    """A `KeptCH` on which `again`, a change request asked again, lands right after a
+    copy's count and before its insert, and whose `INSERT ... SELECT` of the change
+    requests answers the rows it wrote, as a server's summary does."""
+
+    again: dict[str, Any] | None = None
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        row = await super().query_one(sql, params)
+        if sql.startswith("SELECT count() AS n") and self.again is not None:
+            again, self.again = self.again, None
+            await self.insert(domain.TABLE, [again])
+        return row
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        if not sql.startswith(f"INSERT INTO {domain.TABLE} SELECT"):
+            return await super().execute(sql, params, **kw)
+        before = await self._rows()
+        await super().execute(sql, params, **kw)
+        return await self._rows() - before
+
+    async def _rows(self) -> int:
+        (row,) = await self.query_all(f"SELECT count() AS rows FROM {domain.TABLE}")
+        return int(row["rows"])
+
+
+@pytest.mark.parametrize("since", [None, 1], ids=["move", "carry"])
+async def test_a_request_asked_again_above_the_stamp_during_a_copy_is_copied_whole(
+    tmp_path: Path, since: int | None
+) -> None:
+    """A request at or below a copy's stamp is asked again above it between the copy's
+    count and its insert. Fails when the copy reads the requests with FINAL, under which
+    its filter on the version runs after the newest row is picked: the insert then misses
+    the row its count read, and the copy answers that it wrote short, which fails the
+    move or drops the carry. The copy reads each request's newest row at or below the
+    stamp, the same in both statements, and writes it; the purge's check carries the row
+    asked again."""
+    ch = AskedAgainCH(tmp_path, ddl("memory_change_requests"))
+    asked = _ask(MIRROR, "r1", version=STAMP - 1)
+    await ch.insert(domain.TABLE, [asked])
+    ch.again = {**asked, "version": STAMP + 2}
+    assert await move_store.copy_change_requests(
+        ORG,
+        [asked["memory_id"]],
+        from_namespace=MIRROR,
+        to_namespace=COLLECTION,
+        to_key=OLD,
+        since=since,
+        until=STAMP,
+        ch=ch,
+    )
+    held = await ch.query_all(
+        "SELECT requester, version FROM loom.memory_change_requests WHERE namespace = {ns:String}",
+        {"ns": COLLECTION},
+    )
+    assert held == [{"requester": "r1", "version": STAMP - 1}]
 
 
 async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_label(
@@ -972,11 +1074,14 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
     a newer version, one of another memory id, or one written before the stamp, which the
     copy brought there and a redaction deleted since, or counts an id's requests from
     another id's stamp; or when the carry (`decision_moves._carry_asks`) does not write it
-    there at the key the move writes the decision at, its label recorded there first, or
-    writes back one written before the stamp. Each carry leaves the check finding none."""
+    there at the key the move writes the decision at, its label recorded there first,
+    writes back one written before the stamp, or writes one above the stamp it drew before
+    its copy, which its next check would skip. Each carry leaves the check finding none
+    but a request above its stamp, which the next carry brings."""
     ch = moved.ch
     moved.held[naming.shadow_of(MIRROR)] = {R_SET}
-    stamp = 3
+    stamp = STAMP
+    moved.stamps = [6, 8, 10]
     copied, newer, redacted = _ask(MIRROR, "r1"), _ask(MIRROR, "r2"), _ask(MIRROR, "r4")
     mid = copied["memory_id"]
     another = {**_ask(MIRROR, "r9"), "memory_id": "5e0c0d1a-7b2f-4c3e-8d4a-9f1b2c3d4e5f"}
@@ -1010,7 +1115,10 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
     assert await carry() == {OLD}
     assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
     assert await lacking() == set()
-    await ch.insert(domain.TABLE, [{**copied, "version": 5}])
+    # Asked again after that carry, and asked while the next draws its stamp.
+    await ch.insert(domain.TABLE, [{**copied, "version": 7}, _ask(MIRROR, "r5", version=9)])
+    assert await lacking() == {mid}
+    assert await carry() == {OLD}
     assert await lacking() == {mid}
     assert await carry() == {OLD}
     assert await lacking() == set()
@@ -1019,8 +1127,13 @@ async def test_a_request_the_other_store_lacks_is_found_and_carried_with_its_lab
         " WHERE namespace = {ns:String} ORDER BY requester",
         {"ns": COLLECTION},
     )
-    assert [(r["requester"], r["version"]) for r in held] == [("r1", 5), ("r2", 2), ("r3", 5)]
-    assert {r["memory_key"] for r in held if r["requester"] in ("r1", "r3")} == {"decision:moved"}
+    assert [(r["requester"], r["version"]) for r in held] == [
+        ("r1", 7),
+        ("r2", 2),
+        ("r3", 5),
+        ("r5", 9),
+    ]
+    assert {r["memory_key"] for r in held if r["requester"] != "r2"} == {"decision:moved"}
 
 
 async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(
@@ -1037,7 +1150,7 @@ async def test_a_change_the_store_a_decision_leaves_closed_is_carried_open(
     ask, and the ask, told recorded, would never show. It is carried alone, and the change
     waits there."""
     ch = moved.ch
-    stamp = 3
+    stamp, moved.stamps = STAMP, [6]
     decided = {
         **_ask(MIRROR, domain.DECISION),
         "state": "accepted",

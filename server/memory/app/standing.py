@@ -13,6 +13,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import standing
 
 log = logging.getLogger(__name__)
@@ -79,8 +80,9 @@ async def behind(
     """Victim id -> the standing of the row it would retire behind (its
     `superseded_by`). `known`: rows the caller holds as written (each with its
     `source_class`), used in place of a read; any other successor is read
-    read-your-writes. A victim that names no successor, or one that cannot be read, maps
-    to the lowest standing. Never raises."""
+    read-your-writes, the writer's own rows whatever label sets its caller reads. A victim
+    that names no successor, or one that cannot be read, maps to the lowest standing.
+    Never raises."""
     held = {
         str(standing.field(row, "memory_id")): row
         for row in known
@@ -100,6 +102,7 @@ async def behind(
                     scope=WHOLE_NAMESPACE,
                     fresh=True,
                     strong=True,
+                    own_actor=writer_actor(),
                 )
             except Exception as e:  # noqa: BLE001 — fails closed: an unread row counts lowest
                 log.warning("standing: a retiring row was not read: %s", error_summary(e))

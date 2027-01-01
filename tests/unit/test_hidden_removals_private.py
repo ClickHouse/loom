@@ -28,6 +28,7 @@ from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import after_write, labels
 from server.memory.app import handlers as mem
 from server.memory.app.handlers import DELETED_LABEL_TRACE
+from server.memory.domain.copy_rules import LabelBound
 from server.observability import degradations
 from tests.unit.memory_store import MemoryStore
 from tests.unit.test_copy_embeds_in_the_call import writes  # noqa: F401 — fixture reuse
@@ -617,6 +618,8 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
                 selects=lambda _src: True,
                 scope=WHOLE_NAMESPACE,
                 source_label=label_scope.LabelScope(targets=("A",)),
+                label_bound=LabelBound({}, ()),
+                replaces="",
                 actor="human:alice",
                 audit_actor="alice",
                 trigger="manual",
