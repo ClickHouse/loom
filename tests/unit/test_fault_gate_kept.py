@@ -291,8 +291,12 @@ def test_a_replica_runs_a_read_the_other_sends_it_as_the_run_s_user(
     [env] = ran
     run = (deployment.ch_user, deployment.ch_password)
     assert _cluster_logins(env) == [run, run]
-    # A stack started without the gate, as the integration cases start it, keeps the dev
-    # user.
+
+
+def test_a_stack_started_without_the_gate_logs_in_as_the_dev_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As the integration cases start it: compose sees neither cluster login variable.
     for name in ("LOOM_REPLICAS_CLUSTER_USER", "LOOM_REPLICAS_CLUSTER_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     assert _cluster_logins(dict(os.environ)) == [(CH_USER, CH_PASSWORD)] * 2
