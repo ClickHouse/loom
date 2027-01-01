@@ -8,6 +8,7 @@ EXPIRED refusal with revive.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -23,7 +24,8 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
-from server.memory.store import MemoryRow, build_memory_version_row, identity_key
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
+from server.memory.store import MemoryRow, build_memory_version_row, identity_key, redaction
 from tests.unit.memory_store import one_holder
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
@@ -293,6 +295,43 @@ def test_plans() -> None:
     assert a["value"] == '"[EXPIRED]"' and a["entities"] == [] and a["expires_at"] is None
     assert a["redacted_at"] == _NOW and a["redaction_reason"] == "expired:anonymize|gdpr"
     assert a["content_sha256"] and a["on_expire"] == ""
+
+
+def test_an_anonymized_shell_carries_no_side_column_of_the_row_it_replaces() -> None:
+    """The shell an `anonymize` expiry writes replaces the row's text. The row's evidence,
+    rejection reason, concepts and set-aside note are text about that value, which a
+    redaction clears with it, so the shell carries none of them and keeps its other tags
+    and the reason its writer gave the timer. Fails when the version row the sweep
+    inserts still holds one of them."""
+    row = _row(
+        on_expire="anonymize",
+        expire_reason="gdpr",
+        evidence="said so in the incident call",
+        rejection_reason="contradicts the runbook",
+        concepts=["churn", "outage"],
+        tags=["team:support", f"{SET_ASIDE_NOTE}call them first", "priority"],
+    )
+    shell = build_memory_version_row(
+        row, version=101, **X.plan(row, now=_NOW, cfg=X.ExpiryConfig())
+    )
+    assert (shell["evidence"], shell["rejection_reason"], shell["concepts"]) == ("", "", [])
+    assert shell["tags"] == ["team:support", "priority"]
+    assert shell["expire_reason"] == "gdpr" and shell["memory_key"] == row.memory_key
+
+
+_SCRUB_ASSIGNS = re.compile(r"(\w+) = ")
+
+
+def test_the_shell_clears_every_column_a_redaction_clears() -> None:
+    """A redaction rewrites a row's value and clears the columns that hold text about it
+    (`redaction._MEMORY_SCRUB`). The expiry's shell states its own value and hash and
+    clears each of the others, so the two cannot drift: a column a redaction learns to
+    clear is one the shell must clear too. Fails when the scrub assigns a column the
+    shell's overrides do not."""
+    cleared = set(_SCRUB_ASSIGNS.findall(redaction._MEMORY_SCRUB.split("UPDATE", 1)[1]))
+    assert {"value", "value_json", "evidence", "rejection_reason", "tags"} <= cleared
+    row = _row(on_expire="anonymize")
+    assert cleared <= X.plan(row, now=_NOW, cfg=X.ExpiryConfig()).keys()
 
 
 class _CH:

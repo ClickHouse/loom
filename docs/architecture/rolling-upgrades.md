@@ -38362,6 +38362,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_pg_delivery_barrier.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1434. **The shell an `anonymize` expiry writes carries no text about the value it
+      replaces** (no migration, no setting, no wire field; `anonymized_overrides` in
+      `server/memory/app/expiry.py`). N's expiry sweep writes the shell of a row whose
+      timer anonymizes it with the marker in place of the value and with `evidence`,
+      `rejection_reason`, `entities`, `concepts` and the set-aside note among its tags
+      cleared, the columns a redaction clears (`_MEMORY_SCRUB` in
+      `server/memory/store/redaction.py`). The row's other tags, its `expire_reason` and
+      every other column are carried as before. N-1's sweep writes a shell that carries
+      the `evidence`, `rejection_reason`, `concepts` and tags of the row it replaces, so
+      during the upgrade a shell holds them or not by the build whose sweep wrote it. Both
+      builds read either shell the same way, and no statement of either names the
+      difference. A rollback needs no step. `tests/unit/test_memory_expiry.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

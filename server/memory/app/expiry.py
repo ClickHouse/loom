@@ -10,9 +10,10 @@ drop the detail". `on_expire` picks one of three:
     demote     — the expiry is cleared and confidence is scaled by
                `demote_factor` (floor `demote_floor`); the row stays
                retrievable, ranked lower. "Getting stale" without "gone".
-    anonymize  — the value is replaced by a marker, entities dropped, the
+    anonymize  — the value is replaced by a marker, its evidence, rejection
+               reason, entities, concepts and set-aside note dropped, the
                embeddings tombstoned so search stops returning it; the shell
-               row stays so the fact's existence (key, tags, timestamps,
+               row stays so the fact's existence (key, other tags, timestamps,
                provenance) is still provable. "Forget the detail, keep that
                there was one."
 
@@ -56,6 +57,7 @@ from server.memory.domain.expire_reasons import (
     ANONYMIZED_VALUE,
     is_anonymized,
 )
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, row_field
 
 log = logging.getLogger(__name__)
@@ -168,12 +170,27 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
                 :512
             ],
         }
-    # anonymize
+    return anonymized_overrides(row, now)
+
+
+def anonymized_overrides(row: Any, now: datetime) -> dict[str, Any]:
+    """Column overrides for the shell an `anonymize` expiry leaves of `row`: the marker in
+    place of the value, and every column that holds text about the value cleared, as a
+    redaction clears them (`redaction._MEMORY_SCRUB`): its evidence, rejection reason,
+    entities, concepts and set-aside note. The row's other tags and the reason its writer
+    gave the timer stay."""
+    reason = str(getattr(row, "expire_reason", "") or "")
     return {
         "value": json.dumps(ANONYMIZED_VALUE),
         "value_json": "{}",
         "content_sha256": ANONYMIZED_SHA,
+        "evidence": "",
+        "rejection_reason": "",
         "entities": [],
+        "concepts": [],
+        "tags": [
+            tag for tag in (getattr(row, "tags", None) or []) if not tag.startswith(SET_ASIDE_NOTE)
+        ],
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,
