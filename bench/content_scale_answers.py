@@ -952,9 +952,9 @@ async def h1_agents(
 ) -> None:
     """The agents' tasks, with the shard path's tool served on this process and `today`'s
     knowledge.search relayed by it, their model dollars an entry of the results' spend saved
-    as each reply arrives. No row is written when no agent searched the shard path's tool,
-    or when today's server left a call unanswered (`agents.relay_app`), as a task whose run
-    found today's path down would count as a failure of today's."""
+    as each reply arrives. A run in which today's server left a call unanswered is broken
+    (`agents.relay_app`), as its task would count as a failure of today's path. No row is
+    written when no agent searched the shard path's tool."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
@@ -967,7 +967,7 @@ async def h1_agents(
         save(results)
 
     token = secrets.token_urlsafe(24)
-    tool = agents.tool_app(shard_tool(entry, placed), token)
+    tool = agents.tool_app(shard_tool(entry, placed), token, args.org)
     tasks = agent_tasks([p.s for p in placed.values()], args.seed)
     todays = httpx.AsyncClient(base_url=today.base_url, timeout=args.agent_seconds)
     relay = agents.relay_app(todays)
@@ -977,7 +977,7 @@ async def h1_agents(
         async with todays, agents.serving(tool) as url, agents.serving(relay) as relayed:
             served = {
                 "shard": agents.Served(url, token),
-                "today": agents.Served(relayed, today.token),
+                "today": agents.Served(relayed, today.token, relay.state.unanswered),
             }
             try:
                 row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent)
@@ -987,11 +987,6 @@ async def h1_agents(
                 save(results)
     if not tool.state.searches:
         raise SystemExit("no agent searched the shard path's tool: the tasks measured nothing")
-    if relay.state.failed:
-        raise SystemExit(
-            f"today's knowledge.search at {today.base_url} left {relay.state.failed} of the "
-            f"agents' {relay.state.calls} calls unanswered: today's path was not measured"
-        )
     results["answers"][ANSWER_AGENTS] = row
     save(results)
     print(f"agents: {row['detail']}", flush=True)

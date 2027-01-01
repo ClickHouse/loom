@@ -15,7 +15,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import numpy as np
 import pytest
 
@@ -704,8 +703,9 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     monkeypatch.setenv(agents.TOKEN, "agent-token")
     args = answers.parser().parse_args(_h1_argv(tmp_path, "scidocs", "arguana"))
 
-    async with agents.serving(agents.tool_app(today, "agent-token")) as url:
-        args.today_url = url + "/"
+    # A tool stands in for today's server, reached under run 0's prefix.
+    async with agents.serving(agents.tool_app(today, "agent-token", "bench")) as url:
+        args.today_url = url + "/0/"
         with pytest.raises(SystemExit, match="found nothing in beir-arguana"):
             await answers.run(args)
 
@@ -924,7 +924,8 @@ def test_the_tasks_take_every_test_query_of_the_sets_in_turn_the_same_for_a_seed
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
 # A scripted agent of the contract: it searches once through its endpoint's tool and relies
-# on the first passage served, or exits 1 for a request whose text asks it to.
+# on the first passage served, or on none when its search fails, or exits 1 for a request
+# whose text asks it to.
 AGENT = """
 import json, os, sys, urllib.request
 request = json.load(sys.stdin)
@@ -937,12 +938,15 @@ call = urllib.request.Request(
     os.environ["LOOM_BASE_URL"] + "/v1/knowledge.search", data=json.dumps(body).encode(),
     headers={"Authorization": "Bearer " + os.environ["LOOM_API_KEY"],
              "Content-Type": "application/json"})
-hits = json.load(urllib.request.urlopen(call))["results"]
+try:
+    hits = json.load(urllib.request.urlopen(call))["results"][:1]
+except OSError:
+    hits = []
 print(json.dumps({
     "contract": 1,
-    "answer": {"text": hits[0]["content"]},
-    "relied_on": [{"kind": "document", "namespace": hits[0]["namespace"],
-                   "key": hits[0]["source_uri"]}],
+    "answer": {"text": " ".join(h["content"] for h in hits)},
+    "relied_on": [{"kind": "document", "namespace": h["namespace"], "key": h["source_uri"]}
+                  for h in hits],
     "models": [MODEL],
     "usage": {"calls": 1, "input_tokens": 1000, "output_tokens": 100},
 }))
@@ -984,6 +988,7 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
         return [{"namespace": namespace, "source_uri": "beir:d1", "content": query}]
 
     monkeypatch.setattr(content_search, "search", search)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)  # the crashing task stays within it
     s = dataclasses.replace(
         _set(),
         name="arguana",
@@ -999,12 +1004,13 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     earlier["dollars"] = 2.0
     results: dict[str, Any] = {"answers": {}, "spend": [earlier]}
 
-    async with agents.serving(agents.tool_app(today, "today-token")) as today_url:
+    # A tool stands in for today's server, reached under run 0's prefix.
+    async with agents.serving(agents.tool_app(today, "today-token", "bench")) as today_url:
         await answers.h1_agents(
             args,
             entry,
             placed,
-            agents.Served(today_url, "today-token"),
+            agents.Served(f"{today_url}/0", "today-token"),
             results,
             lambda r: saved.append(json.loads(json.dumps(r))),
         )
@@ -1014,7 +1020,8 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     assert by_query["q1"] == {"set": "arguana", "query": "q1", "shard": True, "today": True}
     assert by_query["q2"] == {"set": "arguana", "query": "q2", "shard": False, "today": True}
     assert by_query["q3"] == {"set": "arguana", "query": "q3", "shard": None, "today": None}
-    assert (row["tasks"], row["broken"], row["unread_runs"]) == (2, 1, 2)
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [2, 1, 2, 0]
     assert row["verdict"] == "unresolved"
     # Each search at the page the agent sent, fusing what knowledge.search fuses for it.
     assert {(o, ns, lim, d) for o, ns, _, lim, d in searched} == {
@@ -1061,43 +1068,40 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
     assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
 
 
-async def test_no_agents_row_is_written_when_todays_server_left_a_call_unanswered(
-    monkeypatch,
+async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks(
+    monkeypatch, tmp_path
 ) -> None:
-    replies: list[int] = []
+    script = tmp_path / "agent.py"
+    script.write_text(AGENT.replace("MODEL", repr(MODEL)))
 
     async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
         return SimpleNamespace(hits=[])
 
-    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
-        # A task's two runs, each searching once, while today's server is down.
-        body = {"org": "bench", "namespace": "beir-arguana", "query": "a query"}
-        for path in agents.PATHS:
-            at = served[path]
-            async with httpx.AsyncClient(base_url=at.base_url) as client:
-                bearer = {"Authorization": f"Bearer {at.token}"}
-                got = await client.post("/v1/knowledge.search", json=body, headers=bearer)
-            replies.append(got.status_code)
-        spent(0.25)
-        return {"verdict": "pass", "detail": "today's path failed every task"}
-
     monkeypatch.setattr(content_search, "search", search)
-    monkeypatch.setattr(agents, "paired_runs", ran)
+    s = dataclasses.replace(
+        _set(),
+        name="arguana",
+        queries={"q1": "a", "q2": "b", "q3": "c"},
+        qrels={"q1": {"d1": 1}, "q2": {"d1": 1}, "q3": {"d1": 1}},
+    )
     reader = answers.Reader(frozenset({b"r" * 16}), 1, 0.3)
-    placed = {"arguana": answers.H1Set(_set(), [], [], {}, reader=reader)}
+    placed = {"arguana": answers.H1Set(s, [], ["beir:d0", "beir:d1"], {}, reader=reader)}
     results: dict[str, Any] = {"answers": {}, "spend": []}
-    saved: list[dict[str, Any]] = []
+    args = _agent_args(agent_command=shlex.join([sys.executable, str(script)]))
     with socket.create_server(("127.0.0.1", 0)) as gone:
         today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
 
-    with pytest.raises(SystemExit, match="left 1 of the agents' 1 calls unanswered"):
-        await answers.h1_agents(
-            _agent_args(), _placed_entry(3, "ns6", 60), placed, today, results, saved.append
-        )
+    await answers.h1_agents(
+        args, _placed_entry(3, "ns6", 60), placed, today, results, lambda r: None
+    )
 
-    assert replies == [200, 502]
-    assert gates.ANSWER_AGENTS not in results["answers"]
-    assert [s["dollars"] for s in saved[-1]["spend"]] == [0.25]
+    # Today's server is down: each run it left unanswered is broken though its agent
+    # replied, and once the broken tasks pass a tenth of the three asked no other starts.
+    row = results["answers"][gates.ANSWER_AGENTS]
+    assert [t["today"] for t in row["per_task"]] == [None, None]
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [0, 2, 0, 2]
+    assert row["verdict"] == "unresolved"
 
 
 async def test_the_shard_tool_serves_a_set_hit_with_its_title_at_the_page_asked(

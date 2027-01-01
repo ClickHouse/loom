@@ -3,8 +3,8 @@ task run by an agent command under the agent command contract (`bench/agent_comm
 once with its one search tool on each path, and the verdict of the pairs (`paired_runs`).
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
 `knowledge.search` is asked once before anything is written (`today_probe`), and this
-process relays the agents' calls to it, counting the ones it left unanswered (`relay_app`).
-Each reply's model dollars are priced from its usage (`reply_usd`).
+process relays the agents' calls to it, noting the runs in which it left a call unanswered
+(`relay_app`). Each reply's model dollars are priced from its usage (`reply_usd`).
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import asyncio
 import contextlib
 import os
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Container, Mapping, Sequence
+from dataclasses import dataclass, replace
 from statistics import fmean
 from typing import Any
 
@@ -32,10 +32,14 @@ from bench import beir_knowledge as beir
 from bench import content_scale_load as load
 from bench.bootstrap import paired_bootstrap
 from bench.content_scale_gates import ANSWER_MARGIN, ANSWER_QUERIES
+from server.auth.jwt import AuthInfo
 from server.core.numbers import FROM_THE_WIRE
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import gates
 
 PAGE = 10  # passages the tasks' endpoint asks a search for, on either path
 TOKEN = "LOOM_ANSWERS_AGENT_TOKEN"  # the agent's token on today's answers server
@@ -48,6 +52,15 @@ PATHS = ("shard", "today")
 # asked; past it the agent command is taken as broken and the verdict stays unresolved.
 BROKEN_MAX = 0.1
 PROBE_S = 60.0  # the bound of today's probe search
+# Each run reaches its path's tool under a prefix of its own: the run's index in the tasks.
+ROUTE = "/{run:int}/v1/knowledge.search"
+# Headers of one connection rather than of the call, which the relay's own connections set.
+HOP_HEADERS = frozenset(
+    "connection content-length host keep-alive te trailer transfer-encoding upgrade".split()
+)
+# httpx hands on today's body decoded, and this process's server stamps its own date and
+# server headers.
+REPLY_DROPPED = HOP_HEADERS | {"content-encoding", "date", "server"}
 # A path's search: (namespace, query, top_k) to knowledge.search's results.
 Search = Callable[[str, str, int], Awaitable[list[dict[str, Any]]]]
 
@@ -65,10 +78,12 @@ class Task:
 
 @dataclass(frozen=True)
 class Served:
-    """Where an agent's search tool is served on one path, with the agent's token there."""
+    """Where an agent's search tool is served on one path, with the agent's token there,
+    and the runs whose calls the path left unanswered (`relay_app`), which are broken."""
 
     base_url: str
     token: str
+    unanswered: Container[int] = frozenset()
 
 
 def cited(result: agent_command.CommandResult, relevant: frozenset[str]) -> bool | None:
@@ -187,37 +202,50 @@ async def paired_runs(
 ) -> dict[str, Any]:
     """The first `want` of `tasks` run by the agent command once on each path `served`,
     `--agent-concurrency` tasks at once, and the verdict of each task's pair
-    (`agents_row`). A task broken on either path is left out and replaced by the next of
-    `tasks`, while the broken ones stay within `BROKEN_MAX` of `want`. Each reply's model
-    dollars go to `spent` as it arrives; a run that ended with no reply leaves its dollars
-    unread, and is counted."""
+    (`agents_row`). Task `i`'s run reaches a path's tool under `/{i}` (`ROUTE`), and a run
+    whose path left a call unanswered is broken. A task broken on either path is left out
+    and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
+    `want`; past it no task starts. Each reply's model dollars go to `spent` as it
+    arrives; a run that ended with no reply leaves its dollars unread, and is counted."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
-    unread = 0
+    unread = unanswered = 0
 
     async def one(i: int) -> None:
-        nonlocal unread
+        nonlocal unread, unanswered
         found: dict[str, bool | None] = {}
         for path in PATHS:
-            result = await agent_run(tasks[i], served[path], held, args)
+            at = served[path]
+            run = replace(at, base_url=f"{at.base_url}/{i}")
+            result = await agent_run(tasks[i], run, held, args)
             if result.reply is None:
                 unread += 1
             else:
                 spent(reply_usd(result.reply))
             found[path] = cited(result, tasks[i].relevant)
+            if i in at.unanswered:
+                unanswered += 1
+                found[path] = None
         outcomes[i] = found
 
-    paired = broken = 0
-    while paired < want and len(outcomes) < len(tasks) and broken <= BROKEN_MAX * want:
+    def broken() -> int:
+        return sum(None in o.values() for o in outcomes.values())
+
+    def within() -> bool:
+        return broken() <= BROKEN_MAX * want
+
+    paired = 0
+    while paired < want and len(outcomes) < len(tasks) and within():
         at = len(outcomes)
         more = range(at, min(at + want - paired, len(tasks)))
-        await load.bounded((one(i) for i in more), args.agent_concurrency)
-        paired = sum(None not in o.values() for o in outcomes.values())
-        broken = len(outcomes) - paired
+        # A task is taken as a slot frees (`load.bounded`): none starts past the share.
+        await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
+        paired = len(outcomes) - broken()
     ran = [outcomes[i] for i in range(len(outcomes))]
     pairs = [(bool(o["shard"]), bool(o["today"])) for o in ran if None not in o.values()]
-    row = agents_row(pairs, broken)
+    row = agents_row(pairs, broken())
     row["unread_runs"] = unread
+    row["unanswered_runs"] = unanswered
     row["per_task"] = [
         {"set": t.set, "query": t.query_id, **o}
         for t, o in zip(tasks[: len(ran)], ran, strict=True)
@@ -225,68 +253,85 @@ async def paired_runs(
     return row
 
 
-def tool_app(search: Search, token: str) -> Starlette:
-    """An agent's search tool: `POST /v1/knowledge.search` with `token` as its bearer,
-    answered by `search` in knowledge.search's shape. The body is read as the op reads a
-    call's (`KnowledgeSearchInput` from the wire), so a `top_k` of "10" is 10 on both paths,
-    and `top_k` is refused past `search_top_k_max`. The app's `state.searches` counts the
-    searches it answered."""
+def refusal(status: int, code: str, message: str, **more: Any) -> JSONResponse:
+    """A refusal in the shape Loom's HTTP transport answers one."""
+    detail = {"code": code, "message": message, **more}
+    return JSONResponse({"detail": detail}, status_code=status)
 
-    def refused(status: int, code: str, message: str, **more: Any) -> JSONResponse:
-        detail = {"code": code, "message": message, **more}
-        return JSONResponse({"detail": detail}, status_code=status)
+
+def tool_app(search: Search, token: str, org: str) -> Starlette:
+    """An agent's search tool in `org`: `POST /{run}/v1/knowledge.search` (`ROUTE`) with
+    `token` as its bearer, answered by `search` in knowledge.search's shape. The body is read
+    as today's HTTP transport reads a call's: the org a token of `org` fills in and the
+    namespace stripped (`gates.with_resolved_org`), then `KnowledgeSearchInput` from the
+    wire, so a `top_k` of "10" is 10 on both paths. Another org and a `top_k` past
+    `search_top_k_max` are refused. The app's `state.searches` counts the searches it
+    answered."""
+    op = OPERATIONS_BY_NAME["knowledge.search"]
+    agent = AuthInfo(
+        subject="agent", org=org, namespaces=(), roles=(Role.VIEWER,), is_service_account=True
+    )
 
     async def knowledge_search(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != f"Bearer {token}":
-            return refused(401, "unauthenticated", "not this run's agent token")
+            return refusal(401, "unauthenticated", "not this run's agent token")
         try:
-            asked = KnowledgeSearchInput.model_validate(await request.json(), context=FROM_THE_WIRE)
+            body = await request.json()
+        except ValueError:
+            return refusal(422, "invalid_request", "knowledge.search takes a JSON object")
+        if isinstance(body, dict):
+            body = gates.with_resolved_org(op, body, agent, fill_missing=True)
+        try:
+            asked = KnowledgeSearchInput.model_validate(body, context=FROM_THE_WIRE)
         except ValidationError as e:
             errors = e.errors(include_url=False, include_input=False, include_context=False)
-            return refused(422, "VALIDATION_FAILED", "Input validation failed", errors=errors)
-        except ValueError:
-            return refused(422, "invalid_request", "knowledge.search takes a JSON object")
+            return refusal(422, "VALIDATION_FAILED", "Input validation failed", errors=errors)
+        if asked.org != org:
+            message = f"the run's agent reads no namespace of org {asked.org!r}"
+            return refusal(403, gates.ROLE_REFUSAL_CODE, message)
         if not asked.query.strip():
-            return refused(422, "invalid_request", "knowledge.search takes a query")
+            return refusal(422, "invalid_request", "knowledge.search takes a query")
         if asked.top_k > (most := settings.search_top_k_max):
             message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
-            return refused(422, "VALIDATION_FAILED", message)
+            return refusal(422, "VALIDATION_FAILED", message)
         try:
             results = await search(asked.namespace, asked.query, asked.top_k)
         except KeyError:
-            return refused(404, "not_found", f"no namespace {asked.namespace!r}")
+            return refusal(404, "not_found", f"no namespace {asked.namespace!r}")
         app.state.searches += 1
         return JSONResponse({"results": results})
 
-    app = Starlette(routes=[Route("/v1/knowledge.search", knowledge_search, methods=["POST"])])
+    app = Starlette(routes=[Route(ROUTE, knowledge_search, methods=["POST"])])
     app.state.searches = 0
     return app
 
 
 def relay_app(today: httpx.AsyncClient) -> Starlette:
-    """Today's `knowledge.search` as an agent's tool: each call sent on as the agent sent it
-    through `today`, a client of today's server, and answered with today's reply. The app's
-    `state.calls` counts the calls, and `state.failed` the ones today's server left
-    unanswered: no reply, a server error or a 429. Any other 4xx is the op refusing the
+    """Today's `knowledge.search` as an agent's tool at `ROUTE`: each call sent on through
+    `today`, a client of today's server, and answered with today's reply, both with their
+    headers but the connection's own (`HOP_HEADERS`). The app's `state.unanswered` holds
+    the runs in which today's server left a call unanswered: no reply, a server error, a
+    429, or a 401, since the agents send the run's one token, which today's probe checked,
+    and a later 401 is that token expiring or revoked. Any other 4xx is the op refusing the
     call, as the shard path's tool does."""
 
     async def knowledge_search(request: Request) -> Response:
-        app.state.calls += 1
-        sent = {k: v for k, v in request.headers.items() if k in ("authorization", "content-type")}
+        run = request.path_params["run"]
+        sent = [(k, v) for k, v in request.headers.items() if k not in HOP_HEADERS]
         try:
             got = await today.post(
                 "/v1/knowledge.search", content=await request.body(), headers=sent
             )
         except httpx.HTTPError as e:
-            app.state.failed += 1
-            detail = {"code": "unavailable", "message": f"today's knowledge.search: {e}"}
-            return JSONResponse({"detail": detail}, status_code=502)
-        if got.status_code >= 500 or got.status_code == 429:
-            app.state.failed += 1
-        return Response(got.content, got.status_code, media_type=got.headers.get("content-type"))
+            app.state.unanswered.add(run)
+            return refusal(502, "unavailable", f"today's knowledge.search: {e}")
+        if got.status_code >= 500 or got.status_code in (401, 429):
+            app.state.unanswered.add(run)
+        kept = {k: v for k, v in got.headers.items() if k not in REPLY_DROPPED}
+        return Response(got.content, got.status_code, headers=kept)
 
-    app = Starlette(routes=[Route("/v1/knowledge.search", knowledge_search, methods=["POST"])])
-    app.state.calls = app.state.failed = 0
+    app = Starlette(routes=[Route(ROUTE, knowledge_search, methods=["POST"])])
+    app.state.unanswered = set()
     return app
 
 

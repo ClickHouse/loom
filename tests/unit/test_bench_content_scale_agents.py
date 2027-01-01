@@ -10,6 +10,8 @@ from typing import Any
 import httpx
 import pytest
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -55,8 +57,10 @@ def _runs(monkeypatch, breaks: set[tuple[str, str]]) -> list[tuple[str, str]]:
     ran: list[tuple[str, str]] = []
 
     async def agent_run(task, served, held, args) -> agent_command.CommandResult:
-        ran.append((task.query_id, served.base_url))
-        if (task.query_id, served.base_url) in breaks:
+        path, prefix = served.base_url.rsplit("/", 1)
+        assert prefix == task.query_id.removeprefix("q")  # the task's index in the tasks
+        ran.append((task.query_id, path))
+        if (task.query_id, path) in breaks:
             return agent_command.CommandResult("agent_error", "agent", 0.1, detail="crashed")
         relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
         usage = {"calls": 1, "input_tokens": 10, "output_tokens": 1}
@@ -80,21 +84,24 @@ async def test_a_task_broken_on_either_path_is_replaced_by_the_next_query(monkey
 
     assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2", "q3"]
     assert row["per_task"][1] == {"set": "arguana", "query": "q1", "shard": True, "today": None}
-    assert (row["tasks"], row["broken"], row["unread_runs"]) == (3, 1, 1)
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [3, 1, 1, 0]
     assert sorted(ran) == sorted((f"q{i}", p) for i in range(4) for p in agents.PATHS)
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
     assert spent == pytest.approx([one] * 7)
 
 
-async def test_an_agent_broken_past_the_share_is_not_topped_up(monkeypatch) -> None:
+async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) -> None:
     _runs(monkeypatch, {(f"q{i}", "today") for i in range(6)})
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
 
-    row = await agents.paired_runs(_tasks(6), 3, SERVED, ARGS, lambda usd: None)
+    row = await agents.paired_runs(_tasks(6), 3, SERVED, one_at_a_time, lambda usd: None)
 
-    # Three broken in the first round are more than half of the three asked: no more run.
-    assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2"]
-    assert (row["tasks"], row["broken"], row["verdict"]) == (0, 3, "unresolved")
+    # Two broken are more than half of the three asked: q2 does not start, in the first
+    # round or after it.
+    assert [t["query"] for t in row["per_task"]] == ["q0", "q1"]
+    assert (row["tasks"], row["broken"], row["verdict"]) == (0, 2, "unresolved")
 
 
 async def test_the_tasks_stop_when_the_queries_run_out(monkeypatch) -> None:
@@ -110,7 +117,7 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_the_tool_reads_a_call_as_knowledge_search_and_refuses_a_bad_one() -> None:
+async def test_the_tool_reads_a_call_as_todays_transport_and_refuses_a_bad_one() -> None:
     asked: list[tuple[str, str, int]] = []
 
     async def search(namespace: str, query: str, top_k: int) -> list[dict[str, Any]]:
@@ -119,8 +126,8 @@ async def test_the_tool_reads_a_call_as_knowledge_search_and_refuses_a_bad_one()
         asked.append((namespace, query, top_k))
         return [{"source_uri": "beir:d1", "content": query}]
 
-    app = agents.tool_app(search, "right")
-    async with agents.serving(app) as url, httpx.AsyncClient(base_url=url) as client:
+    app = agents.tool_app(search, "right", "bench")
+    async with agents.serving(app) as url, httpx.AsyncClient(base_url=f"{url}/7") as client:
 
         async def post(body: Any, token: str = "right") -> httpx.Response:
             return await client.post("/v1/knowledge.search", json=body, headers=_bearer(token))
@@ -131,61 +138,125 @@ async def test_the_tool_reads_a_call_as_knowledge_search_and_refuses_a_bad_one()
         # floats are read as the integers they name.
         most = settings.search_top_k_max
         read = [await post({**body, "top_k": k}) for k in (most, "10", True, 2.0)]
+        # As today's transport fills and strips them for a token of the run's org: an org
+        # left out or "-" is the run's, and a padded org or namespace is stripped.
+        filled = [
+            await post(b)
+            for b in (
+                {k: v for k, v in body.items() if k != "org"},
+                {**body, "org": "-"},
+                {**body, "org": " bench ", "namespace": " beir-arguana "},
+            )
+        ]
         wrong = await post(body, "wrong")
         other = await post({**body, "namespace": "beir-fiqa"})
+        elsewhere = await post({**body, "org": "another"})
         refused = [
             await post(b)
             for b in (
                 [body],
-                {k: v for k, v in body.items() if k != "org"},
+                {**body, "org": None},
+                {**body, "namespace": "-"},
                 {**body, "query": " "},
                 *({**body, "top_k": k} for k in (0, most + 1, 2.5, "ten")),
             )
         ]
         broken = await client.post("/v1/knowledge.search", content=b"{", headers=_bearer("right"))
+        unprefixed = await client.post(f"{url}/v1/knowledge.search", json=body)
     assert ok.json() == {"results": [{"source_uri": "beir:d1", "content": "text"}]}
-    assert [r.status_code for r in read] == [200] * 4
+    assert [r.status_code for r in [*read, *filled]] == [200] * 7
     # The op's default page when the agent sends none, else the one it sends.
     default = KnowledgeSearchInput.model_fields["top_k"].default
-    assert [k for *_, k in asked] == [default, most, 10, 1, 2]
-    assert (wrong.status_code, other.status_code) == (401, 404)
-    assert [r.status_code for r in [*refused, broken]] == [422] * 8
+    assert [k for *_, k in asked] == [default, most, 10, 1, 2, default, default, default]
+    assert (wrong.status_code, other.status_code, unprefixed.status_code) == (401, 404, 404)
+    assert elsewhere.status_code == 403
+    assert elsewhere.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert [r.status_code for r in [*refused, broken]] == [422] * 9
     assert refused[1].json()["detail"]["errors"][0]["loc"] == ["org"]
-    assert "at most" in refused[4].json()["detail"]["message"]
-    assert app.state.searches == 5
+    assert refused[2].json()["detail"]["errors"][0]["loc"] == ["namespace"]
+    assert "at most" in refused[5].json()["detail"]["message"]
+    assert app.state.searches == 8
 
 
-async def test_the_relay_answers_as_today_and_counts_the_calls_left_unanswered() -> None:
+def _today() -> Starlette:
+    """Today's server as the relay reaches it: it answers the status each body's `q` names,
+    for the run token "t", with the run id the call carried and a Retry-After, gzipped."""
+
     async def today(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != "Bearer t":
             return JSONResponse({"detail": "unauthenticated"}, status_code=401)
-        status = {"ok": 200, "bad": 422, "busy": 429, "crash": 500}[(await request.json())["q"]]
-        return JSONResponse({"results": [], "status": status}, status_code=status)
+        q = (await request.json())["q"]
+        status = {"ok": 200, "bad": 422, "busy": 429, "crash": 500, "down": 503}[q]
+        headers = {"X-Run-Seen": request.headers.get("x-loom-run-id", ""), "Retry-After": "2"}
+        return JSONResponse({"results": [], "q": q}, status_code=status, headers=headers)
 
-    todays = Starlette(routes=[Route("/v1/knowledge.search", today, methods=["POST"])])
+    route = Route("/v1/knowledge.search", today, methods=["POST"])
+    return Starlette(routes=[route], middleware=[Middleware(GZipMiddleware, minimum_size=1)])
+
+
+async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered() -> None:
     with socket.create_server(("127.0.0.1", 0)) as gone:
         nowhere = f"http://127.0.0.1:{gone.getsockname()[1]}"  # closed: nothing listens there
 
-    async with agents.serving(todays) as url, httpx.AsyncClient(base_url=url) as up:
+    sent = {"X-Loom-Run-Id": "r1", **_bearer("t")}
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
         relay = agents.relay_app(up)
         async with agents.serving(relay) as relayed, httpx.AsyncClient(base_url=relayed) as c:
             got = {
-                q: await c.post("/v1/knowledge.search", json={"q": q}, headers=_bearer("t"))
-                for q in ("ok", "bad", "busy", "crash")
+                q: await c.post(f"/{run}/v1/knowledge.search", json={"q": q}, headers=sent)
+                for run, q in enumerate(("ok", "bad", "busy", "crash"))
             }
-            wrong = await c.post("/v1/knowledge.search", json={"q": "ok"}, headers=_bearer("x"))
+            expired = await c.post("/4/v1/knowledge.search", json={"q": "ok"}, headers=_bearer("x"))
     assert [r.status_code for r in got.values()] == [200, 422, 429, 500]
-    assert got["ok"].json() == {"results": [], "status": 200}  # today's reply, as it came
-    assert wrong.status_code == 401
-    assert (relay.state.calls, relay.state.failed) == (5, 2)
+    # Today's reply as it came, with its headers and the call's: the run id it carried, and
+    # the Retry-After of a 429. The body arrives decoded, so its encoding is not handed on.
+    assert got["ok"].json() == {"results": [], "q": "ok"}
+    assert got["ok"].headers["x-run-seen"] == "r1"
+    assert got["busy"].headers["retry-after"] == "2"
+    assert "content-encoding" not in got["ok"].headers
+    assert expired.status_code == 401
+    # A 429, a server error and a 401 to the run's token leave the run unanswered.
+    assert relay.state.unanswered == {2, 3, 4}
 
     async with httpx.AsyncClient(base_url=nowhere) as down:
         relay = agents.relay_app(down)
         async with agents.serving(relay) as relayed, httpx.AsyncClient(base_url=relayed) as c:
-            lost = await c.post("/v1/knowledge.search", json={"q": "ok"}, headers=_bearer("t"))
+            lost = await c.post("/5/v1/knowledge.search", json={"q": "ok"}, headers=sent)
     assert lost.status_code == 502
     assert lost.json()["detail"]["message"].startswith("today's knowledge.search: ")
-    assert (relay.state.calls, relay.state.failed) == (1, 1)
+    assert relay.state.unanswered == {5}
+
+
+async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replaced(
+    monkeypatch,
+) -> None:
+    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+        relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
+        if served.token == "t":
+            # Today's search, through the relay, fails for q1 and q2, and the agent still
+            # replies, relying on nothing.
+            q = "down" if task.query_id in ("q1", "q2") else "ok"
+            async with httpx.AsyncClient(base_url=served.base_url) as client:
+                sent = _bearer(served.token)
+                got = await client.post("/v1/knowledge.search", json={"q": q}, headers=sent)
+            relied = relied if got.status_code == 200 else []
+        usage = {"calls": 1, "input_tokens": 0, "output_tokens": 0}
+        reply = {"relied_on": relied, "models": [], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
+    async with agents.serving(_today()) as url, httpx.AsyncClient(base_url=url) as up:
+        relay = agents.relay_app(up)
+        async with agents.serving(relay) as relayed:
+            today = agents.Served(relayed, "t", relay.state.unanswered)
+            served = {"shard": agents.Served("shard", "s"), "today": today}
+            row = await agents.paired_runs(_tasks(6), 4, served, ARGS, lambda usd: None)
+
+    assert relay.state.unanswered == {1, 2}
+    assert [t["today"] for t in row["per_task"]] == [True, None, None, True, True, True]
+    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    assert counts == [4, 2, 0, 2]
 
 
 async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_page() -> None:
@@ -196,14 +267,16 @@ async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_p
         asked.append((namespace, query, top_k))
         return pages[namespace]
 
-    async with agents.serving(agents.tool_app(search, "agent-token")) as url:
-        today = agents.Served(url, "agent-token")
+    # A tool stands in for today's server, reached under run 0's prefix.
+    async with agents.serving(agents.tool_app(search, "agent-token", "bench")) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
         await agents.today_probe(today, "bench", {"beir-arguana": "a query"})
         assert asked == [("beir-arguana", "a query", agents.PAGE)]
         with pytest.raises(SystemExit, match="found nothing in beir-scidocs"):
             await agents.today_probe(today, "bench", {"beir-arguana": "a", "beir-scidocs": "b"})
+        another = agents.Served(f"{url}/0", "another")
         with pytest.raises(SystemExit, match="401"):
-            await agents.today_probe(agents.Served(url, "another"), "bench", {"beir-arguana": "a"})
+            await agents.today_probe(another, "bench", {"beir-arguana": "a"})
         with pytest.raises(SystemExit, match="in beir-fiqa: .*404"):
             await agents.today_probe(today, "bench", {"beir-fiqa": "a"})
 
