@@ -340,7 +340,7 @@ export interface NamespaceInfo {
    *  release behind. */
   memory_protection_ready?: boolean;
   /** What reads make of a memory whose linked code changed or is gone: `retire_removed`, which
-   *  a missing value means too, `flag` or `revise`. */
+   *  a missing value means too, `flag`, `revise` or `retire_stale`. */
   code_change_policy?: string | null;
   /** How many memories `memory_protection` covers; null when they were not counted. */
   protected_counts?: ProtectedCounts | null;

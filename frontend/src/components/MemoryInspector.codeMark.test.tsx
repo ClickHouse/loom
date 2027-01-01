@@ -260,6 +260,19 @@ describe("MemoryInspector code mark", () => {
       }
     });
 
+    it("says that one changed link is enough under retire_stale", async () => {
+      policy("retire_stale");
+      const mark = (await open(CHANGED)) as HTMLElement;
+      const why = "Search and recall leave out a memory when any of its linked code changed or is gone.";
+      expect(await within(mark).findByText(`${why} Still true brings it back.`)).toBeInTheDocument();
+      cleanup();
+
+      policy();
+      const served = (await open(CHANGED)) as HTMLElement;
+      await act(async () => {});
+      expect(served).not.toHaveTextContent("Search and recall leave out");
+    });
+
     it("reads no policy for a memory that the server serves", async () => {
       policy();
       const mark = await open({ ...GONE, pinned: true });

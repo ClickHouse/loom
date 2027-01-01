@@ -118,7 +118,7 @@ import {
 import { CopyButton } from "./CopyButton";
 import { PageLink } from "./PageLink";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
-import { CODE_STATE, codeMark, hiddenForCode } from "../lib/codeState";
+import { CODE_STATE, codeMark, hiddenForCode, RETIRE_STALE } from "../lib/codeState";
 import { useAbortableEffect } from "../lib/hooks";
 import { matchesMemoryId, sameMemoryOwner } from "../lib/useMemoryById";
 import { factScopeOf, scopeBadge, scopeTip, scopeWords } from "../lib/factScope";
@@ -3924,7 +3924,7 @@ function CodeMark({
         <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
         <div className="min-w-0 space-y-1">
           <p className="text-sm font-medium text-warn break-words">{withCode(mark)}</p>
-          {hiddenForCode(detail) && (
+          {hiddenForCode(detail, RETIRE_STALE) && (
             <HiddenForCode key={place.namespace} detail={detail} place={place} stillTrue={stillTrue} />
           )}
           {confirmClears && <p className="text-xs text-text-muted">Confirm also clears this.</p>}
@@ -3935,8 +3935,8 @@ function CodeMark({
   );
 }
 
-/** That search leaves out a memory all of whose linked code is gone. Only a namespace whose
- *  policy was read says so: under `flag` such a memory is still served. */
+/** That search leaves out a memory for its linked code: all of it gone, or any of it stale
+ *  under `retire_stale`. Only a namespace whose policy was read says so. */
 function HiddenForCode({
   detail,
   place: { org, namespace },
@@ -3957,7 +3957,9 @@ function HiddenForCode({
   if (policy === null || !hiddenForCode(detail, policy)) return null;
   return (
     <p className="text-xs text-text-muted">
-      Search and recall leave out a memory when all its linked code is gone.
+      {policy === RETIRE_STALE
+        ? "Search and recall leave out a memory when any of its linked code changed or is gone."
+        : "Search and recall leave out a memory when all its linked code is gone."}
       {stillTrue && " Still true brings it back."}
     </p>
   );

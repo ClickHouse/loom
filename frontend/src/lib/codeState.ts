@@ -23,10 +23,14 @@ const STALE: readonly CodeLink["state"][] = ["changed", "unresolved", "missing"]
  *  server/memory/app/code_links.py): a list that long can be cut. */
 const LINKS_KEPT = 32;
 
+/** The policy that leaves out a memory for any stale link, and so every one another does. */
+export const RETIRE_STALE = "retire_stale";
+
 /** Whether search leaves out a memory it would serve otherwise because of its code, as the
  *  server decides it (`code_change.hidden` in server/memory/domain/code_change.py): every link
  *  is missing, none was cut, and neither a person's hold nor the namespace's
- *  `code_change_policy` keeps it. Any policy but `flag` hides, "" (the default) too. A mark
+ *  `code_change_policy` keeps it. Any policy but `flag` hides, "" (the default) too, and under
+ *  `retire_stale` one changed, unresolved or missing link is enough. A mark
  *  somebody cleared counts as current. Also true in cases this page cannot tell, where search
  *  still serves the memory: a pending link, a shorter list that was cut, a server that does not
  *  keep links current, a private note or a taken-up hit beside another namespace's results, a
@@ -35,10 +39,10 @@ export function hiddenForCode(detail: MemoryDetail, policy = ""): boolean {
   const links = detail.code ?? [];
   const served = !detail.status || detail.status === "active" || detail.status === "conflicted";
   const held = detail.pinned || !!detail.lock_mode || detail.verification === "human";
+  if (!served || held) return false;
+  if (policy === RETIRE_STALE) return links.some((l) => STALE.includes(l.state) && !l.confirmed);
   return (
     policy !== "flag" &&
-    served &&
-    !held &&
     links.length > 0 &&
     links.length < LINKS_KEPT &&
     links.every((l) => l.state === "missing" && !l.confirmed)
