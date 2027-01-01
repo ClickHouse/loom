@@ -19,10 +19,10 @@ and each neighbour's from a share of its own, each giving the section its gate l
 The directory namespace's documents dealt by directory, a generated one's topic and a real
 one's path's parent, the documents of the lowest-numbered groups to take one counted by
 directory for the deal's figures in any file order, and a real corpus refused, after every
-other refusal, at a line that is not a JSON object or a document that names no path, its
-blank lines skipped. A filtered share that no grant reaches is recorded while the leg goes
-on, and each share is saved as it is measured. Fakes stand in for the services: no server
-and no spend."""
+other refusal, at a line that is not UTF-8 or not a JSON object, or a document that names no
+path, its blank lines skipped. A filtered share that no grant reaches is recorded while the
+leg goes on, and each share is saved as it is measured. Fakes stand in for the services: no
+server and no spend."""
 
 from __future__ import annotations
 
