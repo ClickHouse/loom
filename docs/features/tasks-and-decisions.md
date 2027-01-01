@@ -1231,7 +1231,8 @@ decisions), `source`, `source_uri` (each of which also leaves out the recorded d
   filter answers 422 `reason=filters`. Under the Postgres memory authority the decision's Postgres head decides
   whether it is rejected, so a mark is listed while ClickHouse's copy of the row still holds it active. There `total`
   counts each mark on a decision row the caller reads, whatever that copy's status: an upper bound, since a page
-  leaves out a decision whose head is no longer rejected, such as one whose mark was withdrawn.
+  leaves out a decision whose head is no longer rejected, such as one whose mark was withdrawn. A row whose head took
+  a removal the caller does not hold still counts until its revision is published, and no page lists it.
 
 A decision leaves the list once a review settles each kind it waits for, and once an erasure or a removal of its item
 reaches it. A row from an item in a namespace the caller cannot read keeps the quote's text, speaker and time, and

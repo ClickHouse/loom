@@ -53,10 +53,9 @@ reader of the records takes it; the records are read under the request's names a
 row the request's namespace condition reads in `loom.memory_versions` (`_counted`), as
 `decision_reviews.records_of` reads them, so no filter or count rests on a record of a
 version the request may not read. S-Q2 lists a decision only while the request's namespace
-condition keeps its row, so its count names no row the request may not read: its rejected
-row under the ClickHouse authority, and under the Postgres authority its row whatever status
-`loom.memory` holds, since that table is a copy that can lag the Postgres head, which the
-handler reads and which decides `rejected`.
+condition keeps its row, so its count names no row the request may not read; under the
+Postgres authority the condition judges `loom.memory`'s copy (`marked_keys_sql`), so a row
+whose head took a removal still counts until its revision is published.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -699,10 +698,8 @@ async def marked_keys(
     ch: _CHClient | None = None,
 ) -> MarkedPage:
     """One page of S-Q2 after the `(marked_at, mid)` position `after`; `total` covers
-    every page, and a page with no row counts nothing. Under the Postgres memory authority
-    the statement reads no status of `loom.memory`, a copy that can lag the heads
-    (`mirrored`). The request's store figures are held back under its label scope before
-    the statement, as for S-Q1."""
+    every page, and a page with no row counts nothing. The request's store figures are held
+    back under its label scope before the statement, as for S-Q1."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,

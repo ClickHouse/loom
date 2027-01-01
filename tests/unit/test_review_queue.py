@@ -896,6 +896,31 @@ async def test_marked_wrong_reads_heads_and_records_before_the_edges(queue: _Que
 _STORED_MARKS = store.marked_keys
 
 
+def _marked_copy(*rows: MemoryRow) -> LocalCH:
+    """ClickHouse's copy of `rows`, each still `active`, with Cy's mark on each, a second
+    after the one before."""
+    held = ", ".join(
+        f"('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{r.memory_key}', 'decision',"
+        f" 'Decided.', {r.version}, '{r.memory_id}', 'active')"
+        for r in rows
+    )
+    marks = ", ".join(
+        f"('o', '{NS}', '{r.memory_id}', now64(3) + {n}, 'r-{n}', '{EXTRACTOR_AGENT}',"
+        f" '{r.memory_key}', 'reject', 'decision.review', 'human:{CY}', {r.version})"
+        for n, r in enumerate(rows, 1)
+    )
+    return LocalCH(
+        ddl("decision_reviews"),
+        ddl("decision_rederivations"),
+        ddl("memory"),
+        ddl("memory_versions"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, version, memory_id, status) VALUES {held}",
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        f" memory_key, action, via, actor, reviewed_version) VALUES {marks}",
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_postgres_head_decides_a_mark_whose_row_a_copy_behind_it_holds_active(
     queue: _Queue, monkeypatch: pytest.MonkeyPatch
@@ -910,26 +935,48 @@ async def test_the_postgres_head_decides_a_mark_whose_row_a_copy_behind_it_holds
     queue.heads[mid] = row.model_copy(update={"status": "rejected"})
     sha = served_content_sha256(row.value)
     queue.records.append(_record(mid, "reject", f"human:{CY}", 1, sha))
-    copy = LocalCH(
-        ddl("decision_reviews"),
-        ddl("decision_rederivations"),
-        ddl("memory"),
-        ddl("memory_versions"),
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        " memory_type, value, version, memory_id, status) VALUES"
-        f" ('o', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{row.memory_key}', 'decision',"
-        f" 'Decided.', {row.version}, '{mid}', 'active')",
-        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
-        " memory_key, action, via, actor, reviewed_version) VALUES"
-        f" ('o', '{NS}', '{mid}', now64(3), 'r-1', '{EXTRACTOR_AGENT}', '{row.memory_key}',"
-        f" 'reject', 'decision.review', 'human:{CY}', {row.version})",
-    )
+    copy = _marked_copy(row)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(rq.store, "marked_keys", functools.partial(_STORED_MARKS, ch=copy))
     out = await _list(marked_wrong=True)
     assert (_ids(out), out.total) == ([mid], 1)
     queue.heads[mid] = row
     assert _ids(await _list(marked_wrong=True)) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_page_of_withdrawn_marks_leads_to_the_standing_mark_after_it(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority the newer of two marks was withdrawn, so its head
+    is `active` again. Its page is empty, counts both marks and names the next page, which
+    lists the standing one. Fails when the cursor follows the rows served rather than the
+    marks read: the standing mark would be out of reach."""
+    standing, withdrawn = queue.add(1), queue.add(2)
+    mid = str(standing.memory_id)
+    queue.heads[mid] = standing.model_copy(update={"status": "rejected"})
+    for row in (standing, withdrawn):
+        sha = served_content_sha256(row.value)
+        queue.records.append(_record(str(row.memory_id), "reject", f"human:{CY}", 1, sha))
+    queue.heads[str(withdrawn.memory_id)] = withdrawn
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    copy = _marked_copy(standing, withdrawn)
+
+    async def marked(*args: Any, **kwargs: Any) -> store.MarkedPage:
+        page = await _STORED_MARKS(*args, ch=copy, **kwargs)
+        # clickhouse-local answers a time as text, where the server's client reads a datetime.
+        read = [
+            m._replace(marked_at=datetime.fromisoformat(str(m.marked_at)).replace(tzinfo=UTC))
+            for m in page.rows
+        ]
+        return page._replace(rows=read)
+
+    monkeypatch.setattr(rq.store, "marked_keys", marked)
+    first = await _list(marked_wrong=True, limit=1)
+    assert (_ids(first), first.total) == ([], 2)
+    assert first.next_cursor
+    second = await _list(marked_wrong=True, limit=1, cursor=first.next_cursor)
+    assert (_ids(second), second.next_cursor) == ([mid], "")
 
 
 async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _Queue) -> None:
