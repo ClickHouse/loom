@@ -2517,32 +2517,46 @@ and Loom Lite have no content shard:
    balances over its replicas. Then each dedicated shard's namespaces get `dropped` rows,
    ids only and naming the cell, on the cell's first pooled shard, read back, so a Postgres
    restore's reconcile still finds the ids; then its database is dropped
-   (`DROP DATABASE … SYNC`) and, where Loom backs it up rather than a ClickHouse Cloud
-   service, its backups deleted once no backup of it runs and no backup look holds the
-   shard's lease. The caches are dropped again and must read back empty. At any call of this
-   step, a shard, a service or the lease store that cannot answer now is a wait: it does not
-   answer, or answers with a state of its own that clears by itself (`ch_errors.store_wide`:
-   Keeper lost, too many queries, a busy pool). The next pass repeats the step: ids kept
+   (`DROP DATABASE … SYNC`) under a query id of its own and with no time limit on the
+   server. A limit would end only the statement: ClickHouse would go on removing the tables
+   where no system table shows it, and a second drop returns at once, since the database has
+   left the catalog. So while the drop still runs on a replica (`system.processes`), or a
+   table it queued for removal is still listed (`system.dropped_tables`), as a table a
+   reader holds stays once the drop ended, the step waits and sends no second drop. A
+   removal that fails is queued again a few seconds ahead, while a migration's `DROP TABLE`
+   queues its table due only after the server's delay, so the read counts a table from a
+   minute before it is due. After a restart, a table the drop had not removed is queued due
+   that delay after its metadata was last written, so it too counts only from a minute
+   before then. The step reads again after a drop returns: the client's resend on a fresh
+   connection can reach a replica that answers at once. This wait has no bound and warns
+   with the drop's query id; the client still stops waiting at its DDL deadline. Then, where
+   Loom backs the shard up rather than a ClickHouse Cloud service, its backups are deleted
+   once no backup of it runs and no backup look holds the shard's lease. The caches are
+   dropped again and must read back empty. At any call of this step
+   (`org_delete_content._reaching`), a shard, a service or the lease store that cannot
+   answer now is a wait: it does not answer, or answers with a state of its own that clears
+   by itself (`ch_errors.store_wide`: Keeper lost, too many queries, a busy pool); a lease
+   lost while the backups are deleted is one too. The next pass repeats the step: ids kept
    already are not written again, and the drop is `IF EXISTS`. Any other failure, at the
    connect or after it, fails the step and counts a round: a login or a grant a service
-   refuses, a cluster name it does not define, a database drop past the client's cut for a
-   DDL statement, or any failure of the bucket the backups are in, which the step never
-   waits for, a timeout or a connection it cannot open among them. The deletion records the
-   dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that
-   held the org's rows has expired: the longest of two `content_backup_window_days` where
-   Loom backs shards up and each of those Cloud services' backup period and retention
-   together. Then `content_directory.forget_org` deletes the org's lease rows,
-   `content_moves` rows, `content_namespaces` rows, dedicated `content_shards` rows, the
-   warehouses left with no shard, and `content_orgs` last.
+   refuses, a cluster name it does not define, a failed database drop when ClickHouse no
+   longer drops the database, or any failure of the bucket the backups are in, which the
+   step never waits for, a timeout or a connection it cannot open among them. The deletion
+   records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
+   backup that held the org's rows has expired: the longest of two
+   `content_backup_window_days` where Loom backs shards up and each of those Cloud services'
+   backup period and retention together. Then `content_directory.forget_org` deletes the
+   org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
+   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
 resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
 runs a deletion again, clears that and starts the step from the first namespace. The shard
 step repeats from the start. A failure, step 1's leading abort cut at the pass's time left
-among them, runs the deletion's next round; a wait (a step out of time in the pass, the
-masking pass, a shard or service that cannot answer now, a backup, a cache, a Cloud
-configuration not read) counts none, leaves the org for the next pass, is logged, and counts
+among them, runs the deletion's next round; a wait (a step out of time in the pass, or one
+of step 2's waits, among them a shard, a service or the lease store that cannot answer now
+by `_reaching`'s rule) counts none, leaves the org for the next pass, is logged, and counts
 in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
 whose services still answer, probing the warehouses side by side: they hold no database, and
