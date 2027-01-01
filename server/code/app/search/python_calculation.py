@@ -80,6 +80,16 @@ def _same_index(target: ast.Subscript, key: str, expr: ast.expr, nodes: list[ast
     return False
 
 
+def _direct_sequence(key: str, nodes: list[ast.AST]) -> bool:
+    # Iterating a mapping exposes keys. Only a known sequence exposes the
+    # value of an updated entry through a direct join.
+    for node in nodes:
+        match node:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if name == key:
+                return isinstance(value, ast.List | ast.ListComp)
+    return False
+
+
 def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) -> bool:
     """An assignment to one field cannot explain a read of a different field."""
     if expr.lineno <= target.lineno:
@@ -103,10 +113,21 @@ def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) 
         )
     if not isinstance(target, ast.Subscript) or not _same_index(target, key, expr, nodes):
         return False
+    # Passing the container to another call or storing a reference to it
+    # can invalidate the write without a second assignment to this name.
+    uses = {n.value for n in nodes if isinstance(n, ast.Subscript | ast.Attribute)}
     for n in nodes:
         if (
-            not isinstance(n, ast.Subscript | ast.Attribute)
-            or not target.lineno <= n.lineno <= expr.lineno
+            isinstance(n, ast.Name)
+            and n.id == key
+            and target.lineno < n.lineno <= expr.lineno
+            and n not in uses
+            and n is not expr
+            and not (isinstance(expr, ast.Call) and n in expr.args)
+        ):
+            return False
+        if not isinstance(n, ast.Subscript | ast.Attribute) or not target.lineno <= n.lineno <= (
+            expr.end_lineno or expr.lineno
         ):
             continue
         if not isinstance(n.value, ast.Name) or n.value.id != key:
@@ -138,7 +159,7 @@ def _consumes(target: ast.expr, key: str, expr: ast.expr, nodes: list[ast.AST]) 
         and len(expr.args) == 1
         and isinstance(expr.args[0], ast.Name)
     ):
-        return expr.args[0].id == key
+        return expr.args[0].id == key and _direct_sequence(key, nodes)
     return any(
         isinstance(n, ast.Subscript)
         and isinstance(n.value, ast.Name)

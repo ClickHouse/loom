@@ -73,7 +73,7 @@ async def test_store_keeps_the_source_of_the_value_and_the_named_side_effect() -
         "key = self.encode(value)\n        return key",
         "row = self.encode(value)\n        self.key = row['id']",
         "row = self.encode(value)\n        return row.identifier",
-        "value[0] = self.encode(value[0])\n        self.key = ''.join(value)",
+        "parts = [value]\n        parts[0] = self.encode(parts[0])\n        self.key = ''.join(parts)",
         "value['id'] = self.encode(value)\n        self.key = value['id']",
         "i = 0\n        value[i] = self.encode(value)\n        return value[i]",
         "for i in value.keys():\n            value[i] = self.encode(value[i])\n"
@@ -148,6 +148,11 @@ async def test_unrelated_or_ambiguous_queries_skip_graph_reads(query: str) -> No
         "value[0] = self.encode(value)\n        value[0] = 'x'\n        self.key = ''.join(value)",
         "value[0] = self.encode(value)\n        value.clear()\n        self.key = ''.join(value)",
         "value[0] = self.encode(value)\n        value.reverse()\n        self.key = value[0]",
+        "row = {}\n        row['id'] = self.encode(value)\n        self.key = ''.join(row)",
+        "row = {}\n        row['id'] = self.encode(value)\n        public = row\n"
+        "        public['id'] = 'redacted'\n        self.key = row['id']",
+        "row = {}\n        row['id'] = self.encode(value)\n"
+        "        rewrite(row)\n        self.key = row['id']",
         "value[0] = self.encode(value)\n        self.key = len(value)",
         "i = 0\n        value[i] = self.encode(value)\n        i += 1\n        return value[i]",
         "i = 0\n        value[i] = self.encode(value)\n        i = 1\n        self.key = value[i]",
