@@ -8,8 +8,9 @@ from itertools import pairwise
 from server.code.app.search import connectivity as graph
 from server.code.app.search.called_helpers import _SITES, _distinct_calls, _source, note_gap
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
-from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path
+from server.code.app.search.priors import _QUERY_STOPWORDS, _noise_path, query_names_file
 from server.code.app.search.public_import import imported_function
+from server.code.app.search.python_configuration import configuration, import_context
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
@@ -121,7 +122,14 @@ def _call_sites(owner: CodeUnit, name: str, sites: set[int]) -> bool:
 
 
 async def _verify(
-    repo: CodeRepo, org: str, ns: str, model: str, ids: list[str], units: list[CodeUnit]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    ids: list[str],
+    units: list[CodeUnit],
+    *,
+    configured: bool = False,
 ) -> bool:
     # Fetch both tiers in one bounded round. A line with competing targets
     # for the same call cannot justify moving either implementation.
@@ -151,7 +159,8 @@ async def _verify(
             not sites
             or any(e["to_symbol_id"] != target for e in sites)
             or not _call_sites(units[i], name, {e["line"] for e in sites})
-            or (i > 0 and len({e["line"] for e in sites}) < 2)
+            or (configured and (len(sites) != 1 or sites[0]["confidence"] != 1))
+            or (not configured and i > 0 and len({e["line"] for e in sites}) < 2)
         ):
             return False
         path.extend(sites)
@@ -171,7 +180,9 @@ async def _verify(
     if calls.keys() != set(pairwise(ids)):
         return False
     await graph._verify_files(repo, org, ns, nodes)
-    if "scip" in calls.values() and await repo.scip_stale_paths(org, ns, [units[0].path]):
+    if "scip" in calls.values() and await repo.scip_stale_paths(
+        org, ns, sorted({u.path for u in units})
+    ):
         raise graph._Gap("stale compiler index")
     return True
 
@@ -196,7 +207,13 @@ async def place_ranked_calls(
         or len(ranked) <= _FIRST_PAGE
         or len(query) > MAX_BODY_CHARS
         or not query.endswith("?")
-        or not _eligible(st, ranked, query, fixed=3)
+    ):
+        return ranked
+    context = query
+    if ranked[0].path.endswith(".py") and "import " in query and query_names_file(query):
+        context = import_context(query)
+    if (
+        not _eligible(st, ranked, context, fixed=3)
         or not (
             names := called_names(query)
             - _QUERY_STOPWORDS
@@ -216,26 +233,43 @@ async def place_ranked_calls(
         or not asks_for_behavior_source(query)
     ):
         return ranked
-    candidates = _paths(ranked, query, names)
-    if len(candidates) != 1:
+    candidates = _paths(ranked, query, names) if context == query else []
+    configured = configuration(st, ranked, query, duplicates) if not candidates else None
+    selected: tuple[int, ...]
+    if configured:
+        selected = (1, 0, configured.helper)
+    elif len(candidates) == 1:
+        selected = candidates[0]
+    else:
         return ranked
-    selected = candidates[0]
     units = [ranked[i] for i in selected]
+    if configured:
+        units[-1] = configured.definition
     ids = [st.ranked_symbols.get(u.unit_id, []) for u in units]
     # In a behavior request the caller can be part of an example. Keep
     # explicit requests for its definition on the ordinary lookup path.
     subject = re.sub(r"\bcaller(?= (?:invokes|calls|sends|passes|receives)\b)", "it", query)
+    subjects = tuple(u.unit_id for u in units)
+    if configured:
+        # The result method is a subject of the question, not a third graph edge.
+        subjects += (ranked[configured.method].unit_id,)
     if (
         any(len(sids) != 1 for sids in ids)
         or len({sids[0] for sids in ids}) != len(ids)
         or any(u.granularity != "unit" or u.elided for u in units)
-        or any(d.path == u.path and d.symbol == u.symbol for d in duplicates for u in units)
-        or not group_subject(subject, ranked[:_FIRST_PAGE], tuple(u.unit_id for u in units))
+        or any(
+            d.path == u.path and d.symbol == u.symbol
+            for d in duplicates
+            for u in (units[:2] if configured else units)
+        )
+        or not group_subject(subject, ranked[:_FIRST_PAGE], subjects)
     ):
         return ranked
 
     async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
-        valid = await _verify(repo, org, ns, st.model, [sids[0] for sids in ids], units)
+        valid = await _verify(
+            repo, org, ns, st.model, [sids[0] for sids in ids], units, configured=bool(configured)
+        )
         return ranked, frozenset(u.unit_id for u in units) if valid else frozenset()
 
     try:
@@ -245,6 +279,16 @@ async def place_ranked_calls(
         return ranked
     if not verified:
         return ranked
+    if configured:
+        indices = (0, 1, configured.method, configured.helper)
+        order = _place(st, ranked, query, duplicates, indices, fixed=2, entry=1)
+        if order is not ranked and configured.signature:
+            index = next(
+                i for i, u in enumerate(order) if u.unit_id == configured.definition.unit_id
+            )
+            order[index] = order[index].model_copy(update={"signature": configured.signature})
+            st.result.signature_parts[configured.definition.unit_id] = configured.parts
+        return order
     order = _place(st, ranked, query, duplicates, selected, fixed=3)
     if order is not ranked:
         st.group_question = subject
