@@ -157,6 +157,8 @@ async def test_unabridged_outlines_and_cursor_pages_keep_their_bodies() -> None:
         "Receiver: Letter. What does compact() return? What does expanded() return?",
         "I use `pkg.Letter`. What does compact() return? What does expanded() return?",
         "I use `pkg.Letter<Item>`. What does compact() return? What does expanded() return?",
+        "I'm using Letter. It's empty. What does compact() return? What does expanded() return?",
+        "My type is 'Letter'. What does compact() return? What does expanded() return?",
         "I use a Letter. What does compact() return? What does expanded() return?",
         "Envelope holds labels. What does compact() return? What does expanded() return?",
         _QUERY.replace("expanded()", "compact()"),

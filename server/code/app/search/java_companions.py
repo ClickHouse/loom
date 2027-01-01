@@ -126,8 +126,7 @@ def _same_outline(pool: list[CodeUnit], methods: list[_Method]) -> bool:
     return True
 
 
-def _one_owner(text: str, request: str, pool: list[CodeUnit]) -> bool:
-    root = pool[0]
+def _one_owner(text: str, request: str, root: CodeUnit) -> bool:
     owner = bare_name(unnumbered(root.symbol))
     # Check the entire setup, even when a class is absent from the index.
     # A marked-up input can include a format label and capitalized data.
@@ -171,7 +170,8 @@ def select_java_companions(
         or not asks_for_behavior_source(query)
     ):
         return None
-    text = _LITERAL.sub("#", query)
+    # English contractions in the setup are not string delimiters.
+    text = _LITERAL.sub("#", re.sub(r"(?<=\w)'(?=\w)", "’", query))
     request = _request(text)
     calls = set(re.findall(r"(?<![\w$.])([a-z]\w*) *\( *\)", request))
     if (
@@ -187,7 +187,7 @@ def select_java_companions(
     if (
         any(u.namespace for u in duplicates)
         or len({u.unit_id for u in pool}) != len(pool)
-        or not _one_owner(text, request, pool)
+        or not _one_owner(query, request, root)
     ):
         return None
     public = [
