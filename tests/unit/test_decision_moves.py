@@ -4030,7 +4030,7 @@ async def test_a_holder_whose_lease_stays_busy_keeps_the_purged_key_busy(
 
 
 @pytest.mark.parametrize(
-    ("head_id", "copy_of", "copied", "left"),
+    ("head_id", "copy", "copied", "left"),
     [
         (ID, True, True, ""),
         (ID, True, False, "refused"),
@@ -4045,10 +4045,10 @@ async def test_a_holder_whose_lease_stays_busy_keeps_the_purged_key_busy(
     ],
 )
 async def test_a_key_with_a_head_is_purged_only_over_the_copy_a_move_made(
-    monkeypatch: pytest.MonkeyPatch, head_id: str, copy_of: bool, copied: bool, left: str
+    monkeypatch: pytest.MonkeyPatch, head_id: str, copy: bool, copied: bool, left: str
 ) -> None:
     """The key holds a head beside what other decisions left. The copy an earlier move of
-    the decision named by `copy_of` made there (`_copied_head`) is purged with the rest, at
+    the decision named by `copy` made there (`_copied_head`) is purged with the rest, at
     the version read, which the purge's fence holds it to; any other head keeps the key:
     `refused` under one of the memory ids the key carries (that decision stands there),
     else `busy`, for the caller to read the key again. Fails when a head the move did not
@@ -4062,15 +4062,15 @@ async def test_a_key_with_a_head_is_purged_only_over_the_copy_a_move_made(
         return copied
 
     monkeypatch.setattr(decision_moves, "_copied_head", copied_head)
-    source = (COLLECTION, "decision:0123456789abcdef", ID) if copy_of else None
-    copy = (
+    source = (COLLECTION, "decision:0123456789abcdef", ID) if copy else None
+    copies = (
         None
         if source is None
         else decision_moves.CopiesOf(
             *source, frozenset({ID}), decision_moves._Stamps.held(COLLECTION, {}, {})
         )
     )
-    got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy=copy)
+    got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy=copies)
     assert got == left
     assert asked == ([(head_id, *source)] if source else [])
     if left:

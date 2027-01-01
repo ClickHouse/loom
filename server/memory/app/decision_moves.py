@@ -95,21 +95,23 @@ redacted version, or where that read fails (`_redacted`): the copy goes with eve
 on it, an ask filed on it since the stamp too, as on a build that carries none. A
 narrowing's purge of a key where such a copy stands beside other decisions' leftovers
 (`purge_left`) checks and carries the requests of the copied decision's memory ids alone,
-and over a redaction at the source carries none and takes the key with every request on it,
-as such a removal does; it and the narrowing's removal of such a copy (`remove_moved`) carry
-with the stamp the narrowing read once (`CopiesOf`), each for every memory id of the
-decision, whichever its key holds, since a carry's raise stands for each id a later key
-counts from it, and leave the stamp for the narrowing to delete once every copy of the
-decision is clear. The removal of a copy whose source another writer deleted since
-(`_finish_gone`) carries none: no store holds the decision any more, and its requests go
-with its last copy. A move that finds at its target the rows of a copy a stopped move left
-but no head, as under Postgres a removal left unconfirmed once the authority's deletes ran,
-removes that copy first with the stamp stored (`_finish_removals`). Each removal is purged
-again while it is not confirmed, and one left unconfirmed is found again by its rows or its
-edges. A repeat runs every copy again, each landing on what the target holds (the versions
-and records copy only what it lacks or the source wrote since), so a move stopped between
-its copies and its purge completes with no duplicate; a widening also purges a move whose
-source rows are already gone. A widening starts new retires and moves for `SWITCH_BUDGET_S`
+and over a redaction at the source, or a failed read of it, carries none and takes the key
+with every request on it, as such a removal does, and the raise that stands for that is
+stored, a failed read's too, so a key left `busy` for a later run carries none either; it
+and the narrowing's removal of such a copy (`remove_moved`) carry with the stamp the
+narrowing read once (`CopiesOf`), each for every memory id of the decision, whichever its
+key holds, since a carry's raise stands for each id a later key counts from it, and leave
+the stamp for the narrowing to delete once every copy of the decision is clear. The removal
+of a copy whose source another writer deleted since (`_finish_gone`) carries none: no store
+holds the decision any more, and its requests go with its last copy. A move that finds at
+its target the rows of a copy a stopped move left but no head, as under Postgres a removal
+left unconfirmed once the authority's deletes ran, removes that copy first with the stamp
+stored (`_finish_removals`). Each removal is purged again while it is not confirmed, and one
+left unconfirmed is found again by its rows or its edges. A repeat runs every copy again,
+each landing on what the target holds (the versions and records copy only what it lacks or
+the source wrote since), so a move stopped between its copies and its purge completes with
+no duplicate; a widening also purges a move whose source rows are already gone. A widening
+starts new retires and moves for `SWITCH_BUDGET_S`
 and leaves the rest to the next assignment.
 """
 
@@ -1371,11 +1373,12 @@ async def _carry_asks(
     stays in the source. Each key's carry raises its stamp for `from_store`'s checks to the
     one it drew before its copy (`_raise_stamps`): a request at or below it that `to_store`
     lacks was there once the copy landed, and a write there deleted it since, so it is not
-    carried back. A removal's carry back into the move's source carries no request of a key
-    whose source holds a redacted version, or whose read of them failed (`_redacted`): its
-    stamp for `from_store`'s checks is raised above every version instead, so its copy is
-    removed with every request on it. The keys carried, or raised so; one whose carry failed
-    is left for the next call, its purge not run."""
+    carried back. A removal's, or a narrowing's whole purge's (`purge_left`), carry back
+    into the move's source carries no request of a key whose source holds a redacted
+    version, or whose read of them failed (`_redacted`): its stamp for `from_store`'s checks
+    is raised above every version instead, so its copy is removed with every request on it.
+    The keys carried, or raised so; one whose carry failed is left for the next call, its
+    purge not run."""
     held = {k: of_key for k, of_key in ids.items() if k in stamps.of}
     gone: set[str] = set()
     if to_store == stamps.moved_from:
@@ -1409,15 +1412,15 @@ async def _redacted(
     to_store: str,
     renamed: Mapping[str, str],
 ) -> set[str]:
-    """Of the keys `ids` whose copy a removal takes, those whose key in the move's source
-    `to_store` holds a redacted version, under either of its names (`store.redacted_keys`);
-    every key where that read failed. A carry out of the source raises the source's stamp
-    alone, so the removal's check of the copy counts a request that carry brought there; a
-    redaction at the source since deleted it there, and carrying it back would undo that
-    delete. A version's `redacted_at` is when its redaction began, before it deleted the
-    key's change requests (`curation.redact_version`), so no time tells such a request from
-    an ask filed on the copy: any redacted version counts, and the ask is lost with the
-    copy, as a removal takes it on a build that carries none."""
+    """Of the keys `ids` whose copy a removal or a whole purge takes, those whose key in the
+    move's source `to_store` holds a redacted version, under either of its names
+    (`store.redacted_keys`); every key where that read failed. A carry out of the source
+    raises the source's stamp alone, so the removal's check of the copy counts a request
+    that carry brought there; a redaction at the source since deleted it there, and carrying
+    it back would undo that delete. A version's `redacted_at` is when its redaction began,
+    before it deleted the key's change requests (`curation.redact_version`), so no time
+    tells such a request from an ask filed on the copy: any redacted version counts, and the
+    ask is lost with the copy, as a removal takes it on a build that carries none."""
     at = {_at(renamed, k): k for k in ids}
     try:
         with decision_reads(), own_write_reads():
@@ -2596,12 +2599,14 @@ async def purge_left(
     a redacted version, or that read fails, none is carried back and the key goes with every
     request on it, as a removal's copy does: the carry raises the stamp's raise for this
     store above every version, so the checks of the decision's other keys here count none
-    either (`_redacted`). The requests of the other decisions' ids go with the key. The
-    caller deletes the stamp once every copy of the decision is clear (`drop_move_stamp`).
-    '' once the purge is confirmed and no decision holds a link to the key any more; `busy`
-    while one does, its holder's set not sent, or while the holders cannot be read (the key,
-    which the caller would move a decision to, is named by no link that would then name that
-    decision), or while the purge is not confirmed, waiting up to `PURGE_WAIT_S`."""
+    either (`_redacted`); a failed read's raise is stored too, so a key left `busy` for a
+    later run carries none either. The requests of the other decisions' ids go with the key.
+    The caller deletes the stamp once every copy of the decision is clear
+    (`drop_move_stamp`). '' once the purge is confirmed and no decision holds a link to the
+    key any more; `busy` while one does, its holder's set not sent, or while the holders
+    cannot be read (the key, which the caller would move a decision to, is named by no link
+    that would then name that decision), or while the purge is not confirmed, waiting up to
+    `PURGE_WAIT_S`."""
     until = time.monotonic() + PURGE_WAIT_S
     async with _leased(org, {i: i for i in memory_ids}, until=until) as missed:
         if missed:

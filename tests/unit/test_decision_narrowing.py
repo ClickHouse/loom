@@ -1753,9 +1753,13 @@ async def test_a_key_left_busy_carries_at_the_next_run_with_the_stamp_a_removal_
     assert control.keys == {}
 
 
-@pytest.mark.parametrize("beside", [False, True], ids=["its own copy", "beside leftovers too"])
+@pytest.mark.parametrize(
+    ("beside", "redacted"),
+    [(False, False), (True, False), (True, True)],
+    ids=["its own copy", "beside leftovers too", "redacted at the collection"],
+)
 async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
-    monkeypatch: pytest.MonkeyPatch, control: _Control, beside: bool
+    monkeypatch: pytest.MonkeyPatch, control: _Control, beside: bool, redacted: bool
 ) -> None:
     """Stopped moves of the decision whole left two copies in the mirror: the first beside
     another decision's leftovers, holding only the earlier incarnation of the collection's
@@ -1767,7 +1771,11 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
     real `purge_left` and `remove_moved` run over a purge that checks the requests with the
     real check (`decision_purge._asks_held`) and deletes them by the key's ids, as the store
     does: every ask filed since the stamp lands in the collection, the mirror keeps none,
-    and the stamp is deleted once both keys are clear."""
+    and the stamp is deleted once both keys are clear. Where the collection's key holds a
+    redacted version (`decision_moves._redacted`), read once, at the first key, nothing is
+    carried at either key: the first key's raise above every version, in the one value the
+    narrowing passes on, is what the second key's check counts from, so both keys go with
+    every request on them."""
     first, second = "decision:a", "decision:b"
     stamp_key = f"decision_move_stamp:{CHANGE.org}/m-1"
     body = {"from": COLLECTION, "since": 70}
@@ -1831,9 +1839,11 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
         assert namespace == MIRROR
         return 90
 
-    async def not_redacted(_org: str, namespace: str, keys: Any, **_k: Any) -> set[str]:
-        assert namespace == COLLECTION
-        return set()
+    redactions: list[tuple[str, list[str]]] = []
+
+    async def redacted_keys(_org: str, namespace: str, keys: Any, **_k: Any) -> set[str]:
+        redactions.append((namespace, sorted(keys)))
+        return set(keys) if redacted else set()
 
     async def no_labels(*_a: Any) -> list[Any]:
         return []
@@ -1847,7 +1857,7 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
     monkeypatch.setattr(moves, "_leased", leased)
     monkeypatch.setattr(moves.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(moves.decision_purge, "request_stamp", request_stamp)
-    monkeypatch.setattr(moves.store, "redacted_keys", not_redacted)
+    monkeypatch.setattr(moves.store, "redacted_keys", redacted_keys)
     monkeypatch.setattr(moves.store, "copy_change_requests", copy_asks)
     monkeypatch.setattr(moves.change_requests, "labelled_asks", no_labels)
     monkeypatch.setattr(moves.change_requests, "not_held_in", not_held_in)
@@ -1856,15 +1866,19 @@ async def test_a_carry_at_one_key_takes_the_asks_of_every_id_a_later_key_counts(
     other = {k: of_key - {"m-0", "m-1"} for k, of_key in held.items()}
     found = dn._AtKeys(set(held), {k: ids for k, ids in other.items() if ids}, {"m-0", "m-1"}, held)
     assert await dn._remove_moved(CHANGE, read, found.held, found) == ""
-    assert asks == {
-        MIRROR: set(),
-        COLLECTION: {
-            ("copied", "m-1", 10),
-            ("asked on the earlier copy", "m-0", 80),
-            ("asked on the copy", "m-1", 85),
-        },
-    }
-    assert carried == [(["m-0", "m-1"], 70)]
+    assert redactions == [(COLLECTION, [KEY])]
+    if redacted:
+        assert (asks, carried) == ({MIRROR: set(), COLLECTION: {("copied", "m-1", 10)}}, [])
+    else:
+        assert asks == {
+            MIRROR: set(),
+            COLLECTION: {
+                ("copied", "m-1", 10),
+                ("asked on the earlier copy", "m-0", 80),
+                ("asked on the copy", "m-1", 85),
+            },
+        }
+        assert carried == [(["m-0", "m-1"], 70)]
     assert control.keys == {}
 
 
