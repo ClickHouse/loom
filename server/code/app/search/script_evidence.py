@@ -285,6 +285,15 @@ def _first_line(code: str, site: _Call, guard: bool) -> int | None:
     return code.count("\n", 0, start)
 
 
+def _children(node: Any) -> list[Any]:
+    return [c for c in node.named_children if not c.is_extra] if node else []
+
+
+def _only(node: Any) -> Any:
+    items = _children(node)
+    return items[0] if len(items) == 1 else None
+
+
 def parse_script(path: str, data: bytes) -> Any:
     """Give up on optional source when the grammar is busy or unavailable."""
     try:

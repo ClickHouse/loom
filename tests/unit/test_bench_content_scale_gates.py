@@ -278,13 +278,15 @@ def passing_results() -> dict[str, Any]:
 # The pooled shard's restore, run as the runbook says: its recount's ranges ran 38,400 s in
 # all, over its 8 slots a 4,800 s share of its 3 h, and its other steps' 6,000 s leave
 # 8,400 s of the 4 h, in which its 7.4e10 word postings need 8,809,524 a second, 36 vCPU at
-# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range.
+# 250,000 a thread. Its namespaces hold 7.4e6 word postings each, one range, and its
+# process's Postgres pool of the default 20 keeps 8 of them under way.
 POOLED = {
     "chunks": 1e9,
     "namespaces": 10_000,
     "largest_namespace_postings": 7.4e6,
     "range_postings": 5e7,
     "concurrency": 8,
+    "pg_pool_max_size": 20,
     "serving_s": 3 * 3600.0,
     "recount_range_s": 38_400.0,
     "recount_postings": 7.4e10,
@@ -1624,8 +1626,9 @@ def test_restore_judges_the_pooled_shard_serving_with_the_rate_its_recount_neede
     check = {c.name: c for c in found.checks}[POOLED_SERVING]
     assert (check.verdict, found.verdict) == (verdict, verdict)
     assert found.then == (f"{then}; {SHARD_TARGET}" if then else "")
-    assert gates.RECOUNT_LEVER.startswith(
-        "a higher default knowledge_content_recount_now_concurrency"
+    assert gates.RECOUNT_LEVER == (
+        "a higher default knowledge_content_recount_now_concurrency, with pg_pool_max_size at "
+        "least as high, on the same vCPU"
     )
     assert check.detail == (
         f"{6000.0 + recount_s:,.1f} s against 14,400.0 s; its recount "
@@ -1710,12 +1713,13 @@ def test_a_pooled_shard_recount_takes_its_share_of_the_slots() -> None:
     )
 
 
-@pytest.mark.parametrize("chunks", [1e9, 1.000_04e9])
-def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks) -> None:
+@pytest.mark.parametrize(("chunks", "pg_pool"), [(1e9, 20), (1.000_04e9, 8)])
+def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks, pg_pool) -> None:
     """A full shard's chunks or more: namespaces loaded whole documents at a time end past
-    10^5 chunks, and the shard past 10^9."""
+    10^5 chunks, and the shard past 10^9. A Postgres pool of 8 still keeps the 8 namespaces
+    under way."""
     results = passing_results()
-    results["restore"]["pooled"]["chunks"] = chunks
+    results["restore"]["pooled"] |= {"chunks": chunks, "pg_pool_max_size": pg_pool}
 
     check = _pooled_checks(results)[POOLED_SETUP_CHECK]
 
@@ -1723,7 +1727,7 @@ def test_a_pooled_shard_run_as_the_runbook_says_passes_with_its_figures(chunks) 
         POOLED_SETUP_CHECK,
         "pass",
         f"{chunks:,.0f} chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
-        "of 50,000,000 postings, 8 at once, on 64 vCPU",
+        f"of 50,000,000 postings, 8 at once, a Postgres pool of {pg_pool}, on 64 vCPU",
     )
 
 
@@ -1745,37 +1749,43 @@ def test_a_pooled_namespace_of_one_full_range_passes() -> None:
         (
             {"namespaces": 1, "largest_namespace_postings": 7.4e10},
             "1,000,000,000 chunks in 1 namespace of at most 74,000,000,000 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"largest_namespace_postings": 7.3e10},
             "1,000,000,000 chunks in 10,000 namespaces of at most 73,000,000,000 word "
-            "postings, ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "postings, ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 "
+            "vCPU",
         ),
         (
             {"largest_namespace_postings": 50_000_001},
             "1,000,000,000 chunks in 10,000 namespaces of at most 50,000,001 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"namespaces": 1000, "largest_namespace_postings": 7.4e7, "range_postings": 1e7},
             "1,000,000,000 chunks in 1,000 namespaces of at most 74,000,000 word postings, "
-            "ranges of 10,000,000 postings, 8 at once, on 64 vCPU",
+            "ranges of 10,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
         (
             {"concurrency": 1},
             "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
-            "ranges of 50,000,000 postings, 1 at once, on 64 vCPU",
+            "ranges of 50,000,000 postings, 1 at once, a Postgres pool of 20, on 64 vCPU",
+        ),
+        (
+            {"pg_pool_max_size": 7},
+            "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 7, on 64 vCPU",
         ),
         (
             {"recount_vcpu": 16},
             "1,000,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, "
-            "ranges of 50,000,000 postings, 8 at once, on 16 vCPU",
+            "ranges of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 16 vCPU",
         ),
         (
             {"chunks": 5e8},
             "500,000,000 chunks in 10,000 namespaces of at most 7,400,000 word postings, ranges "
-            "of 50,000,000 postings, 8 at once, on 64 vCPU",
+            "of 50,000,000 postings, 8 at once, a Postgres pool of 20, on 64 vCPU",
         ),
     ],
 )
@@ -1785,10 +1795,11 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
 ) -> None:
     """H2's one-namespace shard, one namespace of nearly all the postings beside 9,999 small
     ones, a namespace one posting past one range, 1,000 namespaces of 8 lowered ranges each,
-    one statement at a time, a recount short of the runbook's vCPU or half a shard: the
-    layout or the compute, not the runbook's procedure, would decide the verdict. Late or in
-    time, its one remedy is the run done again as the runbook says. Its recount's share is
-    still its ranges' seconds over its own concurrency."""
+    one statement at a time, a Postgres pool that brings back 7 namespaces at once, a
+    recount short of the runbook's vCPU or half a shard: the layout or the compute, not the
+    runbook's procedure, would decide the verdict. Late or in time, its one remedy is the
+    run done again as the runbook says. Its recount's share is still its ranges' seconds
+    over its own concurrency."""
     results = passing_results()
     _pooled(results, recount_s, **change)
 
@@ -1803,8 +1814,8 @@ def test_a_pooled_shard_run_another_way_fails_and_is_asked_for_again(
         POOLED_SETUP_CHECK,
         "fail",
         f"{figures}, where the runbook says 1,000,000,000 chunks or more in 10,000 namespaces "
-        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, on 64 "
-        "vCPU or more",
+        "of at most 50,000,000 word postings, ranges of 50,000,000 postings, 8 at once, a "
+        "Postgres pool of 8 or more, on 64 vCPU or more",
     )
     assert [c.name for c in found.checks if c.verdict == "fail"] == [POOLED_SETUP_CHECK] + (
         [POOLED_SERVING] if recount_s > 8400 else []
