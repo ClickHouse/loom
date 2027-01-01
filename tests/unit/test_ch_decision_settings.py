@@ -289,6 +289,7 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import (
     MemoryRecordConflictsInput,
+    MemoryRecordQueryInput,
     MemoryRecordWriteInput,
     RecordFieldInput,
 )
@@ -3368,8 +3369,8 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
 
 
 async def _record_writers(client: _SettingsRecorder) -> None:
-    """The writers of the active records memory.record.query and memory.record.history
-    judge by their memory rows, read for a request whose label scope leaves rows out."""
+    """The writers of the active records memory.record.history judges by their memory
+    rows, read for a request whose label scope leaves rows out."""
 
     async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
@@ -3399,6 +3400,30 @@ async def _record_conflicts(client: _SettingsRecorder) -> None:
     label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
     conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
     await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
+
+
+async def _record_query(client: _SettingsRecorder) -> None:
+    """memory.record.query for a request whose label scope leaves out a removal, now and
+    at a past time: its statement leaves out the records whose writer's memory row carries
+    one, as `hidden_records` judges them, before its LIMIT, and a past-time read that
+    serves nothing asks where the record history starts, judged the same way."""
+    from server.core.past_time import Instants
+    from server.memory.app import past_time, past_time_records
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
+    query = MemoryRecordQueryInput(org="acme", namespace="team", schema_name="vendor")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        patch.setattr(records, "get_client", lambda: client)
+        patch.setattr(past_time_records, "get_client", lambda: client)
+        patch.setattr(past_time, "_fence", no_erasure)
+        await records._matching(query, await label_scope.scope("acme", ["team"]))
+        await past_time_records.query_at(query, Instants("record", 1_700_000_000_000_000_000))
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:
@@ -5440,6 +5465,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "record history start under a removal": _record_history_start,
     # The record conflicts leave out the rows that quote those records.
     "record conflicts under a removal": _record_conflicts,
+    # A record query's page leaves out those records before its LIMIT.
+    "record query under a removal": _record_query,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
