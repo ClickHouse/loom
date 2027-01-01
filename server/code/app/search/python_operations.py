@@ -26,7 +26,7 @@ _MEMBER = re.compile(r"(?<![\w.])([a-z_]\w*)\.(\w+)\(")
 _KEY_WRITE = re.compile(
     r"\b(?:overwrit(?:e|ing)|assign(?:ing)?(?: to)?) "
     r"(?:(?:(?:an?|the|one|existing|first|second) ){0,3}(?:key|entry)(?: (?:with|to) '')?"
-    r"|'' (?:with|to) '')(?=[.?!,])",
+    r"|'' (?:with|to) '')(?=[.?!](?: |$))",
     re.IGNORECASE,
 )
 
@@ -175,8 +175,10 @@ def _write(ranked: list[CodeUnit], methods: dict[str, int], query: str) -> tuple
     module, _, name = first.symbol.rpartition("::")
     # A separate setup clause can switch to another object. Only follow a
     # constructor immediately followed by the write, allowing literal data.
+    item = r"'' (?:mapped to|set to|as|with value|=>|->) ''"
     if not re.search(
-        rf"\b{name}\([^()]*\)(?: with ''[^.?!;()\[\]]*'')?(?:\. |, then | and )(?:I |we )?$",
+        rf"\b{name}\([^()]*\)(?: with {item}(?:(?:, | and | followed by | then ){item})*)?"
+        r"(?:\. |, then | and )(?:I |we )?$",
         query[: write.start()],
     ):
         return ()

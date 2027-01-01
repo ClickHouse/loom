@@ -118,6 +118,12 @@ _PAIR = "My Reader instance r calls r.tell() and r.seek(4). What does r.tell() r
             ("Tape.__getitem__", "Tape._read", "Tape.__next__"),
         ),
         (_write, _WRITE, ("Ring.__setitem__", "Table.__setitem__", "Ring.evict")),
+        (
+            _write,
+            "I fill Ring(3) with 'k' set to 'v' and 'j' set to 'w'. I overwrite 'k' with 'z'. "
+            "What happens during that assignment?",
+            ("Ring.__setitem__", "Table.__setitem__", "Ring.evict"),
+        ),
         (_pair, _PAIR, ("Reader.tell", "Reader.seek")),
     ],
 )
@@ -194,6 +200,10 @@ async def test_related_operations_survive_file_decay(
         (_slice, _SLICE.replace("read t[3::-1]", "read t[3::-1] += [2]")),
         (_slice, _SLICE.replace("read t[", "set t = other, then read t[")),
         (_write, _WRITE.replace("Ring", "FastRing")),
+        (_write, _WRITE.replace("one key", "one key, 'color', in the separate dict d")),
+        (_write, _WRITE.replace("one key", "one key, then change a different object")),
+        (_write, _WRITE.replace("one key", "one key.attr on the other object")),
+        (_write, _WRITE.replace("Ring(size=2)", "Ring(2) with 'k' and a separate dict 'd'")),
         (_write, "I use Ring(size=2). What does this return?"),
         (
             _write,
