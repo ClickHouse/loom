@@ -5416,20 +5416,22 @@ before anything is read or a model asked, 503 `label_state_unavailable`
 short, the sets of the documents at the address are judged by their ids before any model
 is asked (`code_drafts.judge_address`) and by the write (`writes.write_scope`), so a
 document under the shadow's name there that the reader reads is not recorded for the
-draft's publish to remove (`beside_version`); the checks before the write read the
-target's own rows, which such a read hides none of. Where those sets pass the item bounds,
-a one-path call is refused and a tree passes the module over
-(`labels_past_bound_skipped`). The requester's own drafts decide too, served or not, as
-its write builds on its own open draft and answers its own last decision: a rerun at their
-inputs answers `unchanged` or `skipped` and writes nothing, and an `unchanged` row names
-no draft the requester is not served. An index page states no purpose from a draft the
-reader is not served (`purpose_lines`). Each statement that lists or counts drafts leaves
-such a draft out itself (`document_drafts._served`, `_RECORDED`), so it takes no place
-under a limit. `knowledge.get`'s read of one address's drafts
-(`document_drafts.of_document`, at most 1,000) leaves them out the same way, an outdated
-draft that records no label too, by the live heads ClickHouse holds, and the request
-judges what it reads against the address's row it read (`GetReads.served_rows`). A request
-that may leave a draft out holds its store figures back before it reads
+draft's publish to remove (`beside_version`). The checks before the write read the
+target's own rows, which such a read hides none of, and where the reader is served no live
+document there, `refuse_protected` also reads the shadow's row at the address, under the
+scope judged there, to tell a tombstone a labelled write left from a deleted document
+(`writes.decided_head`). Where those sets pass the item bounds, a one-path call is refused
+and a tree passes the module over (`labels_past_bound_skipped`). The requester's own
+drafts decide too, served or not, as its write builds on its own open draft and answers
+its own last decision: a rerun at their inputs answers `unchanged` or `skipped` and writes
+nothing, and an `unchanged` row names no draft the requester is not served. An index page
+states no purpose from a draft the reader is not served (`purpose_lines`). Each statement
+that lists or counts drafts leaves such a draft out itself (`document_drafts._served`,
+`_RECORDED`), so it takes no place under a limit. `knowledge.get`'s read of one address's
+drafts (`document_drafts.of_document`, at most 1,000) leaves them out the same way, an
+outdated draft that records no label too, by the live heads ClickHouse holds, and the
+request judges what it reads against the address's row it read (`GetReads.served_rows`). A
+request that may leave a draft out holds its store figures back before it reads
 (`request_work.withhold_store_parts_under`); a decision then reads the same rows for a
 hidden draft as for an id no draft holds. A deleted row at the address is not judged by a
 decision: its publish decides over it as the person's own write would

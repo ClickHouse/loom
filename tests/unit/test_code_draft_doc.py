@@ -54,6 +54,7 @@ from server.transport import gates
 from tests.unit.document_store_fake import DocumentWrites
 from tests.unit.test_hidden_head_draft_work import (
     _code_draft,
+    _code_route_judged,
     _drafted,
     _protection_judged,
     _stored,
@@ -71,7 +72,9 @@ from tests.unit.test_hidden_head_write_work import (
     _sent,
     _whole,
 )
+from tests.unit.test_hidden_removals_private import _org_labelled
 from tests.unit.test_link_effects import AT, NS, ORG, _doc
+from tests.unit.test_moved_address_writes import _label_rows
 
 # the real block: the world fixture replaces it, and some cases read the index's own
 INDEX_AS_OF = common.index_as_of
@@ -1798,12 +1801,17 @@ async def _drafter_world(
     documents in memory (`test_hidden_head_write_work._op_world`): a draft is stored in
     the target, beside the documents of its derived shadow at its address; the review
     holds it as a draft, and refuses an agent 423 over a live protected document it is
-    given (`_protection_judged`)."""
+    given (`_protection_judged`). The org may hold a labelled row, as one whose shadow
+    holds a document under the set 7 does, so the label read of an address under either
+    name is sent, and the seam answers it from the documents in memory
+    (`test_moved_address_writes._label_rows`)."""
     for name, real in _DRAFTER.items():
         monkeypatch.setattr(code_drafts, name, real)
     _drafted(monkeypatch)
     docs, seam, names = await _op_world(monkeypatch, PLAIN, _code_draft)
     _protection_judged(monkeypatch)
+    _org_labelled(monkeypatch, True)
+    _label_rows(seam, names)
     return docs, seam, names
 
 
@@ -1918,7 +1926,7 @@ def _target_checks(
     monkeypatch: pytest.MonkeyPatch, names: dict[str, dict[str, DocumentRow]]
 ) -> list[tuple[str, list[str]]]:
     """Each run of the checks before a model is asked that read the address's documents
-    (`_TARGET_CHECKS`), with the names whose documents it read."""
+    (`_TARGET_CHECKS`), with the names whose documents it read, a refusing run too."""
     runs: list[tuple[str, list[str]]] = []
     for name in _TARGET_CHECKS:
 
@@ -1930,7 +1938,7 @@ def _target_checks(
                 await _DRAFTER[_name](org, ns, uri)
             finally:
                 names.update(held)
-            runs.append((_name, sorted(set(read))))
+                runs.append((_name, sorted(set(read))))
 
         monkeypatch.setattr(code_drafts, name, check)
     return runs
@@ -2004,11 +2012,13 @@ async def test_a_short_scope_drafts_each_address_as_a_whole_read_does(
     before any model is asked (`code_drafts.judge_address`) and by the write; a tree runs
     each module in a block of its own (`code_drafts.one_address`), so the next module
     reads under the caller's own scope until its address is judged. With a model, the
-    checks before it (`refuse_protected`, `refuse_held`) run and read no document of the
-    shadow: they judge the target's own rows, which a short read of the shadow hides none
-    of. `refuse_protected` reads them for an agent; `refuse_held` only under a scope that
-    leaves out rows of the target (`unheld`), as the whole read, which leaves none out,
-    does not."""
+    checks before it (`refuse_protected`, `refuse_held`) run. They judge the target's own
+    rows, which a short read of the shadow hides none of. `refuse_protected` reads them for
+    an agent, and where the caller is served no live document in the target, as at these
+    addresses, the shadow's row there too, under the scope judged at the address, to tell
+    a tombstone a labelled write left from a deleted document (`writes.decided_head`);
+    `refuse_held` reads the target's only under a scope that leaves out rows of the target
+    (`unheld`), as the whole read, which leaves none out, does not."""
     docs, seam, names = await _drafter_world(monkeypatch)
     world.index.facts = {"svc": (PUBLIC,), **{p: (PUBLIC,) for p in _MODULES}}
     world.index.groups = list(_MODULES)
@@ -2036,7 +2046,7 @@ async def test_a_short_scope_drafts_each_address_as_a_whole_read_does(
         assert before == [label_scope.LabelScope(targets=(NS,), shadows={}, **short)] * len(modules)
     # Each module's checks under the whole read, then under the short one.
     runs = [
-        [("refuse_protected", [NS]), ("refuse_held", [NS] if leaves_out else [])]
+        [("refuse_protected", sorted([NS, SHADOW])), ("refuse_held", [NS] if leaves_out else [])]
         for leaves_out in (False, "unheld" in short)
     ]
     ran = [check for run in runs for _ in modules for check in run]
@@ -2048,6 +2058,70 @@ async def test_a_short_scope_drafts_each_address_as_a_whole_read_does(
     at_empty, sent = await _as_caller(seam, drafted)
     assert narrowed == at_empty
     assert _counted(over_documents) == _counted(sent)
+
+
+def _moved_protected(names: dict[str, dict[str, DocumentRow]]) -> DocumentRow:
+    """At the first module's address, a document a person protected that their labelled
+    write moved into the derived shadow, under the set 7: the tombstone left under the
+    target carries the protection and no label. Returns the moved document."""
+    uri, protection = _at(_MODULES[0]), {"protected_by": "human:bob", "protected_at": AT}
+    names[NS][uri] = _doc(uri, superseded_at=AT, **protection)
+    moved = _doc(uri, namespace=SHADOW, label_set_id=7, user_id="hid", superseded_at=None)
+    names[SHADOW][uri] = moved.model_copy(update=protection)
+    return names[SHADOW][uri]
+
+
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@_SHORT
+@pytest.mark.parametrize("reads", [True, False], ids=["served", "hidden"])
+async def test_refuse_protected_judges_a_moved_tombstone_under_a_short_scope_as_a_whole_read(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    short: dict[str, Any],
+    reads: bool,
+) -> None:
+    """A one-path call with a model, in an org that may hold a labelled row, at a module
+    address where a person's labelled write moved the document they protected into the
+    derived shadow under the set 7, past what the caller's scope reads of the shadow, and
+    left under the target a tombstone that carries the protection, under the code
+    drafter's route, which refuses an agent over any row that carries one. `refuse_protected`
+    reads the target's row and the shadow's row at the address, under the scope judged
+    there (`code_drafts.judge_address`, then `writes.decided_head`). Fails when it answers
+    otherwise than under a scope that reads the shadow whole: refusing 423, naming the
+    protector, a caller that does not read the moved document, whose write reads the
+    tombstone as none and holds the draft, or passing one that reads it, whose write
+    refuses over the tombstone. A refusal comes before the model is asked; a draft records
+    the moved document's version for its publish to remove, and the moved document and
+    the tombstone stay."""
+    _, seam, names = await _drafter_world(monkeypatch)
+    _code_route_judged(monkeypatch)
+    world.index.facts = {"svc": (PUBLIC,), **{p: (PUBLIC,) for p in _MODULES}}
+    world.index.groups = list(_MODULES)
+    checks = _target_checks(monkeypatch, names)
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    drafted = _drafter_call("model-one-path")
+    _whole(monkeypatch, reads=reads)
+    moved = _moved_protected(names)
+    tombstone = names[NS][moved.source_uri]
+    whole, _ = await _as_caller(seam, drafted)
+    after_whole = (_held(names), _drafts(seam), len(model.prompts))
+    seam.tables.clear()
+    model.prompts.clear()
+    _short_read(monkeypatch, short, reads=reads)
+    narrowed, _ = await _as_caller(seam, drafted)
+    assert (narrowed, _held(names), _drafts(seam), len(model.prompts)) == (whole, *after_whole)
+    assert (names[NS][moved.source_uri], names[SHADOW][moved.source_uri]) == (tombstone, moved)
+    if reads:
+        assert whole[0] is DocumentLockedError and whole[2]["protected_by"] == "human:bob"
+        assert model.prompts == [] and _drafts(seam) == []
+    else:
+        (row,) = seam.tables["document_drafts"]
+        assert row["beside_version"] == moved.version
+        assert "bob" not in str(narrowed)
+    # The check read the target's row and the shadow's, under the whole read and the short.
+    read = sorted([NS, SHADOW])
+    ran = [(name, names_read) for name, names_read in checks if name == "refuse_protected"]
+    assert ran == [("refuse_protected", read)] * 2
 
 
 @pytest.mark.document_drafts  # the drafts store runs, on the seam

@@ -843,11 +843,12 @@ async def test_a_target_row_is_judged_by_its_removals_under_every_per_item_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`writes._seen`, by which the code drafter's write and its checks judge the target's
-    row at an address (`writes.decided_head`), serves every row of the target to a scope that leaves out
-    no row of it, as the state, which reads nothing then (`documents.label_hidden`),
-    serves it. Fails when the per-item mode `none`, or a label set its derived shadow
-    reads as per-item or kept content, hides a target's row: the write would then remove a
-    document the state answers as live. A removal the scope leaves out still hides it."""
+    row at an address (`writes.decided_head`), serves every row of the target to a scope
+    that leaves out no row of it, as the state, which reads nothing then
+    (`documents.label_hidden`), serves it. Fails when the per-item mode `none`, or a label
+    set its derived shadow reads as per-item or kept content, hides a target's row: the
+    write would then remove a document the state answers as live. A removal the scope
+    leaves out still hides it."""
     shadow = naming.shadow_of("ns")
     scope = LabelScope(
         targets=("ns",),

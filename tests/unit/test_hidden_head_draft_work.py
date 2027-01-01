@@ -842,7 +842,7 @@ def _code_route_judged(monkeypatch: pytest.MonkeyPatch) -> list[DocumentRow | No
 
 
 @pytest.mark.asyncio
-@pytest.mark.document_anchors  # the moved document's removal runs its delete effects
+@pytest.mark.document_anchors  # the write's effects would run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("plan", ["model", "no-model"])
 async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_none(
@@ -858,7 +858,9 @@ async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_
     served, where the write reads the tombstone as none and holds the draft as at an
     address that never held a document (`writes.decided_head`). Both plans hold the draft,
     judged over no row, and answer, count their statements and log as at such an address;
-    no answer, log line or row they store names the protector."""
+    no answer, log line or row they store names the protector. The tombstone and the moved
+    document stay as they are: the draft records the moved document's version for its
+    publish to remove (`beside_version`), where at an empty address it records none."""
     from tests.unit.test_hidden_removals_private import _org_labelled
     from tests.unit.test_moved_address_writes import _label_rows, _moved_rows
 
@@ -869,7 +871,7 @@ async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_
     tombstone, moved = _moved_rows(names)
     protection = {"protected_by": "human:bob", "protected_at": AT}
     tombstone = names[NS][URI] = tombstone.model_copy(update=protection)
-    names[HIDDEN[0]][URI] = moved.model_copy(update=protection)
+    moved = names[HIDDEN[0]][URI] = moved.model_copy(update=protection)
 
     async def drafted() -> code_drafts.CodeDraftResult:
         if plan == "model":
@@ -881,7 +883,8 @@ async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_
     out, over_moved = await _sent(seam, drafted)
     assert out.outcome == "draft"
     assert judged and all(prior is None for prior in judged)
-    assert names[NS][URI] == tombstone
+    assert (names[NS][URI], names[HIDDEN[0]][URI]) == (tombstone, moved)
+    assert _mine(seam)["beside_version"] == moved.version
     logged, stored = (
         caplog.text,
         [row for table, rows in seam.tables.items() if table != "documents" for row in rows],
@@ -892,6 +895,7 @@ async def test_the_code_drafter_judges_a_moved_protected_documents_tombstone_as_
     caplog.clear()
     first, at_empty = await _sent(seam, drafted)
     assert judged and all(prior is None for prior in judged)
+    assert _mine(seam)["beside_version"] == 0
     assert _unnamed(out) == _unnamed(first)
     assert _counted(over_moved) == _counted(at_empty)
     # The code drafter's route refuses an agent over the tombstone itself.
