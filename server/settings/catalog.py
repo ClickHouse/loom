@@ -821,8 +821,21 @@ class AuthSettings(BaseModel):
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens, and the only org a sign-up without an org admin's
-    # invitation link makes accounts in.
+    # invitation link makes accounts in. `*`, `-` and a blank name are refused: none names
+    # an org.
     self_signup_org: str = "dev"
+
+    @field_validator("self_signup_org")
+    @classmethod
+    def _check_self_signup_org(cls, value: str) -> str:
+        """Refuse a name that names no org (`cell.ORG_FREE`: blank, `-`, `*`): sign-ups, a
+        call without a token with sign-in off and a `*` token with no org land in this org,
+        and no org check admits anyone in those. Kept as written: stripping would move a
+        deployment whose org name carries a space to another org."""
+        if value.strip() in ("", "-", "*"):
+            raise ValueError("LOOM_SELF_SIGNUP_ORG names an org: blank, '-' and '*' name none")
+        return value
+
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
     # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
