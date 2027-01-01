@@ -220,6 +220,11 @@ moment as well ([stored answers](search-and-ask.md#memoryask)). The
 | `demote`              | Expiry cleared; confidence × `LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR` (0.5), never below `LOOM_MEMORY_EXPIRY_DEMOTE_FLOOR` (0.05).                                                              |
 | `anonymize`           | The value is replaced by a marker; the row's evidence, rejection reason, entities, concepts and set-aside note are cleared and its embeddings retired. The row stays as proof it existed. |
 
+After an `anonymize` expiry, `memory.history` and the SQL surface's
+`sql_v1_memory_history` return no value and no hash for the expiry's version or for any
+version of the key below it
+([what the views never show](../../reference/sql-surface.md#what-the-views-never-show)).
+
 In a ClickHouse namespace with its own `retention_days`, the table TTL handles
 rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both

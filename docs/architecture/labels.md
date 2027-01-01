@@ -7185,6 +7185,25 @@ caller counts every row. Where the caller's label scope cannot be read,
 - The admins' email of a removal for good leaves the server and cannot be cut for each
   reader, so in an org that may hold a labelled row it names the source and why with no
   count, and is sent whatever the removal found.
+- `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
+  each retiring registration's, and those of the tenant's other registrations kept without
+  a reason, which the survivor's readiness counts. It answers the counts, and the outcome
+  and refusals they decide, only to a caller whose label scope read the removals and holds
+  every lapsed entry of each of them (`served_counts.copies_served`,
+  `LabelScope.leaves_out`), decided before any count is read; the shadows' label sets
+  decide nothing, since no copy is stored there. Any other caller's dry run reads no copy
+  and answers each count null with `counts_withheld: true`, and its confirm answers
+  `VALIDATION_FAILED` with `reason` `labels_leave_rows_out`. Removals it cannot judge serve
+  no caller, as `namespace_labels.short_scope` refuses: unread (`removals_unverified`)
+  noted `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
+  `label_removals_past_bound`; the confirm answers 503 `label_state_unavailable`,
+  retryable. The labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow under
+  labels each item's list decides, so `labelled_rows` is counted only for a request with
+  no caller and in an org that may hold no labelled row. One refusal still reads rows the
+  caller may not read: `labels_not_repointable` refuses a caller answered the counts while
+  any labelled row of the org carries a per-item copy a collection-wide survivor holds,
+  since the retirement would serve that row to nobody
+  ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
 ### The request ledger of labelled rows
 

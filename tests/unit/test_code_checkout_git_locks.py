@@ -1,7 +1,8 @@
 """A git lock a stopped pass left in a compiler tier's checkout no longer fails the tier
 for good: every pass holds the checkout's lock file, which the git jobs it starts
 inherit, and under it removes a git lock older than its git steps' timeout. A younger
-lock, one a live git holds, and anything outside the checkout's `.git` stay."""
+lock, one a live git holds, and anything outside the checkout's `.git` stay. A stopped
+fetch's `.keep` beside its pack goes the same way."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.app.index import compiler_tier, git_locks, mirrors, sandbox
+from server.code.app.index.compiler_tier import SHARED_PACK_KEEP
 from server.code.app.index.git_locks import CHECKOUT_LOCK
 from server.code.app.index.mirror_locks import try_lock
 from server.code.domain.index import tier_health
@@ -34,6 +36,7 @@ from server.workers import pass_context
 from tests.unit.claims_fake import HeldLease
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
+from tests.unit.test_code_mirror_git_locks import _killed_fetch
 
 WORKER = "code_scip_ts_delta"
 PRODUCER = "typescript"
@@ -105,14 +108,57 @@ def world(tmp_path: Path) -> _World:
     return _World(tmp_path, bare, cfg, checkout, first, target)
 
 
-def _lock(path: Path, *, stale: bool = True) -> Path:
-    """A git lock file at `path`: older than the git steps' timeout, or a minute younger."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("")
+def _aged(path: Path, *, stale: bool = True) -> Path:
+    """`path` made older than the git steps' timeout, or a minute younger."""
     bound = compiler_tier.fetch_timeout_s()
     at = time.time() - (bound + 1 if stale else bound - 60)
     os.utime(path, (at, at))
     return path
+
+
+def _lock(path: Path, *, stale: bool = True) -> Path:
+    """A git lock file at `path`: older than the git steps' timeout, or a minute younger."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    return _aged(path, stale=stale)
+
+
+def _keep(path: Path, text: str = "fetch-pack 7 on h\n") -> Path:
+    """A pack `.keep` at `path` reading `text`, older than the git steps' timeout: by
+    default, what git's fetch writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return _aged(path)
+
+
+def _killed_checkout_fetch(world: _World) -> Path:
+    """The `.keep` a fetch of the mirror's main into the checkout, killed before it moved
+    the ref, left: it and the ref locks it left are older than the git steps' timeout."""
+    keep = _killed_fetch(world.git_dir, world.bare, "refs/heads/main")
+    for path in [keep, *world.git_dir.rglob("*.lock")]:
+        _aged(path)
+    return keep
+
+
+def _store_keep(store: Path, src: Path) -> Path:
+    """A submodule store at `store` holding `src`'s objects in a pack kept as a fetch keeps
+    it: `index-pack --keep='fetch-pack <pid> on <host>'`."""
+    store.mkdir(parents=True)
+    git(store, "init", "-q", "--bare")
+    pack = subprocess.run(
+        ["git", "-C", str(src), "pack-objects", "--stdout", "--revs"],
+        input=b"HEAD\n",
+        capture_output=True,
+        check=True,
+    ).stdout
+    subprocess.run(
+        ["git", "--git-dir", str(store), "index-pack", "--keep=fetch-pack 7 on h", "--stdin"],
+        input=pack,
+        capture_output=True,
+        check=True,
+    )
+    (keep,) = (store / "objects" / "pack").glob("pack-*.keep")
+    return _aged(keep)
 
 
 async def _ts_steps(repo: Any, cfg: Any, result: _Result) -> None:
@@ -203,6 +249,35 @@ async def test_a_lock_a_stopped_pass_left_is_removed_and_the_pass_succeeds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_pack_keep_a_stopped_fetch_left_is_removed_by_the_pass(
+    world: _World, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A fetch into the checkout or a submodule store killed before it moved the refs left
+    its pack kept by git's `fetch-pack <pid> on <host>` `.keep`, which no gc rewrites. The
+    pass removes both `.keep`s under the checkout lock and keeps the packs and Loom's own
+    shared-pack `.keep`; the judge reads and writes no store."""
+    taken = _mode(monkeypatch, postgres=postgres)
+    keep = _killed_checkout_fetch(world)
+    store_keep = _store_keep(world.git_dir / "modules" / "sub", world.root / "src")
+    shared = _keep(world.git_dir / "objects" / "pack" / "pack-shared.keep", SHARED_PACK_KEEP)
+    store = _Store()
+    caplog.set_level(logging.WARNING, logger="loom.code_index.git_locks")
+    result = await _pass(world.cfg, store)
+    assert not result.errors and result.deltas_applied == 1 and _head(world) == world.target
+    assert not keep.exists() and not store_keep.exists() and shared.exists()
+    assert keep.with_suffix(".pack").exists() and store_keep.with_suffix(".pack").exists()
+    record = store.record()
+    assert record is not None and record.state == "ok"
+    removals = [m for m in caplog.messages if "removed pack keep" in m]
+    assert len(removals) == 2
+    assert any(f"{WORKER}: removed pack keep {keep} of fetch-pack " in m for m in removals)
+    assert any(f"removed pack keep {store_keep} of fetch-pack 7 on h (" in m for m in removals)
+    assert set(store.keys) == {tier_health.state_key(PRODUCER)}
+    assert [t.name for t in taken.taken] == (["code_tier:typescript:o/code-x"] if postgres else [])
+
+
+@pytest.mark.asyncio
 async def test_a_lock_younger_than_the_git_steps_timeout_stays_and_the_pass_fails(
     world: _World,
 ) -> None:
@@ -217,11 +292,17 @@ async def test_a_lock_younger_than_the_git_steps_timeout_stays_and_the_pass_fail
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make", "name"), [(_lock, "index.lock"), (_keep, "objects/pack/pack-a.keep")]
+)
 async def test_a_pass_that_lost_its_lease_removes_nothing(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], Path], name: str
 ) -> None:
+    """A pass that lost its lease removes neither a stale lock nor a stopped fetch's
+    `.keep`. Each case holds only its one stale file, so the `.keep` case reaches the
+    `check_held()` before the `.keep`'s own removal, not the one before index.lock's."""
     taken = _mode(monkeypatch, postgres=True)
-    index_lock = _lock(world.git_dir / "index.lock")
+    left = make(world.git_dir / name)
 
     async def lost_first(repo: Any, cfg: Any, result: _Result) -> None:
         taken.taken[-1].lost = True
@@ -229,7 +310,7 @@ async def test_a_pass_that_lost_its_lease_removes_nothing(
 
     store = _Store()
     result = await _pass(world.cfg, store, lost_first)
-    assert index_lock.exists() and _head(world) == world.first
+    assert left.exists() and _head(world) == world.first
     assert len(result.errors) == 1 and "EntryLockLost" in result.errors[0]
     assert store.record() is None
 
@@ -510,27 +591,35 @@ async def test_a_checkout_whose_git_directory_is_a_link_loses_nothing(
 async def test_the_checkout_gc_removes_a_stale_lock_first_and_holds_the_checkout(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The stale lock and a stopped fetch's `.keep` go before the gc, which merges the pack
+    that `.keep` kept; outside a pass both stay."""
     monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 1)
     monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0)
-    runs: list[tuple[str, bool, bool]] = []
+    runs: list[tuple[str, bool, bool, int]] = []
+    real_gc = mirrors._low_priority_git
 
     async def low_priority_git(git_dir: str, *args: str, hold: Any = ()) -> int:
         lock = os.stat(world.git_dir / CHECKOUT_LOCK).st_ino
         holds_it = [os.fstat(fd).st_ino for fd in hold] == [lock]
-        runs.append((args[-3], holds_it, (world.git_dir / "packed-refs.lock").exists()))
-        return 0
+        left = (world.git_dir / "packed-refs.lock").exists()
+        keeps = len(list((world.git_dir / "objects" / "pack").glob("*.keep")))
+        runs.append((args[-3], holds_it, left, keeps))
+        return await real_gc(git_dir, *args, hold=hold)
 
     monkeypatch.setattr(mirrors, "_low_priority_git", low_priority_git)
+    keep = _killed_checkout_fetch(world)
     _lock(world.git_dir / "packed-refs.lock")
     async with git_locks.holding(world.checkout, WORKER):
         await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)
-    assert runs == [("gc", True, False)]
+    assert runs == [("gc", True, False, 0)]
+    assert not keep.with_suffix(".pack").exists()  # merged
 
     runs.clear()
     packed = _lock(world.git_dir / "packed-refs.lock")
+    keep = _keep(world.git_dir / "objects" / "pack" / "pack-a.keep")
     (world.git_dir / "loom-gc-at").unlink()
     await compiler_tier.gc_tier_checkout(world.cfg, PRODUCER)  # outside a pass
-    assert runs == [("gc", False, True)] and packed.exists()
+    assert runs == [("gc", False, True, 1)] and packed.exists() and keep.exists()
 
 
 async def _until(check: Callable[[], bool]) -> None:

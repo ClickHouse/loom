@@ -460,7 +460,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # The copy of a namespace's documents into its content shard.
     "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "knowledge.app.consolidate._blocked": "count",
-    "knowledge.app.consolidate._opened": "count",
+    "knowledge.app.consolidate._held_if": "count",
     "knowledge.app.consolidate._repoint": "retirement and sync",
     "knowledge.app.consolidate._require_repointable": "count",
     "knowledge.app.consolidate._retiring": "count",

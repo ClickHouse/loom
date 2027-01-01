@@ -4963,6 +4963,24 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
+The counts go only to an admin whose labels hide no copy in a namespace the consolidation
+counts: one that holds every lapsed removal entry of the survivor's namespace, each
+retiring registration's and those of the upstream's other registrations kept without a
+reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
+no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
+no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
+`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
+there confirms it. When your labels cannot be read, the dry run shows no counts and the
+dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
+clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
+admin is shown the counts: the dialog names the setting, and a confirm answers
+`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
+`labelled_rows` for a registration read per item is counted only where the org may
+hold no labelled row, since those rows sit in any namespace under labels each item's list
+decides; where it is null and the registration holds items only it holds, the dialog warns
+that rows labelled with them may be served to nobody and listed for deletion. An offered
+grant counts a source's items only where your labels hide no copy in its namespace.
+
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
