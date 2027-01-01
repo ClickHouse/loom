@@ -275,11 +275,11 @@ def _by_name(
     """`as_of_set`'s statement for a request that reads a shadow of the namespace, whose
     keys may hold versions under two names. Each name's versions are reduced apart, as a
     read by key judges each (`app.past_time.judge_names`), and the key carries the head at
-    the bound of the name a read by key picks (`app.past_time._picked`): one the request
-    may read that is no delete, of a served status first (`_TURN_FLAGS`), then one it may
-    read, then the newest, the four in one number (`n_rank`), which an aggregate holds in
-    less memory than a tuple. Where rows of a name's head version differ, the flags are
-    read from one of them, and the key passes untested (`head_differs`).
+    the bound of the name a read by key picks (`app.past_time._picked`): one that is no
+    delete, of a served status first (`_TURN_FLAGS`), then the newest, in one number
+    (`n_rank`), which an aggregate holds in less memory than a tuple. Where rows of a
+    name's head version differ, the flags are read from one of them, and the key passes
+    untested (`head_differs`).
 
     Each name's head at the bound, its rows, whether they differ and their count are
     those of the versions the request may read, and a name gives the key a head only
@@ -323,6 +323,8 @@ def _by_name(
     # read it, a later one only where the request may read it.
     consolidated = "has(tags, 'consolidated') AND (version <= {k:UInt64} OR /*label*/)"
     flag = "bitTest(n_head_flags, {})".format
+    # Every head `n_rank` orders is one the request may read, so its `flag(3)` term, that
+    # the request may read it, is the same for each.
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (

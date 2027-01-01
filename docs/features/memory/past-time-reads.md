@@ -825,19 +825,18 @@ columns, the set also reads those columns of every version, and about a world ti
 start columns, to pick each key's newest version from the versions the caller may read and
 to test whether one of them decides. On clickhouse-local with eight threads, over 500,000
 keys with four versions each, one key in ten under a removal the caller lacks and one in
-twenty with four versions in the shadow too, for a caller who reads no shadow it read 303
-MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
+twenty with four versions in the shadow too, for a caller who reads no shadow it read
+303 MB, held 319 MB and took 215 ms about the record alone, where a caller with nothing to
 leave out read 281 MB, held 291 MB and took 191 ms; about a world time it read 303 MB,
 held 349 MB and took 210 ms, against 262 MB, 289 MB and 166 ms. For a caller who reads the
 shadow, whose statement reads the version rows twice, it read 389 MB, held 1,076 MB and
 took 1,020 ms about the record alone, and read 389 MB, held 1,112 MB and took 1,019 ms
-about a world time. The statement
-that reads the rows the history holds no version of runs after the hits are judged and
-reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
-and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and
-2,750,896 rows, 82.0 MB and 42.8 MB of memory in 625 ms on 250,000 keys, measured with
-the list's figures above.
-Its rows and its version rows count together against the limit on a caller-shaped read.
+about a world time. The statement that reads the rows the history holds no version of runs
+after the hits are judged and reads the rows and the version rows of the request's scope
+once: 1,650,896 rows, 48.7 MB and 40.1 MB of memory in 456 ms on a scope of 150,000 keys
+with ten versions each, and 2,750,896 rows, 82.0 MB and 42.8 MB of memory in 625 ms on
+250,000 keys, measured with the list's figures above. Its rows and its version rows count
+together against the limit on a caller-shaped read.
 
 A burst of searches at another time is admitted like any other requests and takes in
 proportion to that cost. The bound is three times: the burst takes at most three times
