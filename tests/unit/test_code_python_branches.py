@@ -254,6 +254,10 @@ async def test_the_default_handler_stays_on_page_one_without_a_key_binding(chang
         "value",
         "rebound",
         "hidden",
+        "transform",
+        "different_key",
+        "fallback",
+        "_clean(config)",
         "config.clear()",
         "del config['format']",
         "config.pop('format')",
@@ -281,26 +285,46 @@ async def test_a_merged_input_needs_a_visible_lookup_using_the_same_key(change: 
     lookup = "def _lookup(data, key):\n    return data[key]\n"
     if change == "unrelated":
         source = source.replace("_normalize(config)", "_normalize({})")
+    elif change == "different_key":
+        source = source.replace("config = {}", "config = {'size': 'large'}")
+        dispatcher = dispatcher.replace("name = parts.key", "name = 'size'")
     elif change == "reset":
         source = source.replace("return", "config = {}\n        return")
     elif change == "value":
         lookup = lookup.replace("data[key]", "data['other']")
     elif change == "rebound":
         dispatcher = dispatcher.replace("if name", "name = value\n    if name")
-    elif change not in {"none", "hidden"}:
+    elif change not in {"none", "hidden", "fallback", "transform"}:
         source = source.replace("return", f"{change}\n        return")
     rows[1] = _unit("Packet::encode", source, 10)
     rows[2] = _unit("_render", dispatcher, 30)
     rows[3] = _unit("_lookup", lookup, 40)
-    rows[4] = _unit("_raw", "def _raw(parts): return parts\n", 48)
+    if change == "fallback":
+        rows[4] = _unit("_raw", "def _raw(parts): return parts\n", 48)
+    if change == "transform":
+        rows[5] = _unit(
+            "_normalize", "def _normalize(cfg):\n    cfg.pop('format', None)\n    return cfg\n", 60
+        )
     hidden = [rows[3].model_copy(update={"unit_id": "dup"})] if change == "hidden" else []
     result = await place_related(st, rows, _OPTION, hidden)
     if change == "none":
         assert result[3].unit_id == "_format"
     else:
         assert result is rows
-        assert result[4].unit_id == "_raw"
+        if change == "fallback":
+            assert result[4].unit_id == "_raw"
         assert not st.body_group
+
+
+async def test_a_helper_can_consume_a_key_before_a_direct_dispatch() -> None:
+    rows, state = _rows(_OPTION)
+    rows[1] = _unit(
+        "Packet::encode",
+        "    def encode(self, options):\n        _clean(options)\n        return _render(self.parts, options)\n",
+        10,
+    )
+    rows[5] = _unit("_clean", "def _clean(options): options.pop('format', None)\n", 60)
+    assert await place_related(state, rows, _OPTION, []) is rows
 
 
 async def test_an_explicit_name_keeps_its_slot_before_the_helper() -> None:

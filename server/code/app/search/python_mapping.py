@@ -86,14 +86,38 @@ def _modified(fn: ast.FunctionDef, param: str, *, allow_set: bool = False) -> bo
     return False
 
 
+def _passed_elsewhere(fn: ast.FunctionDef, name: str, target: ast.Call) -> bool:
+    return any(
+        isinstance(arg, ast.Name) and arg.id == name
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and node is not target
+        for arg in [*node.args, *(kw.value for kw in node.keywords)]
+    )
+
+
+def _identity(fn: ast.FunctionDef) -> bool:
+    # A visible transformation can discard even a key the caller normalized.
+    args = (*fn.args.posonlyargs, *fn.args.args)
+    match fn.body:
+        case [ast.Return(value=ast.Name(id=name))]:
+            return bool(args and name == args[0].arg)
+    return False
+
+
 def _argument(
-    fn: ast.FunctionDef, call: ast.Call, dispatch: ast.FunctionDef, param: str, key: str
+    fn: ast.FunctionDef,
+    call: ast.Call,
+    dispatch: ast.FunctionDef,
+    param: str,
+    key: str,
+    resolve: Callable[[str], ast.FunctionDef | None],
 ) -> str:
     args = (*dispatch.args.posonlyargs, *dispatch.args.args)
     if (
         call.keywords
         or len(call.args) > len(args)
         or any(isinstance(a, ast.Starred) for a in call.args)
+        or _passed_elsewhere(fn, param, call)
     ):
         return ""
     found: list[str] = []
@@ -102,8 +126,13 @@ def _argument(
             case ast.Name(id=name) if name == param:
                 found.append(arg.arg)
             case ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=name)], keywords=[]) if (
-                helper.startswith("_") and arg.arg == param and _merged(fn, param, name, key)
+                helper.startswith("_")
+                and arg.arg == param
+                and _merged(fn, param, name, key)
+                and not _passed_elsewhere(fn, name, expr)
             ):
+                if (transform := resolve(helper)) and not _identity(transform):
+                    return ""
                 found.append(arg.arg)
     if (
         len(found) != 1
@@ -126,12 +155,24 @@ def _lookup(fn: ast.FunctionDef) -> bool:
 
 
 def _comparisons(
-    dispatch: ast.FunctionDef, mapping: str, resolve: Callable[[str], ast.FunctionDef | None]
+    dispatch: ast.FunctionDef,
+    mapping: str,
+    key: str,
+    resolve: Callable[[str], ast.FunctionDef | None],
 ) -> set[tuple[str, ast.If]]:
     # Restrict loop keys to the loop body. A lookup can instead bind the
     # key through a helper returning mapping[key].
     keys: set[tuple[str, ast.If]] = set()
     counts = binding_counts(ast.walk(dispatch))
+    conflicting = {
+        target.id
+        for assign in ast.walk(dispatch)
+        if isinstance(assign, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+        and isinstance(assign.value, ast.Constant)
+        and assign.value.value != key
+        for target in (assign.targets if isinstance(assign, ast.Assign) else [assign.target])
+        if isinstance(target, ast.Name)
+    }
     tests = [s for s in ast.walk(dispatch) if isinstance(s, ast.If)]
     stores = [
         s for s in ast.walk(dispatch) if isinstance(s, ast.Name) and not isinstance(s.ctx, ast.Load)
@@ -149,6 +190,7 @@ def _comparisons(
                 func=ast.Name(id=name), args=[ast.Name(id=m), ast.Name(id=k)], keywords=[]
             ) if (
                 m == mapping
+                and k not in conflicting
                 and not counts[name]
                 and name.startswith("_")
                 and (fn := resolve(name))
@@ -173,9 +215,9 @@ def mapping_helpers(
     resolve: Callable[[str], ast.FunctionDef | None],
 ) -> set[str]:
     arg = _input(fn, query)
-    if not arg or not (mapping := _argument(fn, call, dispatch, *arg)):
+    if not arg or not (mapping := _argument(fn, call, dispatch, *arg, resolve)):
         return set()
-    keys = _comparisons(dispatch, mapping, resolve)
+    keys = _comparisons(dispatch, mapping, arg[1], resolve)
     names: set[str] = set()
     for key, node in keys:
         match node:

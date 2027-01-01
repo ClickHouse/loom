@@ -91,6 +91,17 @@ def _literal_branch(
     last = _callee(ranked, caller, f"{module}::{target}")
     if last is None or not _function(ranked[last]):
         return ()
+    # Another branch may remain reachable after a transformation or a
+    # default. Never trade its first-page evidence for the proposed branch.
+    if last >= _FIRST_PAGE:
+        tail = ranked[_FIRST_PAGE - 1]
+        if tail.path == caller.path and any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and f"{module}::{node.func.id}" == unnumbered(tail.symbol)
+            for node in ast.walk(dispatch)
+        ):
+            return ()
     return start, middle, last
 
 
