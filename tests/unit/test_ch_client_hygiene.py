@@ -3,10 +3,10 @@
 Every statement carries its class deadline; an INSERT is retried after a
 dropped socket only under a per-batch deduplication token; a reconnect is a
 generation change that no task can trigger twice and that never closes a
-client under a statement still running on it, and a disconnect cut while that
-client's close waits leaves no client open; the pool has a slot gate that
-fails fast with 503 OVERLOADED and reports its waiters, and best-effort work
-never waits for a slot.
+client under a statement still running on it, and a disconnect cut while a
+client's close waits, or whose close fails, leaves no client open; the pool
+has a slot gate that fails fast with 503 OVERLOADED and reports its waiters,
+and best-effort work never waits for a slot.
 """
 
 from __future__ import annotations
@@ -1693,6 +1693,25 @@ async def test_a_cut_in_a_retired_close_leaves_no_driver_open(
             await c.disconnect()
     assert (first.forced, later.forced, current.forced, c.connected) == (True, True, True, False)
     await asyncio.gather(*slow)
+
+
+@pytest.mark.parametrize("how", ["hangs", "fails"])
+async def test_a_cut_or_failed_current_close_leaves_no_driver_set(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """As after a cut in a retired close: the current driver is force-closed and cleared,
+    so `connected` answers False and a client connected again builds a new driver."""
+    current = _FakeAsync()
+    c = _client(monkeypatch, current)
+
+    async def fails() -> None:
+        raise OSError("closing failed")
+
+    monkeypatch.setattr(current, "close", asyncio.Event().wait if how == "hangs" else fails)
+    with pytest.raises(TimeoutError if how == "hangs" else OSError):
+        async with asyncio.timeout(0.05):
+            await c.disconnect()
+    assert (current.forced, c.connected) == (True, False)
 
 
 async def test_a_refused_insert_is_not_rerun_by_the_redescribe_ladder(

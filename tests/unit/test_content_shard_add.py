@@ -2,11 +2,11 @@
 with no stores: what a run refuses against the registry, a run that names a registered shard
 registering nothing, a new warehouse registered first, the shard's tables made on the writer
 service before the shard is registered, the command's argument refusals, and the shard
-clients a command reached closed before its loop ends, each whatever another's close does,
-and nothing awaited when there is none; `loom content warehouse set` writing a warehouse's
-writer replicas on `--apply` alone. And of every `loom content` command: its `--help` prints
-its help text, and the status help opens with a sentence the CLI reference prints whole,
-with a word for each field a status prints.
+clients a command reached closed before its loop ends, each whatever another's close does
+and even under a cut already due, and nothing awaited when there is none; `loom content
+warehouse set` writing a warehouse's writer replicas on `--apply` alone. And of every `loom
+content` command: its `--help` prints its help text, and the status help opens with a
+sentence the CLI reference prints whole, with a word for each field a status prints.
 tests/integration/test_content_directory_pg.py registers a shard on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -428,6 +428,23 @@ async def test_a_cut_of_the_shard_clients_close_cuts_each_close_it_started(
         async with asyncio.timeout(0.2):
             await ch.disconnect_content_shard_clients()
     assert events == ["start a", "start b", "end b", "cut a"]
+
+
+async def test_a_cut_already_due_still_starts_every_shard_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut due before the close first waits still starts each close, and cuts it at its
+    own wait, where a driver's cancelled close closes its connections."""
+    events: list[str] = []
+    shards = {
+        ("w", 1, "a"): _ShardClose("a", events, "hangs"),
+        ("w", 1, "b"): _ShardClose("b", events, "hangs"),
+    }
+    monkeypatch.setattr(ch, "_content_shards", shards)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0):
+            await ch.disconnect_content_shard_clients()
+    assert (events, ch._content_shards) == (["start a", "start b", "cut a", "cut b"], {})
 
 
 async def test_no_shard_client_costs_no_loop_turn(monkeypatch: pytest.MonkeyPatch) -> None:

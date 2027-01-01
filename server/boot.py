@@ -2174,11 +2174,18 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
+    """Close the serving, analyst and content shard clients at once, within what the
+    shutdown's deadline leaves: a close that fails or hangs leaves none of the others
+    unstarted."""
+    from server.core.ch import (
+        close_all,
+        disconnect_analyst_client,
+        disconnect_content_shard_clients,
+    )
 
-    await ch.disconnect()
-    await disconnect_analyst_client()
-    await disconnect_content_shard_clients()
+    await close_all(
+        [ch.disconnect(), disconnect_analyst_client(), disconnect_content_shard_clients()]
+    )
 
 
 def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:

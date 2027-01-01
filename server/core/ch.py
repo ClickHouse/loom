@@ -22,6 +22,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Sequence,
@@ -2284,9 +2285,17 @@ class CHClient:
                         self._client._force_close()
                         self._client = None
                     raise
-            if self._client is not None:
-                await self._client.close()
-                self._client = None
+            client = self._client
+            if client is not None:
+                try:
+                    await client.close()
+                except BaseException:
+                    # As a cut in a retired close: the driver is forced closed and cleared,
+                    # so `connected` answers False after a cut or failed close too.
+                    client._force_close()
+                    raise
+                finally:
+                    self._client = None
         finally:
             for kept, transport in enumerate(idle):
                 try:
@@ -3647,17 +3656,28 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
     return client
 
 
+async def close_all(closes: Iterable[Coroutine[Any, Any, None]]) -> None:
+    """Run every close of `closes` at once, each started before this waits: a close that
+    fails or hangs leaves none of the others unstarted, and a cut cancels each close still
+    running, one already due included. The first failure is raised once every close
+    ended."""
+    # Eager: a plain gather's task starts at the loop's next turn, and a cut already due
+    # cancels it before its first line, so its driver would never be closed.
+    loop = asyncio.get_running_loop()
+    tasks = [asyncio.eager_task_factory(loop, close) for close in closes]
+    for ended in await asyncio.gather(*tasks, return_exceptions=True):
+        if isinstance(ended, BaseException):
+            raise ended
+
+
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client this process reached, all at once: a close that
-    fails or hangs leaves none of the others open, and a cut cancels each close still
-    running, which closes its drivers' connections without waiting for them. The first
-    failure is raised once every close ended."""
+    """Close every content shard client this process reached, each close started at once:
+    one that fails or hangs leaves none of the others open, and a cut cancels each close
+    still running, which closes its drivers' connections without waiting for them. The
+    first failure is raised once every close ended."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
-    for result in ended:
-        if isinstance(result, BaseException):
-            raise result
+    await close_all([c.disconnect() for c in clients])
 
 
 def describe_cache_clear() -> None:
