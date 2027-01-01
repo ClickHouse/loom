@@ -35925,17 +35925,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       live head the batch read under the tombstone's key (`apart_turns.restore_turn_links`),
       then checks the links it wrote as a capture's (`evidence.unlink_moved`, rule 1355),
       which retires them again beside a head written since that does not stand for the
-      version the batch read; a check that fails retires the links to the turns it wrote
-      again, or records the repair (`labels.retire_landed_rows`). N writes none back while
-      an erasure of the org is queued, running or due a retry
-      (`conflict_resolver.under_erasure`, read after the tombstones, right before the
-      insert), or for a write cancelled; a restoration started runs to its end, its check
-      included, through a cancellation (`shielded.to_its_end`). A restoration that fails is
-      logged, and the write's own error reaches the caller. N-1 writes none back: a batch
-      it refuses leaves retired the links it retired, and the memory's evidence loses those
-      turns, as before. Both builds' readers judge a link by its latest row, so a link N
-      writes back is served on both, and a later retirement on N reads it as live and
-      retires it again.
+      version the batch read; an insert or a check that fails retires the links to the
+      turns it names again, or records the repair (`labels.retire_landed_rows`), since an
+      insert that raised may still land. N writes none back while an erasure of the org is
+      queued, running or due a retry (`conflict_resolver.under_erasure`, read after the
+      tombstones, right before the insert), or for a write cancelled; a restoration started
+      runs to its end, its check included, through a cancellation (`shielded.to_its_end`). A
+      restoration that fails is logged, and the write's own error reaches the caller. N-1
+      writes none back: a batch it refuses leaves retired the links it retired, and the
+      memory's evidence loses those turns, as before. Both builds' readers judge a link by
+      its latest row, so a link N writes back is served on both, and a later retirement on N
+      reads it as live and retires it again.
       Under the ClickHouse authority N reads the shadow's history within the shadow's
       window, its org's default, else the table's (`retention_stamp.index_ttl_days`), where
       N-1 reads it within the namespace's: while both serve, a plan for a namespace whose

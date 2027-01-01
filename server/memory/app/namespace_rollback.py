@@ -871,11 +871,12 @@ async def _links_kept(
     heads then stand as they were, each serving its id's links (`_links_back`). A write
     cancelled keeps its links retired: no restoration starts. A restoration started runs to
     its end (`shielded.to_its_end`), its recheck too, however often the batch is cancelled
-    meanwhile, so no link it writes is left live unchecked, and the cancellation goes up
-    once it is done. A restoration that fails is logged, and the write's own error goes up:
-    the round that judges the batch again (`protection_gate.rejudged`) and a refusal's held
-    rows read it. The restoration depends on the labels of versions the request may not be
-    served, so it runs as private work (`labels.privately`), which its task starts in."""
+    meanwhile, and the cancellation goes up once it is done: each link it may have written
+    is rechecked, or retired again, or recorded for the repair. A restoration that fails is
+    logged, and the write's own error goes up: the round that judges the batch again
+    (`protection_gate.rejudged`) and a refusal's held rows read it. The restoration depends
+    on the labels of versions the request may not be served, so it runs as private work
+    (`labels.privately`), which its task starts in."""
     landing: labels.Landing | None = None
     try:
         async with labels.links_retired(wider, op="namespace.rollback", ch=ch) as landing:
@@ -890,7 +891,7 @@ async def _links_kept(
                     )
             except Exception as lost:  # noqa: BLE001 — the write's own refusal must reach the caller
                 log.warning(
-                    "namespace.rollback: a refused batch's links were not restored: %s",
+                    "namespace.rollback: the restoration of a refused batch's links failed: %s",
                     error_summary(lost),
                 )
         raise
@@ -912,12 +913,12 @@ async def _links_back(
     judged as a capture's are (`evidence.unlink_moved`, at the authority): a head written
     since that does not stand for the version read, such as a version under a label
     admitting more readers, or a memory deleted or erased since, has them retired again,
-    and a writer's second retirement sees them (`labels.links_retired`). A recheck that
-    fails leaves no link written known to stand, so the links to the turns written are
-    retired again (`labels.retire_landed_rows`, `only` those turns: a capture's link to
-    another turn, of a head that stands, stays), and its error goes up. Where that
-    retirement fails too, it is recorded for the repair, which retires every link of the
-    ids written by then."""
+    and a writer's second retirement sees them (`labels.links_retired`). A restoration or
+    recheck that fails leaves no link known to stand, an insert that raised having possibly
+    landed, so the links to the turns it names are retired again
+    (`labels.retire_landed_rows`, `only` those turns: a capture's link to another turn, of
+    a head that stands, stays), and its error goes up. Where that retirement fails too, it
+    is recorded for the repair, which retires every link of the ids written by then."""
     from server.memory.app.evidence import unlink_moved
 
     heads = {str(p.head.memory_id): p.head for p in batch if p.head.tombstoned_at is None}
@@ -927,27 +928,28 @@ async def _links_back(
         if (head := heads.get(str(r["memory_id"]))) is not None
         and head.memory_key == r["memory_key"]
     ]
-    if not back or not await apart_turns.restore_turn_links(org, shadow, back, ch=ch):
+    if not back:
         return
-    ids = {str(r["memory_id"]) for r in back}
+    ids = sorted({str(r["memory_id"]) for r in back})
     turns = {str(r["evidence_id"]) for r in back}
     linked = {
-        mid: (h.memory_key, h.version, label_ids(h)) for mid, h in heads.items() if mid in ids
+        mid: (heads[mid].memory_key, heads[mid].version, label_ids(heads[mid])) for mid in ids
     }
+    rows = [
+        {
+            "org": org,
+            "namespace": shadow,
+            "memory_key": heads[mid].memory_key,
+            "memory_id": mid,
+            "agent": heads[mid].agent,
+            "user_id": heads[mid].user_id,
+        }
+        for mid in ids
+    ]
     try:
-        await unlink_moved(org, shadow, linked, turns, ch=ch)
+        if await apart_turns.restore_turn_links(org, shadow, back, ch=ch):
+            await unlink_moved(org, shadow, linked, turns, ch=ch)
     except Exception:
-        rows = [
-            {
-                "org": org,
-                "namespace": shadow,
-                "memory_key": heads[mid].memory_key,
-                "memory_id": mid,
-                "agent": heads[mid].agent,
-                "user_id": heads[mid].user_id,
-            }
-            for mid in sorted(ids)
-        ]
         await labels.retire_landed_rows(
             rows, op="namespace.rollback", confirmed=True, only=turns, ch=ch
         )

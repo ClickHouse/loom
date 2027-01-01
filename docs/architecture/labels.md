@@ -4669,8 +4669,9 @@ user erasure's census counts them by the user's keys, which it deletes next. Eac
 live a second above its tombstone, the latest row every reader and a merge keep, and the
 links written are then judged as a capture's are (`evidence.unlink_moved`): a head written
 since that does not stand for the version the batch read, or a memory deleted or erased
-since, has them retired again, and a writer's second retirement sees them. A recheck that
-fails leaves no link known to stand, so the links to the turns it wrote are retired again
+since, has them retired again, and a writer's second retirement sees them. A restoration
+whose insert or recheck fails leaves no link known to stand, since an insert that raised
+may still land, so the links to the turns it names are retired again
 (`labels.retire_landed_rows` with `only`), or recorded for the repair where that fails too.
 A write cancelled keeps its links retired, since no restoration starts; a restoration
 started runs to its end, its recheck included, when the batch is cancelled meanwhile

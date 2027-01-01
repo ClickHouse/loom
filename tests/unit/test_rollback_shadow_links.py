@@ -273,6 +273,18 @@ def _refusing(monkeypatch: pytest.MonkeyPatch, *errors: BaseException) -> list[d
     return rows
 
 
+def _moved_then_refused(ch: KeptCH) -> Callable[..., Any]:
+    """A commit during which another write puts a version under `hr` alone over the head,
+    refused for that moved head."""
+
+    async def commit(batch: Any, read: Any, **_: Any) -> int:
+        for row in _versions(SHADOW, (4, HR, False)):
+            await ch.execute(row)
+        raise pg_memory.AdmissionContendedError("the memory changed while it was read")
+
+    return commit
+
+
 async def test_a_row_protected_since_its_heads_were_read_keeps_its_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
 ) -> None:
@@ -348,12 +360,7 @@ async def test_links_given_back_over_a_head_written_since_under_a_wider_label_ar
     when a restoration serves the turns under the wider label of a head written since."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
 
-    async def moved_then_refused(batch: Any, read: Any, **_: Any) -> int:
-        for row in _versions(SHADOW, (4, HR, False)):
-            await ch.execute(row)
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read")
-
-    monkeypatch.setattr(store, "insert_versions_over_heads", moved_then_refused)
+    monkeypatch.setattr(store, "insert_versions_over_heads", _moved_then_refused(ch))
     with pytest.raises(pg_memory.AdmissionContendedError):
         await _apply(SHADOW, ch, _move(3, 1))
     _reads(monkeypatch, HR[0])
@@ -420,11 +427,6 @@ async def test_a_batch_cancelled_while_its_links_are_rechecked_waits_for_the_rec
 
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
 
-    async def moved_then_refused(batch: Any, read: Any, **_: Any) -> int:
-        for row in _versions(SHADOW, (4, HR, False)):
-            await ch.execute(row)
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read")
-
     rechecking, resumed = asyncio.Event(), asyncio.Event()
     recheck = evidence.unlink_moved
 
@@ -433,12 +435,13 @@ async def test_a_batch_cancelled_while_its_links_are_rechecked_waits_for_the_rec
         await resumed.wait()
         await recheck(*args, **kwargs)
 
-    monkeypatch.setattr(store, "insert_versions_over_heads", moved_then_refused)
+    monkeypatch.setattr(store, "insert_versions_over_heads", _moved_then_refused(ch))
     monkeypatch.setattr(evidence, "unlink_moved", waiting)
     batch = asyncio.create_task(_apply(SHADOW, ch, _move(3, 1)))
     await rechecking.wait()
     batch.cancel()
     await asyncio.sleep(0)
+    assert not batch.done()
     resumed.set()
     with pytest.raises(asyncio.CancelledError):
         await batch
@@ -462,8 +465,41 @@ async def test_a_restoration_that_fails_is_logged_and_the_refusal_answers(
     with caplog.at_level(logging.WARNING, logger=rollback.__name__):
         with pytest.raises(pg_memory.AdmissionContendedError):
             await _apply(SHADOW, ch, _move(3, 1))
-    assert "links were not restored" in caplog.text and lost.await_count == 1
+    assert "links failed" in caplog.text and lost.await_count == 1
     _reads(monkeypatch, LEGAL[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_links_whose_restoration_insert_landed_and_raised_are_retired_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Another write puts a version under `hr` alone over the head while the batch is
+    written, and the commit refuses the batch. The restoration's insert lands its rows and
+    then raises, as a waited insert whose answer timed out does: no recheck runs, so the
+    links to the turns it names are retired again, the failure is logged, and the write's
+    own refusal reaches the caller. Fails when an insert that raised leaves the links it
+    landed live beside the head written since."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    landed = ch.insert
+
+    async def lands_then_times_out(
+        table: str, rows: list[dict[str, Any]], *a: Any, **k: Any
+    ) -> None:
+        await landed(table, rows, *a, **k)
+        live = all(r.get("tombstoned_at") is None for r in rows)
+        if table == "loom.memory_belief_sources" and live:
+            raise TimeoutError("the insert's answer timed out")
+
+    monkeypatch.setattr(ch, "insert", lands_then_times_out)
+    monkeypatch.setattr(store, "insert_versions_over_heads", _moved_then_refused(ch))
+    with caplog.at_level(logging.WARNING, logger=rollback.__name__):
+        with pytest.raises(pg_memory.AdmissionContendedError):
+            await _apply(SHADOW, ch, _move(3, 1))
+    assert "links failed" in caplog.text
+    _reads(monkeypatch, HR[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
 
@@ -487,7 +523,7 @@ async def test_links_given_back_whose_recheck_fails_are_retired_again(
     with caplog.at_level(logging.WARNING, logger=rollback.__name__):
         with pytest.raises(pg_memory.AdmissionContendedError):
             await _apply(SHADOW, ch, _move(3, 1))
-    assert "links were not restored" in caplog.text and unread.await_count == 1
+    assert "links failed" in caplog.text and unread.await_count == 1
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
