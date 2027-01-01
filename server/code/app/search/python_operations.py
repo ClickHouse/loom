@@ -253,12 +253,15 @@ def _names_owner(
     ):
         return False
     for unit in (*ranked, *hidden):
-        if unit.kind != "class_skeleton":
+        candidate = unnumbered(unit.symbol)
+        if unit.kind == "function" and candidate.count("::") == 2:
+            candidate = candidate.rpartition("::")[0]
+        elif unit.kind != "class_skeleton":
             continue
-        leaf = unnumbered(unit.symbol).rpartition("::")[2]
+        leaf = candidate.rpartition("::")[2]
         if leaf not in query or not production_source(unit, methods=True):
             continue
-        if leaf == owner and (unit.path != ranked[0].path or unit.symbol != f"{module}::{owner}"):
+        if leaf == owner and (unit.path != ranked[0].path or candidate != f"{module}::{owner}"):
             return False
         if leaf != owner and leaf[:1].isupper() and re.search(rf"\b{re.escape(leaf)}\b", query):
             return False

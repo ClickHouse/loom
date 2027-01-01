@@ -266,6 +266,28 @@ async def test_a_slice_deletion_keeps_the_deleter_on_the_first_page() -> None:
 
 
 @pytest.mark.parametrize("form,question", [(_pair, _PAIR), (_slice, _SLICE), (_write, _WRITE)])
+async def test_another_owner_can_rank_through_methods_alone(form: _Example, question: str) -> None:
+    rows = form()
+    owner = next(u.symbol for u in rows if u.kind == "class_skeleton")
+    peers = [
+        u.model_copy(
+            update={
+                "path": "src/alt.py",
+                "symbol": u.symbol.replace("src.queue::", "src.alt::"),
+                "unit_id": "alt-" + u.unit_id,
+            }
+        )
+        for u in rows
+        if u.symbol.startswith(owner + "::")
+    ]
+    assert peers
+    rows[1:1] = peers
+    st = _state()
+    await _order(st, rows, question)
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("form,question", [(_pair, _PAIR), (_slice, _SLICE), (_write, _WRITE)])
 async def test_check_a_second_production_owner_beyond_the_page(
     form: _Example, question: str
 ) -> None:
