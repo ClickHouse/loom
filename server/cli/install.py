@@ -1210,6 +1210,7 @@ def _install_decisions(
     )
     answers = {}
     decision_states: dict[str, object] = {}
+    explicit_flag = sessions.flag
     if not args.dry_run and sys.stdin.isatty():
         states: dict[str, object] = {}
         for client in sessions.clients:
@@ -1220,6 +1221,7 @@ def _install_decisions(
             )
         for client in sessions.clients:
             state = states[client]
+            stored: object
             if client == "cursor":
                 stored = True if state else None
             else:
@@ -1229,7 +1231,8 @@ def _install_decisions(
             answer = sessions.answer(client, stored, dry_run=False)
             if answer is not None:
                 answers[client] = answer
-                decision_states[client] = state
+                if explicit_flag is None:
+                    decision_states[client] = state
             if not isinstance(stored, bool) and sessions.flag is None:
                 break
     args._record_sessions_answers = answers
@@ -1247,8 +1250,9 @@ def _decisions_changed(args: argparse.Namespace) -> bool:
         )
         if current != expected:
             return True
+    chosen = set(getattr(args, "_chosen_clients", []))
     for client, expected in getattr(args, "_hook_decision_states", {}).items():
-        if _hook_state_key(client) != expected:
+        if client in chosen and _hook_state_key(client) != expected:
             return True
     return False
 

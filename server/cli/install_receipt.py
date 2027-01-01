@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import stat
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -451,7 +452,7 @@ class ReceiptRecorder:
             self._before[path] = None
             self._modes[path] = None
 
-    def watch_writes(self):
+    def watch_writes(self) -> AbstractContextManager[None]:
         """Record every path this install actually writes or deletes."""
         return watch_writes(self._record_write)
 

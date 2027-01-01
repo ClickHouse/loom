@@ -3477,3 +3477,22 @@ def test_cursor_capture_answer_is_refused_when_state_changed_while_prompting(
     monkeypatch.setattr("builtins.input", answer)
     assert _install("--client", "cursor") == 1
     assert asked
+
+
+def test_explicit_record_sessions_flag_is_not_refused_when_state_changes(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = home / ".loom" / "config.json"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    prepare = cli._install_decisions
+
+    def select(*args, **kwargs):
+        prepare(*args, **kwargs)
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"record_sessions": True}))
+
+    monkeypatch.setattr(cli, "_install_decisions", select)
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    assert _install("--client", "codex", "--record-sessions") == 0
+    assert json.loads(config.read_text())["record_sessions"] is True
