@@ -72,7 +72,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app import private_notes
-from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
+from server.memory.app.decision_trust import TrustFields, apply_trust, trust_by_row
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
@@ -2029,10 +2029,10 @@ async def _pack_records(input: ContextPackInput, keys: list[str]) -> dict[str, d
 
 async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[TrustFields | None]:
     """Each decision hit's trust fields, with its cited document's links: one read for the
-    section."""
+    section (`trust_by_row`)."""
     rows = [hit_trust_row(h, input.namespace, i) for i, h in enumerate(hits)]
-    trust = await trust_fields(input.org, [r for r in rows if r], with_links=True)
-    return [trust.get(str(r["memory_id"])) if r else None for r in rows]
+    found = iter(await trust_by_row(input.org, [r for r in rows if r], with_links=True))
+    return [next(found) if r else None for r in rows]
 
 
 def _turn_quote(t: TrustFields | None) -> QuoteOut | None:

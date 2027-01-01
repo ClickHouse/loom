@@ -10,82 +10,27 @@ from typing import NamedTuple
 from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.factory_member import _imports, _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
-from server.code.app.search.priors import _source_mention, is_generated_file
+from server.code.app.search.priors import is_generated_file
 from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.ranked_python import plain_function, production_source, source_lines
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.question_kind import QUESTION_STOPWORDS
-from server.code.domain.symbol_body import python_function, retained_source_lines
+from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 _MAX_CANDIDATES = 6  # not a setting: bound the search for a single unambiguous raise
-_MAX_PIECES = 4  # not a setting: keep the same definition limit as the search window
 _EXITS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 _FAILURE = re.compile(r"\b(?:exceptions?|errors?|raises?|raised)\b", re.I)
 
 
-def _production(unit: CodeUnit, *, methods: bool = False) -> bool:
-    return (
-        unit.path.endswith(".py")
-        and unit.symbol.partition("::")[0] == module_scope(unit.path)
-        and (methods or unit.symbol.partition("::")[2].isidentifier())
-        and _source_mention(unit.path)
-        and not is_vendored(unit.path)
-    )
-
-
 def _ranked(u: CodeUnit) -> bool:
     return 0 < u.vector_rank <= _POOL_KEEP or 0 < u.lexical_rank <= _POOL_KEEP
-
-
-def _lines(u: CodeUnit) -> list[str]:
-    if (
-        u.elided
-        or u.namespace
-        or u.granularity != "unit"
-        or u.start_line < 1
-        or len(u.body) > MAX_BODY_CHARS
-    ):
-        return []
-    row = dict(content=u.body, start_line=u.start_line, end_line=u.end_line, kind=u.kind)
-    return retained_source_lines(row) or []
-
-
-def _function(unit: CodeUnit, duplicates: list[CodeUnit]) -> ast.FunctionDef | None:
-    parts = [u for u in duplicates if u.symbol == unit.symbol and u.path == unit.path]
-    if len(parts) >= _MAX_PIECES:
-        return None
-    name = bare_name(unit.symbol)
-    lines: list[str] = []
-    end = 0
-    for piece in sorted([unit, *parts], key=lambda u: u.start_line):
-        if piece.kind != "function" or not (source := _lines(piece)):
-            return None
-        if lines:
-            marker, _, body = piece.body.partition("\n")
-            headers = (prefix + lines[0].strip()[:160] for prefix in continuation_prefixes())
-            if (
-                piece.start_line != end + 1
-                or not lines[-1].endswith("\n")
-                or marker not in headers
-                or body != "".join(source)
-            ):
-                return None
-        elif piece.body.startswith(continuation_prefixes()):
-            return None
-        lines.extend(source)
-        end = piece.end_line
-    fn = python_function("".join(lines))
-    if not isinstance(fn, ast.FunctionDef) or fn.name != name:
-        return None
-    method = unit.symbol.count("::") == 2
-    return None if fn.decorator_list or bool(fn.col_offset) != method else fn
 
 
 def _subject(query: str) -> tuple[str, str] | None:
@@ -398,7 +343,7 @@ def _site(
 
 
 def _module_chunk(unit: CodeUnit, name: str) -> ast.Module | None:
-    if not (lines := _lines(unit)):
+    if not (lines := source_lines(unit)):
         return None
     # A chunk can start in the preceding import list.
     if lines[0].startswith((" ", "\t")) and lines[0].strip():
@@ -519,7 +464,7 @@ def _reaches(
             if name not in calls or not unit or unit.symbol in seen:
                 continue
             if (
-                not _production(unit, methods=True)
+                not production_source(unit, methods=True)
                 or not _ranked(unit)
                 or is_generated_file(unit.path)
             ):
@@ -538,7 +483,7 @@ def _reaches(
             if unit is target:
                 return True
             seen.add(unit.symbol)
-            if _retained(ranked, unit) and (child := _function(unit, duplicates)):
+            if _retained(ranked, unit) and (child := plain_function(unit, duplicates)):
                 pending.append((unit, child))
     return False
 
@@ -610,7 +555,7 @@ def _helper(
         not _ranked(unit)
         or not _retained(ranked, unit)
         or unit.body.startswith(continuation_prefixes())
-        or not (helper := _function(unit, duplicates))
+        or not (helper := plain_function(unit, duplicates))
         or (helper.end_lineno or 0) > unit.end_line - unit.start_line + 1
     ):
         return None
@@ -701,7 +646,7 @@ def _possible_raisers(
         if "raise" in u.body:
             raises.add(key)
         if error in u.body or (u.path in aliases and aliases[u.path].search(u.body)):
-            if _production(u, methods=True):
+            if production_source(u, methods=True):
                 mentions.add(key)
     return raises & mentions
 
@@ -728,13 +673,13 @@ def select_failure(
         if unit.kind not in {"class_skeleton", "function"}:
             continue
         name = bare_name(unit.symbol)
-        if unit.kind == "function" and name == api and _production(unit):
+        if unit.kind == "function" and name == api and production_source(unit):
             public.append((i, unit))
         if (
             unit.kind == "class_skeleton"
             and name.endswith(("Error", "Exception"))
             and len(words.intersection(code_tokens(name))) >= 2
-            and _production(unit)
+            and production_source(unit)
         ):
             classes.append((i, unit))
     if len(public) != 1 or len(classes) != 1:
@@ -756,14 +701,14 @@ def select_failure(
         or len(cls.body) > MAX_BODY_CHARS
         or not (caught := _caught_by(ranked, cls))
         or any(u.symbol == cls.symbol for u in duplicates)
-        or not (public_fn := _function(entry, duplicates))
+        or not (public_fn := plain_function(entry, duplicates))
         or not _retained(ranked, entry)
         or not _retained(ranked, cls)
     ):
         return None
     spelling = re.compile(rf"\b{re.escape(owner)}\.{re.escape(api)}\b")
     if owner not in module_scope(entry.path).split(".") and not any(
-        u.path == entry.path and spelling.search("".join(_lines(u))) for u in visible
+        u.path == entry.path and spelling.search("".join(source_lines(u))) for u in visible
     ):
         return None
     if not _exported(ranked, entry, owner, api):
@@ -776,9 +721,9 @@ def select_failure(
         if not (row := _one(ranked, path, symbol)):
             return None
         i, unit = row
-        if not _production(unit):
+        if not production_source(unit):
             # An instance method can compete but cannot supply the group.
-            method = python_function("".join(_lines(unit)))
+            method = python_function("".join(source_lines(unit)))
             if (
                 not method
                 or not _caught_in(ranked, path, method, {error})
@@ -787,7 +732,7 @@ def select_failure(
             ):
                 return None
             continue
-        fn = _function(unit, duplicates)
+        fn = plain_function(unit, duplicates)
         if not fn or not _caught_in(ranked, path, fn, {error}):
             return None
         if any(_raises(node, error, competing=True) for node in ast.walk(fn)):

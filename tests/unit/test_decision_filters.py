@@ -985,6 +985,7 @@ async def test_the_hit_trust_read_wants_the_people_fields(
     without it that read runs after the edge read instead of beside it."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.api.models_trust import PEOPLE_SERVED
+    from server.memory.app import decision_trust
     from server.memory.app.search import guidance
 
     wanted: list[frozenset[str]] = []
@@ -993,7 +994,7 @@ async def test_the_hit_trust_read_wants_the_people_fields(
         wanted.append(want)
         return {}
 
-    monkeypatch.setattr(guidance, "trust_fields", trust_fields)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
     body = MemorySearchInput(org=ORG, namespace=NS, query="q")
     hit = _MemorySearchHit(
         memory_key="decision:a",
