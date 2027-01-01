@@ -77,9 +77,9 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
     async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
         return (COLLECTION, MIRROR) if memory_id == MID else None
 
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any, **kw: Any) -> Any:
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
         assert (collection, mirror) == (COLLECTION, MIRROR)
-        return set(keys)
+        return ITEM
 
     async def active_records(org: str, ns: str, keys: list[str], **kw: Any) -> list[Any]:
         assert ns == MIRROR
@@ -94,7 +94,7 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
         return WriterRecord(*identity, json.dumps(ITEM_RECORD), T0, "derived", "rec-1", 10)
 
     monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
-    monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)
+    monkeypatch.setattr(dr.decision_mirror, "admitted_item", admitted_item)
     monkeypatch.setattr(dr, "active_decision_records", active_records)
     monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
     return m

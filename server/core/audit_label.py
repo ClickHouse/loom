@@ -32,7 +32,7 @@ block, which no audit row names, too): its ledger row keeps no payload.
 A per-item decision is stored in a collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
 (docs/architecture/decision-lineage.md, Per-item decisions), while the audit row of its
-read is filed under the collection. So that row carries, beside the decision's own label,
+read or review is filed under the collection. So that row carries, beside the decision's own label,
 the entry of that item (`item_entry`, `per_item_field`): an entry of the collection's
 shadow with no label set, and the item under `ITEMS` by its mirror and a keyed hash of its
 address there (`decision_mirror.item_hmac`). An address can hold an upstream title's
@@ -166,12 +166,12 @@ def item_entry(collection: str, mirror: str, address_hmac: str) -> dict[str, Any
     """The label entry of the item in `collection`'s `mirror` that a per-item decision is
     read through (`decision_mirror.governing_item`), named by `address_hmac`, the keyed hash
     of its address (`decision_mirror.item_hmac`), for the audit row, filed under
-    `collection`, of a read of that decision: an entry of the collection's shadow, where a
-    row derived from the item is stored, with no label set and the item under `ITEMS`. A
-    reader is served the row only while the decision's own check admits it and the
-    decision governs from the item that hash names (`served`). A build that does not read
-    `ITEMS` judges the entry by its columns, which no label scope admits, so it serves the
-    row to nobody."""
+    `collection`, of a read or a review of that decision: an entry of the collection's
+    shadow, where a row derived from the item is stored, with no label set and the item
+    under `ITEMS`. A reader is served the row only while the decision's own check admits
+    it and the decision governs from the item that hash names (`served`). A build that
+    does not read `ITEMS` judges the entry by its columns, which no label scope admits, so
+    it serves the row to nobody."""
     return {
         "namespace": naming.shadow_of(collection),
         "input_namespaces": [],
@@ -184,10 +184,10 @@ def item_entry(collection: str, mirror: str, address_hmac: str) -> dict[str, Any
 def per_item_field(
     row: object, collection: str, mirror: str, address_hmac: str
 ) -> dict[str, list[dict[str, Any]]]:
-    """`subject_field(row)` for the audit row, filed under `collection`, of a read of
-    `row`, a per-item decision of `collection`'s `mirror` read through the item whose
-    address has the keyed hash `address_hmac` (`decision_mirror.item_hmac`): with the entry
-    of that item (`item_entry`) beside the row's own label, so that only a reader the
+    """`subject_field(row)` for the audit row, filed under `collection`, of a read or a
+    review of `row`, a per-item decision of `collection`'s `mirror` read through the item
+    whose address has the keyed hash `address_hmac` (`decision_mirror.item_hmac`): with the
+    entry of that item (`item_entry`) beside the row's own label, so that only a reader the
     decision is served to is served the row. With `address_hmac` '', the read of any other
     row: `subject_field(row)` alone."""
     field = subject_field(row)

@@ -10,19 +10,21 @@ On the real schema, in this process: a decision mined from a thread of a chat so
 private channel lives in the collection's mirror. A writer of the collection the
 channel's list leaves out is answered as for a missing decision; a viewer who took part
 in the thread corrects its owner as a participant, and once taken off the channel is
-answered as for a missing decision. A decision no writer and no participant the list
-admits may review is left out of a member's default view and `discussion_decision`
-count, listed under its `memory_key` with every action refused `no_reviewer`, and
-counted for an admin with no row; a participant with no grant on the collection is no
-reviewer. An owner the list refuses at the write is stored as a name alone, with no
-person key, owner tag or served address; an owner taken off the channel after the write
-is served as a name alone, found by no `owner` filter and no longer in their
-`participant_mine`, and is listed under `owner_unadmitted`, and counted by the worklist
-kind, to the channel's reviewers alone until one of them sets a new owner, a correction
-of another field keeping the owner as stored. An owner whose account was deactivated is
-listed under `owner_inactive` to a viewer who took part in the thread, and to no viewer
-who did not and no writer the list leaves out, until that viewer sets a new owner. These
-skip without LOOM_CH_HOST.
+answered as for a missing decision. The audit row of a participant's review names the
+decision's key and the thread by a keyed hash of its address, and is listed to that
+participant alone, no writer the list leaves out, until the list stops admitting them. A
+decision no writer and no participant the list admits may review is left out of a
+member's default view and `discussion_decision` count, listed under its `memory_key`
+with every action refused `no_reviewer`, and counted for an admin with no row; a
+participant with no grant on the collection is no reviewer. An owner the list refuses at
+the write is stored as a name alone, with no person key, owner tag or served address; an
+owner taken off the channel after the write is served as a name alone, found by no
+`owner` filter and no longer in their `participant_mine`, and is listed under
+`owner_unadmitted`, and counted by the worklist kind, to the channel's reviewers alone
+until one of them sets a new owner, a correction of another field keeping the owner as
+stored. An owner whose account was deactivated is listed under `owner_inactive` to a
+viewer who took part in the thread, and to no viewer who did not and no writer the list
+leaves out, until that viewer sets a new owner. These skip without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -550,6 +552,67 @@ async def test_a_writer_off_the_list_is_answered_not_found_and_a_participant_rev
     await _mirrored_copy.set_access(c.copy, AccessList(emails=(BO,)))
     with pytest.raises(NotFoundError):
         await _review(c, mid, "confirm", ANA, Role.VIEWER)
+
+
+async def _audited_review(
+    c: _Channel, mid: str, action: _Action, subject: str, role: Role, **body: Any
+) -> tuple[Any, str]:
+    """`_review`, with the subject of the audit row the transport files for it, as the row
+    stores it, built in the review's own request."""
+    from server.memory.app.decision_review import handle_decision_review, review_audit_subject
+    from server.observability.audit import audit_row
+
+    sha = await rv.sha(c.org, c.mirror, mid)
+    inp = _input(c, mid, action, if_match_sha256=sha, **body)
+    with _request(c, subject, role):
+        out = await handle_decision_review(inp)
+        fields = review_audit_subject(inp, out.model_dump(mode="json"))
+        row = audit_row("decision.review", c.org, out.namespace, subject, fields)
+    return out, str(row["subject"])
+
+
+async def _listed(c: _Channel, stored: str, subject: str, role: Role) -> bool:
+    """Whether the audit readers serve the stored audit subject `stored` to `subject` with
+    `role` on the collection, in a request bound as the transport binds `audit.list`."""
+    from server.core import audit_label, per_item_scope
+    from server.core.per_item_scope import RequestFacts
+
+    scope = per_item_scope.resolve(None, None, RequestFacts(op="audit.list", transport="http"))
+    with _request(c, subject, role), per_item_scope.bound(scope):
+        return (await audit_label.served(c.org, [stored]))[0]
+
+
+async def test_a_per_item_review_s_audit_row_is_listed_only_to_a_reader_the_list_admits(
+    org: str,
+) -> None:
+    """Fails when the audit row of a participant's review of a per-item decision, filed
+    under the collection, does not name the decision's key and the thread it governs from
+    by a keyed hash of its address, or holds that address; when it is listed to a writer of
+    the collection the channel's list leaves out, who would read the decision's id, its
+    reviewer and when; or when it is not listed to the participant, or still is once the
+    list no longer admits them."""
+    import json
+
+    from server.core import audit_label
+    from server.memory.app.decision_mirror import item_hmac
+    from server.memory.app.decision_review_rights import PARTICIPANT
+
+    c = await _channel(org, {ANA: Role.VIEWER, WES: Role.WRITER}, members=[ANA], took_part=[ANA])
+    key, mid, _ = await _mined(c)
+
+    out, stored = await _audited_review(c, mid, "confirm", ANA, Role.VIEWER)
+    assert (out.namespace, out.review_rule) == (c.collection, PARTICIPANT)
+    subject = json.loads(stored)
+    assert (subject["memory_id"], subject["memory_key"]) == (mid, key)
+    assert subject[audit_label.FIELD] == [
+        audit_label.item_entry(c.collection, c.mirror, item_hmac(c.mirror, c.copy.uri))
+    ]
+    assert c.copy.uri not in stored
+    assert not await _listed(c, stored, WES, Role.WRITER)
+    assert await _listed(c, stored, ANA, Role.VIEWER)
+
+    await _mirrored_copy.set_access(c.copy, AccessList(emails=(CAL,)))
+    assert not await _listed(c, stored, ANA, Role.VIEWER)
 
 
 async def test_a_decision_no_one_may_review_is_counted_for_an_admin_alone(org: str) -> None:

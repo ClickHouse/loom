@@ -699,10 +699,11 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 `namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
-So is the `memory.sensitive_read` row of a read of a per-item decision, filed under its
-collection: it is listed only to a caller the decision's own check admits, on its own read
-under no audience, as the decision is read, while the decision governs from the item the
-row names by a keyed hash of its address
+So are the `memory.sensitive_read` row of a read of a per-item decision and the
+`decision.review` row of a review of one, each filed under its collection: such a row is
+listed only to a caller the decision's own check admits, on its own read under no
+audience, as the decision is read, while the decision governs from the item the row names
+by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 
 A row the caller is not served takes no place on a page, and the page answers none of its

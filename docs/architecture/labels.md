@@ -6948,7 +6948,8 @@ A per-item decision is stored in its collection's mirror with no label, and only
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
 `memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
-without a time field, `memory.history`) is filed under the collection. So that row's
+without a time field, `memory.history`) and the `decision.review` row of its review are
+filed under the collection. So each such row names the decision's key, and its
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256

@@ -3391,6 +3391,16 @@ sees nothing rather than a refusal.
   the decision governs from (`participant`), with every action, reassignment included.
   The rule is on the review's audit row. Anyone else the list admits reads the decision
   with every action refused.
+- **The audit row.** A review's audit row is filed under the collection. It names the
+  decision's key, and its `row_labels` names the item the decision governs from by a
+  keyed hash of its address (`decision_review._note_per_item_audit`,
+  `audit_label.item_entry`), as the `memory.sensitive_read` row of a read of the decision
+  does ([per-item decisions](#per-item-decisions), Sensitive reads). So the audit readers
+  serve the row only to a caller the decision's own check admits now, and only while the
+  decision governs from that item. A viewer of the collection the item's list leaves out,
+  a writer among them, is served neither the row nor the decision's key, id, reviewer or
+  time. A decision purged or moved out of the mirror serves the row to nobody. The entry
+  rides every action's row, a correction's `dry_run` included.
 - **One item for the participant rule.** A decision keyed by its list origin gathers
   edges from several items of that origin, and a later item may state its current
   version. The participant rule is still judged on the governing item alone (the

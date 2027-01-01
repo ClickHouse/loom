@@ -39112,6 +39112,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pipeline_actor_sensitivity_gauges.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1451. **The audit row of a `decision.review` of a per-item decision names the decision's
+      key and carries the entry of the item it governs from** (no migration, no setting,
+      no wire field; `decision_review._note_per_item_audit`, `review_audit_subject`). N's
+      row, filed under the collection, holds `memory_key` and, in `row_labels`, the
+      item's entry by the keyed hash of its address (`audit_label.item_entry`). The audit
+      readers of either build judge that entry by the key, as they judge the
+      `memory.sensitive_read` row of a read of such a decision, so they list N's row only
+      to a caller the decision's own check admits through that item. A review N-1 serves
+      writes its row with neither, and the readers of either build list that row to every
+      viewer of the collection, a writer the item's list leaves out included. Audit rows
+      are never rewritten, so a row N-1 wrote during the upgrade stays listed so after
+      it. A rollback needs no step. `tests/unit/test_decision_review_op.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
