@@ -25,8 +25,9 @@ _OTHER_SUBJECT = re.compile(
     re.I,
 )
 _WRAPPED = re.compile(
-    r"\b(?:what|which)\s+(?:else\s+)?"
-    r"(?:wraps|returns|delegates\s+to|forwards\s+(?:\w+\s+)?to)\s+"
+    r"\b(?:wrap(?:s|ping)?|returns?(?:\s+the\s+result\s+of)?|"
+    r"depend(?:s|ing)?\s+on|delegat(?:e[sd]?|ing)\s+to|"
+    r"(?:forwards?|pass(?:es)?|routes?|sends?|dispatch(?:es)?)\s+(?:[\w-]+\s+){0,6}to)\s+"
     r"['`\"]?(?:\w+(?:\.|::|->))*(\w+)\b",
     re.I,
 )
@@ -91,10 +92,18 @@ def _pronouns(text: str) -> str:
 
 
 def asks_for_wrapper(text: str, name: str) -> bool:
-    # "What returns f?" names the callee as the object of the verb.
-    # "What returns from f?" asks about f itself.
-    targets = {"it", name.casefold()}
-    return any(m[1].casefold() in targets for m in _WRAPPED.finditer(_pronouns(text)))
+    # Match the object of a verb in the request, regardless of how the
+    # caller is described. An earlier setup can itself describe a call.
+    parts = re.split(r"(?<=[.?!])\s+", _pronouns(text))
+    requests = [part for part in parts if part.endswith("?")]
+    for part in requests or parts:
+        for match in _WRAPPED.finditer(part):
+            if match[1].casefold() == name.casefold():
+                return True
+            # In "Does f(x) wrap it?" the pronoun can name the input.
+            if match[1].lower() == "it" and not re.search(rf"\b{re.escape(name)}\b", part):
+                return True
+    return False
 
 
 def _asks_for_its_callers(text: str) -> bool:

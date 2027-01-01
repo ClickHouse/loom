@@ -88,6 +88,8 @@ async def test_a_short_body_frees_space_for_a_result_that_almost_fit(
         "Which routes in the app does ops.compose(clean, save) handle?",
         "What passes through ops.compose(clean, save) unchanged?",
         "What returns from ops.compose(clean, save)?",
+        "Does ops.compose(clean, save) take a value and return it unchanged?",
+        "Does ops.compose(clean, save) wrap it if I supply a handler?",
     ],
 )
 async def test_the_named_call_keeps_its_body_without_spending_another_place(
