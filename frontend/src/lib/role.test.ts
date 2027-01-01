@@ -3,6 +3,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
   adminEverywhere,
   adminOn,
+  administersOrgOf,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
@@ -569,6 +570,32 @@ describe("holdsOrgAdmin (an org admin's own token: the grant ops, the org admins
     expect(holdsOrgAdmin(adminJwt, "dev")).toBe(false);
     expect(holdsOrgAdmin(authOff, "dev")).toBe(false);
     expect(holdsOrgAdmin(null, "dev")).toBe(false);
+  });
+});
+
+describe("administersOrgOf (an ORG_ADMIN op that names no namespace: authz.org_admin_of)", () => {
+  // Fails when an org admin of another org, a platform admin in an org it opened included,
+  // is offered the org's controls, or when an org admin's token without its own reach, which
+  // keeps this authority, is refused them.
+  it.each([
+    ["an org admin's own token", orgAdmin, "dev", true],
+    ["an org admin's token without its own reach", { ...orgAdmin, reads_org: false, org_reach: false }, "dev", true],
+    ["an org admin of another org", orgAdmin, "acme", false],
+    [
+      "a platform admin in an org it opened",
+      { ...orgAdmin, org: "ops", roles: ["PLATFORM_ADMIN", "ORG_ADMIN"] },
+      "dev",
+      false,
+    ],
+    ["an org admin's token of `*`", { ...orgAdmin, org: "*" }, "*", false],
+    ["a namespace admin", adminJwt, "dev", false],
+    ["a platform admin", platform, "dev", false],
+  ])("answers as the server admits %s", (_, whoami: WhoAmI, org, admits) => {
+    expect(administersOrgOf(whoami, org)).toBe(admits);
+  });
+
+  it("answers no before whoami is read", () => {
+    expect(administersOrgOf(null, "dev")).toBe(false);
   });
 });
 

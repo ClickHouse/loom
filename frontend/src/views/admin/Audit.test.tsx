@@ -7,6 +7,7 @@ import * as api from "../../api";
 import type { AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { listOntologyNames, type OntologyEntry } from "../../api/structure";
+import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
@@ -1324,15 +1325,17 @@ describe("Audit: a row's namespace and request", () => {
   });
 
   // Fails when a token the server narrows to its own namespaces (`resolve_org_scope`) reads
-  // the org's events under the org's badge: an org admin's token without its own reach, or
-  // a platform admin in an org it opened.
+  // the org's events under the org's badge, or, with no namespace picked, reads those
+  // namespaces' events with nothing to tell them apart: an org admin's token without its
+  // own reach, a platform admin in an org it opened, or a member.
   it.each([
     ["an org admin's token without its own reach", { roles: ["ORG_ADMIN"], reads_org: false, org_reach: false }],
     [
       "a platform admin who opened another org",
       { org: "ops", roles: ["WRITER", "PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true, org_reach: true },
     ],
-  ])("reads the picked namespace's events under its badge for %s", async (_, token) => {
+    ["a member", { roles: ["WRITER"] }],
+  ])("reads the picked namespace's events under its badge, and nothing with none picked, for %s", async (_, token) => {
     signIn(token);
     vi.mocked(api.listAuditLog).mockResolvedValue({ rows: [row("alice", '{"namespace":"team","created":true}')] });
     const { container } = render(<Audit />);
@@ -1345,6 +1348,29 @@ describe("Audit: a row's namespace and request", () => {
     const header = container.querySelector("[data-page-header]") as HTMLElement;
     expect(within(header).getByText(/^namespace/)).toHaveTextContent("namespace ns1");
     expect(within(header).queryByText(/organization/)).toBeNull();
+
+    cleanup();
+    vi.mocked(api.listAuditLog).mockClear();
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    render(<Audit />);
+    expect(await screen.findByText(NO_NAMESPACE_PICKED)).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Audit events" })).toBeNull();
+    expect(api.listAuditLog).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: with no namespace picked a reader of the whole org reads its events.
+  it("reads an org admin's events across the org with no namespace picked", async () => {
+    signIn({ roles: ["ORG_ADMIN"], reads_org: true, org_reach: true });
+    useStore.setState({ identity: { org: "dev", namespace: "", agent: "loom-ui" } });
+    vi.mocked(api.listAuditLog).mockResolvedValue({
+      rows: [{ ...row("alice", '{"namespace":"team","created":true}'), namespace: "team-alerts" }],
+    });
+    const { container } = render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    expect(vi.mocked(api.listAuditLog).mock.calls[0][0]).toEqual({ org: "dev" });
+    expect(screen.queryByText(NO_NAMESPACE_PICKED)).toBeNull();
+    const header = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(within(header).getByText(/organization/)).toBeInTheDocument();
   });
 
   it("Details shows the request id with a copy button, and no line without one", async () => {

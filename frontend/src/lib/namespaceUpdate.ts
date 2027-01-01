@@ -16,8 +16,8 @@ import {
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
-  hasOwnReach,
   isNamespaceAdmin,
+  readsOrg,
   rolePerRow,
   rowRole,
   starOnly,
@@ -191,13 +191,13 @@ export function orgWideAdmin(whoami: WhoAmI | null, org: string): boolean {
 }
 
 /** Whether the server reads `org` whole for the caller (`context.reads_every_namespace`), as
- *  an `audit.list` or `cost.summary` that names no namespace is scoped: an org_admin claim
- *  on a token of `org` that the server admits past its claim (`hasOwnReach`: an org admin's
- *  own reach, or a flat `*` claim). Anyone else, a platform admin in an org it opened
+ *  an `audit.list` or `cost.summary` that names no namespace is scoped: a token of `org`
+ *  that the server admits past its claim (`readsOrg`: an org admin's own reach, or a flat
+ *  `*` claim) and that holds org_admin. Anyone else, a platform admin in an org it opened
  *  included, reads only the namespaces it reads. Sign-in off reads every namespace. */
 export function readsOrgWhole(whoami: WhoAmI | null, org: string): boolean {
   if (!whoami) return false;
-  return !whoami.authenticated || (whoami.org === org && hasOwnReach(whoami));
+  return !whoami.authenticated || (whoami.org === org && readsOrg(whoami) && hasOrgAdminClaim(whoami));
 }
 
 /** Whether the caller may write the namespace's guide: a known writer or admin, never a

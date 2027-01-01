@@ -372,9 +372,9 @@ The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`. It
 breakdown offers bot, source and identity-provider group, and its storage, index memory
 and compute section reads the last seven days by namespace when you choose **Measure**.
 **By namespace (org-wide)**, which the page also reads with no namespace picked, is offered
-only to a caller the server reads the org whole for, as it scopes an org-wide `audit.list`
-([reading the trail](audit.md#reading-the-trail)): anyone else's org-wide read covers only
-the namespaces it reads.
+only to an org admin of the org on its own token or a flat `*` claim. Anyone else's
+org-wide read covers only the namespaces it reads, so with no namespace picked the page
+reads nothing for it and says so.
 
 ## Spend by turn, run and session
 

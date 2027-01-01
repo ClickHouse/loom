@@ -219,6 +219,13 @@ export function administersOrg(whoami: WhoAmI | null): boolean {
   return hasOrgAdminClaim(whoami) && whoami?.org !== "*";
 }
 
+/** An org admin of `org` (`authz.org_admin_of`), the gate on an ORG_ADMIN op that names no
+ *  namespace: a token of that org itself, never an org admin of another org, a platform
+ *  admin in an org it opened included. */
+export function administersOrgOf(whoami: WhoAmI | null, org: string): boolean {
+  return administersOrg(whoami) && whoami?.org === org;
+}
+
 /** An org admin's own reach (`authz.org_reach`), not a `*` claim's: the org's namespaces
  *  are listed for it (`namespace.list`), and its reach decides no step of the server-side
  *  default (`savePick`). */

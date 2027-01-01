@@ -3888,13 +3888,14 @@ of the last three is shown as a chip that removes it; the term's chip reads
 the window is unavailable and the page sends none. The text field filters
 only the events already loaded, as its placeholder says, and the count then reads "3 of
 50 loaded events match". The window and the three chips are in the address (`period`,
-`actor`, `event`, `term`). A caller that `audit.list` reads the whole org for
-([reading the trail](observability/audit.md#reading-the-trail)) reads the org's events,
-with a **Namespace** column; anyone else, a platform admin in an org it opened included,
-reads the picked namespace's. A row's details show the request id with **Copy** and, for a
-row of the picked namespace, **What this request served**, which opens the request's panel
-on the Runs page. When the server reports audit rows it could not write, a notice above the
-list says "This log may be incomplete."
+`actor`, `event`, `term`). An org admin of the org on its own token or a flat `*` claim
+reads the org's events, with a **Namespace** column, as `audit.list` reads the whole org
+for it ([reading the trail](observability/audit.md#reading-the-trail)). Anyone else, a
+platform admin in an org it opened included, reads the picked namespace's, and with no
+namespace picked the page reads nothing and says so. A row's details show the request id
+with **Copy** and, for a row of the picked namespace, **What this request served**, which
+opens the request's panel on the Runs page. When the server reports audit rows it could
+not write, a notice above the list says "This log may be incomplete."
 ([limits and failure modes](observability/audit.md#limits-and-failure-modes)). A page that
 lists no row while older ones remain, as when its rows name labelled rows the reader does
 not read, says that no event is loaded yet, never that there are none, above **Load more**.
