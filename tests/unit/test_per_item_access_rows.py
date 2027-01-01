@@ -135,16 +135,12 @@ def _reached(
         assert (collection, mirror, key) == (COLLECTION, MIRROR, DECISION_KEY)
         return ITEM if admitted else ""
 
-    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
-        return set(keys) if admitted else set()
-
     monkeypatch.setattr(id_namespace, "read_holders", read_holders)
     monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(decision_mirror, "collection_of", collection_of)
     monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
-    monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
     monkeypatch.setattr(decision_review, "namespace_for_id", namespace_for_id)
     monkeypatch.setattr(decision_review, "live_head_by_id", live_head_by_id)
 
