@@ -2204,9 +2204,11 @@ answers, per namespace:
   the decision extractor, is marked `kept` in either list: the erasure keeps it whatever
   it asks, and one whose current version quotes the person keeps that version as
   written, losing the person's words only from its earlier versions and pending
-  proposals. A decision whose sensitivity is `high` is listed without its outcome; its
-  text is read by key or by id, which is audited
-  ([sensitivity](../../architecture/security.md#sensitivity));
+  proposals. A decision is listed where the caller's label scope admits it, 500 to each
+  list; the others in a namespace the caller administers are counted in `decisions_more`,
+  and the erasure judges them as it does the listed ones. A decision whose sensitivity is
+  `high` is listed without its outcome; its text is read by key or by id, which is
+  audited ([sensitivity](../../architecture/security.md#sensitivity));
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
   name them, each with its basis and path, 500 of each kind listed. Those the erasure

@@ -18,7 +18,7 @@ from server.auth import authz, reach, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
-from server.core import grant_cache, instances, keyed_hash, request_work
+from server.core import grant_cache, instances, keyed_hash, label_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
     HoldsUnreadableError,
@@ -26,7 +26,8 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.field_classes import Declaration
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, LabelScope
+from server.core.per_item_scope import Rows
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
@@ -537,8 +538,8 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         if keys := w.holding.get(ns, []):
             yield keys
 
-    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
-        return {k: (k[4].removeprefix("decision."), "the outcome", "") for k in keys}
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str, Any]]:
+        return {k: (k[4].removeprefix("decision."), "the outcome", "", ()) for k in keys}
 
     monkeypatch.setattr(sp, "linked_keys", linked_keys)
     monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
@@ -1645,7 +1646,14 @@ async def test_an_empty_selection_lists_the_document_left_out(world: World) -> N
     assert doc.matched_names == ["Ana Ruiz", "Ana R."]
 
 
-def _decision(memory_id: str, ns: str, *, quoting: bool, frozen_by: str = "") -> FoundDecision:
+def _decision(
+    memory_id: str,
+    ns: str,
+    *,
+    quoting: bool,
+    frozen_by: str = "",
+    removals: tuple[str, ...] = (),
+) -> FoundDecision:
     return FoundDecision(
         key=(ns, EXTRACTOR_AGENT, "-", "-", f"decision.{memory_id}"),
         memory_id=memory_id,
@@ -1654,6 +1662,7 @@ def _decision(memory_id: str, ns: str, *, quoting: bool, frozen_by: str = "") ->
         frozen_by=frozen_by,
         quoting=quoting,
         naming=not quoting,
+        removals=removals,
     )
 
 
@@ -1702,8 +1711,8 @@ async def test_a_decision_found_by_its_people_fields_names_the_class_its_outcome
     class `served_outcomes` answers for it, and one a page finds too is listed once, with
     its page's. Fails when the block lists a decision no page found without its class."""
 
-    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
-        return {k: (k[4].removeprefix("decision."), "the outcome", "imported") for k in keys}
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str, Any]]:
+        return {k: (k[4].removeprefix("decision."), "the outcome", "imported", ()) for k in keys}
 
     monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
     world.docs = [_ana()]
@@ -1828,8 +1837,8 @@ async def test_a_decision_with_no_listed_outcome_is_listed_and_recorded(
     `by_field`. Fails when the block or the record leaves out a decision that has no
     outcome to list."""
 
-    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
-        return {k: (k[4].removeprefix("decision."), "", "") for k in keys}
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str, Any]]:
+        return {k: (k[4].removeprefix("decision."), "", "", ()) for k in keys}
 
     monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
     world.docs = [_ana()]
@@ -1904,6 +1913,214 @@ async def test_a_decision_outside_the_callers_namespaces_is_only_counted(world: 
     world.admin_of = {"eng", "repo"}
     listed = (await _preview(world)).namespaces[0]
     assert [d.memory_id for d in listed.decisions_quoting] == ["m9"]
+
+
+REMOVAL = "b#1:everyone"  # a removal entry of namespace `b`, which the caller may not hold
+HIDDEN_ID = "made-up-decision"
+HIDDEN_OUTCOME = "a made-up outcome"
+
+
+def _label_loader(
+    monkeypatch: pytest.MonkeyPatch, **scope: Any
+) -> list[tuple[tuple[str, ...] | None, Rows]]:
+    """A label scope loader that answers `LabelScope(targets=targets, **scope)` in place
+    of the request's: the targets and the per-item mode of each load it was asked."""
+    asked: list[tuple[tuple[str, ...] | None, Rows]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((targets, label_scope.request_mode()))
+        return LabelScope(targets=targets, **scope)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return asked
+
+
+def _under_a_removal(
+    world: World, monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> tuple[Any, str, list[str]]:
+    """A decision of `eng` whose row carries REMOVAL, found as `found_by` says: its key,
+    and the basis and source keys its row of the record holds."""
+    world.docs = [_ana()]
+    if found_by == "its people fields":
+        key = ("eng", "agent", "-", "-", f"decision.{HIDDEN_ID}")
+
+        async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str, Any]]:
+            return {
+                k: (k[4].removeprefix("decision."), HIDDEN_OUTCOME, "", (REMOVAL,)) for k in keys
+            }
+
+        monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
+        world.holding["eng"] = [key]
+        world.judged = {f"decision.{HIDDEN_ID}": Judged("naming", by_field=True, clear=True)}
+        return key, "names", []
+    quoting = found_by == "a quoting page"
+    found = replace(
+        _decision(HIDDEN_ID, "eng", quoting=quoting, removals=(REMOVAL,)), outcome=HIDDEN_OUTCOME
+    )
+    world.decisions = [found]
+    return found.key, "quotes" if quoting else "names", ["zoom://1/a"]
+
+
+def _decision_fields(block: Any) -> tuple[list[str], list[str], int, int]:
+    return (
+        [d.memory_id for d in block.decisions_quoting],
+        [d.memory_id for d in block.decisions_naming],
+        block.decisions_more,
+        block.decisions_outside_scope,
+    )
+
+
+@pytest.mark.parametrize("found_by", ["a quoting page", "a naming page", "its people fields"])
+async def test_a_decision_the_callers_label_scope_leaves_out_is_only_counted(
+    world: World, monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """A decision in a namespace the caller administers, whose row carries a removal entry
+    the caller's label scope of that namespace leaves out, is in neither list: the block
+    counts it in `decisions_more`, which sets `truncated`, nothing of it is in the answer,
+    and the record keeps its row in the state `hidden` with its basis and source keys. The
+    scope is read under a `none` ceiling."""
+    asked = _label_loader(monkeypatch, unheld={"eng": (REMOVAL,)})
+    key, basis, source_keys = _under_a_removal(world, monkeypatch, found_by)
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert _decision_fields(block) == ([], [], 1, 0)
+    assert out.truncated is True
+    answer = out.model_dump_json()
+    assert HIDDEN_ID not in answer and HIDDEN_OUTCOME not in answer
+    row = _rows(world, speaker_items.PREVIEW_DERIVED)[("eng", speaker_items.key_text(key))]
+    assert (row["state"], row["basis"], row["namespace"], row["source_keys"]) == (
+        "hidden",
+        basis,
+        "eng",
+        source_keys,
+    )
+    assert asked == [(("eng",), Rows.NONE)]
+
+
+@pytest.mark.parametrize("loader", ["holds the entry", "none installed"])
+@pytest.mark.parametrize("found_by", ["a quoting page", "its people fields"])
+async def test_a_decision_under_a_removal_its_caller_holds_is_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch, found_by: str, loader: str
+) -> None:
+    """The same decision is listed with its outcome, and recorded `listed`, for a caller
+    whose label scope holds the entry its row carries, and under the plain filter a call
+    with no caller reads by: `decisions_more` is 0 and `truncated` false."""
+    if loader == "holds the entry":
+        _label_loader(monkeypatch, lapsed_held={"eng": (REMOVAL,)})
+    else:
+        monkeypatch.setattr(label_scope, "_loader", None)
+    key, _basis, _source_keys = _under_a_removal(world, monkeypatch, found_by)
+    out = await _preview(world)
+    [block] = out.namespaces
+    listed = [*block.decisions_quoting, *block.decisions_naming]
+    assert [(d.memory_id, d.outcome) for d in listed] == [(HIDDEN_ID, HIDDEN_OUTCOME)]
+    assert (block.decisions_more, out.truncated) == (0, False)
+    row = _rows(world, speaker_items.PREVIEW_DERIVED)[("eng", speaker_items.key_text(key))]
+    assert row["state"] == "listed"
+
+
+async def test_a_decision_carrying_a_removal_is_counted_while_the_removals_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the org's removals are unread, a decision whose row carries an entry the
+    request does not hold is counted, not listed, and one whose row carries none is
+    listed."""
+    _label_loader(monkeypatch, summary_unread=True)
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision(HIDDEN_ID, "eng", quoting=True, removals=(REMOVAL,)),
+        _decision("m2", "eng", quoting=True),
+    ]
+    out = await _preview(world)
+    assert _decision_fields(out.namespaces[0]) == (["m2"], [], 1, 0)
+    assert HIDDEN_ID not in out.model_dump_json()
+
+
+async def test_the_label_scope_is_read_once_a_namespace_and_for_none_the_caller_does_not_administer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One block with two decisions in `eng` and one in `repo`, which the caller does not
+    administer, reads the label scope of `eng` once, under a `none` ceiling, and none of
+    `repo`: the third is counted outside before any label read. A block that finds no
+    decision reads no scope."""
+    asked = _label_loader(monkeypatch)
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=False),
+        _decision("m9", "repo", quoting=True),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert _decision_fields(block) == (["m1"], ["m2"], 0, 1)
+    assert asked == [(("eng",), Rows.NONE)]
+    asked.clear()
+    world.decisions = []
+    assert _decision_fields((await _preview(world)).namespaces[0]) == ([], [], 0, 0)
+    assert asked == []
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_title_leaves_out_a_decision_the_erasure_purges_whether_or_not_it_is_listed(
+    world: World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """A title's `decisions_citing` leaves out the decision an erasure deletes, the
+    extractor's whose current version quotes the person, whether the block lists it or
+    the caller's label scope leaves its row out; a decision the erasure keeps is not left
+    out."""
+    excluded: list[set[str]] = []
+
+    async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
+        excluded.append(set(excluding))
+        return {}
+
+    monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+    _label_loader(monkeypatch, unheld={"eng": (REMOVAL,)} if hidden else {})
+    world.docs = [_ana()]
+    kept = replace(
+        _decision("m2", "eng", quoting=True), key=("eng", "planner", "-", "-", "decision.m2")
+    )
+    world.decisions = [_decision(HIDDEN_ID, "eng", quoting=True, removals=(REMOVAL,)), kept]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == (
+        ["m2"] if hidden else ["m2", HIDDEN_ID]
+    )
+    assert excluded == [{HIDDEN_ID}]
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_the_store_figures_are_held_under_the_scope_the_label_test_takes(
+    world: World, monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    """In an org whose check before the first read holds nothing back, a preview that
+    judges a decision of `eng` under a scope that reads a label column holds the
+    request's store figures back, and one that finds no decision takes no scope and
+    keeps them."""
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    _label_loader(monkeypatch, unheld={"eng": (REMOVAL,)})
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)] if found else []
+    with request_work.bind(request_work.RequestWork()):
+        block = (await _preview(world)).namespaces[0]
+        assert [d.memory_id for d in block.decisions_quoting] == (["m1"] if found else [])
+        assert request_work.store_parts_withheld() is found
+
+
+async def test_a_label_scope_that_cannot_be_read_fails_the_preview(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label scope whose load raises fails the preview with its error: no answer is
+    served, and the record marks no namespace answered."""
+
+    async def failing(org: str, targets: Any) -> LabelScope:
+        raise RuntimeError("the label state read failed")
+
+    monkeypatch.setattr(label_scope, "_loader", failing)
+    monkeypatch.setattr(speaker_items, "WRITE_PAGE", 1)  # each row is written as it is added
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)]
+    with pytest.raises(RuntimeError, match="the label state read failed"):
+        await _preview(world)
+    assert world.record and _rows(world, speaker_items.PREVIEW_NAMESPACE) == {}
 
 
 async def test_titles_that_name_the_person_are_listed_and_slack_keeps_its_own(world: World) -> None:
@@ -2165,18 +2382,26 @@ async def test_a_namespace_left_unchecked_writes_only_the_person_rows(world: Wor
     ]
 
 
-async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
+async def test_the_record_keeps_every_decision_listed_past_its_cap_hidden_or_outside(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The record holds one row for each decision the block found, in the state the
+    answer gives it: listed, past the cap of its list, hidden by the caller's label scope,
+    or outside the caller's namespaces. `decisions_more` counts the two the caller
+    administers that are not listed, and sets `truncated`."""
     monkeypatch.setattr(sp, "MAX_DECISIONS_LISTED", 1)
+    _label_loader(monkeypatch, unheld={"eng": (REMOVAL,)})
     world.docs = [_ana()]
     world.decisions = [
         _decision("m1", "eng", quoting=True),
         _decision("m2", "eng", quoting=True),
+        _decision("m3", "eng", quoting=True, removals=(REMOVAL,)),
         _decision("m9", "repo", quoting=False),
     ]
-    block = (await _preview(world)).namespaces[0]
+    out = await _preview(world)
+    block = out.namespaces[0]
     assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert (block.decisions_more, block.decisions_outside_scope, out.truncated) == (2, 1, True)
     derived = _rows(world, speaker_items.PREVIEW_DERIVED)
     states = {key: (v["state"], v["basis"], v["namespace"]) for (_ns, key), v in derived.items()}
     assert states == {
@@ -2187,6 +2412,11 @@ async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
         ),
         speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m2")): (
             "past_cap",
+            "quotes",
+            "eng",
+        ),
+        speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m3")): (
+            "hidden",
             "quotes",
             "eng",
         ),

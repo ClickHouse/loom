@@ -558,6 +558,13 @@ def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
         )
     if outside := int(block.get("decisions_outside_scope") or 0):
         lines.append(_decisions_outside(outside, fate))
+    if unlisted := int(block.get("decisions_more") or 0):
+        what = _plural(unlisted, "more decision quotes or names", "more decisions quote or name")
+        them = "it" if unlisted == 1 else "them"
+        lines.append(
+            f"{ns}: {what} this person than Loom lists (past the 500 of each list, or where "
+            f"you cannot read {them}); an erasure judges {them} as it does the listed ones."
+        )
     return lines
 
 

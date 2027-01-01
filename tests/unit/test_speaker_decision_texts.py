@@ -69,6 +69,7 @@ def _row(key: MemoryKey, **over: Any) -> SimpleNamespace:
         tags=["decision"],
         source_class="",
         sensitivity="",
+        reach_removed=[],
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -540,11 +541,11 @@ async def test_a_listed_outcome_names_the_class_its_decision_is_read_by(store: _
         ]
     }
     assert await speaker_decisions.served_outcomes("acme", [K2, K3, K1, GONE]) == {
-        K1: ("m-decision:k1", "Decided.", "imported"),
+        K1: ("m-decision:k1", "Decided.", "imported", ()),
         # No class on its row and no active record: read as copied.
-        K2: ("m-decision:k2", "Decided.", "imported"),
+        K2: ("m-decision:k2", "Decided.", "imported", ()),
         # The record at its key is another writer's: its row's class alone.
-        K3: ("m-decision:k3", "Decided.", "external"),
+        K3: ("m-decision:k3", "Decided.", "external", ()),
     }
     assert store.record_reads == [
         ("eng", ["decision:k1", "decision:k3"]),
@@ -578,7 +579,7 @@ async def test_a_listed_outcome_names_the_strictest_class_of_its_writer_s_active
         ]
     }
     assert await speaker_decisions.served_outcomes("acme", [K1]) == {
-        K1: ("m-decision:k1", "Decided.", named)
+        K1: ("m-decision:k1", "Decided.", named, ())
     }
     assert store.record_reads == [("eng", ["decision:k1"])]
 
@@ -662,9 +663,41 @@ async def test_a_listed_outcome_is_empty_for_a_decision_of_sensitivity_high(stor
         K3: _row(K3, sensitivity="low", value="w" * (speaker_decisions.OUTCOME_CHARS + 50)),
     }
     assert await speaker_decisions.served_outcomes("acme", [K1, K2, K3]) == {
-        K1: ("m-decision:k1", "", "imported"),
-        K2: ("m-decision:k2", "Decided.", "imported"),
-        K3: ("m-decision:k3", "w" * speaker_decisions.OUTCOME_CHARS, "imported"),
+        K1: ("m-decision:k1", "", "imported", ()),
+        K2: ("m-decision:k2", "Decided.", "imported", ()),
+        K3: ("m-decision:k3", "w" * speaker_decisions.OUTCOME_CHARS, "imported", ()),
+    }
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["an active record", "no record version"])
+async def test_a_found_decision_carries_the_removal_entries_of_its_row(
+    store: _Store, recorded: bool
+) -> None:
+    """A found decision carries the removal entries of its row, with a record version
+    and with none, and none for a row that carries none: what a listing judges the row
+    by under its caller's label scope."""
+    said = "We will ship the export on Friday after the review"
+    store.edges = [
+        _edge(K1, (_quote(said, turn_id=2),)),
+        _edge(K3, (_quote(said, turn_id=2),)),
+    ]
+    if recorded:
+        store.records = {"eng": [_record(K1, said), _record(K3, said)]}
+    store.rows = {K1: _row(K1, reach_removed=["b#1:everyone"]), K3: _row(K3)}
+    found = {f.key: (f.removals, f.versioned) for f in await _found()}
+    assert found == {K1: (("b#1:everyone",), recorded), K3: ((), recorded)}
+
+
+async def test_served_outcomes_names_the_removal_entries_of_each_row(store: _Store) -> None:
+    """`served_outcomes` names, beside each served row's id, text and class, the removal
+    entries the row carries, and none for a row that carries none."""
+    store.rows = {
+        K1: _row(K1, reach_removed=["b#1:everyone", "b#2:default_label"]),
+        K3: _row(K3),
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K1, K3]) == {
+        K1: ("m-decision:k1", "Decided.", "imported", ("b#1:everyone", "b#2:default_label")),
+        K3: ("m-decision:k3", "Decided.", "imported", ()),
     }
 
 

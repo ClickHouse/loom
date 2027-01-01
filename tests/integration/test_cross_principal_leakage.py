@@ -20533,6 +20533,115 @@ async def test_a_speaker_preview_shows_nothing_past_the_callers_reach(
     assert [t["source_uri"] for t in vault_block["titles_naming"]] == [interview]
 
 
+async def test_a_speaker_preview_lists_no_decision_its_callers_label_scope_leaves_out(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A person's words sit in a transcript of namespace A, a decision of A mined from it
+    quotes them, and the decision's row carries a removal entry of namespace X whose rule
+    lapsed. An admin of A who does not read X previews A: the block lists no decision and
+    counts one in `decisions_more`, the answer is marked truncated, the decision's id, key
+    and outcome are nowhere in it, and `memory.get_by_id` of the id answers that admin as
+    an id nobody holds. An admin of A who reads X is listed the decision (the positive
+    control)."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _speakers
+
+    org = unique_org("leak-speaker-label")
+    tag = uuid.uuid4().hex[:6]
+    a, x = f"a-{tag}", f"x-{tag}"
+    email = f"ana-{tag}@example.com"
+    ana = Participant("Ana Ruiz", email, "zoom-ana")
+    ben = Participant("Ben Ortiz", f"ben-{tag}@example.com", "zoom-ben")
+    words = f"We ship the export on Friday {tag}."
+
+    async def seed() -> tuple[str, str, str]:
+        weekly = _speakers.source(org, a, "Weekly planning", "recording")
+        planning = await _speakers.meeting(
+            weekly,
+            f"Weekly planning {tag}",
+            [("Ana Ruiz", words), ("Ben Ortiz", "Agreed.")],
+            [ana, ben],
+        )
+        key, memory_id = await _speakers.mined(
+            org,
+            a,
+            a,
+            planning,
+            scenario=f"ship date {tag}",
+            speaker="Ana Ruiz",
+            words=words,
+            turn_id=1,
+        )
+        return planning, key, memory_id
+
+    async with _in_process.stores():
+        planning, key, memory_id = await seed()
+    entry = lapsed_removal(ch_client, org, a, x)
+    removed_at = time.monotonic()
+    make_older(ch_client, org, a, key, removed=entry)
+
+    def token(subject: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["admin"],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    lacking = token(f"ada-{tag}@example.com", [a])
+    holding = token(f"lee-{tag}@example.com", [a, x])
+    by_id = {"org": org, "memory_id": memory_id}
+
+    def hidden() -> bool:
+        r = _post(control_plane_url, lacking, "memory.get_by_id", by_id)
+        assert r.status_code == 200, r.text[:300]
+        return r.json().get("found") is False
+
+    # Each process holds the org's removals for one cache life.
+    wait_until(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    # The read that hid it shows only that the process it reached read them.
+    await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def preview(tok: str) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/erasure.speaker_preview",
+            json={"org": org, "namespaces": [a], "identifiers": {"emails": [email]}},
+            headers={"Authorization": f"Bearer {tok}"},
+            timeout=90.0,
+        )
+
+    got = preview(lacking)
+    assert got.status_code == 200, got.text[:500]
+    answer = got.json()
+    [block] = answer["namespaces"]
+    assert [d["source_uri"] for d in block["documents"]] == [planning]
+    assert (
+        block["decisions_quoting"],
+        block["decisions_naming"],
+        block["decisions_more"],
+        block["decisions_outside_scope"],
+    ) == ([], [], 1, 0), block
+    assert answer["truncated"] is True
+    counted = got.text
+    for secret in (memory_id, key):
+        assert secret not in counted, counted[:500]
+    r = _post(control_plane_url, lacking, "memory.get_by_id", by_id)
+    assert r.status_code == 200 and r.json().get("found") is False, r.text[:300]
+    assert memory_id not in r.text and key not in r.text, r.text[:300]
+
+    got = preview(holding)
+    assert got.status_code == 200, got.text[:500]
+    [listed] = got.json()["namespaces"]
+    [quoting] = listed["decisions_quoting"]
+    assert (quoting["memory_id"], quoting["memory_key"]) == (memory_id, key), listed
+    # The outcome this caller is listed is nowhere in the answer the other admin got.
+    assert words in quoting["outcome"] and quoting["outcome"] not in counted, quoting
+    assert (listed["decisions_more"], got.json()["truncated"]) == (0, False), listed
+    r = _post(control_plane_url, holding, "memory.get_by_id", by_id)
+    assert r.status_code == 200 and r.json().get("found") is True, r.text[:300]
+
+
 async def test_a_speaker_previews_accounts_rows_and_mirrors_show_nothing_past_the_reach(
     control_plane_url: str, mint_test_token: Any
 ) -> None:

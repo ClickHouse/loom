@@ -9319,6 +9319,9 @@ fn default_speaker_naming_decision_kept() -> bool {
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_speaker_preview_namespace_decisions_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_speaker_matched_id_display_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }

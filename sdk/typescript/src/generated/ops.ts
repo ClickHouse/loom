@@ -8215,6 +8215,7 @@ export interface SpeakerPreviewNamespace {
   decisions_quoting: SpeakerQuotingDecision[];
   decisions_naming: SpeakerNamingDecision[];
   decisions_outside_scope?: number;
+  decisions_more?: number;
   mentions: number;
   changes: string[];
   matched_ids?: SpeakerMatchedId[];

@@ -1941,24 +1941,28 @@ holds the figures back for a write's own read of the heads it decides on (the ad
 fence of `memory.set` and `memory.bulk_set`, `memory.delete`, `memory.clear`,
 `memory.touch`, `memory.reindex`, `memory.promote`, `namespace.restore`), for a read whose
 answer takes a row's class or a count from heads it does not judge (`question.ask`,
-`decision.precedents`, `memory.clean_up`, `knowledge.inspect`, an erasure preview), and for
-a repair that `ops.projection_failures.retry` runs. A worker's pass binds a work bag of its
-own, which the check marks too; the pass's status row records its statements whatever the
-mark, and no caller is served from it. A caller that judges the rows by the request's scope
-passes that scope (`judged_under`), which decides as a read under it does
+`decision.precedents`, `memory.clean_up`, `knowledge.inspect`), and for a repair that
+`ops.projection_failures.retry` runs. A worker's pass binds a work bag of its own, which
+the check marks too; the pass's status row records its statements whatever the mark, and no
+caller is served from it. A caller that judges the rows by the request's scope passes that
+scope (`judged_under`), which decides as a read under it does
 (`request_work.withhold_store_parts_under`), so a scope whose condition reads a label
 column holds the figures back whatever this replica knows yet of the org's labels: the
 earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
 versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), a read's
 check of a session digest's sources (`summary_sources.current_summary_sources`), under
 either authority, and the Postgres read of a search's values
-(`retrieval.pool._row_values`). A scope only adds a hold: under the plain filter these
-callers take the org check as the others do. `namespace.rollback` reads and judges the rows
-of a name its caller may not read whole, the shadow and a namespace a removal hides rows
-of, in private work (`namespace_rollback._unseen`), which counts nothing. `heads_by_ids`,
-`own_heads_by_ids` and `served_heads_by_ids` decide by their own scope, as above, and
-`heads_by_ids_for_write` and `settling_heads_by_ids` by the org check, before the key read
-on ClickHouse (`reads._clickhouse_rows_by_ids`), whose own org check repeats theirs.
+(`retrieval.pool._row_values`). An erasure preview reads a decision's head with no scope,
+as the erasure that shares the read does, judges it after the read by the request's scope
+of the namespace that stores it, and holds under that scope as it takes it
+(`speaker_preview._label_check`), beside the org check before its first read. A scope only
+adds a hold: under the plain filter these callers take the org check as the others do.
+`namespace.rollback` reads and judges the rows of a name its caller may not read whole, the
+shadow and a namespace a removal hides rows of, in private work
+(`namespace_rollback._unseen`), which counts nothing. `heads_by_ids`, `own_heads_by_ids`
+and `served_heads_by_ids` decide by their own scope, as above, and `heads_by_ids_for_write`
+and `settling_heads_by_ids` by the org check, before the key read on ClickHouse
+(`reads._clickhouse_rows_by_ids`), whose own org check repeats theirs.
 
 Those readers decide only when they are asked a key. The reads below decide before they
 read, whatever they find. Each takes rows whatever its caller is served, or takes them under
@@ -4196,7 +4200,12 @@ person. Who reads such a decision is the current list of the item it governs fro
   `documents.label_hidden`): one the caller's labels hide reads as an address with no
   row, so a count can say a removal retires a decision that such a document keeps live.
   That happens only while the decision's row lacks a removal entry of that document
-  (**Revisions** above); otherwise the caller is not served the decision either.
+  (**Revisions** above); otherwise the caller is not served the decision either. A
+  person's erasure preview lists a decision by the same condition, judged on the removal
+  entries its reads hand over (`speaker_preview._label_check`), and counts one the scope
+  leaves out in `decisions_more`: the erasure reaches the row whatever its requester
+  reads, and its receipt counts it for every reader
+  ([speaker erasure](speaker-erasure.md#who-may-preview)).
 - **Cascade counts.** The cascade's counts of a namespace's edges by state
   (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
   `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and

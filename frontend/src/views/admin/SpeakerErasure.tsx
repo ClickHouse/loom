@@ -248,6 +248,13 @@ function decisionsOutsideLine(n: number, fate: OutsideFate): string {
   return `${head}: only an org admin's erasure can change ${them}.`;
 }
 
+/** The line on `n` decisions in namespaces the caller administers that the preview counts
+ *  and does not list. */
+function decisionsMoreLine(n: number): string {
+  const them = n === 1 ? "it" : "them";
+  return `${plural(n, "other decision quotes or names", "other decisions quote or name")} this person and ${n === 1 ? "is" : "are"} not listed: past the 500 of each list, or where you cannot read ${them}; an erasure judges ${them} as it does the listed ones.`;
+}
+
 /** The line on `n` derived records the caller can't list: in namespaces it doesn't
  *  administer, or shadow rows whose label holds a namespace it can't read. */
 function derivedOutsideLine(n: number, fate: OutsideFate): string {
@@ -326,6 +333,8 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
+  const decisionsMore = answer.namespaces.reduce((n, b) => n + (b.decisions_more ?? 0), 0);
+  if (decisionsMore > 0) lines.push(decisionsMoreLine(decisionsMore));
   // The rows not listed are judged the same way, so they count as rows that may go. A row
   // whose basis rests on copies behind a mirror line the confirmation leaves is kept, and
   // no listed row says which line it rests on, so a line left makes the count a bound too.
@@ -1910,6 +1919,7 @@ function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: 
   const unlinked = naming.filter((d) => d.by_field).length;
   const always = naming.filter((d) => d.kept).length;
   const outside = blocks.reduce((n, b) => n + b.decisions_outside_scope, 0);
+  const more = blocks.reduce((n, b) => n + (b.decisions_more ?? 0), 0);
   const mentions = blocks.reduce((n, b) => n + b.mentions, 0);
   const kept = quoting.filter((q) => q.frozen).length;
   const one = naming.length === 1;
@@ -1927,7 +1937,7 @@ function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: 
     always > 0 && always < naming.length
       ? ` ${always.toLocaleString()} of them, ${direct}, ${always === 1 ? "stays" : "stay"} whatever you choose.`
       : "";
-  if (!all.length && !naming.length && !outside && !mentions) return null;
+  if (!all.length && !naming.length && !outside && !more && !mentions) return null;
   return (
     <section className="space-y-1 text-sm">
       {quoting.length > 0 && (
@@ -1940,6 +1950,7 @@ function Decisions({ blocks, fate }: { blocks: SpeakerPreviewNamespace[]; fate: 
       {stays > 0 && <p>{staysLine(stays)}.</p>}
       {asWritten > 0 && <p>{asWrittenLine(asWritten)}.</p>}
       {outside > 0 && <p>{decisionsOutsideLine(outside, fate)}</p>}
+      {more > 0 && <p>{decisionsMoreLine(more)}</p>}
       {naming.length > 0 && (
         <p>
           {plural(naming.length, "decision names", "decisions name")} this person without quoting them. {namingKept}

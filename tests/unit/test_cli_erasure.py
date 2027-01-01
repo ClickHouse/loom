@@ -1395,6 +1395,26 @@ def test_preview_lines_say_what_the_confirmation_does_with_what_is_outside_by_it
     assert not any("later preview" in line for line in lines())
 
 
+def test_the_summary_counts_the_decisions_a_preview_does_not_list() -> None:
+    """The summary prints one line for a namespace whose `decisions_more` is above 0, in
+    the plural and in the singular, and none for a block whose answer carries no such
+    field or counts none."""
+    many = cli_erasure._summary(_block(documents=[DOCS[0]], decisions_more=2), "recorded")
+    assert many[-1] == (
+        "eng: 2 more decisions quote or name this person than Loom lists (past the 500 of "
+        "each list, or where you cannot read them); an erasure judges them as it does the "
+        "listed ones."
+    )
+    one = cli_erasure._summary(_block(documents=[DOCS[0]], decisions_more=1), "recorded")
+    assert one[-1] == (
+        "eng: 1 more decision quotes or names this person than Loom lists (past the 500 of "
+        "each list, or where you cannot read it); an erasure judges it as it does the listed "
+        "ones."
+    )
+    for block in (_block(documents=[DOCS[0]]), _block(documents=[DOCS[0]], decisions_more=0)):
+        assert not any("than Loom lists" in line for line in cli_erasure._summary(block, ""))
+
+
 def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> None:
     """Fails when a person receipt drops its namespaces reached, the copies it recorded
     or its line on them, prints the line when it recorded none, or counts a copy found by

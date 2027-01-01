@@ -54708,6 +54708,8 @@ pub struct SpeakerPreviewNamespace {
     pub decisions_naming: Vec<SpeakerNamingDecision>,
     #[serde(default = "default_speaker_preview_namespace_decisions_outside_scope")]
     pub decisions_outside_scope: Integer,
+    #[serde(default = "default_speaker_preview_namespace_decisions_more")]
+    pub decisions_more: Integer,
     pub mentions: Integer,
     pub changes: Vec<String>,
     #[serde(default = "default_speaker_preview_namespace_matched_ids")]

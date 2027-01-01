@@ -31932,6 +31932,7 @@ type SpeakerPreviewNamespace struct {
 	DecisionsQuoting      []SpeakerQuotingDecision `json:"decisions_quoting"`
 	DecisionsNaming       []SpeakerNamingDecision  `json:"decisions_naming"`
 	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
+	DecisionsMore         *int64                   `json:"decisions_more,omitempty"`
 	Mentions              int64                    `json:"mentions"`
 	Changes               []string                 `json:"changes"`
 	MatchedIds            *[]SpeakerMatchedID      `json:"matched_ids,omitempty"`

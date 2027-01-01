@@ -97,6 +97,9 @@ class FoundDecision:
     quoted: frozenset[str] = frozenset()
     # False for a decision with no record version, judged on its row's record alone.
     versioned: bool = True
+    # The removal entries its row carries, which a listing judges the row by under its
+    # caller's label scope; an erasure reads none of them.
+    removals: tuple[str, ...] = ()
 
 
 def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]:
@@ -252,6 +255,7 @@ def _judged(
             runs=quoted_runs(texts, person_runs),
             quoted=quoted,
             versioned=bool(versions),
+            removals=tuple(row.reach_removed),
         )
     ]
 
@@ -341,12 +345,13 @@ async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
 
 async def served_outcomes(
     org: str, keys: Collection[MemoryKey]
-) -> dict[MemoryKey, tuple[str, str, str]]:
-    """key -> (memory id, the outcome a listing shows, the class its text is read by) of
-    each served decision of `keys`: the row's text, none for a row of sensitivity `high`
-    (`_listed_outcome`), under `decision.read_class` of the row and its writer's active
-    record, the strictest class where that writer holds two. One row read, then one
-    record read a namespace."""
+) -> dict[MemoryKey, tuple[str, str, str, tuple[str, ...]]]:
+    """key -> (memory id, the outcome a listing shows, the class its text is read by, the
+    removal entries its row carries) of each served decision of `keys`: the row's text,
+    none for a row of sensitivity `high` (`_listed_outcome`), under `decision.read_class`
+    of the row and its writer's active record, the strictest class where that writer holds
+    two; a listing judges the row by the entries under its caller's label scope. One row
+    read, then one record read a namespace."""
     rows = await _rows(org, keys)
     stored: dict[MemoryKey, list[str]] = defaultdict(list)
     async for _found, active in _by_namespace(org, rows):
@@ -357,6 +362,7 @@ async def served_outcomes(
             row.memory_id,
             _listed_outcome(row, _value_text(row)),
             read_class(_stored_class(stored.get(k, ())), row),
+            tuple(row.reach_removed),
         )
         for k, row in rows.items()
     }

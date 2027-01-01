@@ -59,22 +59,27 @@ in the same way, as the server's failure.
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
 counted in `decisions_outside_scope`, whether it quotes or names the person, and nothing
-of it is answered. Each decision found is listed once, by its judgement over its versions
+of it is answered. In a namespace the caller administers, a decision is listed where the
+caller's label scope admits its row, as a read of the row by key or by id asks it
+(`label_scope.admits` over the removal entries the row carries,
+[mined decisions](labels.md#mined-decisions)), 500 to each list. The others are counted
+in `decisions_more`, which sets `truncated`: nothing of them is answered, the record
+keeps each one, and the erasure judges them as it does the listed ones. A decision is
+listed once, by its judgement over its versions
 ([decisions version by version](#decisions-version-by-version)): among the quoting
 decisions when its current version quotes the person, or with `scrub_only` when only an
-earlier version or a proposal does; among the naming ones otherwise, with
-`by_field` when a stored record or a proposal links the person as owner or
-decision maker. Either list marks `kept` a decision another writer than the extractor
-holds, which the erasure keeps whatever it asks: a quoting one without `scrub_only` keeps
-its current version, which quotes the person, as written. The preview judges a decision
-at the head it reads; the erasure also purges one whose quote is the person's turn in an
-older version of a document it reaches (`speaker.decisions`), so the receipt's
-`decisions_purged` may count decisions the preview did not list. A listed decision
-carries the first 200 characters of its outcome, and none where its row is of sensitivity
-`high`: the preview is no audited read of the row, so it lists such a decision with an
-empty `outcome` and its other fields as for any decision, judges and counts it as any
-other, and leaves its text to `memory.get` or `memory.get_by_id`, which writes a
-`memory.sensitive_read` row.
+earlier version or a proposal does; among the naming ones otherwise, with `by_field` when
+a stored record or a proposal links the person as owner or decision maker. Either list
+marks `kept` a decision another writer than the extractor holds, which the erasure keeps
+whatever it asks: a quoting one without `scrub_only` keeps its current version, which
+quotes the person, as written. The preview judges a decision at the head it reads; the
+erasure also purges one whose quote is the person's turn in an older version of a
+document it reaches (`speaker.decisions`), so the receipt's `decisions_purged` may count
+decisions the preview did not list. A listed decision carries the first 200 characters of
+its outcome, and none where its row is of sensitivity `high`: the preview is no audited
+read of the row, so it lists such a decision with an empty `outcome` and its other fields
+as for any decision, judges and counts it as any other, and leaves its text to
+`memory.get` or `memory.get_by_id`, which writes a `memory.sensitive_read` row.
 
 ## How one person is matched
 
@@ -475,18 +480,19 @@ shared address, whose accounts are other people's, and the namespace is answered
 `unchecked_namespaces` ([upstream ids](#upstream-ids-and-how-they-were-found)). A
 namespace lists at most 1,000 live and 1,000 deleted documents, and counts the rest in
 `documents_more`: every head past the list whose map names one of the person's keys (S1c),
-not only the one S1 read past it. At most 200 titles and 500 decisions of each kind, and
-1,000 change-history rows (the rest counted in `code_rows_more`). `["*"]` runs S0 over the
-caller's org-wide view (`every_namespace_scope`: no restricted namespace it may not read,
-no collection it may not read, no mirror) with a limit one past
-`erasure_preview_org_max_namespaces` (100,000 by default, 10,000 to 1,000,000), a live
-setting of the platform admin. More rows refuse the preview 422 `preview_org_too_large`,
-naming and counting none of them, since the count of a view's namespaces is itself
-something the caller may not be meant to learn; the message names the setting and
-`namespace.list`, and previews of named namespaces, 500 a call, reach every one. The
-dashboard answers the refusal with its own line and opens the Chosen namespaces picker,
-and `loom erasure speaker preview --unchecked-from FILE` previews the next 500 namespaces
-a saved preview did not check, its saved file listing the rest.
+not only the one S1 read past it. At most 200 titles, 500 decisions of each kind (the rest
+counted in `decisions_more`) and 1,000 change-history rows (the rest counted in
+`code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
+(`every_namespace_scope`: no restricted namespace it may not read, no collection it may
+not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
+by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
+the preview 422 `preview_org_too_large`, naming and counting none of them, since the count
+of a view's namespaces is itself something the caller may not be meant to learn; the
+message names the setting and `namespace.list`, and previews of named namespaces, 500 a
+call, reach every one. The dashboard answers the refusal with its own line and opens the
+Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from FILE`
+previews the next 500 namespaces a saved preview did not check, its saved file listing the
+rest.
 
 ## Legal holds
 
@@ -547,26 +553,26 @@ They are rows of their own because they outweigh the rest and a confirmation rea
 only for a passage gone from its document; `speaker.derived` reads them, those of the
 turns under the labels the request erases, to judge a derived row whose source lost a
 passage since. One `preview_derived` row per decision found holds its key, whether it
-`quotes` or only `names` the person, its state (`listed`, `past_cap` or `outside` the
-caller's reach) and the documents it was found from; one per derived document, memory or
-shadow row found, in each block that found it, holds the same with its kind, the namespace
-that stores it, the (namespace, address) pairs of the items it records as its sources, and
-the state `hidden` for a row in the erasure's reach the caller may not read, `per_item`
-for a per-item row the request's per-item check does not admit
-([per-item rows](#per-item-rows)), or `kept` for a row that neither quotes their words in
-its sources nor names them ([derived rows](#derived-rows)). One `preview_doc` row in the
-state `mirror` (the state alone) per copy of the person's behind a mirror line in reach
-that the preview matched, and one `preview_runs` row with the keyed runs of their words
-there (`runs` alone) per such copy that holds any, filed under the mirror's name, which
-no marker covers and no answer, hash or export reads. A confirmation reads a copy with no
-`preview_runs` row by the person's turns in it as stored now, and judges a row built from
-it as built from a source it erases only when the copy ties them by more than a name
-(`speaker_saga.Runs`, [per-item rows](#per-item-rows)). One `preview_ids` row per
-namespace that matched an upstream id holds each id's kind, `id_sha256` and step, which
-the erasure's receipt lists. One `preview_identified` row per upstream id S10 found, in
-each block that answers it, holds the id's person hash and its kind (`slack_id` for a chat
-member id, `uid` for a user id), never the id. One `preview_person` row and one
-`preview_added` row per row the requester added hold what the
+`quotes` or only `names` the person, its state (`listed`, `past_cap`, `hidden` for one the
+caller's label scope leaves out, or `outside` the caller's reach) and the documents it was
+found from; one per derived document, memory or shadow row found, in each block that found
+it, holds the same with its kind, the namespace that stores it, the (namespace, address)
+pairs of the items it records as its sources, and the state `hidden` for a row in the
+erasure's reach the caller may not read, `per_item` for a per-item row the request's
+per-item check does not admit ([per-item rows](#per-item-rows)), or `kept` for a row that
+neither quotes their words in its sources nor names them ([derived rows](#derived-rows)).
+One `preview_doc` row in the state `mirror` (the state alone) per copy of the person's
+behind a mirror line in reach that the preview matched, and one `preview_runs` row with
+the keyed runs of their words there (`runs` alone) per such copy that holds any, filed
+under the mirror's name, which no marker covers and no answer, hash or export reads. A
+confirmation reads a copy with no `preview_runs` row by the person's turns in it as stored
+now, and judges a row built from it as built from a source it erases only when the copy
+ties them by more than a name (`speaker_saga.Runs`, [per-item rows](#per-item-rows)). One
+`preview_ids` row per namespace that matched an upstream id holds each id's kind,
+`id_sha256` and step, which the erasure's receipt lists. One `preview_identified` row per
+upstream id S10 found, in each block that answers it, holds the id's person hash and its
+kind (`slack_id` for a chat member id, `uid` for a user id), never the id. One
+`preview_person` row and one `preview_added` row per row the requester added hold what the
 [identifier search](#rows-added-from-the-identifier-search) found.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier

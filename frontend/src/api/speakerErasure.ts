@@ -300,6 +300,8 @@ export interface SpeakerPreviewNamespace {
   mentions: number;
   changes: string[];
   // The fields below are absent from an older server's answer during an upgrade.
+  /** Decisions in namespaces the caller administers that are not listed: counted only. */
+  decisions_more?: number;
   matched_ids?: SpeakerMatchedId[];
   /** Newest first; past 1,000 the rest are counted in `code_rows_more`. */
   code_rows?: SpeakerCodeRow[];

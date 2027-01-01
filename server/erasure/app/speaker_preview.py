@@ -65,7 +65,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import instances, request_work
+from server.core import instances, label_scope, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -77,6 +77,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.per_item_scope import Rows
 from server.erasure.api.models_speaker import (
     CodeRowKind,
     ErasureSpeakerPreviewInput,
@@ -718,6 +719,9 @@ class _Ctx:
     by_namespace: Mapping[str, _Sources]
     triage: _Triage
     may_admin: Callable[[str], Awaitable[bool]]
+    # Whether the caller's label scope of a namespace admits a row of it that carries
+    # these removal entries (`_label_check`)
+    label_admits: Callable[[str, Collection[str]], Awaitable[bool]]
     record: speaker_items.PreviewWriter
     ids: _Ids
     # a searched repository namespace whose history is read elsewhere -> (its repository,
@@ -830,6 +834,7 @@ async def speaker_preview(
         by_namespace=_by_namespace(srcs),
         triage=triage,
         may_admin=_admin_check(org, searched),
+        label_admits=_label_check(org),
         record=record,
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
@@ -893,7 +898,10 @@ def _answer(
         preview_id=preview_id,
         leads_with_unchecked=not matched_any and unchecked_any,
         as_of=naive_utc_now(),
-        truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
+        truncated=any(
+            b.documents_more or b.code_rows_more or b.derived_more or b.decisions_more
+            for b in answered
+        )
         or bool(unchecked_ns)
         or mirrors_cut,
         unchecked_namespaces=unchecked_ns,
@@ -1311,6 +1319,28 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
     return may
 
 
+def _label_check(org: str) -> Callable[[str, Collection[str]], Awaitable[bool]]:
+    """Whether the caller's label scope admits a decision's row: the request's scope of
+    the namespace that stores it, read once a namespace, over the removal entries the
+    decision read took with the row's text (`label_scope.admits`, as a read of the row by
+    key asks it). The scope is taken under a `none` ceiling: a removal decides a row of
+    the namespace itself, and a scope that checked items would spend the item rows the
+    preview's derived rows are checked within (`speaker_derived.finish_blocks`). The
+    request's store figures are held back under each scope as it is taken, after the row
+    read and not before it as a read judged under a scope decides: the row read is the
+    erasure's too, which passes no scope. A namespace's scope is taken only where the
+    block judged a decision stored there, which the answer lists or counts."""
+    scopes: dict[str, label_scope.LabelScope] = {}
+
+    async def admits(ns: str, removed: Collection[str]) -> bool:
+        if ns not in scopes:
+            with label_scope.per_item_ceiling(Rows.NONE):
+                scopes[ns] = await request_work.scope_and_withhold(org, [ns])
+        return label_scope.admits({"namespace": ns, "reach_removed": removed}, scopes[ns])
+
+    return admits
+
+
 # ============================================================
 # One namespace
 # ============================================================
@@ -1321,23 +1351,26 @@ class _Derived:
     """A decision the block found: its key, what the first page that found it answered,
     the record and proposal ids any page found quoting the person, whether any page found
     it quoting or naming them, the documents it was found from, whether its namespace is
-    outside the caller's reach, per document the keyed hashes of its quotes of the
-    person's turns there, and its judgement once the block's pages have all been read."""
+    outside the caller's reach, whether the caller's label scope leaves its row out, per
+    document the keyed hashes of its quotes of the person's turns there, and its judgement
+    once the block's pages have all been read."""
 
     key: MemoryKey
     found: FoundDecision | None
     quoted: set[str] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
     outside: bool = False
+    unread: bool = False
     # What a decision with no record version is judged by: its pages' findings.
     quoting: bool = False
     named: bool = False
     quotes: dict[str, set[str]] = field(default_factory=dict)
     judged: Judged | None = None
-    # A decision found by its people fields alone: its row's outcome and the class it is
-    # read by (`served_outcomes`).
+    # A decision found by its people fields alone: its row's outcome, the class it is
+    # read by and the removal entries it carries (`served_outcomes`).
     outcome_text: str = ""
     source_class: str = ""
+    removals: tuple[str, ...] = ()
 
 
 @dataclass
@@ -1353,6 +1386,10 @@ class _Block:
     quoting: dict[str, SpeakerQuotingDecision] = field(default_factory=dict)
     naming: dict[str, SpeakerNamingDecision] = field(default_factory=dict)
     outside: set[str] = field(default_factory=set)
+    # the decisions the caller administers whose row its label scope leaves out
+    unread: set[str] = field(default_factory=set)
+    # the decisions the caller administers that an erasure deletes, listed or not
+    purged: set[str] = field(default_factory=set)
     mentions: int = 0
     labels_seen: set[str] = field(default_factory=set)  # normalized, of email or Slack matches
     change_docs: dict[str, sm.ChangeDoc] = field(default_factory=dict)
@@ -1434,8 +1471,7 @@ async def _namespace_block(
     )
     suggestions = await _suggestions(ctx, ns, person, block.labels_seen, unchecked)
     quoting, naming = _listed(block)
-    purged = {d.memory_id for d in block.quoting.values() if not (d.scrub_only or d.kept)}
-    titles = await _titles(ctx, ns, suggestions, purged)
+    titles = await _titles(ctx, ns, suggestions, block.purged)
     beside = await _beside(ctx, ns, person, matched, block.labels_by_id, block.finder)
     block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
@@ -1450,6 +1486,7 @@ async def _namespace_block(
         decisions_quoting=quoting,
         decisions_naming=naming,
         decisions_outside_scope=len(block.outside),
+        decisions_more=_unlisted(block, quoting, naming),
         mentions=block.mentions,
         changes=await _changes(ctx, ns, block.change_docs),
         matched_ids=beside.matched_ids,
@@ -1467,6 +1504,18 @@ def _listed(block: _Block) -> tuple[list[SpeakerQuotingDecision], list[SpeakerNa
     return quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
 
 
+def _unlisted(
+    block: _Block,
+    quoting: Sequence[SpeakerQuotingDecision],
+    naming: Sequence[SpeakerNamingDecision],
+) -> int:
+    """The decisions the block found in namespaces the caller administers that its answer
+    does not list (`quoting`, `naming`): those the caller's label scope leaves out and
+    those past the cap of their list."""
+    past_cap = len(block.quoting) + len(block.naming) - len(quoting) - len(naming)
+    return len(block.unread) + past_cap
+
+
 def _derived_rows(
     ns: str,
     block: _Block,
@@ -1474,15 +1523,20 @@ def _derived_rows(
     naming: Sequence[SpeakerNamingDecision],
 ) -> list[Item]:
     """One preview_derived row per decision the block found: listed (`quoting`,
-    `naming`), counted past its cap, or counted outside the caller's reach, with the
-    documents it was found from and the keyed hashes of its quotes of the person's turns
-    in each."""
+    `naming`), counted past its cap, hidden by the caller's label scope, or counted
+    outside the caller's reach, with the documents it was found from and the keyed hashes
+    of its quotes of the person's turns in each."""
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
     rows: list[Item] = []
     for mid, f in sorted(block.derived.items()):
         if f.judged is None or not f.judged.judgement:
             continue
-        state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
+        if f.outside:
+            state = "outside"
+        elif f.unread:
+            state = "hidden"
+        else:
+            state = "listed" if mid in listed else "past_cap"
         value: dict[str, Any] = {
             "kind": "decision",
             "basis": "names" if f.judged.judgement == "naming" else "quotes",
@@ -1695,21 +1749,23 @@ async def _holding(ctx: _Ctx, block: _Block, ns: str) -> None:
     async for page in speaker_decisions.holding_pages(
         ctx.input.org, ns, ctx.person_keys, limit=speaker_decisions.HOLDING_PAGE
     ):
-        for k, (memory_id, outcome, source_class) in (
+        for k, (memory_id, outcome, source_class, removals) in (
             await speaker_decisions.served_outcomes(ctx.input.org, page)
         ).items():
             if memory_id not in block.derived:
                 block.derived[memory_id] = _Derived(
-                    k, None, outcome_text=outcome, source_class=source_class
+                    k, None, outcome_text=outcome, source_class=source_class, removals=removals
                 )
 
 
 async def _judge_block(ctx: _Ctx, block: _Block) -> None:
     """Each decision the block gathered judged over every version, pending proposal and
     stored record it holds, then listed by its judgement where the caller administers its
-    namespace: `quoting` and `scrub_only` among the quoting decisions (the second marked
-    `scrub_only`), `naming` among the naming ones (`by_field` when a stored record or a
-    proposal links the person); counted outside otherwise. Each is listed once. Another
+    namespace and the caller's label scope admits its row: `quoting` and `scrub_only`
+    among the quoting decisions (the second marked `scrub_only`), `naming` among the
+    naming ones (`by_field` when a stored record or a proposal links the person); counted
+    outside where the caller does not administer it, and counted with nothing of it
+    answered where the label scope leaves its row out. Each is listed once. Another
     writer's than the extractor's, which an erasure never deletes, is marked `kept`."""
     quoted = {d.key: d.quoted for d in block.derived.values()}
     judged = await speaker_decisions.judge_keys(
@@ -1736,9 +1792,18 @@ async def _judge_block(ctx: _Ctx, block: _Block) -> None:
             d.outside = True
             block.outside.add(mid)
             continue
-        outcome = d.found.outcome if d.found is not None else d.outcome_text
         # Another writer's than the extractor's: an erasure changes it and never deletes it.
         kept = not speaker_decisions.purgeable(d.key)
+        if j.judgement == "quoting" and not kept:
+            block.purged.add(mid)
+        # After the admin test: the gate admits no caller to a reserved name, so a row
+        # stored under one is counted outside and never judged by a scope of that name.
+        removed = d.found.removals if d.found is not None else d.removals
+        if not await ctx.label_admits(ns, removed):
+            d.unread = True
+            block.unread.add(mid)
+            continue
+        outcome = d.found.outcome if d.found is not None else d.outcome_text
         if j.judgement in ("quoting", "scrub_only"):
             found = d.found
             block.quoting[mid] = SpeakerQuotingDecision(
@@ -2421,6 +2486,7 @@ async def _light_block(
         decisions_quoting=quoting,
         decisions_naming=naming,
         decisions_outside_scope=len(block.outside),
+        decisions_more=_unlisted(block, quoting, naming),
         mentions=0,
         changes=[],
         matched_ids=beside.matched_ids,

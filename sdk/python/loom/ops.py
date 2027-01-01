@@ -22099,6 +22099,7 @@ class SpeakerPreviewNamespace(TypedDict, total=False):
     decisions_quoting: Required[list["SpeakerQuotingDecision"]]
     decisions_naming: Required[list["SpeakerNamingDecision"]]
     decisions_outside_scope: NotRequired[int]
+    decisions_more: NotRequired[int]
     mentions: Required[int]
     changes: Required[list[str]]
     matched_ids: NotRequired[list["SpeakerMatchedId"]]

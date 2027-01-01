@@ -520,6 +520,10 @@ class SpeakerPreviewNamespace(BaseModel):
     # Decisions that quote or name the person in namespaces the caller does not
     # administer: counted, never listed.
     decisions_outside_scope: int = 0
+    # Decisions that quote or name the person in namespaces the caller administers that
+    # are not listed: past the 500 of their list, or a row the caller's label scope leaves
+    # out. Counted, never listed; an erasure judges them as it does the listed ones.
+    decisions_more: int = 0
     mentions: int
     changes: Annotated[list[str], CONTENT]
     matched_ids: list[SpeakerMatchedId] = Field(default_factory=list)

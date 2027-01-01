@@ -1665,6 +1665,35 @@ describe("derived rows", () => {
     expect(screen.queryByText(/later preview/)).not.toBeInTheDocument();
   });
 
+  it("counts the decisions a preview does not list, in the decisions section and the confirmation", async () => {
+    const more =
+      "2 other decisions quote or name this person and are not listed: past the 500 of each list, or where you cannot read them; an erasure judges them as it does the listed ones.";
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    const counted = answer(block({ documents: [doc("zoom://a")], decisions_more: 2 }));
+    expect(confirmSummary(counted, choices)).toContain(more);
+    expect(confirmSummary(answer(block({ documents: [doc("zoom://a")], decisions_more: 1 })), choices)).toContain(
+      "1 other decision quotes or names this person and is not listed: past the 500 of each list, or where you cannot read it; an erasure judges it as it does the listed ones.",
+    );
+    // The count is the block's only decision figure: its section still renders.
+    vi.mocked(speakerPreview).mockResolvedValueOnce(counted);
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText(more)).toBeInTheDocument();
+  });
+
+  it("prints no line on unlisted decisions for an answer without the count", async () => {
+    // An answer without the field, as a server a release behind gives it.
+    const plain = answer(block({ documents: [doc("zoom://a")], decisions_outside_scope: 1 }));
+    const unlisted = /this person and (is|are) not listed: past the 500 of each list/;
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    expect(confirmSummary(plain, choices).join(" ")).not.toMatch(unlisted);
+    vi.mocked(speakerPreview).mockResolvedValueOnce(plain);
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText(/1 decision that quotes or names this person is in namespaces/)).toBeInTheDocument();
+    expect(screen.queryByText(unlisted)).not.toBeInTheDocument();
+  });
+
   it("offers the naming option for derived records as for decisions", () => {
     expect(namingLabel(2, 0)).toBe("Also delete the 2 decisions that name this person without quoting them");
     expect(namingLabel(0, 1)).toBe("Also delete the 1 derived record that names this person without quoting them");
