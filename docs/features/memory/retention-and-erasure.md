@@ -789,7 +789,7 @@ order:
    after step 2 may have registered a namespace, been given a `personal-…` one or been
    granted one while the call ran. An own namespace this read finds is erased under one more
    erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
-   shared one is listed in `shared_owned`. As each 503 from step 5 on, the 403 of a
+   shared one is listed in `shared_owned`. Like each 503 from step 5 on, the 403 of a
    restricted namespace (below) names a removal to send again for each spelling. Other
    replicas apply step 6's revocation at their next successful refresh, normally within
    `jwt_revocation_cache_ttl_seconds` (30 s by default) and at most
@@ -809,20 +809,21 @@ refusal's words. The op is not idempotent, so its 503 is not `retryable` and the
 that resend to the caller, who reads the 503 first. A release that fails answers 503 naming
 the namespace, with `reason: "removal_unfinished"`, the reason also of an erasure that fails
 before it answers, of a failure of step 7's second revocation or read, and of a check that
-could not read whether the caller reads one of the person's own namespaces (below). A
-release cut off after it rewrote the row has not ended the tokens of the bots registered on
-the namespace, and a repeat no longer finds the namespace, or answers 404 once the person
-holds nothing. So send the removal again, for each spelling the 503 names, and unless its
-answer lists the namespace in `released`, release it with `/v1/admin/claim_release` (the
-dashboard's **Release a namespace claim**, on the Users page). A person's own namespace that
-is restricted and holds no grant of the caller's is refused with 403 before any step: the
-org admin grants itself access to it, then removes the person. One that step 7 finds is
-refused before its erasure, and the 403 names a removal to send again for each spelling.
-`dry_run: true` answers what the call would revoke and erase, with every count 0, and
-changes nothing; the dashboard lists those namespaces before it asks to confirm. Its
-refusals are a read's, naming no removal to send: 503 with no reason, `retryable`, when
-whether the caller reads an own namespace could not be read, and 403 asking for a grant for
-a restricted one.
+could not read whether the caller reads one of the person's own namespaces (below); the
+`user_id` erasure's own refusals, such as its 409 `too_many_spellings`, go out as they are,
+since each names its remedy. A release cut off after it rewrote the row has not ended the
+tokens of the bots registered on the namespace, and a repeat no longer finds the namespace,
+or answers 404 once the person holds nothing. So send the removal again, for each spelling
+the 503 names, and unless its answer lists the namespace in `released`, release it with
+`/v1/admin/claim_release` (the dashboard's **Release a namespace claim**, on the Users
+page). A person's own namespace that is restricted and holds no grant of the caller's is
+refused with 403 before any step: the org admin grants itself access to it, then removes the
+person. One that step 7 finds is refused before its erasure, and the 403 names a removal to
+send again for each spelling. `dry_run: true` answers what the call would revoke and erase,
+with every count 0, and changes nothing; the dashboard lists those namespaces before it asks
+to confirm. Its refusals are a read's, naming no removal to send: 503 with no reason,
+`retryable`, when whether the caller reads an own namespace could not be read, and 403
+asking for a grant for a restricted one.
 
 A shared namespace the person owns stays the org's, under their name as owner: the answer
 lists it in `shared_owned`, and the person stays listed as its owner until an org admin

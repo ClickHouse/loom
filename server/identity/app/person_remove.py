@@ -182,47 +182,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     )
     if not input.dry_run:
         try:
-            out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
-            done = await _revoke_up_to_now(org, names, actor)
-            out.grants_revoked = await _revoke_grants(org, names, actor)
-            if own:
-                out.erasure_ids.append(await _erase_own(org, own, actor, _AGAIN))
-            if input.erase_rows:
-                erased = await erasure.erase_user(org, person, requester=actor)
-                out.erasure_ids.append(_completed(erased.erasure_id, erased.status, _AGAIN))
-            # The account's release unties the person's email from them once it rewrote
-            # the row, even if it then fails, so from the releases on a 503, and the 403
-            # of a hidden namespace, asks for a removal of each spelling.
-            again = _resend(names)
-            if own:
-                done = await _release_own(org, own, names, actor, out, again)
-            # A token the person got after the first cutoff (a sign-in before the
-            # release, or one an upstream minter issued) may have registered a namespace,
-            # been given a personal one or been granted one since the reads above: revoke
-            # and read again. Once, without waiting: another replica applies the last
-            # revocation at its next successful refresh, so what such a token makes there
-            # after this read is left to a repeat of the removal
-            # (docs/architecture/security.md#removing-a-person).
-            try:
-                out.grants_revoked += await _revoke_grants(org, names, actor)
-                found, out.shared_owned = await _owned(org, names)
-            except Exception as e:  # re-raised as 503 naming the removals that finish it
-                log.exception("person.remove: the second read in org %s failed", log_value(org))
-                # The dashboard shows this message as it is, so it names no wire field.
-                raise BackendUnavailableError(
-                    "the second revocation of the person's grants or the second read of their "
-                    f"namespaces did not finish: {again}",
-                    reason="removal_unfinished",
-                ) from e
-            new = [ns for ns in found if ns not in own]
-            if new:
-                await _refuse_unread(org, new, again)
-                out.erasure_ids.append(await _erase_own(org, new, actor, again))
-                out.erased_namespaces = [*own, *new]
-                done = await _release_own(org, new, names, actor, out, again)
-            # The last revocation counts what the first one ended too.
-            out.sessions = sum(d.sessions for _, d in done)
-            out.tokens = sum(d.tokens for _, d in done)
+            await _run_steps(org, person, names, own, admin_rows, actor, out, input.erase_rows)
         except LoomServerError as e:
             # What finished before it stopped, which the receipts and the audit hold too.
             e.extra.update(erasure_ids=list(out.erasure_ids), released=list(out.released))
@@ -235,6 +195,59 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         left = [w for w in left if w.namespace not in out.erased_namespaces]
     out.memories_written_left = left
     return out
+
+
+async def _run_steps(
+    org: str,
+    person: str,
+    names: list[str],
+    own: list[str],
+    admin_rows: list[str],
+    actor: str,
+    out: PersonRemoveOutput,
+    erase_rows: bool,
+) -> None:
+    """Run the removal's steps in order, filling `out` as each one finishes, so that a
+    refusal part way leaves in `out` what completed before it."""
+    out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
+    done = await _revoke_up_to_now(org, names, actor)
+    out.grants_revoked = await _revoke_grants(org, names, actor)
+    if own:
+        out.erasure_ids.append(await _erase_own(org, own, actor, _AGAIN))
+    if erase_rows:
+        out.erasure_ids.append(await _erase_rows(org, person, actor))
+    # The account's release unties the person's email from them once it rewrote the row,
+    # even if it then fails, so from the releases on a 503, and the 403 of a hidden
+    # namespace, asks for a removal of each spelling.
+    again = _resend(names)
+    if own:
+        done = await _release_own(org, own, names, actor, out, again)
+    # A token the person got after the first cutoff (a sign-in before the release, or one an
+    # upstream minter issued) may have registered a namespace, been given a personal one or
+    # been granted one since the reads above: revoke and read again. Once, without waiting:
+    # another replica applies the last revocation at its next successful refresh, so what
+    # such a token makes there after this read is left to a repeat of the removal
+    # (docs/architecture/security.md#removing-a-person).
+    try:
+        out.grants_revoked += await _revoke_grants(org, names, actor)
+        found, out.shared_owned = await _owned(org, names)
+    except Exception as e:  # re-raised as 503 naming the removals that finish it
+        log.exception("person.remove: the second read in org %s failed", log_value(org))
+        # The dashboard shows this message as it is, so it names no wire field.
+        raise BackendUnavailableError(
+            "the second revocation of the person's grants or the second read of their "
+            f"namespaces did not finish: {again}",
+            reason="removal_unfinished",
+        ) from e
+    new = [ns for ns in found if ns not in own]
+    if new:
+        await _refuse_unread(org, new, again)
+        out.erasure_ids.append(await _erase_own(org, new, actor, again))
+        out.erased_namespaces = [*own, *new]
+        done = await _release_own(org, new, names, actor, out, again)
+    # The last revocation counts what the first one ended too.
+    out.sessions = sum(d.sessions for _, d in done)
+    out.tokens = sum(d.tokens for _, d in done)
 
 
 def _resend(names: list[str]) -> str:
@@ -276,6 +289,26 @@ async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
             retry_after_s=cause.get("retry_after_s") or 1,
         ) from e
     return _completed(erased.erasure_id, erased.status, again)
+
+
+async def _erase_rows(org: str, person: str, actor: str) -> str:
+    """Erase what was filed under `person` as an end user (`erase_user`): its id, once it
+    completed (`_completed`). Its refusals go out as they are, since each names its own
+    remedy (a 409 `too_many_spellings` asks for a release first); any other failure answers
+    503 asking for the removal again."""
+    try:
+        erased = await erasure.erase_user(org, person, requester=actor)
+    except LoomServerError:
+        raise
+    except Exception as e:  # re-raised as 503 naming the removal that finishes it
+        log.exception("person.remove: the user erasure in org %s failed", log_value(org))
+        # The dashboard shows this message as it is, so it names no wire field.
+        raise BackendUnavailableError(
+            f"the erasure of what was filed under {quoted_name(person)} as an end user failed "
+            f"before it answered, so the release after it did not run: {_AGAIN}",
+            reason="removal_unfinished",
+        ) from e
+    return _completed(erased.erasure_id, erased.status, _AGAIN)
 
 
 async def _release_own(
@@ -418,10 +451,11 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str | None) -> 
     any step, and for an own namespace the second read finds, before its erasure; each
     refusal ends with `again`, the resend that finds it. The org admin opens one only
     through a grant of its own, and an erasure it could not read the receipt of would
-    answer no receipt. A check that could not be read answers 503 with `reason:
-    "removal_unfinished"`, whose words the dashboard shows as they are, so they name no wire
-    field. A dry run passes no `again`: it changed nothing, so its 503 has no reason and
-    may be resent, and its refusals ask for no removal. With auth off nothing is hidden."""
+    answer no receipt. A check that could not be read answers 503 with the cause's wait, or
+    1 s, and `reason: "removal_unfinished"`, whose words the dashboard shows as they are, so
+    they name no wire field. A dry run passes no `again`: it changed nothing, so its 503 has
+    no reason and may be resent, and its refusals ask for no removal. With auth off nothing
+    is hidden."""
     auth = current_auth()
     if auth is None:
         return
@@ -432,6 +466,7 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str | None) -> 
     reason = "removal_unfinished" if again else ""
     retryable = None if again else True
     for ns in namespaces:
+        wait = 1
         try:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
@@ -441,16 +476,18 @@ async def _refuse_unread(org: str, namespaces: list[str], again: str | None) -> 
                 reason=reason,
                 retryable=retryable,
             ) from e
-        except BACKEND_NOT_NOW:  # a grant map or the label state, down, busy or slow
-            # The 503 below drops the cause, so the log keeps it.
+        except BACKEND_NOT_NOW as e:  # a grant map or the label state, down, busy or slow
+            # The 503 below drops the cause but its wait, so the log keeps it.
             log.exception(
                 "person.remove: the read check of %s/%s failed", log_value(org), log_value(ns)
             )
             shown = None
+            wait = e.extra.get("retry_after_s") or 1
         if shown is None:
             raise BackendUnavailableError(
                 f"whether this caller reads {quoted_name(ns)} could not be read{resend}",
                 reason=reason,
+                retry_after_s=wait,
                 retryable=retryable,
             )
         if not shown:

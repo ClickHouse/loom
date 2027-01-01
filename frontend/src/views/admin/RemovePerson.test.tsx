@@ -193,19 +193,21 @@ describe("RemovePersonAction", () => {
     expect(alert).toHaveTextContent(finished);
   });
 
-  it("words a dry run's unread check as a read's, with no removal to send again", async () => {
+  // Pins the contract with the server's dry-run body (no reason, retryable, the cause's
+  // wait): the preview reads its error as any read's, which this case keeps.
+  it("words a dry run's unread check as a read's, with the server's wait and no removal to send", async () => {
     api.previewRemoval.mockRejectedValue(
       new ApiError({
         status: 503,
         code: "BACKEND_UNAVAILABLE",
         message: "whether this caller reads 'personal-kim' could not be read",
-        detail: { category: "dependency", retryable: true, retry_after_s: 1 },
+        detail: { category: "dependency", retryable: true, retry_after_s: 5 },
       }),
     );
     render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
     const dialog = await ask();
     const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent("could not be read. Try again in 1 s.");
+    expect(alert).toHaveTextContent("could not be read. Try again in 5 s.");
     expect(alert).not.toHaveTextContent(/send the removal|may have been saved/);
   });
 
