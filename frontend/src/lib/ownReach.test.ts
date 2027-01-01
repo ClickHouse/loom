@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { standardMemoryAccess } from "./ownReach";
+import { describe, expect, it, vi } from "vitest";
+import { getNamespace, listOrgNamespaces, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { reachAtBoot, reachOrg, standardMemoryAccess } from "./ownReach";
+import { invalidateShared } from "./sharedReads";
+import { useStore } from "./state";
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  getNamespace: vi.fn(async () => null),
+  listOrgNamespaces: vi.fn(async () => ({ rows: [], truncated: false })),
+}));
 
 // Whether a standard memory row opens on the claim alone ('claim'), needs a live grant
 // ('grant'), or is unknown, which lifts no role limit the row had.
@@ -48,5 +56,28 @@ describe("standardMemoryAccess", () => {
     ],
   ])("%s", (_, who: WhoAmI, org, access) => {
     expect(standardMemoryAccess(org, who, standard)).toBe(access);
+  });
+});
+
+describe("reachOrg and reachAtBoot", () => {
+  // Fails when either asks namespace.list or namespace.get on the reach the token holds in its
+  // own org for an org a platform admin opened, where the server refuses it.
+  it.each([
+    ["an org it opened", "acme", false],
+    ["its own org", "ops", true],
+  ])("ask the server for a platform admin who administers its own org only there: %s", async (_, org, asks) => {
+    const saved = useStore.getState();
+    useStore.setState({ whoami: platformOrgAdmin, myNamespaces: [] });
+    const list = vi.mocked(listOrgNamespaces).mockClear();
+    const get = vi.mocked(getNamespace).mockClear();
+    try {
+      await reachOrg(org);
+      await reachAtBoot(org, "team", null);
+      expect(list.mock.calls.map(([o]) => o)).toEqual(asks ? [org] : []);
+      expect(get.mock.calls.map(([id]) => `${id.org}/${id.namespace}`)).toEqual(asks ? [`${org}/team`] : []);
+    } finally {
+      invalidateShared();
+      useStore.setState(saved);
+    }
   });
 });

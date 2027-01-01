@@ -1205,14 +1205,15 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
-  // namespace.list refuses a token of another org: a platform admin who administers its own
-  // org reads no list of the org it opened in this tab, and reads its own org's list there.
+  // namespace.get and namespace.list refuse a token of another org: a platform admin who
+  // administers its own org reads neither the page's namespace nor the org list of the org it
+  // opened in this tab, and reads both in its own org.
   it.each([
     ["in an org it opened", "other", false],
     ["in its own org", null, true],
   ])(
-    "reads the org picker after verifying a platform admin who administers its own org only there (%s)",
-    async (_where, opened, listed) => {
+    "reads the page's namespace and the org picker after verifying a platform admin who administers its own org only there (%s)",
+    async (_where, opened, reaches) => {
       const saved = useStore.getState();
       const admin = {
         authenticated: true,
@@ -1226,6 +1227,7 @@ describe("tokenChangedElsewhere", () => {
       const mine = vi.mocked(listMine).mockResolvedValueOnce([row("mine", "admin")]);
       const verify = vi.mocked(whoamiWhenReady).mockResolvedValueOnce(admin);
       const list = vi.mocked(listOrgNamespaces).mockClear();
+      const get = vi.mocked(getNamespace).mockClear();
       if (opened) sessionStorage.setItem("loom_opened_org_v1", opened);
       useStore.setState({
         identity: { org, namespace: "mine", agent: "loom-ui" },
@@ -1237,8 +1239,9 @@ describe("tokenChangedElsewhere", () => {
       try {
         await tokenChangedElsewhere("same-person", null);
         expect(mine.mock.calls.at(-1)?.[0]).toBe(org);
-        expect(list.mock.calls.map(([o]) => o)).toEqual(listed ? ["home"] : []);
-        expect(useStore.getState().orgNamespaces.map((m) => m.namespace)).toEqual(listed ? ["fresh"] : []);
+        expect(get.mock.calls.map(([id]) => `${id.org}/${id.namespace}`)).toEqual(reaches ? ["home/mine"] : []);
+        expect(list.mock.calls.map(([o]) => o)).toEqual(reaches ? ["home"] : []);
+        expect(useStore.getState().orgNamespaces.map((m) => m.namespace)).toEqual(reaches ? ["fresh"] : []);
       } finally {
         sessionStorage.removeItem("loom_opened_org_v1");
         mine.mockReset();
