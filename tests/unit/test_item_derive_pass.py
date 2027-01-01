@@ -1726,7 +1726,8 @@ async def test_a_cancel_answers_the_lap_s_counts_only_to_an_admin_served_every_r
     """A lap counts every copy of a shared source, a hidden one's included. Fails when an
     update that cancels it answers an admin whose labels may hide a document of the
     namespace counts that tell the world with a hidden copy from the one without it, or
-    an admin served every row is not answered them (`sources._set_derivation`)."""
+    does not mark them withheld; or an admin served every row is not answered them
+    (`sources._set_derivation`)."""
 
     async def read(src: KnowledgeSource) -> StoredProfile:
         return world.profiles[src.source_id]
@@ -1751,11 +1752,14 @@ async def test_a_cancel_answers_the_lap_s_counts_only_to_an_admin_served_every_r
         lap.done, lap.total = 5, total
         world.states[(ORG, NS, key)] = lap.stored()
         world.states.pop((ORG, NS, control_key), None)
-        derivation = (await source_ops._set_derivation(src, "cancel")).derivation
-        assert derivation is not None
-        answers.append((derivation.state, derivation.done, derivation.total))
+        out = await source_ops._set_derivation(src, "cancel")
+        assert out.derivation is not None
+        d = out.derivation
+        answers.append((out.counts_withheld, d.state, d.done, d.total))
     assert answers == (
-        [("cancelled", 0, 0)] * 2 if partial else [("cancelled", 5, 9), ("cancelled", 5, 10)]
+        [(True, "cancelled", 0, 0)] * 2
+        if partial
+        else [(False, "cancelled", 5, 9), (False, "cancelled", 5, 10)]
     )
 
 

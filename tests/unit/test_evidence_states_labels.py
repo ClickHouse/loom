@@ -37,8 +37,9 @@ from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
 from server.memory.app import code_state, event_ref_reads, evidence_states, id_liveness, upstream
+from server.memory.app.code_link_reads import head_of
 from server.memory.app.code_state import CodeStateOut
-from server.memory.store import IdHead, pg_memory, reads
+from server.memory.store import IdHead, code_links, pg_memory, reads
 from server.memory.store import user_corrections as user_corrections_store
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 
@@ -138,7 +139,9 @@ class _Beside:
         async def code(op: str, org: str, rows: Any, **_: Any) -> dict[str, CodeStateOut]:
             self.asked.append(("code", sorted((r.namespace, str(r.memory_id)) for r in rows)))
             stale = CodeStateOut("changed", "deadbeef", (), [], 0)
-            return {str(r.memory_id): stale for r in rows if r.memory_key == "k-stale"}
+            return {
+                code_links.stored_at(head_of(r)): stale for r in rows if r.memory_key == "k-stale"
+            }
 
         async def events(org: str, rows: Any, **_: Any) -> list[Any]:
             self.asked.append(("events", sorted(r["memory_id"] for r in rows)))

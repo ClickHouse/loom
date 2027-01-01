@@ -87082,6 +87082,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub copies_withheld_at: String,
     #[serde(default = "default_knowledge_source_update_output_copies_delete_at")]
     pub copies_delete_at: String,
+    #[serde(default = "default_knowledge_source_update_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_knowledge_source_update_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_update_output_backfill_days")]
@@ -134067,6 +134069,8 @@ pub struct NamespaceFindingsHistoryOutput {
     pub codes: Vec<StoredFindingCode>,
     pub days: Vec<StoredFindingDay>,
     pub not_shown: Vec<String>,
+    #[serde(default = "default_namespace_findings_history_output_counts_withheld")]
+    pub counts_withheld: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

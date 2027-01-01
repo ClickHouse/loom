@@ -2481,9 +2481,9 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
             and source.get("counts_withheld") is True
         ):
             lines.append(
-                f"COUNTS WITHHELD {_one_line(name)}: your labels may hide some of its "
-                "documents, so its sync counts are not shown, nor whether it holds a "
-                f"retirement. If it does, accept the loss: {accept}"
+                f"COUNTS WITHHELD {_one_line(name)}: your labels may hide a document of the "
+                "namespace, or could not be read, so its sync counts are not shown, nor "
+                f"whether it holds a retirement. If it does, accept the loss: {accept}"
             )
             continue
         held = sync.get("absent_held")
@@ -4203,7 +4203,7 @@ def _warning_lines(out: Mapping[str, Any]) -> list[str]:
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
-    "none": "Nothing is stored for this source.",
+    "none": "No copy you can read is stored for this source.",
     "withheld_after_acl_bound": (
         "Its copies are withheld once its last listing is older than the permission bound."
     ),

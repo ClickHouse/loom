@@ -45,7 +45,8 @@ class KnowledgeSourceProgress(BaseModel):
         "`admitted`: of any other source (mirrored, connected, crawl or a source worker's "
         "registration), only the documents the caller may read, and every other figure null; "
         "of a source with a shared connection or an assigned one whose copies live in the "
-        "namespace, where the caller's labels may hide a document of it, every figure null.",
+        "namespace, where your labels may hide a document of the namespace, or could not be "
+        "read, every figure null.",
     )
     pages_listed: int | None = Field(
         None,

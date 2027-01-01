@@ -485,19 +485,21 @@ _DISCLOSURE = (
 ACCESS_COUNT_FIELDS = ("access_missing", "access_stale", "withheld_n1")
 _ACCESS_MISSING = (
     "Documents the source's last turn could not store for want of a usable access list "
-    "(mirrored sources); namespace admins only, and none of a source whose copies in the "
-    "namespace the caller's labels may hide."
+    "(mirrored sources); namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 _ACCESS_STALE = (
     "Copies whose access list is past the source's bound now, so no reader is shown them "
     "(mirrored sources; 0 for a namespace source); namespace admins only, left out when "
-    "the count could not be read and for a source whose copies in the namespace the "
-    "caller's labels may hide."
+    "the count could not be read and for a source assigned with namespace access where "
+    "your labels may hide a document of the namespace, or could not be read."
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists or took no files; namespace admins only, and none of a source whose copies in "
-    "the namespace the caller's labels may hide."
+    "lists or took no files; namespace admins only, and none of a source assigned with "
+    "namespace access where your labels may hide a document of the namespace, or could not "
+    "be read."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
@@ -2050,11 +2052,12 @@ class KnowledgeSourceRevalidation(BaseModel):
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did. Of a source with a shared connection, a caller whose labels
-    may hide a document of the namespace is shown only when it was asked for and synced,
-    its status and why, what holds, pauses or disables it, its token's revocation clock,
-    when it began rolling, a recording walk's days and users, and its health; of a source
-    assigned to a worker subject whose copies live in the namespace, none of the last
-    turn's counts and no held file: the turns and the mining worker counted every document
+    may hide a document of the namespace, or could not be read, is shown only when it was
+    asked for and synced, its status and why, what holds, pauses or disables it, its
+    token's revocation clock, when it began rolling, a recording walk's days and users,
+    and its health; of a source assigned to a worker subject whose copies live in the
+    namespace, none of the last turn's counts and no held file, as for a source whose
+    copies are in a mirror: the turns and the mining worker counted every document
     (`counts_withheld`)."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
@@ -2214,8 +2217,9 @@ class KnowledgeSourceSync(BaseModel):
         "worker's reader reads through changed after copies were made, so some may hold what "
         "the earlier one let leave. False once a full listing that reads through the new one "
         "completes with every document it listed sent again or already current, an absence "
-        "check that ran to its end and every copy it found absent retired, and for every "
-        "other source.",
+        "check that ran to its end and every copy it found absent retired, for every other "
+        "source, and where the last turn's counts are withheld (a mirrored assignment, and "
+        "one whose entry says counts_withheld).",
     )
     api_version_held: KnowledgeSourceApiVersionHeld | None = Field(
         default=None,
@@ -3018,8 +3022,9 @@ class KnowledgeSourceTableContract(BaseModel):
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
     "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
-    "judged by those the caller's labels let it read (a removal answers `retiring`, with no "
-    "count read, where they may hide a document of the namespace or could not be read); "
+    "judged by those the caller's labels let it read (a removal answers `retiring` and a "
+    "pause `expiring`, with no count read, where they may hide a document of the namespace "
+    "or could not be read); "
     "`withheld_after_acl_bound` for the pause of a mirrored source "
     "Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
@@ -5190,6 +5195,14 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        description="True where your labels may hide a document of the namespace, or could "
+        "not be read, so a count over every document was not made: with `copies` `expiring`, "
+        "whether the paused source holds a copy you can read, and any copy it holds is "
+        "withheld and deleted at the two times; with `derivation` of a source with a shared "
+        "connection, the lap's counts and times, which read 0, empty and ''. False otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,

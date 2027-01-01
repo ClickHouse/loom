@@ -215,14 +215,14 @@ class Refs:
         return rows[: kw["limit"]]
 
     async def refs_for_memories(
-        self, org: str, keys: list[tuple[str, str]]
+        self, org: str, keys: list[link_store.StoredAt]
     ) -> list[dict[str, Any]]:
-        return [r for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
+        return [r for r in self.refs if link_store.stored_at(r) in keys]
 
     async def cued_for_memories(
         self, org: str, keys: list[tuple[str, str]]
     ) -> list[dict[str, Any]]:
-        rows = await self.refs_for_memories(org, keys)
+        rows = [r for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
         return [r for r in rows if r["cue"] and not r["code_namespace"].startswith("repo:")]
 
     async def code_namespaces_of(self, org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
@@ -232,8 +232,7 @@ class Refs:
         self, org: str, memories: list[tuple], *, scope: Any
     ) -> list[dict[str, Any]]:
         self.pages.append(len(memories))
-        mids = {m[5] for m in memories}
-        return [h for h in self.heads if h["mid"] in mids]
+        return [h for h in self.heads if link_store.stored_at(h) in memories]
 
 
 # --- marked_memories ---------------------------------------------------------------------
@@ -571,7 +570,7 @@ async def test_marked_head_keys() -> None:
     )
     (row,) = await link_store.heads_by_identity(
         "o",
-        [("personal", "a", "-", "-", "project/status/auth", mid)],
+        [link_store.StoredAt("personal", "a", "-", "-", "project/status/auth", mid)],
         scope=WHOLE_NAMESPACE,
         ch=ch,
     )
@@ -798,14 +797,12 @@ async def test_memory_get_serves_each_ref_of_the_current_text_with_its_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     head = head_of(_get_row())
-    # the ref rows name the memory's identity, which memory.get's head does not carry
-    memory = head | {"agent": "claude-code", "session_id": "-", "memory_key": "project/status/auth"}
     refs = [
-        _ref(memory, "2", cue=""),
-        _ref(memory, "1"),
-        _ref(memory, "3", inputs_hash="made-from-older-text"),
-        _ref(memory, "4", cns=UNINDEXED_TAG),  # coverage only
-        _ref(memory, "5", cns="code-secret"),
+        _ref(head, "2", cue=""),
+        _ref(head, "1"),
+        _ref(head, "3", inputs_hash="made-from-older-text"),
+        _ref(head, "4", cns=UNINDEXED_TAG),  # coverage only
+        _ref(head, "5", cns="code-secret"),
     ]
     Refs(monkeypatch, refs, [])
     mirror = Mirror(
@@ -857,8 +854,7 @@ async def test_memory_get_serves_numbers_in_numeric_order_then_branches_by_name(
     """The refs of one repository: numbers by value, then branches by name; a merged
     branch names the PR that merged it."""
     head = head_of(_get_row())
-    memory = head | {"agent": "claude-code", "session_id": "-", "memory_key": "project/status/auth"}
-    Refs(monkeypatch, [_ref(memory, r) for r in ("12", "feat/x", "3", "fix/a")], [])
+    Refs(monkeypatch, [_ref(head, r) for r in ("12", "feat/x", "3", "fix/a")], [])
     Mirror(
         monkeypatch,
         {"code-widgets": {3: _open(), 12: _open()}},
@@ -875,8 +871,7 @@ async def test_memory_get_serves_no_events_while_the_registry_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     head = head_of(_get_row())
-    memory = head | {"agent": "claude-code", "session_id": "-", "memory_key": "project/status/auth"}
-    Refs(monkeypatch, [_ref(memory, "1")], [])
+    Refs(monkeypatch, [_ref(head, "1")], [])
     Mirror(monkeypatch, {"code-widgets": {1: _merged()}})
     monkeypatch.setattr(repos, "_registry_loaded", False)
     degradations.begin()

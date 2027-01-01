@@ -1205,10 +1205,10 @@ async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_n
 async def test_an_assigned_source_s_listings_follow_the_caller_s_labels(
     world: World, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
-    """Fails when a caller whose labels may hide a copy of a source assigned with
-    namespace access, whose copies carry their uploads' labels, is answered its listing
-    figures, its rate or its last good pass's counts, which count every copy, as
-    knowledge.source.list withholds them; or a caller they hide none of is not."""
+    """Fails when a caller whose labels may hide a document of the namespace is answered,
+    of a source assigned with namespace access, whose copies carry their uploads' labels,
+    its listing figures, its rate or its last good pass's counts, which count every copy,
+    as knowledge.source.list withholds them; or a caller they hide none of is not."""
     world.sources = [_source("a", "assigned", credential_mode="worker", worker_subject="sa:bot")]
     recent = NOW - timedelta(minutes=10)
     world.states[("a", "assigned")] = _with(_completed(_state("ok", recent)), **_listing(40, 120))

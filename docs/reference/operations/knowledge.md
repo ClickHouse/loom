@@ -1026,7 +1026,7 @@ Report a namespace's documents, read-only.
 | `computed_at` | `datetime` | When the report started (UTC). |
 | `documents` | `DocumentTotals` | Live and deleted documents by format and source scheme, and retired versions. |
 | `chunks` | `ChunkTotals` | Live chunks by embedding model, and how many knowledge.search reads (under the Postgres authority it serves the current version's alone, a document written before heads excepted). |
-| `postings` | `PostingsState \| None` | The state of the namespace's postings and the counts behind it; null when the read failed or was not made (`skipped` says which). |
+| `postings` | `PostingsState \| None` | The state of the namespace's postings and the counts behind it; null when the read failed or was not made, as for a caller whose labels may hide a row of the namespace or of its derived shadow (`skipped` says which). |
 | `decisions` | `DecisionTotals` | Decision rows citing a document of the namespace, by stage. |
 | `listed` | `list[InspectDocument]` | The newest live documents, at most `sample_limit`, newest first. |
 | `listed_complete` | `bool` | True when `listed` holds every live document and the count was read, and, under the Postgres authority, every document commit of the namespace was published and the listed rows were checked against it. |
@@ -2212,9 +2212,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `last_good_pass` | `list[KnowledgeSourcePass]` | The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records. |
 | `unread` | `KnowledgeSourceUnread \| None` | What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or when it could not be read (`unread_failed` in `degraded`). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins only, [] for anyone else. |
-| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source whose copies in the namespace the caller's labels may hide. |
-| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left out when the count could not be read and for a source whose copies in the… |
-| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source whose copies in the namespace the caller's labels may hide. |
+| `access_missing` | `int \| None` | Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with namespace access where your labels may hide a document of the namespace, or… |
+| `access_stale` | `int \| None` | Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left out when the count could not be read and for a source assigned with namespace… |
+| `withheld_n1` | `int \| None` | Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source assigned with namespace access where your labels may hide a document of the namespace… |
 | `profile` | `SourceProfile \| None` | The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a source worker's own registration, and when a stored profile could not be read… |
 | `profile_version` | `int \| None` | The stored link profile's version, 0 while none is stored; absent with `profile`. |
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
@@ -2494,7 +2494,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | `name` | `str` | The source retired. |
 | `documents_pending` | `int \| None` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; zero for a mirrored source that keeps its documents, a worker source… |
 | `documents_on_hold` | `int \| None` | With `delete_documents`: the source's live documents a legal hold preserves. |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring`… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `documents_withheld` | `bool` | True when the answer counts no document: a removal for good of a mirrored source's documents, whose counts are withheld, or a caller whose labels may hide a document of the namespace, since the removal reaches every copy, those the caller… |
 | `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
@@ -2614,7 +2614,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is not shared with the whole namespace, or one whose last sync pass did not end ok). |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring`… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `requeued` | `dict[str, int] \| None` | With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. |
 
 ## `knowledge.source.update`
@@ -2710,9 +2710,10 @@ Add items to a registered document source or remove them, change a gdrive source
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; empty on a request narrowed to an audience for a mirrored recording source or tracker source with member access. |
-| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring`… |
+| `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace judged by those the caller's labels let it read (a removal answers `retiring` and… |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
+| `counts_withheld` | `bool` | True where your labels may hide a document of the namespace, or could not be read, so a count over every document was not made: with `copies` `expiring`, whether the paused source holds a copy you can read, and any copy it holds is… |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, as the caller may see it (docs/features/knowledge.md#channels-per-viewer), with `documents`, `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
 | `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |

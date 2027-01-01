@@ -1,6 +1,7 @@
 """The reads of the served receipts that other modules call, each run by its statement
-of `server/memory/store/receipt_reads.py`: five of one item, which take the client, and
-the readers of every memory key of a namespace."""
+of `server/memory/store/receipt_reads.py`: five of one item, which take the client, the
+readers of every memory key of a namespace, and those of each row under some of its keys
+that the request reads."""
 
 from __future__ import annotations
 
@@ -167,12 +168,13 @@ async def broad_readers(
     served on at least `min_days` of those dates: each with its `item_key`, `readers`,
     `sessions` and `days`. The reads counted are the recall operations', the ones a
     served day is written for. Once they reach `limit` keys, a key counts only where a
-    live row the request's label scope admits holds it with a status of `statuses`."""
-    first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
+    live row the request's label scope admits holds it with a status of `statuses`. A
+    key's counts take the receipts of every row under it, so they choose keys and count
+    for no row (`row_readers`)."""
     return await receipt_reads.broad_readers(
         org,
         namespace,
-        since=datetime.combine(first_day, time.min),
+        since=_window_start(window_days),
         recall_ops=RECALL_OPS,
         min_readers=min_readers,
         min_days=min_days,
@@ -180,3 +182,42 @@ async def broad_readers(
         statuses=statuses,
         label=label_scope.without_requested(await label_scope.scope(org, [namespace])),
     )
+
+
+async def row_readers(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    window_days: int,
+    min_readers: int,
+    min_days: int,
+    limit: int,
+    statuses: Sequence[str],
+) -> list[dict[str, Any]]:
+    """The live rows under `keys`, stored under the namespace's own name with a status of
+    `statuses`, that the request's label scope admits and that at least `min_readers`
+    readers were served in the last `window_days` UTC dates, today among them, or that
+    were served on at least `min_days` of those dates, at most `limit` a slice of the keys:
+    each with its memory id as `id`, its identity and key, `readers`, `sessions` and
+    `days`. A recall read counts for the row whose version or search document its receipt
+    names, or one of whose versions holds its hash, so a row the scope leaves out adds no
+    reader to one it admits under the same key unless the two hold the same text."""
+    return await receipt_reads.row_readers(
+        org,
+        namespace,
+        keys,
+        since=_window_start(window_days),
+        recall_ops=RECALL_OPS,
+        min_readers=min_readers,
+        min_days=min_days,
+        limit=limit,
+        statuses=statuses,
+        label=label_scope.without_requested(await label_scope.scope(org, [namespace])),
+    )
+
+
+def _window_start(window_days: int) -> datetime:
+    """The first moment of the last `window_days` UTC dates, today among them."""
+    first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
+    return datetime.combine(first_day, time.min)

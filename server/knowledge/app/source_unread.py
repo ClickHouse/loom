@@ -43,6 +43,7 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_unread import (
     PERSON_REASON,
     PERSON_RULE,
+    REASONS,
     SUMMARY_KEY,
     Entry,
     Part,
@@ -283,12 +284,12 @@ async def answers(
     (`admin`), from their sync states `details` by name: the shared part, or, for a source
     whose every item is a private entry (`all_private`), `private_only` with nothing else,
     from its config and no read. A source whose copies carry their uploads' labels
-    (`passes.copies_labelled`) answers its listing alone, with no count, line or sampled
-    row, to a caller not `counted`, whose label scope may hide a document of the namespace
-    or could not be read (`source_passes.counts_decided`): a turn counts its items once,
-    for every reader. A
-    source whose summary or rows could not be read answers None, noted as
-    `unread_failed`."""
+    (`passes.copies_labelled`) answers a caller not `counted`, whose labels may hide a
+    document of the namespace or could not be read (`source_passes.counts_decided`), its
+    listing with no count, line or sampled row and every reason in `uncounted`, which a
+    client shows as not known rather than as nothing unread: a turn counts its items once,
+    for every reader. A source whose summary or rows could not be read answers None, noted
+    as `unread_failed`."""
     out: dict[str, KnowledgeSourceUnread | None] = {}
     for src in srcs:
         if not await admin(src):
@@ -304,6 +305,8 @@ async def answers(
             out[src.name] = None
             continue
         if withheld and view is not None:
-            view = KnowledgeSourceUnread(listing_id=view.listing_id, at=view.at)
+            view = KnowledgeSourceUnread(
+                listing_id=view.listing_id, at=view.at, uncounted=list(REASONS)
+            )
         out[src.name] = view
     return out

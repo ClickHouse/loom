@@ -221,11 +221,12 @@ its state and reason alone.
 ### Where else stale sections are counted
 
 - `knowledge.inspect` answers `anchors`: the namespace's documents with an anchor, its
-  anchors by state and channel, and its open marks by cause and state
+  anchors by state and channel, and the open marks you are served by cause and state
   (`"code.changed": 3`). `repositories` holds each repository you can read that its
-  documents are scoped to, with its check state, its open code marks in the namespaces you
-  can read and their last 30 UTC days (open, raised and cleared per day). Each listed
-  document carries its `anchors` and `marks`.
+  documents are scoped to, with its check state, the open code marks you are served in the
+  namespaces you can read and their last 30 UTC days (open, raised and cleared per day). A
+  mark on a document your labels hide counts nowhere. Each listed document carries its
+  `anchors` and `marks`.
 - `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
   an open mark that alarms (one whose open parts are all back to the text is left out),
   on a document of the namespace's own that the viewer's labels let them read, the oldest
@@ -235,7 +236,9 @@ its state and reason alone.
 - A document's stewardship item carries `open_marks` in every `stewardship.list`,
   `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, for a document
   the caller is listed an item of, and the weekly reminder counts `stale_sections` with
-  the age of the oldest, every open mark stored under the namespace's own name
+  the age of the oldest over the open marks of the namespace's own documents that every
+  reader of its inbox reads: none of a document that carries a removal entry whose rule
+  lapsed, or any entry past `label_removals_max`
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`

@@ -115,7 +115,6 @@ import {
   type SourceSwitches,
   type SyncTone,
   syncCountsWithheld,
-  turnCountsWithheld,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -376,11 +375,14 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  // Its turns count every document they read: to a caller whose labels may hide one the
-  // server withholds their counts, and its zeros are not counts.
-  const turnsWithheld = turnCountsWithheld(s);
-  const counts = turnsWithheld ? "" : syncCounts(s.sync);
-  const reasons = unconvertedDetail(s.sync.unconverted_reasons);
+  // The server sends a mirrored assignment's turn counts to no reader, and withholds those
+  // of a source whose turns count every document of the namespace, a shared one's or a
+  // namespace assignment's, from a caller whose labels may hide one (`syncCountsWithheld`):
+  // their zeros are no count, so no counts line is drawn.
+  const turnsWithheld = syncCountsWithheld(s);
+  const turnCounted = !(turnsWithheld || (assigned && s.access === "mirrored"));
+  const counts = turnCounted ? syncCounts(s.sync) : "";
+  const reasons = turnCounted ? unconvertedDetail(s.sync.unconverted_reasons) : "";
   // A recording source read by scope: where its listing stands, in days and users.
   const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
   // A source whose copies live in a mirror: whether media waits for the transcriber and
@@ -388,8 +390,9 @@ function SourceRow({
   const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
   // An assigned source read from a manifest of bucket objects: its rows by media type, and
   // how many their objects kept out. The counts line's tip says why.
-  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
-  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
+  const failed = assigned && turnCounted ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines =
+    assigned && turnCounted ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);

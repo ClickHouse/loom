@@ -24,15 +24,15 @@ person's kept version, which holds the kept version's id, keeps a turn only the 
 links, or loses one it links itself; one that judges a memory by the key the step takes, so
 a turn that a link, or one held for retry, of a memory another agent's key it leaves holds
 too, in the shadow or in its target, names goes, or that reads those ids one slice at a
-time; one that lets a retired link keep a turn, or takes one a link written again since
-keeps; under the Postgres authority, one that takes a turn a key whose head a revision moved
-off the reach links, or that reads the turns before the heads of every namespace went; a
-step that takes the facts before the turns, or the reached chunks before the turns, so a
-rerun no longer finds them, or the turns before the chunks that copy them, whose user a
-person erasure reads from the turn; one that binds every session of the turns to one
-parameter; a census that misses a turn beside a reached fact stored after the step; a step
-or census that, under a profile that joins with nulls, misses a turn only a reached chunk
-names.
+time; one that lets a retired link keep a turn, or takes one a link written again since, or
+in the second its retirement is dated, keeps; under the Postgres authority, one that takes a
+turn a key whose head a revision moved off the reach links, or that reads the turns before
+the heads of every namespace went; a step that takes the facts before the turns, or the
+reached chunks before the turns, so a rerun no longer finds them, or the turns before the
+chunks that copy them, whose user a person erasure reads from the turn; one that binds every
+session of the turns to one parameter; a census that misses a turn beside a reached fact
+stored after the step; a step or census that, under a profile that joins with nulls, misses
+a turn only a reached chunk names.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -53,7 +53,7 @@ from server.erasure.store.mutations import recorded_scope
 from server.memory.app import derived_erasure, labels, projection_failures
 from server.memory.app.labels import Reached
 from server.memory.store import apart_turns, redaction
-from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl, run, view
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -645,6 +645,54 @@ async def test_a_retired_link_keeps_no_turn(ch: KeptCH, *, linked_again: bool) -
     )
     assert chunks == [2, 3]
     assert await _residue(row) == {}
+
+
+class _Unmerged:
+    """A client whose read runs in one clickhouse-local process over the kept tables after
+    `versions` of k2's link to turn 5, each in a part of its own with merges stopped, on one
+    thread, which meets the parts in the order they were written."""
+
+    def __init__(self, path: Path, versions: list[tuple[str, str | None]]) -> None:
+        self.path = path
+        self.writes = [
+            "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+            f" evidence_id, created_at, tombstoned_at) VALUES ('o', '{SHADOW}', 'k2',"
+            f" '{_id(2)}', '{_id(5)}', '{created}',"
+            f" {'NULL' if tombstoned is None else repr(tombstoned)})"
+            for created, tombstoned in versions
+        ]
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        stop = "SYSTEM STOP MERGES loom.memory_belief_sources"
+        return run([stop, *self.writes], sql, params, path=self.path, settings={"max_threads": 1})
+
+
+# The link as first written, and the second its tombstone is dated.
+_LINKED, _TIE = ("2026-01-01 00:00:00", None), "2026-01-01 00:00:01"
+
+
+@pytest.mark.parametrize(
+    ("versions", "taken"),
+    [
+        ([_LINKED, (_TIE, _TIE)], True),
+        ([_LINKED, (_TIE, None), (_TIE, _TIE)], False),
+        ([_LINKED, (_TIE, _TIE), (_TIE, None)], False),
+    ],
+    ids=["retired", "tombstone_last", "live_last"],
+)
+async def test_a_link_written_again_in_its_retirement_second_keeps_its_turn(
+    ch: KeptCH, versions: list[tuple[str, str | None]], *, taken: bool
+) -> None:
+    """k2's link to turn 5, which a reached chunk copies, written again in the second its
+    retirement's tombstone is dated (`apart_turns.retire_links_of` dates it a second above
+    the link), reads as live before a merge (`link_rows.TIE_TO_LIVE`), whichever of the two
+    rows was written last, and so whichever the read meets first, and keeps turn 5, since
+    an erased turn cannot come back. Retired alone, the link keeps none."""
+    named = await steps_labels.reached_turns(
+        "o", SHADOW, (REACHED,), (), None, target=None, ch=cast(Any, _Unmerged(ch.path, versions))
+    )
+    assert (_id(5) in named) is taken
+    assert _id(1) in named
 
 
 def _postgres(

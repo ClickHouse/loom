@@ -36,12 +36,18 @@ from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import decision_mining, mining_view, served_counts
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
+from server.knowledge.domain.assigned_source import (
+    assigned_prefix,
+    assigned_uri,
+    decode_assigned_source,
+)
+from server.knowledge.domain.source_unread import REASONS
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import revocation_queue
@@ -80,6 +86,8 @@ DETAIL: dict[str, Any] = {
     "absent_held": 5,
     "copies": 40,
     "failed_reasons": {"timeout": 1},
+    # The field profile changed, and the share guard's hold keeps the mark set.
+    "profile_changed": {"from": "", "at": "2026-03-01T11:00:00+00:00"},
     "listing": {
         "started_at": "2026-03-01T11:00:00+00:00",
         "ended_at": "2026-03-01T12:00:00+00:00",
@@ -178,7 +186,7 @@ def _with_turn(registry: _Registry) -> str:
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_turns_counts_go_only_to_a_reader_every_copy_is_served(
+def test_a_turns_counts_go_only_to_a_reader_whose_labels_hide_no_document(
     registry: _Registry, worlds: _Worlds, hidden: bool
 ) -> None:
     source_id = _with_turn(registry)
@@ -197,10 +205,11 @@ def test_a_turns_counts_go_only_to_a_reader_every_copy_is_served(
             sync.copies,
             sync.checks_held_total,
             [h.source_uri for h in sync.checks_held],
+            sync.profile_changed,
             (progress.scope, progress.documents_done, progress.documents_total_estimate),
         )
         if hidden:
-            assert counted == (0, 0, 0, 0, {}, {}, 0, 0, 0, [], ("admitted", None, None))
+            assert counted == (0, 0, 0, 0, {}, {}, 0, 0, 0, [], False, ("admitted", None, None))
         else:
             assert counted == (
                 9,
@@ -213,6 +222,7 @@ def test_a_turns_counts_go_only_to_a_reader_every_copy_is_served(
                 40,
                 1,
                 [HELD_URI],
+                True,
                 ("all", 9, 12),
             )
         # The zeros are marked as no count.
@@ -315,11 +325,12 @@ def _passes_recorded(monkeypatch: pytest.MonkeyPatch, source_id: str) -> None:
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_passes_counts_and_rate_go_only_to_a_reader_every_copy_is_served(
+def test_a_passes_counts_and_rate_go_only_to_a_reader_whose_labels_hide_no_document(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
-    """Fails when a reader whose scope may hide a copy is answered the counts of the
-    source's last good pass or its write rate: a pass counted every copy once."""
+    """Fails when a reader whose labels may hide a document of the namespace is answered
+    the counts of the source's last good pass or its write rate: a pass counted every copy
+    once."""
     source_id = _with_turn(registry)
     worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
     worlds.enter(hidden)
@@ -399,11 +410,12 @@ def _unread(registry: _Registry, too_large: int = 2) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_listings_unread_counts_go_to_an_admin_only_where_every_copy_is_served(
+def test_a_listings_unread_counts_go_to_an_admin_whose_labels_hide_no_document(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
     """The items a full listing could not read are turn counts too: a namespace admin
-    whose scope may hide a copy is answered the listing with none of them."""
+    whose labels may hide a document of the namespace is answered the listing with none
+    of them, every reason uncounted, which no client reads as nothing unread."""
     source_id = _with_turn(registry)
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(DETAIL | _unread(registry))}
     worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
@@ -414,7 +426,7 @@ def test_a_listings_unread_counts_go_to_an_admin_only_where_every_copy_is_served
         assert unread is not None and unread.listing_id == "turn-1"
         counted = (unread.counts, unread.uncounted, unread.items)
         if hidden:
-            assert counted == ({}, [], [])
+            assert counted == ({}, list(REASONS), [])
         else:
             assert {k: unread.counts.get(k) for k in ("too_large", "acl_stale")} == {
                 "too_large": 2,
@@ -482,12 +494,12 @@ def _roles_from_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
-def test_a_turns_access_counts_go_to_an_admin_only_where_every_copy_is_served(
+def test_a_turns_access_counts_go_to_an_admin_whose_labels_hide_no_document(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
     """The documents a turn could not store for want of an access list, and those its
-    worker kept back, are turn counts: a namespace admin whose scope may hide a copy is
-    answered none of them."""
+    worker kept back, are turn counts: a namespace admin whose labels may hide a document
+    of the namespace is answered none of them."""
     _assign()
     counts = {**DETAIL["counts"], "access_missing": 2, "acl_stale": 1, "withheld_n1": 3}
     registry.states["notes"] = {
@@ -512,8 +524,8 @@ async def _listed(caller: Any) -> Any:
 def test_a_removal_answers_no_count_to_a_caller_whose_scope_may_hide_a_copy(
     registry: _Registry, worlds: _Worlds, hidden: bool
 ) -> None:
-    """Fails when a removal answers a caller whose scope may hide a copy a count of the
-    copies it leaves, or `none` for copies it is served none of."""
+    """Fails when a removal answers a caller whose labels may hide a document of the
+    namespace a count of the copies it leaves, or `none` for copies it is served none of."""
     source_id = _assign().source_id
     registry.put(source_id, "page-1")
     worlds.removed[assigned_uri(source_id, "page-1")] = (ENTRY,) if hidden else ()
@@ -552,13 +564,66 @@ def test_a_restorable_removal_withholds_what_its_bounded_retirement_leaves(
 def test_a_pause_answers_the_copies_its_caller_is_served(
     registry: _Registry, worlds: _Worlds, hidden: bool
 ) -> None:
+    """Fails when a pause tells a caller whose labels may hide a document of the namespace
+    whether the source holds a copy it is served: such a caller is answered `expiring`
+    with the two times and no count read, marked `counts_withheld`, whatever it is served;
+    a caller they hide none of is answered by the copies it is served."""
     source_id = _assign().source_id
     registry.put(source_id, "page-1")
     worlds.removed[assigned_uri(source_id, "page-1")] = (ENTRY,) if hidden else ()
     worlds.enter(hidden)
     out = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
-    assert out.copies == ("none" if hidden else "expiring")
-    assert bool(out.copies_delete_at) is not hidden
+    assert (out.copies, out.counts_withheld, bool(out.copies_delete_at)) == (
+        "expiring",
+        hidden,
+        True,
+    )
+    # With no copy, a caller they hide none of is answered `none`; the pause again writes
+    # nothing and answers as the first did.
+    registry.documents.clear()
+    again = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
+    assert (again.copies, again.counts_withheld) == (
+        ("expiring", True) if hidden else ("none", False)
+    )
+
+
+def test_a_pause_whose_label_scope_cannot_be_read_is_stored_and_answers_no_count(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pause whose caller's label scope cannot be read refuses, or answers an
+    error once it is stored, so that a retry, which writes nothing, fails again: it decides
+    before the insert (`served_counts.counts_whole`) and answers `expiring` with the two
+    times and no count, marked `counts_withheld`, noting `label_scope_unread`."""
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1")
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("the label state did not answer")
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    host = principal("admin", subject=HOST, namespaces=(HOME,))
+
+    async def pause() -> tuple[Any, list[str]]:
+        degradations.begin()
+        with acting_as(host):
+            out = await source_ops.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(org=ORG, namespace=HOME, name="notes", paused=True)
+            )
+        return out, degradations.current()
+
+    # The pause, then its retry, which writes nothing.
+    for _ in range(2):
+        out, notes = asyncio.run(pause())
+        assert (out.copies, out.counts_withheld, bool(out.copies_delete_at)) == (
+            "expiring",
+            True,
+            True,
+        )
+        assert [n.split(":")[0] for n in notes if "label_scope_unread" in n] == [
+            "knowledge.source.update"
+        ]
+        config, _items = decode_assigned_source(registry.rows["notes"])
+        assert config.paused is True
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
@@ -634,8 +699,9 @@ def test_an_acknowledgements_count_is_of_the_copies_its_caller_is_served(
 def test_the_catalogues_progress_names_no_figure_where_a_copy_may_be_hidden(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
-    """Fails when a caller whose scope may hide a copy is answered the card's count of an
-    assigned source's copies, which counts every copy, as its admitted figure."""
+    """Fails when a caller whose labels may hide a document of the namespace is answered
+    the card's count of an assigned source's copies, which counts every copy, as its
+    admitted figure."""
     from server.knowledge.app import source_passes
 
     async def no_records(_migration: int) -> bool:
@@ -723,10 +789,10 @@ def test_under_one_scope_a_hidden_copy_changes_no_answer(
 
     shown = (0, 0, 0, 0, (None, None, None), None, (None, None, None), ("admitted", None))
     # The admin alone is answered the listing, with no count of it.
-    assert answers == [(*shown, None, True)] * 2 + [(*shown, ({}, []), True)] * 2
+    assert answers == [(*shown, None, True)] * 2 + [(*shown, ({}, list(REASONS)), True)] * 2
     assert asyncio.run(exposed()).counted == 1
     paused = _set_paused(True, principal("admin", subject=HOST, namespaces=(HOME,)))
-    assert paused.copies == "expiring"
+    assert (paused.copies, paused.counts_withheld) == ("expiring", True)
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])

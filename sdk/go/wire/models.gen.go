@@ -16492,6 +16492,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Copies            *string                                       `json:"copies,omitempty"`
 	CopiesWithheldAt  *string                                       `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt    *string                                       `json:"copies_delete_at,omitempty"`
+	CountsWithheld    *bool                                         `json:"counts_withheld,omitempty"`
 	Channels          *[]KnowledgeSourceChannel                     `json:"channels,omitempty"`
 	BackfillDays      Optional[int64]                               `json:"backfill_days,omitempty"`
 	ReadFloorDays     Optional[int64]                               `json:"read_floor_days,omitempty"`
@@ -23733,6 +23734,7 @@ type NamespaceFindingsHistoryOutput struct {
 	Codes          []StoredFindingCode `json:"codes"`
 	Days           []StoredFindingDay  `json:"days"`
 	NotShown       []string            `json:"not_shown"`
+	CountsWithheld *bool               `json:"counts_withheld,omitempty"`
 }
 
 // NamespaceGetInput is the request to namespace.get.

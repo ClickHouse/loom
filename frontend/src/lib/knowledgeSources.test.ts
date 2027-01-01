@@ -117,7 +117,7 @@ import {
   sourceActions,
   syncBadge,
   syncCountsWithheld,
-  turnCountsWithheld,
+  SHARED_SYNC_COUNTS_WITHHELD,
   SYNC_COUNTS_WITHHELD,
   SYNC_COUNTS_WITHHELD_BADGE,
   syncCounts,
@@ -756,17 +756,9 @@ describe("a held retirement", () => {
     expect(syncCountsWithheld(entry)).toBe(false);
   });
 
-  // Fails when a row shows the zeros a withheld turn answers, of an assigned or a shared
-  // source, as counts, or hides the counts of a source whose copies live in a mirror.
-  it("a withheld turn's counts are an assigned or a shared source's", () => {
-    const assigned = {
-      kind: "mcp",
-      worker_subject: "sa:fleet:scout",
-      managed_by: "sa:host-control",
-      credential_mode: "worker",
-      access: "namespace",
-      counts_withheld: true,
-    };
+  // Fails when a shared source's withheld turn reads as counted, as "Synced", or with a tip
+  // about retirements it cannot hold, or a mirrored source's counts read as withheld.
+  it("a shared source's withheld turn is withheld too, with its own tip", () => {
     const shared = {
       kind: "slack",
       worker_subject: "",
@@ -774,12 +766,18 @@ describe("a held retirement", () => {
       credential_mode: "shared",
       access: "namespace",
     };
-    expect(turnCountsWithheld(assigned)).toBe(true);
-    expect(turnCountsWithheld({ ...shared, counts_withheld: true })).toBe(true);
+    expect(syncCountsWithheld({ ...shared, counts_withheld: true })).toBe(true);
     // Counted, a mirrored source's and an older server's entry.
-    expect(turnCountsWithheld({ ...shared, counts_withheld: false })).toBe(false);
-    expect(turnCountsWithheld({ ...shared, access: "mirrored", counts_withheld: true })).toBe(false);
-    expect(turnCountsWithheld(shared)).toBe(false);
+    expect(syncCountsWithheld({ ...shared, counts_withheld: false })).toBe(false);
+    expect(syncCountsWithheld({ ...shared, access: "mirrored", counts_withheld: true })).toBe(false);
+    expect(syncCountsWithheld(shared)).toBe(false);
+    const zeros = { ...HELD, absent_held: 0, copies: 0 };
+    expect(syncBadge(zeros, "shared", 0, "", { countsWithheld: true })).toEqual({
+      text: SYNC_COUNTS_WITHHELD_BADGE,
+      tone: "muted",
+      tip: SHARED_SYNC_COUNTS_WITHHELD,
+    });
+    expect(SHARED_SYNC_COUNTS_WITHHELD).not.toContain("retirement");
   });
 
   // Fails when the Sources toggle counts an entry whose row draws no held line (a source
@@ -816,7 +814,8 @@ describe("a held retirement", () => {
     const zeros = { absent_held: 0, copies: 0 };
     expect(acceptAbsentTitle(zeros, true)).toBe("Accept the loss of the documents the source no longer lists?");
     const said = acceptAbsentDescription("notes", zeros, true);
-    expect(said).toContain("Your labels may hide some documents of notes");
+    expect(said).toContain("Your labels may hide a document of this namespace, or could not be read");
+    expect(said).toContain("past the share guard, whether or not a retirement is held now");
     expect(said).not.toMatch(/\b0\b/);
   });
 });
@@ -2923,7 +2922,7 @@ describe("copiesWords", () => {
     );
     expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
     expect(copiesWords({ copies: "purging" })).toBe("Its copies are being deleted for good.");
-    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("No copy you can read is stored for this source.");
     expect(copiesWords({ copies: "" }, "pause")).toBe("");
     expect(copiesWords({})).toBe("");
     expect(copiesWords({ copies: "archived" })).toBe("archived");

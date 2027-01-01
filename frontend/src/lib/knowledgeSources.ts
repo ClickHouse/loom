@@ -3724,28 +3724,26 @@ export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held"
 
 /** The badge of a source that synced but whose sync counts the server withheld. */
 export const SYNC_COUNTS_WITHHELD_BADGE = "Counts withheld";
-/** Why: the caller's labels may hide some of the source's documents. */
+/** Why: the caller's labels may hide a document of the namespace, or could not be read. */
 export const SYNC_COUNTS_WITHHELD =
-  "The last sync ended. Your labels may hide some of this source's documents, so its counts are not shown, nor whether it holds a retirement.";
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so this source's counts are not shown, nor whether it holds a retirement.";
 
-/** Whether the server withheld an assigned source's sync counts from the caller: a source
- *  assigned with namespace access whose entry says `counts_withheld`. Its turn counts and
- *  `absent_held` then read 0, which is no count. */
+/** Why, for a shared source, whose turn's note and cut are withheld with its counts. */
+export const SHARED_SYNC_COUNTS_WITHHELD =
+  "The last sync ended. Your labels may hide a document of this namespace, or could not be read, so what it counted, and any note it left, is not shown.";
+
+/** Whether the server withheld what a source's turns counted from the caller: a source
+ *  whose turns count every document of the namespace, a shared one's or one assigned with
+ *  namespace access (`takesRetention`), whose entry says `counts_withheld`. Its turn counts
+ *  and `absent_held` then read 0, which is no count. */
 export function syncCountsWithheld(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by"> &
-    Partial<Pick<KnowledgeSource, "access" | "counts_withheld">>,
+    Partial<Pick<KnowledgeSource, "access" | "credential_mode" | "counts_withheld">>,
 ): boolean {
-  return isAssignedSource(s) && s.access === "namespace" && s.counts_withheld === true;
-}
-
-/** Whether the server withheld what a source's turns counted from the caller: an assigned
- *  source's (`syncCountsWithheld`), or a shared one's (`takesControls`), whose turns count
- *  every document of the namespace. Its sync counts then read 0, which is no count. */
-export function turnCountsWithheld(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "credential_mode" | "access"> &
-    Partial<Pick<KnowledgeSource, "counts_withheld">>,
-): boolean {
-  return syncCountsWithheld(s) || (takesControls(s) && s.counts_withheld === true);
+  return (
+    s.counts_withheld === true &&
+    takesRetention({ ...s, access: s.access ?? "", credential_mode: s.credential_mode ?? "" })
+  );
 }
 
 /** What an assigned source's row says while a retirement is held: how many documents its
@@ -3948,8 +3946,12 @@ export function syncBadge(
       if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
       if (sync.error) return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
       // The server withheld the turn's counts (`syncCountsWithheld`): its 0 held is no
-      // count, and a held retirement may keep copies in search.
-      if (countsWithheld) return { text: SYNC_COUNTS_WITHHELD_BADGE, tone: "muted", tip: SYNC_COUNTS_WITHHELD };
+      // count, and a held retirement may keep copies in search. A shared source holds no
+      // retirement, and the note or cut its turn left is withheld with its counts.
+      if (countsWithheld) {
+        const tip = credentialMode === "shared" ? SHARED_SYNC_COUNTS_WITHHELD : SYNC_COUNTS_WITHHELD;
+        return { text: SYNC_COUNTS_WITHHELD_BADGE, tone: "muted", tip };
+      }
       // The turn ended ok and wrote no error, and copies of documents the source no
       // longer lists stay in search: the row must not read "Synced".
       const held = absentHeldLine(sync);
@@ -7175,7 +7177,7 @@ export function sourceActions(
     KnowledgeSource,
     "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
   > &
-    Partial<Pick<KnowledgeSource, "access" | "counts_withheld">>,
+    Partial<Pick<KnowledgeSource, "access" | "credential_mode" | "counts_withheld">>,
   caller: SourceCaller,
 ): SourceAction[] {
   const kind = workerKind(s);
@@ -7241,7 +7243,7 @@ export function acceptAbsentDescription(
   countsWithheld = false,
 ): string {
   if (countsWithheld)
-    return `Your labels may hide some documents of ${name}, so how many copies its last full listing no longer names is not shown. Accepting requests a full sync that retires every copy the source no longer lists, if a retirement is held. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
+    return `Your labels may hide a document of this namespace, or could not be read, so how many copies the last full listing of ${name} no longer names is not shown. Accepting lets the next full sync retire every copy its listing no longer names, past the share guard, whether or not a retirement is held now. Retired copies leave search. If the source lists a document again, a later sync imports it again.`;
   const held = sync.absent_held ?? 0;
   const copies = sync.copies ?? 0;
   const lost = copies > 0 ? `${held} of its ${copies} documents` : documentsWord(held);
@@ -7272,7 +7274,7 @@ const COPIES_WORDS = new Map([
   ["retiring", "Its stored copies will be removed."],
   // A removed rolling source's: its terms keep no copy once it is removed.
   ["purging", "Its copies are being deleted for good."],
-  ["none", "Nothing is stored for this source."],
+  ["none", "No copy you can read is stored for this source."],
 ]);
 
 /** What a call did to a worker source's stored copies, from the server's word alone:

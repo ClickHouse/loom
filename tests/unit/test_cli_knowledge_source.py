@@ -977,10 +977,10 @@ def test_list_names_an_assigned_source_whose_counts_are_withheld_and_no_held_fig
     answer_every_call(monkeypatch, 200, answer)
     assert run_source(["list", "--namespace", "team docs", "--org", "acme"]) == 0
     assert capsys.readouterr().err.splitlines() == [
-        "COUNTS WITHHELD wiki notes: your labels may hide some of its documents, so its sync "
-        "counts are not shown, nor whether it holds a retirement. If it does, accept the "
-        "loss: loom knowledge source sync-now --namespace 'team docs' --name 'wiki notes' "
-        "--accept-absent --server-url http://x --org acme"
+        "COUNTS WITHHELD wiki notes: your labels may hide a document of the namespace, or "
+        "could not be read, so its sync counts are not shown, nor whether it holds a "
+        "retirement. If it does, accept the loss: loom knowledge source sync-now --namespace "
+        "'team docs' --name 'wiki notes' --accept-absent --server-url http://x --org acme"
     ]
 
 
@@ -1071,7 +1071,7 @@ EXPIRING = (
         ({"copies": "retiring"}, "Its stored copies will be removed."),
         # A removed rolling source's: its terms keep none once it is removed.
         ({"copies": "purging"}, "Its copies are being deleted for good."),
-        ({"copies": "none"}, "Nothing is stored for this source."),
+        ({"copies": "none"}, "No copy you can read is stored for this source."),
         # A word a later server sends is printed as sent; an empty one prints nothing.
         ({"copies": "archived"}, "archived"),
         ({"copies": ""}, ""),
@@ -1498,6 +1498,22 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
         "wiki         2026-12-02T09:30:00+00:00  none",
         "shares       —                          not shown: every item of the source is private",
     ]
+
+
+def test_list_unread_names_a_listing_whose_counts_are_withheld_unknown_never_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the listing of an assigned source whose counts the server withheld from
+    the caller, which names every reason uncounted, reads as one that missed nothing."""
+    from server.knowledge.domain.source_unread import REASONS
+
+    withheld = {"listing_id": "pass-1", "at": "2026-12-01T09:30:00+00:00", "counts": {}}
+    withheld["uncounted"] = list(REASONS)
+    answer_every_call(monkeypatch, 200, {"sources": [{"name": "notes", "unread": withheld}]})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
+    _, row = capsys.readouterr().out.splitlines()
+    assert row.split()[:2] == ["notes", "2026-12-01T09:30:00+00:00"]
+    assert row.split(None, 2)[2] == ", ".join(f"{r}=unknown" for r in REASONS)
 
 
 def test_list_presentable_prints_each_observed_source_with_your_state_and_the_notice(

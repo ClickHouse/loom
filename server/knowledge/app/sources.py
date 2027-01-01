@@ -1773,10 +1773,11 @@ def assigned_full_interval(src: KnowledgeSource) -> int:
 
 # What a reader is not shown of an assigned source's sync, with its held puts
 # (`_withhold_turn_counts`): the counts of its turns and of its copies, which a turn
-# records once for every copy. Of a mirrored assignment they describe documents only the
-# readers each copy's list admits may know of, as a native mirrored source's counts are
-# shown to none, and of a namespace assignment copies that may carry a removal entry the
-# reader does not hold (`source_passes.counts_decided`).
+# records once for every copy, and `profile_changed`, which a retirement the share guard
+# holds over every copy keeps set. Of a mirrored assignment they describe documents only
+# the readers each copy's list admits may know of, as a native mirrored source's counts
+# are shown to none, and of a namespace assignment copies that may carry a removal entry
+# the reader does not hold (`source_passes.counts_decided`).
 _TURN_COUNTS = (
     "documents_seen",
     "changed",
@@ -1795,6 +1796,7 @@ _TURN_COUNTS = (
     "links_refused",
     "facets_dropped",
     "pending_transcription",
+    "profile_changed",
     *schedule.OBJECT_COUNTS,
 )
 # The held puts' fields (`domain.checks_held_shown`): each names its copy's address.
@@ -1877,14 +1879,15 @@ def _withhold_unserved(
     """Withhold what the turns counted of each source of `found` that `uncounted` names
     (`_uncounted`: one whose counts every reader may see, where the caller's label scope
     may hide a document of the namespace or could not be read), and mark its entry
-    `counts_withheld`: the block's zeros are no count, nor are the access counts, the
-    progress figures, the mining counts and the unread counts left out for such a caller.
-    Of a source whose copies carry their uploads' labels, the turn counts and held puts
-    (`_withhold_turn_counts`); of a shared namespace source, every field its turns derived
-    from the documents they read (`_withhold_shared_fields`). The counts were recorded
-    once, for every copy, so no count can be made again for the caller: it is shown none,
-    as for a mirrored assignment. Runs before the fills a block takes after its turn's
-    fields (revocation, held values, governance), which decide for themselves."""
+    `counts_withheld`, which says that the block's zeros are no count and that its access
+    counts, progress figures, mining counts and unread counts are withheld too. Of a
+    source whose copies carry their uploads' labels, the turn counts, held puts and
+    `profile_changed` (`_withhold_turn_counts`); of a shared namespace source, every field
+    its turns derived from the documents they read (`_withhold_shared_fields`). The counts
+    were recorded once, for every copy, so no count can be made again for the caller: it
+    is shown none, as for a mirrored assignment. Runs before the fills a block takes after
+    its turn's fields (revocation, held values, governance), which decide for
+    themselves."""
     for src, entry in zip(found, entries, strict=True):
         if src.name not in uncounted:
             continue
@@ -1967,15 +1970,12 @@ def _shown_sync(
 
 
 async def _count_withheld(
-    org: str,
-    namespace: str,
-    found: list[KnowledgeSource],
-    entries: list[KnowledgeSourceEntry],
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
-    """The withheld copies of each listed source's sync block as the caller is served
-    them: of every source whose copies are withheld, `copies_withheld` counts the live
-    copies it holds that the caller's scope of the namespace serves, one statement for
-    each 500 of them (`count_copies_by_source`), and none when no source is withheld."""
+    """Set `copies_withheld` of every listed source whose copies are withheld to the
+    live copies it holds that the caller's scope of the namespace serves: one statement
+    for each 500 of them (`count_copies_by_source`), and none when no source is
+    withheld."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -2498,14 +2498,14 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
 
 async def _sources_and_states(
     org: str, namespace: str
-) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]]]:
+) -> tuple[list[KnowledgeSource], dict[str, dict[str, str]], dict[str, exclusion_store.StoredList]]:
     """The namespace's sources and their sync states, both read sequentially: a list that
     follows the caller's own change of a source, as the dashboard's does, holds the items
-    and channels that change stored."""
+    and channels that change stored. Then each source's stored exclusion list, by name."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
         states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
-    return found, states
+    return found, states, await exclusion_store.read(org, namespace, [s.name for s in found])
 
 
 async def handle_knowledge_source_list(
@@ -2516,8 +2516,7 @@ async def handle_knowledge_source_list(
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
         return await presenters.list_presentable(input)
-    found, states = await _sources_and_states(input.org, input.namespace)
-    lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
+    found, states, lists = await _sources_and_states(input.org, input.namespace)
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
@@ -2621,8 +2620,8 @@ async def handle_knowledge_source_list(
             )
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
-    _withhold_unserved(found, entries, uncounted)
     await _count_withheld(input.org, input.namespace, found, entries)
+    _withhold_unserved(found, entries, uncounted)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -3390,13 +3389,15 @@ async def handle_knowledge_source_inspect(
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
         # One decision for every count of every document inspect makes: the governance
-        # view's, the turn times' and a namespace assignment's turn counts.
+        # view's, the turn times', a namespace assignment's turn counts and the
+        # retirements.
         counted = await _counts_decided(
             src.org,
             src.namespace,
             domain.retention_governed(src)
             or (details and _turn_timed(src))
-            or copies_labelled(src),
+            or copies_labelled(src)
+            or await _retirements_read(src, viewer),
             op="knowledge.source.inspect",
         )
         with sequential_reads():
@@ -3974,6 +3975,12 @@ async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOu
     output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
 
 
+async def _retirements_read(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether inspect reads `src`'s retirements (`_fill_retirements`): for an admin of its
+    namespace, of a source whose copies live in the namespace."""
+    return src.access not in domain.MIRROR_ACCESS and await viewer.admin(src)
+
+
 async def _fill_retirements(
     src: KnowledgeSource,
     output: KnowledgeSourceInspectOutput,
@@ -3984,11 +3991,16 @@ async def _fill_retirements(
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); never for a mirrored or observed source, whose counts would tell of copies the
-    caller may not read, nor where the read does not count over every document of the
-    namespace (`counted` False): the retirements and the last listing's count and digest
-    take every document the source's turns retired or listed, a hidden one's included.
-    Anyone else, a read narrowed to an audience and a failed read leave None."""
-    if src.access in domain.MIRROR_ACCESS or not counted or not await viewer.admin(src):
+    caller may not read (`_retirements_read`). The retirements and the last listing's
+    count and digest take every document the source's turns retired or listed, a hidden
+    one's included, whatever the source's kind, so where the read does not count over
+    every document of the namespace (`counted` False) they are left None and the answer
+    says so (`counts_withheld`). Anyone else, a read narrowed to an audience and a failed
+    read leave None."""
+    if not await _retirements_read(src, viewer):
+        return
+    if not counted:
+        output.counts_withheld = True
         return
     name, days = src.name, RETIREMENT_WINDOW_DAYS
     try:
@@ -5441,7 +5453,10 @@ async def _set_derivation(
     )
     derivation = await item_derive.set_derivation(src, action, counted=counted)
     return KnowledgeSourceUpdateOutput(
-        name=src.name, derivation=derivation, **await card_update_registration(src)
+        name=src.name,
+        derivation=derivation,
+        counts_withheld=domain.served(src) and not counted,
+        **await card_update_registration(src),
     )
 
 
