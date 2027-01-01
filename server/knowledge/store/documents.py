@@ -48,6 +48,7 @@ from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.listed_names import quoted_names
 from server.core.naming import (
+    every_key_name,
     is_mirror_name,
     is_reserved_name,
     is_shadow,
@@ -650,28 +651,27 @@ async def served_tags(
     *,
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
-    """{address: tags} of `source_uris` under `scope`, a request's label scope of one
-    target (any other raises `ValueError`): every tag of the versions, a deleted one
-    included, of the names at each address that decide whether a read under that scope
-    withholds the document it serves. The first is the name whose head the read serves,
-    as `source_claims.served_document` picks it: of the target and the derived shadows
-    the scope reads, the name whose head (`FINAL`) the condition admits, a live head
-    before a deleted one, then the newest, then the target's. The second is the target,
-    whenever the condition admits its head, a deleted one included: a document a labelled
-    revision moved into the shadow is still the target's document. A name whose head the
-    scope hides gives none of its versions a say. The target's tags are every version's,
-    an older one the scope hides included, as `tags_of` takes them; a shadow's are those
-    of the versions the condition admits: a version there it hides, of a label set the
-    caller does not read or carrying a removal they do not hold, is never served to them.
-    The heads judged are those ClickHouse holds, as the statements that leave held
-    addresses out read them, and under the Postgres authority the authority's heads as
-    well (`_said_by_authority`): a name either gives a say has one, and each head the
-    authority's judgement picks adds its own tags. So a revision committed but not
-    published yet withholds what its own tags and the versions ClickHouse holds of the
-    names it gives a say withhold, and what the head it replaces withholds. An address
-    with no head the scope admits is absent. One statement for each list of addresses a
-    parameter carries; it reads every row of the scope's names in its range twice, hidden
-    ones included, and under the Postgres authority each name's heads are read before it."""
+    """{address: tags} of `source_uris` under `scope`, a request's label scope of one target
+    (any other raises `ValueError`): every tag of the versions, a deleted one included, of
+    the names at each address that decide whether a read under that scope withholds the
+    document it serves. The first is the name of the head the condition admits: of the
+    target and the derived shadows the scope reads, the name whose head (`FINAL`) the
+    condition admits, a live head before a deleted one, then the newest, then the target's.
+    The second is the target, whenever the condition admits its head, a deleted one
+    included: a document a labelled revision moved into the shadow is still the target's
+    document. A name whose head the scope hides gives none of its versions a say. The
+    target's tags are every version's, an older one the scope hides included, as `tags_of`
+    takes them; a shadow's are those of the versions the condition admits: a version there
+    it hides, of a label set the caller does not read or carrying a removal they do not
+    hold, is never served to them. The heads judged are those ClickHouse holds, as the
+    statements that leave held addresses out read them, and under the Postgres authority the
+    authority's heads as well (`_said_by_authority`): a name either gives a say has one, and
+    each head the authority's judgement picks adds its own tags. So a revision committed but
+    not published yet withholds what its own tags and the versions ClickHouse holds of the
+    names it gives a say withhold, and what the head it replaces withholds. An address with
+    no head the scope admits is absent. One statement for each list of addresses a parameter
+    carries; it reads every row of the scope's names in its range twice, hidden ones
+    included, and under the Postgres authority each name's heads are read before it."""
     if scope.targets is None or len(scope.targets) != 1:
         shown = "every name" if scope.targets is None else quoted_names(scope.targets)
         raise ValueError(f"served_tags reads one target's names, not {shown or 'other names'}")
@@ -692,8 +692,8 @@ async def served_tags(
         # the target counts, hidden ones included.
         keys = label_scope.key_sql(scope, params)
         params["pairs"] = len(part) * len(params[label_scope.names_param()])
-        # Each name's head is judged after FINAL resolves it: the name served (the
-        # target's on a tie, as `served_document` picks), and the target when admitted.
+        # Each name's head is judged after FINAL resolves it: the name whose admitted head
+        # is live, else the newest (the target's on a tie), and the target when admitted.
         # The outer read takes every version of the target there and the versions of a
         # shadow the condition admits, by name, marking those of the names judged here;
         # the loop below keeps those and the names the authority's heads judge.
@@ -982,10 +982,10 @@ async def _by_label(
     row is judged by; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`), read uncounted in a request.
     With `deleted_heads`, under both names too, less a person's kept version `scope` does
-    not admit (`label_scope.holds_kept` over its entries), which decides nothing, as
-    `restore._served_row` judges it; a source is kept only where `scope` keeps its newest
-    row under `namespace`, if it has one, and one of the rows both names judge it by, and
-    its row under `namespace` is what it keeps.
+    not admit, which decides nothing (`label_scope.decides`), as `source_claims.judged_head`
+    judges it; a source is kept only where `scope` keeps its newest row under `namespace`,
+    if it has one, and one of the rows both names judge it by, and its row under
+    `namespace` is what it keeps.
     Each name is read apart, the reads sent at once (`_newest`): one statement of
     `loom.documents`, and under the Postgres authority a read of the name's committed
     heads too, for a head still owed above ClickHouse's row a read of the `purged` privacy
@@ -1012,24 +1012,18 @@ async def _by_label(
         if deleted_heads:
             # A kept version the reader is not served leaves the shared document's judgement
             # as it is with no kept version: it tells no reader whether someone kept one.
-            rows = [
-                row
-                for row in rows
-                if label_scope.admits(row, scope)
-                or not label_scope.holds_kept(row.get("input_namespaces") or ())
-            ]
-        judged = label_scope.judged_rows(rows, deleted_column="superseded_at")
-        admitted = [row for row in judged if label_scope.admits(row, scope)]
+            rows = [row for row in rows if label_scope.decides(row, scope)]
+        admitted = label_scope.admitted_judged(rows, scope)
         if deleted_heads:
             # The target's own row, a tombstone included, is what a read of it answers from.
             own = [row for row in rows if row["namespace"] == namespace]
-            if (judged and not admitted) or not all(label_scope.admits(r, scope) for r in own):
+            if (rows and not admitted) or not all(label_scope.admits(r, scope) for r in own):
                 hidden.add(uri)
             elif own:
                 kept[uri] = own
         elif admitted:
             kept[uri] = admitted
-        elif judged:
+        elif rows:
             hidden.add(uri)
     return kept, hidden
 
@@ -3074,7 +3068,7 @@ def _judged_sql(
     judged row. `prefixes` is the read's address filter (`prefixes_sql`), its values
     already in `params`."""
     targets = sorted({target_of(n) for n in namespaces})
-    params["jd_names"] = [name for t in targets for name in key_names(t)]
+    params["jd_names"] = every_key_name(targets)
     params["jd_shadows"] = [shadow_of(t) for t in targets]
     unkept = "".join(_unkept_sql(params, label, t, f"jd{i}") for i, t in enumerate(targets))
     in_shadow = (

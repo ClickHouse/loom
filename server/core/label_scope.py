@@ -2464,17 +2464,40 @@ def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
     return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
 
 
-def judged_rows[R: Mapping[str, Any]](
+def judged_rows[R](
     rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
 ) -> list[R]:
     """The rows `admits` judges one key or address by, of its newest row under each name
-    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    it is held under (`naming.key_names`), each a mapping of column to value or an object
+    with the columns as attributes: its live rows, those with no stamp in
     `deleted_column`, else its newest deleted one by `version_column`, the later in `rows`
     of two at one version. A tombstone carries the label of the row it replaced, so a row
     deleted or moved stays hidden from a caller who could not read it, and a live row under
     the other name outranks it."""
-    live = [row for row in rows if row.get(deleted_column) is None]
-    return live or sorted(rows, key=lambda row: int(row[version_column]))[-1:]
+    live = [row for row in rows if _getter(row)(deleted_column, None) is None]
+    return live or sorted(rows, key=lambda row: int(_getter(row)(version_column, 0)))[-1:]
+
+
+def decides(row: object, scope: LabelScope) -> bool:
+    """Whether `row` takes part in judging its key or address under `scope` where a read
+    answers from deleted rows too: every row but a person's kept version `scope` does not
+    admit (`holds_kept` over its entries), which decides nothing. So every other reader
+    judges the key by the shared row as when no one kept a version, and learns nothing of
+    the kept one."""
+    return admits(row, scope) or not holds_kept(_getter(row)("input_namespaces", None) or ())
+
+
+def admitted_judged[R](
+    rows: Sequence[R], scope: LabelScope, *, deleted_column: str = "superseded_at"
+) -> list[R]:
+    """Of `rows`, a key's or address's newest row under each name it is held under, the
+    rows it is judged by (`judged_rows`) that `scope` admits. Empty when `scope` admits
+    none of them, which answers as a key or address that holds nothing: a tombstone a live
+    or newer row under the other name outranks is admitted for no reader, whatever label
+    that row carries. A read that answers from deleted rows passes only the rows that
+    decide (`decides`)."""
+    judged = judged_rows(rows, deleted_column=deleted_column)
+    return [row for row in judged if admits(row, scope)]
 
 
 def present(namespace: str) -> str:

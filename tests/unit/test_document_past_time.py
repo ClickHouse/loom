@@ -1828,7 +1828,7 @@ async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head
     head = await past_time._head(ORG, NS, _SHADOWED)
     assert head is not None and (head.namespace, head.version) == (_SHADOW, 10)
     read = await past_time.passages_as_served(ORG, NS, {_SHADOWED: [(5, 0)]})
-    assert read.text == {(_SHADOWED, 5, 0): "then"}
+    assert (read.text, read.live) == ({(_SHADOWED, 5, 0): "then"}, {_SHADOWED: (2, 10)})
     assert own_writes and not any(own_writes)
 
 

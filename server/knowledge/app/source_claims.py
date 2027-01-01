@@ -18,7 +18,6 @@ from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequen
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import partial
 from typing import Any
 
 from server.core import audit_label, label_scope, leases, naming, request_work
@@ -292,8 +291,7 @@ async def served_document(
     row whatever label columns it carries, holds the request's store figures back by the
     scope and the org (`documents.judged_scope`). `include_superseded` keeps a deleted
     head, as `documents.get_one` does, served only when neither name holds a live document
-    and it is the newest deleted one: a delete's tombstone outranks the live document under
-    the other name by version, and a live or newer row under the other name outranks a
+    and it is the newest deleted one: a live or newer row under the other name outranks a
     tombstone whatever label it carries. So a tombstone a labelled write left under the
     target when it moved the document into the shadow answers, to a reader who does not
     read that row's set, as an address that holds nothing. With it the shadow is read
@@ -327,30 +325,18 @@ def judged_head[R: (DocumentRow, dict[str, Any])](
 ) -> R | None:
     """Of `found`, an address's newest row under each name it is held under (a document's
     row, or a head's columns as `documents.head_reach` reads them), the row the address is
-    answered by, judged as `documents.label_split` judges an address
-    (`label_scope.judged_rows`): the live rows, else the newest deleted one. Of those, the
-    newest `scope`, the request's label scope of the target, admits; None when it admits
-    none, which answers as an address that holds nothing. So a tombstone that a live or
-    newer row under the other name outranks is served to no reader, whatever label that
-    row carries. A person's kept version (`label_scope.holds_kept` over the row's entries)
-    that `scope` does not admit decides nothing: the address is judged as if no one kept a
-    version."""
-    heads: list[dict[str, Any]] = []
-    for row in found:
-        if row is None:
-            continue
-        get = row.get if isinstance(row, dict) else partial(getattr, row)
-        if label_scope.admits(row, scope) or not label_scope.holds_kept(
-            get("input_namespaces", None) or ()
-        ):
-            version = int(get("version", 0))
-            heads.append(
-                {"superseded_at": get("superseded_at", None), "version": version, "row": row}
-            )
-    judged = label_scope.judged_rows(heads, deleted_column="superseded_at")
-    admitted = [j for j in judged if label_scope.admits(j["row"], scope)]
-    best = max(admitted, key=lambda j: int(j["version"]), default=None)
-    return None if best is None else best["row"]
+    answered by: the newest of the rows it is judged by that `scope`, the request's label
+    scope of the target, admits (`label_scope.admitted_judged`), as `documents._by_label`
+    judges a deleted head. Live rows under either name outrank a tombstone, and a person's
+    kept version `scope` does not admit decides nothing (`label_scope.decides`). None when
+    `scope` admits none, which answers as an address that holds nothing."""
+    rows = [row for row in found if row is not None and label_scope.decides(row, scope)]
+    return max(label_scope.admitted_judged(rows, scope), key=_version, default=None)
+
+
+def _version(row: DocumentRow | dict[str, Any]) -> int:
+    """The version of a document's row or of a head's columns."""
+    return int(row["version"] if isinstance(row, dict) else row.version)
 
 
 async def _head_names(

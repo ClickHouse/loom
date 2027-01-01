@@ -36591,17 +36591,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `documents.list_with_chunk_counts`, `directory_entries`, `admitted_at`). On N,
       `knowledge.get` with `include_superseded` (at a past time too), the read of a
       run's served passages and `knowledge.list` with `include_superseded`, by time and
-      by folder, answer the tombstone a labelled write left under the namespace when it
-      moved a document into the shadow only where no live or newer row under the other
-      name outranks it, and a decision sample's item check judges an item's document as
-      `documents.known_uris` does. So for a caller who does not read the set of the
-      moved row, N answers the address as one that holds nothing, at every time, lists
-      no deleted document there, counts none under a folder prefix and counts the item
-      in `hidden_items`, where N-1 serves the tombstone and its older passages, lists
-      it and lists the item. A caller who reads the set, and every address whose shadow
-      holds no row the caller does not read, are answered the same on both builds. In
-      an org that may hold a labelled row, N's reads of deleted heads also read the
-      shadow, uncounted, and N's list statement with `include_superseded` carries the
+      by folder, judge an address by its newest rows under the namespace and the derived
+      shadow, so for every caller N no longer answers or lists a deleted row that a live
+      or newer row under the other name outranks. A decision sample's item check judges
+      an item's document as `documents.known_uris` does. For a caller who does not read
+      the set of a row a labelled write moved into the shadow, N answers the address as
+      one that holds nothing, at every time, lists no deleted document there, counts none
+      under a folder prefix and counts the item in `hidden_items`, where N-1 serves the
+      tombstone and its older passages, lists it and lists the item. For a reader of the
+      set, N lists the live row alone where N-1 lists the tombstone beside it, and a get
+      whose scope hides a live row under one name serves nothing where N-1 serves a
+      deleted row under the other name that the live row outranks. An address whose
+      shadow holds no row is answered the same on both builds, except that under the
+      Postgres memory authority N's item check also judges the namespace's committed
+      heads. In an org that may hold a labelled row, N's reads of deleted heads also read
+      the shadow, uncounted, and N's list statement with `include_superseded` carries the
       judged term and holds the request's store figures back. Nothing is written
       differently, so a rollback needs no step.
       `tests/unit/test_label_one_document.py`, `tests/unit/test_deleted_list_labels.py`
