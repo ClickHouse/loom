@@ -332,11 +332,13 @@ def test_a_no_argument_override_can_also_be_selected() -> None:
 
 
 @pytest.mark.parametrize("prefix", ["", "I have a `Library source`. ", "I use a Library. "])
-async def test_another_factory_can_appear_only_in_a_class_outline(prefix: str) -> None:
+@pytest.mark.parametrize("suffix", [" {", "\n {", "\n throws IOException {", "\n ) {"])
+async def test_another_factory_can_appear_only_in_a_class_outline(prefix: str, suffix: str) -> None:
     rows = _rows()
+    signature = "buffered(" if ")" in suffix else "buffered()"
     source = (
-        b"class Library {\n public Cache.Entry buffered() {\n  return new Cache.Entry();\n }\n}\n"
-    )
+        f"class Library {{\n public Cache.Entry {signature}{suffix}\n  return new Cache.Entry();\n }}\n}}\n"
+    ).encode()
     outline = next(
         c for c in chunk_file(parse_java(rows[0].path, source)) if c.kind == "class_skeleton"
     )
@@ -345,6 +347,19 @@ async def test_another_factory_can_appear_only_in_a_class_outline(prefix: str) -
     assert not select_java_wrapper(rows, query, [])
     assert await place_related(_state(0), rows, query, []) is rows
     assert not select_java_wrapper(_rows(), query, [rows[0]])
+
+
+async def test_a_named_class_may_hide_its_factory_behind_an_annotation() -> None:
+    rows = _rows()
+    source = b"class Library {\n @Deprecated\n public Cache.Entry buffered() { return new Cache.Entry(); }\n}\n"
+    outline = next(
+        c for c in chunk_file(parse_java(rows[0].path, source)) if c.kind == "class_skeleton"
+    )
+    rows[0].body, rows[0].end_line = outline.content, outline.end_line
+    assert "buffered" not in outline.content
+    query = f"My source is a Library. I set ready = source.buffered(). {_QUESTIONS}"
+    assert not select_java_wrapper(rows, query, [])
+    assert await place_related(_state(0), rows, query, []) is rows
 
 
 def test_an_invocation_in_a_class_outline_is_not_a_factory_declaration() -> None:

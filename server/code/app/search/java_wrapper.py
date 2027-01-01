@@ -259,16 +259,23 @@ def _anchored(ranked: list[CodeUnit], factory: CodeUnit, base: str) -> bool:
     )
 
 
-def _competing_factory(unit: CodeUnit, factory: str) -> bool:
+def _competing_factory(unit: CodeUnit, factory: str, named: set[str]) -> bool:
     # A factory in another class can have a matching signature in its
     # outline even if the method itself missed the pool.
-    if unit.kind != "class_skeleton" or not unit.path.endswith(".java") or factory not in unit.body:
+    if unit.kind != "class_skeleton" or not unit.path.endswith(".java"):
+        return False
+    mentioned = bare_name(unnumbered(unit.symbol)) in named
+    if not mentioned and factory not in unit.body:
         return False
     if len(unit.body) > MAX_BODY_CHARS:
         return True
-    source = " ".join(_INERT.sub(" ", unit.body).split())
+    source = _INERT.sub(" ", unit.body)
+    if mentioned and (unit.elided or re.search(r"(?m)^\s*@[^\n]*\n\s*#", source)):
+        return True
+    # The next line can contain the brace, throws clause or the rest
+    # of the parameter list. Ignore calls through a different object.
     return bool(
-        re.search(rf"(?<![\w$.]){re.escape(factory)} *\( *\) *(?:throws [\w., ]+)?[{{;]", source)
+        re.search(rf"(?<![\w$.]){re.escape(factory)}\s*\(\s*(?:#|\)\s*(?:throws\b|[{{;#]))", source)
     )
 
 
@@ -308,6 +315,8 @@ def select_java_wrapper(
     expected = {base, wrapper, f"{wrapper}.{method}"}
     matches: dict[str, int] = {}
     declarations: list[CodeUnit] = []
+    setup = query.partition("=")[0].replace("`", "")
+    named = set(re.findall(r"\b([A-Z]\w*)\b(?=\s*[;.,])", setup))
     for i, u in enumerate(rows):
         if u.namespace:
             return ()
@@ -315,7 +324,7 @@ def select_java_wrapper(
         if symbol == f"{base}.{method}":
             declarations.append(u)
         if symbol not in expected:
-            if _competing_factory(u, factory):
+            if _competing_factory(u, factory, named):
                 return ()
             # A question can also name another implementation of the same method.
             if symbol.endswith(f".{method}") and subjects.intersection(
