@@ -147,8 +147,13 @@ def _verified_repo(
         AsyncMock(side_effect=lambda commit, path, **kw: sources[path]),
     )
     monkeypatch.setattr(public_import, "_RANK_SECONDS", 10.0)
+    heads = [head, head]
+    if case == "moved":
+        heads = [head, "b" * 40] * settings.code_map_render_attempts
+    if case == "settled":
+        heads = [head, "b" * 40, "b" * 40, "b" * 40]
     return SimpleNamespace(
-        get_state=AsyncMock(side_effect=[head, "b" * 40 if case == "moved" else head]),
+        get_state=AsyncMock(side_effect=heads),
         file_rows_for_paths=AsyncMock(
             side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
         ),
@@ -593,6 +598,7 @@ async def test_a_local_helper_needs_a_verified_public_binding(
         "shadow",
         "unavailable",
         "moved",
+        "settled",
         "unrelated",
         "reimport",
         "redefined",
@@ -674,6 +680,8 @@ async def test_a_sibling_package_must_bind_the_public_function(
         sources[module] = sources[module].replace(b"Generate", b"Skip")
     if case == "split":
         sources[module] += b"    return new_field()\n"
+    if case in ("moved", "settled"):
+        monkeypatch.setattr(settings, "code_map_render_attempts", 3)
     repo = _verified_repo(monkeypatch, sources, case=case)
     # The retained lines alone could suggest a different public binding.
     rows.extend(
@@ -684,7 +692,10 @@ async def test_a_sibling_package_must_bind_the_public_function(
     )
     state = _state()
     result = await _window(state, rows, query, repo=repo)
-    if case in ("bound", "split") or ("marker" in case and "NO_VALUE" not in query):
+    if case in ("moved", "settled"):
+        assert repo.get_state.await_count == (6 if case == "moved" else 4)
+        assert repo.file_rows_for_paths.await_count == (3 if case == "moved" else 2)
+    if case in ("bound", "split", "settled") or ("marker" in case and "NO_VALUE" not in query):
         assert state.result.score_explanation_extra == (
             "sentinel" if "NO_VALUE" in query else "generated_method"
         )
