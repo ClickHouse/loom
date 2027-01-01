@@ -2930,22 +2930,26 @@ async def list_with_chunk_counts(
     deleted document only where it is the row its address is judged by across its
     namespace and the derived shadow, as `list_deleted` judges one (`_judged_sql`), so a
     tombstone a live or newer row under the other name outranks is not listed, whatever
-    label that row carries. The term reads both names' rows whatever the request's label
-    scope hides, so the request holds its store figures back by the scope and the org
-    first (`request_work.withhold_store_parts_under`). It is sent where a labelled write
-    may have moved a document into a shadow (`judges_deleted_heads`): in an org that holds
-    no labelled row no shadow row can outrank a tombstone.
+    label that row carries. It is sent where a labelled write may have moved a document
+    into a shadow (`judges_deleted_heads`): in an org that holds no labelled row no shadow
+    row can outrank a tombstone.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
     (`list_order.keys`), each descending: pass the last row's `list_order.position` as
     `cursor` to skip past it. `FINAL` keeps one row per `(namespace, source_uri)`, so
     the three name one row and no two rows share a position.
+
+    The statement reads every row of the names in the granules it takes, and with the
+    deleted documents' term both names' rows whatever the scope hides, and applies the
+    label condition after the merge, so the rows and bytes it reads grow with a document
+    the caller is not served: the request's store figures are decided by the scope and
+    the org before it (`request_work.decided_scope`), whatever it finds.
     """
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
@@ -2962,7 +2966,6 @@ async def list_with_chunk_counts(
     extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
         extra_where += _judged_sql(params, namespaces, prefixes, scope)
     page = await ch.query_all(
         f"""
@@ -3236,19 +3239,22 @@ async def directory_entries(
     `doc://kb/a.md` is under `doc://kb/` from the top. Its filter terms are
     `list_with_chunk_counts`'s, so both keep the same documents: with `include_superseded`,
     a deleted one only where its address is judged by it (`_judged_sql`), under the same
-    condition and with the request's store figures held back first, as there. Reads the
-    key columns and the filtered ones, never a document's text or listing columns.
+    condition. Reads the key columns and the filtered ones, never a document's text or
+    listing columns.
 
     `substring`, `position` and `length` count bytes: `plen` is the prefix's UTF-8
     length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
-    multi-byte sequence) is on a character boundary."""
+    multi-byte sequence) is on a character boundary.
+
+    Like `list_with_chunk_counts`, it decides the request's store figures by the scope and
+    the org before its statement (`request_work.decided_scope`)."""
     params: dict[str, Any] = {
         "org": org,
         "plen": len(prefix.encode()),
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    scope = await label_scope.scope(org, namespaces)
+    scope = await request_work.decided_scope(org, namespaces)
     names = label_scope.namespaces_sql(scope, params)
     prefixes = prefixes_sql(params, [prefix])
     where = prefixes
@@ -3263,7 +3269,6 @@ async def directory_entries(
     where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
     if include_superseded and await judges_deleted_heads(org, *namespaces):
-        await request_work.withhold_store_parts_under(org, scope)
         where += _judged_sql(params, namespaces, prefixes, scope)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.

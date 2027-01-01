@@ -924,12 +924,14 @@ async def test_reliance_over_a_hundred_namespaces_reads_only_the_runs_receipts(c
 
 
 @pytest.mark.usefixtures("ch_target_required")
-async def test_reliance_over_the_ceiling_says_what_narrows_it(
+async def test_reliance_past_a_caller_shaped_ceiling_is_not_refused(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read over a caller-shaped ceiling is refused, never cut, and its message says
-    what makes it smaller when other namespaces were named."""
-    from server.core.errors import ValidationError
+    """The receipt read groups the receipts of every key under the run's labels, those of
+    keys the caller is not served too, so no caller-shaped row ceiling refuses it: a read
+    of 40,000 receipts past a ceiling of 1,000 rows answers, cut as an answer keeps it.
+    kb-1's receipts are a second later than kb-0's, so the items kept are the first of
+    kb-1's in key order."""
     from server.settings import settings
     from server.tasks.store import runs as runs_store
 
@@ -939,8 +941,8 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
         """
         INSERT INTO loom.read_receipts
             (ts, org, namespace, kind, item_key, version, operation, run_id)
-        SELECT {at:DateTime}, {org:String}, concat('kb-', toString(number % 2)), 'memory',
-               concat('item-', toString(number)), 1, 'memory.get', {run:String}
+        SELECT {at:DateTime} + number % 2, {org:String}, concat('kb-', toString(number % 2)),
+               'memory', concat('item-', toString(number)), 1, 'memory.get', {run:String}
         FROM numbers(40000)
         """,
         {"org": org, "run": run, "at": now - timedelta(minutes=30)},
@@ -948,7 +950,7 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
     window = (now - timedelta(hours=1), now)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 1000)
 
-    with pytest.raises(ValidationError) as refused:
+    served, cut = runs_store.cut_receipts(
         await runs_store.receipted_items(
             ch,
             org,
@@ -958,9 +960,11 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
             others=["kb-0", "kb-1"],
             memory_in=["aa-home", "kb-0", "kb-1"],
         )
+    )
 
-    assert refused.value.status_code == 422
-    assert "fewer namespaces" in str(refused.value)
+    expected = sorted(f"item-{n}" for n in range(1, 40000, 2))[: runs_store.DERIVED_LIMIT]
+    assert cut is True
+    assert [(item.namespace, item.key) for item in served] == [("kb-1", k) for k in expected]
 
 
 # ------------------------------------------------------------ the version a report names
