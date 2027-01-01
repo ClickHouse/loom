@@ -1,0 +1,307 @@
+"""Find a test for the same input syntax as a named Python call."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.related_methods import place_related
+from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.app.search.window import _order_window
+from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.units import CodeUnit
+
+_QUERY = """I use tools.decode to read this input.
+```text
+item: option => [up, down]
+```
+What value do I get for item?"""
+_EXAMPLE = """def test_choice_order():
+    assert tools.decode('a: option =>[red, blue]') == dict(a='red')
+"""
+_IMPL = """    def expand(self, item):
+        if item.tag == 'rule:choice':
+            return item.values[0]
+        return item
+"""
+
+
+def _unit(name: str, text: str, line: int, path: str, kind: str = "function") -> CodeUnit:
+    return CodeUnit(
+        unit_id=name,
+        path=path,
+        symbol=f"{module_scope(path)}::{name}",
+        kind=kind,
+        start_line=line,
+        end_line=line + (30 if kind == "class_skeleton" else text.count("\n") - 1),
+        body=text,
+        via="both",
+    )
+
+
+def _rows(example: str = _EXAMPLE) -> tuple[list[CodeUnit], _SearchState]:
+    public = "src/tools/__init__.py"
+    impl = "src/tools/reader.py"
+    examples = "tests/test_choice.py"
+    rows = [
+        _unit("decode", "def decode(data): return read(data, Reader)\n", 10, public),
+        _unit(
+            "Reader", "class Reader:\n    def expand(self, item): ...\n", 5, impl, "class_skeleton"
+        ),
+        *(_unit(f"other{i}", f"def other{i}(): pass\n", i + 20, public) for i in range(4)),
+        _unit("Reader::expand", _IMPL, 10, impl),
+        _unit(
+            "test_direct",
+            "def test_direct():\n    reader = tools.Reader()\n    assert reader.expand(first) == 3\n",
+            8,
+            examples,
+        ),
+        _unit("test_choice_order", example, 20, examples),
+    ]
+    for i, unit in enumerate(rows, 1):
+        unit.score = 1 / i
+        unit.lexical_rank = i
+    state = _SearchState(
+        result=CodeSearchResult(),
+        work={},
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="issue",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=True,
+        fusion_signals=True,
+    )
+    return rows, state
+
+
+@pytest.mark.parametrize("syntax", ["=> [", "|= {"])
+async def test_the_input_assertion_and_its_rule_keep_their_retrieval_ranks(syntax: str) -> None:
+    close = "}" if "{" in syntax else "]"
+    query = _QUERY.replace("=> [", syntax).replace("]", close)
+    rows, st = _rows(_EXAMPLE.replace("=>[", syntax.replace(" ", "")).replace("]", close))
+    original = [u.model_copy() for u in rows]
+    placed = await place_related(_rows()[1], rows, query, [])
+    assert [u.score for u in placed] == [u.score for u in original]
+    result = await _order_window(
+        cast(Any, Mock()),
+        "org",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert st.body_group == ("decode", "Reader::expand", "test_choice_order")
+    assert tuple(u.unit_id for u in result[:3]) == st.body_group
+    assert st.result.pool == result
+    assert all(
+        u == original[u.lexical_rank - 1].model_copy(update={"score": u.score}) for u in result
+    )
+    assert rows == original
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        _EXAMPLE.replace("tools.decode", "other.decode"),
+        _EXAMPLE.replace("tools.decode", "tools.read"),
+        _EXAMPLE.replace("tools.decode", "decode"),
+        _EXAMPLE.replace("=>[", "=> {"),
+        _EXAMPLE.replace("=>[", "[") + "    # =>[\n",
+        _EXAMPLE.replace("a: option =>[red, blue]", "other").replace("'red'", "'=>[red, blue]'"),
+        _EXAMPLE.replace("assert", "if False: assert"),
+        _EXAMPLE.replace("assert", "tools = local\n    assert"),
+        _EXAMPLE.replace("order()", "order(tools)"),
+        _EXAMPLE.replace("dict(a='red')", "another_call()"),
+        _EXAMPLE.replace(" == ", " != "),
+        _EXAMPLE.replace("') == ", "', mode='extra') == "),
+    ],
+)
+async def test_only_a_direct_assertion_of_the_same_qualified_call_counts(example: str) -> None:
+    rows, st = _rows(example)
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("tools.", "other."),
+        _QUERY.replace("tools.", "top.tools."),
+        _QUERY.replace("tools.", ""),
+        _QUERY.replace("this input", "the output from other.read"),
+        _QUERY.replace("this input", "the output from convert()"),
+        _QUERY.replace("tools.decode", "tools.decode(other)"),
+        _QUERY.replace("tools.decode", "tools.decode = local"),
+        _QUERY.replace("=>", ":"),
+        _QUERY.replace("option", "extra ++ [one] option"),
+        _QUERY.replace("What value do I get for item?", "Where is the implementation?"),
+        _QUERY + " Show me tests?",
+    ],
+)
+async def test_mixed_targets_and_common_delimiters_keep_the_ranking(query: str) -> None:
+    rows, st = _rows()
+    assert await place_related(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("index", [0, -1])
+async def test_a_hidden_definition_or_second_example_leaves_the_ranking_alone(index: int) -> None:
+    rows, st = _rows()
+    copy = rows[index].model_copy(update={"unit_id": "second"})
+    assert await place_related(st, rows, _QUERY, [copy]) is rows
+    copy.symbol += "#2"
+    assert await place_related(st, rows, _QUERY, [copy]) is rows
+    copy = _unit("test_also", _EXAMPLE.replace("test_choice_order", "test_also"), 60, rows[-1].path)
+    rows.append(copy)
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+def _module(row: CodeUnit, source: str) -> CodeUnit:
+    return row.model_copy(
+        update={
+            "unit_id": "import",
+            "symbol": "",
+            "kind": "other",
+            "body": source + "\n",
+            "start_line": 1,
+            "end_line": 1,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import local as tools",
+        "from local import tools",
+        "from local import *",
+        "tools = substitute",
+        "tools.decode = replacement",
+        "dict = make_result",
+    ],
+)
+async def test_visible_rebindings_cannot_supply_an_example(source: str) -> None:
+    rows, st = _rows()
+    rows.append(_module(rows[-1], source))
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "path", ["another/tools.py", "pkg/tools/__init__.py", "tests/tools.py", "src/tools/decode.py"]
+)
+async def test_another_source_for_the_package_or_member_blocks_promotion(path: str) -> None:
+    rows, st = _rows()
+    rows.append(
+        _unit("decode", "def decode(data): return data\n", 2, path).model_copy(
+            update={"unit_id": "another"}
+        )
+    )
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no_topic",
+        "no_method",
+        "no_outline",
+        "wrong_class",
+        "hidden",
+        "no_constructor",
+        "other_package",
+        "wrong_scope",
+        "elided",
+    ],
+)
+async def test_a_matching_assertion_cannot_imply_an_unverified_method(change: str) -> None:
+    rows, st = _rows()
+    hidden: list[CodeUnit] = []
+    if change == "no_topic":
+        rows[-3].body = (
+            rows[-3].body.replace("rule:choice", "rule:extra") + "        # rule:choice\n"
+        )
+        rows[-3].end_line += 1
+    elif change == "no_method":
+        rows[-2].body = rows[-2].body.replace("reader.expand", "reader.select")
+    elif change == "no_outline":
+        rows.pop(1)
+    elif change == "wrong_class":
+        rows[-3].symbol = rows[-3].symbol.replace("Reader", "Writer")
+        rows[1].symbol = rows[1].symbol.replace("Reader", "Writer")
+        rows[1].body = rows[1].body.replace("Reader", "Writer")
+    elif change == "hidden":
+        hidden.append(
+            rows[-3].model_copy(update={"unit_id": "duplicate", "symbol": rows[-3].symbol + "#2"})
+        )
+    elif change == "no_constructor":
+        rows[0].body = rows[0].body.replace("Reader", "Writer")
+    elif change == "other_package":
+        rows[-2].body = rows[-2].body.replace("tools.Reader", "other.Reader")
+    elif change == "wrong_scope":
+        rows[-2].body = rows[-2].body.replace(
+            "    assert reader", "    def unrelated(reader): assert reader"
+        )
+    elif change == "elided":
+        rows[-3].elided = True
+    rows.append(_module(rows[-1], "import tools"))
+    rows.append(
+        _unit("decode", "def decode(value): return 0\n", 1, "examples/tools.py").model_copy(
+            update={"unit_id": "demo"}
+        )
+    )
+    result = await place_related(st, rows, _QUERY, hidden)
+    assert st.body_group == ("decode", "test_choice_order")
+    assert [u.unit_id for u in result[:3]] == ["decode", "test_choice_order", rows[1].unit_id]
+
+
+async def test_eligible_complete_search_only() -> None:
+    rows, st = _rows()
+    assert await place_related(st, rows, _QUERY, [], allow_callback=False) is rows
+    st.constrained = True
+    assert await place_related(st, rows, _QUERY, []) is rows
+    st.constrained = False
+    st.result.legs_timed_out = ["lexical"]
+    assert await place_related(st, rows, _QUERY, []) is rows
+    st.result.legs_timed_out = []
+    st.definition_rows = [dict(chunk_id=rows[0].unit_id, symbol_ids=[rows[0].symbol])]
+    st.work["named_definitions"] = 1
+    assert await place_related(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("method", ["expand", "other"])
+async def test_a_base_class_reference_needs_a_call_on_that_receiver(method: str) -> None:
+    rows, st = _rows()
+    rows[-3].symbol = rows[-3].symbol.replace("Reader", "Engine")
+    rows[1].symbol = rows[1].symbol.replace("Reader", "Engine")
+    rows[1].body = rows[1].body.replace("Reader", "Engine")
+    rows.append(
+        _unit(
+            "test_custom",
+            f"""def test_custom():
+    class Custom(tools.reader.Engine):
+        def apply(self, item):
+            return self.{method}(item)
+    assert Custom().apply(first) == 3
+""",
+            40,
+            rows[-1].path,
+        )
+    )
+    rows[-4].unit_id = "Engine::expand"
+    await place_related(st, rows, _QUERY, [])
+    assert ("Engine::expand" in st.body_group) == (method == "expand")
+    assert st.body_group[-1] == "test_choice_order"

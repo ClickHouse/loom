@@ -394,9 +394,18 @@ async def _place_private(
 
 
 def _place_local(
-    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit], fenced: str
 ) -> list[CodeUnit]:
-    if st.definition_rows or not (local := select_local_helpers(ranked, query, duplicates)):
+    if st.definition_rows:
+        return ranked
+    budget = st.result.budget
+    if fenced and (budget is None or budget.left_ms()):
+        from server.code.app.search.python_input_examples import select_input_example
+
+        example = select_input_example(ranked, fenced, duplicates)
+        if example and (budget is None or budget.left_ms()):
+            return _place(st, ranked, query, duplicates, example)
+    if not (local := select_local_helpers(ranked, query, duplicates)):
         return ranked
     subject, members = local
     order = _place(st, ranked, query, duplicates, members, entry=0)
@@ -451,6 +460,7 @@ async def place_related(
     """Use existing hits only. Each slot keeps its score and each hit keeps its retrieval ranks."""
     if not ranked or not ranked[0].path.endswith((".go", ".py", ".java", ".rs", *_SCRIPT)):
         return ranked
+    fenced = query if allow_callback and ("```" in query or "~~~" in query) else ""
     query = " ".join(query.split())
     if ranked[0].path.endswith(".go"):
         order = await _place_go(st, ranked, query, duplicates, allow_callback=allow_callback)
@@ -534,7 +544,7 @@ async def place_related(
             selected = selected[:1]
     if not selected:
         return (
-            _place_local(st, ranked, query, duplicates)
+            _place_local(st, ranked, query, duplicates, fenced)
             if ranked[0].path.endswith(".py")
             else ranked
         )
