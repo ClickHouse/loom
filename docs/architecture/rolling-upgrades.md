@@ -24072,27 +24072,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      cursor). The first sweep a release begins reads every key link and row link and
      runs the two legs that key row links (rule 199). The eleventh element names the
      release that began it. That sweep covers what an earlier release wrote, which may
-     have linked less. The builds that serve beside one another or one after another are
-     releases, N-1 and N, so another commit of the same release begins no full sweep: it
+     have linked less. Another commit of the same release begins no full sweep: it
      resumes the later sweeps, each of which reads from when the one before it began, so
-     every row written since the release's full sweep is still read. A change that needs
-     every row judged again brings its own boot step. A later sweep reads the key links
-     seen since the sweep before began and the `loom.memory` rows written since then,
-     less five minutes of clock skew and the insert bound, in `loom.memory`'s order, and
-     runs neither key leg: both builds write a row's key on every link. In an org whose
-     registry row changed since the sweep before began, it reads every key link and row
-     link and runs both key legs, as the first sweep does (rule 126). A full sweep pages
-     the carried and declared legs by the link table's row ids, as N-1 does. A later
-     sweep's place in those legs is a row's sort key, which N stores in the twelfth
-     element, leaving the seventh empty: N-1 reads a place there as a row id, so it
-     reads that leg of the namespace from its start. N-1 resumes from the first ten
-     elements and stores a cursor without the last two. N reads that cursor as a sweep
-     no build of its release began: it runs its first pass at start, resumes the sweep
-     where it stands, and begins its full sweep after the worker's short interval once
-     that sweep ends. Inserts and merges build the indexes, N-1's too. A part written
-     before the migration has none, and `loom.memory` is partitioned by month, so an old
-     month's parts rarely merge again and may never gain it: both reads of the rows
-     written since (the carried and declared legs) read such a part's whole range of the
+     every row written since the release's full sweep began is still read. Only a
+     release bumps `server.__version__`, and a commit between two releases carries the
+     earlier one's, so when such a commit links more than the one before it, the rows
+     the earlier commit's sweeps judged are judged again at the next release's full
+     sweep, not when it deploys. A later sweep reads the key links seen since the sweep
+     before began and the `loom.memory` rows written since then, less five minutes of
+     clock skew and the insert bound, in `loom.memory`'s order, and runs neither key
+     leg: both builds write a row's key on every link. In an org whose registry row
+     changed since the sweep before began, it reads every key link and row link and runs
+     both key legs, as the first sweep does (rule 126). A full sweep pages the carried
+     and declared legs by the link table's row ids, as N-1 does. A later sweep's place
+     in those legs is a row's sort key, which N stores in the twelfth element, leaving
+     the seventh empty: N-1 reads a place there as a row id, so it reads that leg of the
+     namespace from its start. N-1 resumes from the first ten elements and stores a
+     cursor without the last two. N reads that cursor as a sweep no build of its release
+     began: it runs its first pass at start, resumes the sweep where it stands, and
+     begins its full sweep after the worker's short interval once that sweep ends.
+     Inserts and merges build the indexes, N-1's too. A part written before the
+     migration has none, and `loom.memory` is partitioned by month, so an old month's
+     parts rarely merge again and may never gain it: both reads of the rows written
+     since (the carried and declared legs) read such a part's whole range of the
      namespace in every later sweep. The key-link tables are partitioned by the month of
      `seen_at`, so a later sweep reads no part of a month before its window. The
      migration sends no `MATERIALIZE INDEX`, a mutation over every part that a boot

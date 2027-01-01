@@ -875,8 +875,8 @@ async def test_a_row_revised_unlinked_before_the_window_is_linked_by_the_next_re
     # A later sweep reads from the time the one before it began, so a row an earlier
     # release revised without its link before then is read by no later sweep. Fails when
     # another commit of the release that swept starts a full sweep, when a release that
-    # has started no full sweep does not start one first, or when that sweep leaves the
-    # row unlinked.
+    # has started no full sweep does not start one first, or when that sweep runs no key
+    # leg or leaves the row unlinked.
     from server.memory.app import graph_relink
     from server.settings import settings
 
@@ -898,9 +898,11 @@ async def test_a_row_revised_unlinked_before_the_window_is_linked_by_the_next_re
     assert reads.naming("AS slice_end") == 0, "a later sweep keys no link"
     # Then the next release's first process.
     monkeypatch.setattr(graph_relink, "__version__", "99.0.0")
-    full = await graph_relink.relink(ch, later.cursor)
+    full_reads = _Reads(ch)
+    full = await graph_relink.relink(full_reads, later.cursor)
 
     assert full.swept and full.found == 1
+    assert full_reads.naming("AS slice_end") > 0, "a full sweep keys links"
     assert full.cursor.release == "99.0.0" != swept.release
     assert await _triple_links(ch, org) == sorted([*linked, *_at_value(linked, SAID_AGAIN)])
 

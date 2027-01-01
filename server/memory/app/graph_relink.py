@@ -32,24 +32,23 @@ The first sweep a release starts is a full one: it reads every key link and ever
 and runs all seven legs. The cursor names the release that started the last full sweep
 (`Cursor.release`), so a release that finds another named there starts one. That sweep
 covers what an earlier release wrote, which may have linked less. Another commit of the
-same release starts none: builds serve beside or after one another as releases, and
-each later sweep reads from when the one before it began, so the later sweeps read
-every row written since the full one. A later sweep reads, for the third and fourth
-legs, the key links seen since the sweep before it began, and for the last three, which
-read a row's text, the rows whose head was written since then, from that time less the
-clock margin and the bound on an insert's landing. Outside an org it reads whole
-(below), it runs neither key leg: every build that serves now writes a link with its
-row's key, and the full sweep keyed those an earlier build stored without one. A row
-written since under a key link seen before was written by a build that links its own
-facts, and holds nothing by that link, so a later sweep that skips it misses only a
-link at `NO_VALUE`, which changes no judgement. Every writer stamps a key link with the
-time it lands, a replayed write too (`projections.write_entity_triples`). A sweep
-passes the namespaces of an org that is not active, and reads every key link and row of
-an org whose registry row changed since the sweep before began
-(`org_registry.changed_since`) and runs all seven legs there, as a full sweep does: an
-org made active again holds writes from before its suspension that no window since
-holds. A deleting or deleted org is never active again. A pass that finds the cell gate
-shut stops where it is, so the sweep passes no active org.
+same release starts none (rolling-upgrade rule 970): the later sweeps, each reading from
+when the one before it began, read every row written since the release's full sweep
+began. A later sweep reads, for the third and fourth legs, the key links seen since the
+sweep before it began, and for the last three, which read a row's text, the rows whose
+head was written since then, from that time less the clock margin and the bound on an
+insert's landing. Outside an org it reads whole (below), it runs neither key leg: every
+build that serves now writes a link with its row's key, and the full sweep keyed those
+an earlier build stored without one. A row written since under a key link seen before
+was written by a build that links its own facts, and holds nothing by that link, so a
+later sweep that skips it misses only a link at `NO_VALUE`, which changes no judgement.
+Every writer stamps a key link with the time it lands, a replayed write too
+(`projections.write_entity_triples`). A sweep passes the namespaces of an org that is
+not active, and reads every key link and row of an org whose registry row changed since
+the sweep before began (`org_registry.changed_since`) and runs all seven legs there, as
+a full sweep does: an org made active again holds writes from before its suspension that
+no window since holds. A deleting or deleted org is never active again. A pass that
+finds the cell gate shut stops where it is, so the sweep passes no active org.
 
 Each leg reads a page as a key range of one table, in that table's order. A full sweep's
 carried and declared legs page through the row ids of the link table; a later sweep's
@@ -210,9 +209,9 @@ async def relink(
 
 
 def this_release() -> str:
-    """The release a full sweep is recorded under. A new commit of the same release
-    starts no full sweep: a change that needs every row judged again brings its own
-    boot step."""
+    """The release a full sweep is recorded under. Only a release bumps `__version__`,
+    so a commit between two releases carries the version of the release before it
+    (rolling-upgrade rule 970)."""
     return __version__
 
 
