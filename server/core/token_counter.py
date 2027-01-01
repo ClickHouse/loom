@@ -37,6 +37,12 @@ class TokenEnds(Protocol):
     def token_ends(self, text: str) -> list[int]: ...
 
 
+def estimated_tokens(text: str) -> int:
+    """`text`'s tokens at about four characters each, read with no tokenizer: for a figure
+    that only reports or weighs, where an exact count would cost an encoding."""
+    return len(text) // 4 + 1
+
+
 def longest_fit(
     fits: Callable[[int], bool], good: int, bad: int, guess: int, *, probes: int | None = None
 ) -> int:

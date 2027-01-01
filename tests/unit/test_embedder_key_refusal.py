@@ -17,7 +17,7 @@ import pytest
 from server import boot
 from server.core import pg, pg_profile
 from server.core.provider_keys import install_provider_keys
-from server.embedding import embedder
+from server.embedding import _provider, embedder
 from server.settings import settings
 from tests.unit.lifespan_calls import lifespan_calls
 
@@ -299,7 +299,7 @@ def test_a_saved_configuration_that_holds_its_key_starts(
 
     apply_saved_configuration(_OPENAI, {"openai": "sk-saved-not-real"}, llm=llm)
     assert embedder.applied_saved_embedder() == embedder.SavedEmbedder(
-        "text-embedding-3-large", None
+        "text-embedding-3-large", "openai", None
     )
     boot.require_embedder()
     provider_runtime.apply_environment_configuration()
@@ -554,6 +554,95 @@ async def test_the_environment_local_embedder_without_fastembed_refuses_before_i
     _saved(monkeypatch, [])
     with pytest.raises(embedder.EmbedderExtraMissing, match="local-embedder extra"):
         await boot.require_embedder_before_enrolling(object())
+
+
+_COMPATIBLE = {
+    "provider": "compatible",
+    "model": "nomic-embed-text",
+    "dimensions": 768,
+    "base_url": "https://embed.example/v1",
+}
+_UNLOADED = (
+    "the cl100k encoding did not load (OSError): put the file in the directory "
+    "TIKTOKEN_CACHE_DIR names"
+)
+
+
+@pytest.fixture
+def cl100k_unloaded(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The cl100k encoding does not load, as with no file and no network. Each load tried
+    is listed."""
+    tried: list[str] = []
+
+    def load() -> Any:
+        tried.append("cl100k")
+        raise _provider.TokenEncoderUnavailable(_UNLOADED)
+
+    monkeypatch.setattr(_provider, "_loaded", None)
+    monkeypatch.setattr(_provider, "_failed", None)
+    monkeypatch.setattr(_provider, "_load", load)
+    return tried
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("embedding", "refused"),
+    [
+        (None, True),
+        (_OPENAI, True),
+        (_COMPATIBLE, True),
+        ({"provider": "local", "model": "local:bge-base"}, False),
+    ],
+    ids=["nothing-saved", "saved-openai", "saved-compatible", "saved-local"],
+)
+async def test_a_cl100k_embedder_whose_encoding_does_not_load_refuses_before_enrolling(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fastembed_installed: Callable[[bool], None],
+    cl100k_unloaded: list[str],
+    embedding: dict[str, Any] | None,
+    refused: bool,
+) -> None:
+    """The environment's OpenAI embedder holds its key, but cl100k does not load: the boot
+    refuses before it enrolls, as `require_embedder` would after, unless the committed
+    saved configuration serves an embedder that does not count with cl100k. Fails with the
+    refusal left to the check after enrolling, which leaves a participant behind."""
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+    fastembed_installed(True)
+    rows = [_sealed(_SAVED_KEY, embedding=embedding)] if embedding else []
+    _saved(monkeypatch, rows)
+    if not refused:
+        await boot.require_embedder_before_enrolling(object())
+        assert await _after_enrolling(monkeypatch, rows) is None
+        return
+    with caplog.at_level(logging.ERROR, logger="server.boot"):
+        with pytest.raises(_provider.TokenEncoderUnavailable) as early:
+            await boot.require_embedder_before_enrolling(object())
+    assert str(early.value) == _UNLOADED
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert record.getMessage() == f"Embedder: {_UNLOADED}"
+    later = await _after_enrolling(monkeypatch, rows)
+    assert isinstance(later, _provider.TokenEncoderUnavailable) and str(later) == _UNLOADED
+    assert cl100k_unloaded == ["cl100k"]  # the refusal is kept, not loaded again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["fake-ngram-1024", "local"])
+async def test_an_embedder_that_does_not_count_with_cl100k_never_loads_it(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    cl100k_unloaded: list[str],
+    model: str,
+) -> None:
+    """The ClickHouse-only defaults start with no cl100k file and read no saved
+    configuration for it."""
+    monkeypatch.setattr(settings, "embedding_model", model)
+    fastembed_installed(True)
+    reads = _saved(monkeypatch, [])
+    await boot.require_embedder_before_enrolling(object())
+    boot.require_embedder()
+    assert (cl100k_unloaded, reads) == ([], [])
 
 
 @pytest.mark.asyncio

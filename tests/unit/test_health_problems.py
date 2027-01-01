@@ -334,7 +334,7 @@ def test_a_missing_environment_key_is_a_warn_where_a_saved_configuration_serves_
     s = _settings(
         monkeypatch, LOOM_EMBEDDING_MODEL="text-embedding-3-large", LOOM_LLM_PROVIDER="fake"
     )
-    embeds = SavedEmbedder("gemini-embedding-001", None) if opened else None
+    embeds = SavedEmbedder("gemini-embedding-001", "gemini", None) if opened else None
     state = HealthState(
         env={},
         models_served=served,
@@ -385,6 +385,7 @@ def test_a_saved_embedder_that_cannot_embed_is_an_error_beside_the_environments(
     the fastembed package: a process loads it and refuses to start, whatever the
     environment names. That error names the saved configuration and is the only line of
     its code; the environment's own problem of another code stays a warn."""
+    from server.core.embedding_space import inferred_provider
     from server.embedding.embedder import KeysMissing, LocalExtraMissing, SavedEmbedder
 
     s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL=environment, LOOM_LLM_PROVIDER="fake")
@@ -397,7 +398,11 @@ def test_a_saved_embedder_that_cannot_embed_is_an_error_beside_the_environments(
         if lacks == "keys"
         else LocalExtraMissing()
     )
-    state = HealthState(env={}, models_served=False, saved_embedder=SavedEmbedder(model, reason))
+    state = HealthState(
+        env={},
+        models_served=False,
+        saved_embedder=SavedEmbedder(model, inferred_provider(model), reason),
+    )
     problems = collect_problems(s, state)
     found = {
         p.code: p.severity
@@ -606,7 +611,7 @@ def test_the_local_embedder_without_fastembed_stays_an_error_beside_a_builtin_lo
     )
     fastembed_installed(False)
     if state.get("saved_embedder"):
-        state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", None)}
+        state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", "openai", None)}
     refusal = s.rerank_default_refusal()  # as both graders read it from the started values
     graded = HealthState(env={}, rerank_refusal_at_boot=refusal, **state)
     p = _by_code(collect_problems(s, graded), "local_embedder_extra_missing")
@@ -1356,7 +1361,9 @@ def test_a_saved_configuration_that_saves_its_key_empty_is_named_on_health(
     body = health_client.get("/v1/health").json()
     [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
     gap = saved_embedder_gap(
-        SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",)), saved_empty=True)
+        SavedEmbedder(
+            "text-embedding-3-large", "openai", KeysMissing(("OPENAI_API_KEY",)), saved_empty=True
+        )
     )
     assert gap is not None
     assert missing["severity"] == "error" and missing["fix"] == gap[2]

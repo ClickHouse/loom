@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.naming import named
+from server.core.token_counter import estimated_tokens
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -250,8 +251,9 @@ def parts_of_rows(
     rows: Sequence[Mapping[str, Any]], billed: Callable[[int], Sequence[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the provider billed for them (`weight`): `billed(i)` gives row i's, and a row
-    with none takes no share."""
+    the texts the provider billed for them, at about four characters a token: `billed(i)`
+    gives row i's, and a row with none takes no share. The bill may be any model's, so no
+    one tokenizer counts it, and a share reads no tokenizer file."""
     from server.observability.run_context import clean_run_id
 
     groups: dict[SpendPart, list[str]] = {}
@@ -271,7 +273,7 @@ def parts_of_rows(
     if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
     return [
-        dataclasses.replace(part, input_tokens=sum(map(weight, own)))
+        dataclasses.replace(part, input_tokens=sum(map(estimated_tokens, own)))
         for part, own in groups.items()
     ]
 
@@ -280,13 +282,6 @@ def one_value(values: Iterable[str]) -> str:
     """The one value that `values` name, '' when they name none or several."""
     found = {v for v in values if named(v)}
     return found.pop() if len(found) == 1 else ""
-
-
-def weight(text: str) -> int:
-    """`text`'s weight in a share of a bill: its tokens at about four characters each. The
-    bill may be any model's, so no one tokenizer counts it, and a share reads no tokenizer
-    file."""
-    return len(text) // 4 + 1
 
 
 def split_by_tokens(

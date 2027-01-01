@@ -463,7 +463,7 @@ def test_billed_tokens_come_from_the_provider_not_an_estimate() -> None:
         "billed_tokens must be the provider's usage count, not count_tokens"
     )
     # The estimate may only feed the cache-savings figure.
-    assert "cached_tokens=self.count_tokens(text) if was_hit else 0" in body
+    assert "cached_tokens=estimated_tokens(text) if was_hit else 0" in body
 
 
 def _recording_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:

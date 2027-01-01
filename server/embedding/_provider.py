@@ -4,12 +4,14 @@ limit, answer validation and the process-cache split of a batch."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import itertools
 import math
 import os
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -60,7 +62,10 @@ def retrying(upstream: str) -> AsyncRetrying:
 
 class TokenEncoderUnavailable(RuntimeError):
     """The cl100k encoding did not load: its BPE file is not where TIKTOKEN_CACHE_DIR
-    points and could not be fetched. No other count stands in for it."""
+    points and could not be fetched. No other count stands in for it. A knowledge pass
+    holds its items on it, as on an embedder without its key, so the fix embeds them."""
+
+    failure_dependency = "embedder"  # a background pass holds on it, charging no item
 
 
 # Where tiktoken fetches the cl100k BPE file from, and the file's SHA-256, tiktoken's pin
@@ -69,24 +74,37 @@ class TokenEncoderUnavailable(RuntimeError):
 CL100K_URL: Final = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
 CL100K_FILE: Final = hashlib.sha1(CL100K_URL.encode(), usedforsecurity=False).hexdigest()
 CL100K_SHA256: Final = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+# How long a failed load is answered from memory, so counts under an encoding that cannot
+# load do not each read and fetch the file again.
+# Not a setting: the fix is the file, which a process that has it loads at once.
+RELOAD_AFTER_S: Final = 60.0
+
+_loaded: tiktoken.Encoding | None = None
+_failed: tuple[float, str] | None = None  # when the last load failed, and why
+
+
+def cl100k_path() -> Path | None:
+    """Where tiktoken looks for the cl100k file, in its cache directory as it finds that
+    directory; None where TIKTOKEN_CACHE_DIR is set empty, as tiktoken then keeps no file
+    and fetches it at each load."""
+    where = os.environ.get("TIKTOKEN_CACHE_DIR", os.environ.get("DATA_GYM_CACHE_DIR"))
+    if where == "":
+        return None
+    return Path(where or Path(tempfile.gettempdir(), "data-gym-cache"), CL100K_FILE)
 
 
 def _cached_cl100k() -> bool:
-    """Whether the cl100k file is in tiktoken's cache directory, as tiktoken finds that
-    directory, and matches its pin: tiktoken then loads it with no fetch."""
-    where = os.environ.get("TIKTOKEN_CACHE_DIR", os.environ.get("DATA_GYM_CACHE_DIR"))
-    if where == "":  # tiktoken keeps no file then, and fetches it at each load
-        return False
-    cache = Path(where) if where else Path(tempfile.gettempdir(), "data-gym-cache")
+    """Whether the cl100k file is where tiktoken looks for it and matches its pin: tiktoken
+    then loads it with no fetch."""
+    path = cl100k_path()
     try:
-        return hashlib.sha256((cache / CL100K_FILE).read_bytes()).hexdigest() == CL100K_SHA256
+        return path is not None and hashlib.sha256(path.read_bytes()).hexdigest() == CL100K_SHA256
     except OSError:
         return False
 
 
-@lru_cache(maxsize=1)
-def _encoder() -> tiktoken.Encoding:
-    """The cl100k encoding, loaded once. A fetch of its file passes the outbound host check
+def _load() -> tiktoken.Encoding:
+    """The cl100k encoding from its file. A fetch of the file passes the outbound host check
     first, as tiktoken's own request is not one the check sees."""
     import tiktoken
 
@@ -107,12 +125,28 @@ def _encoder() -> tiktoken.Encoding:
         ) from e
 
 
-def encoder_refusal() -> str | None:
-    """Why the cl100k encoding cannot load (`TokenEncoderUnavailable`); None once it has."""
+def _encoder() -> tiktoken.Encoding:
+    """The cl100k encoding, loaded once. A failed load is answered from memory for
+    RELOAD_AFTER_S, then tried again."""
+    global _loaded, _failed
+    if _loaded is not None:
+        return _loaded
+    if _failed is not None and time.monotonic() - _failed[0] < RELOAD_AFTER_S:
+        raise TokenEncoderUnavailable(_failed[1])
+    try:
+        _loaded = _load()
+    except TokenEncoderUnavailable as e:
+        _failed = (time.monotonic(), str(e))
+        raise
+    return _loaded
+
+
+def encoder_refusal() -> TokenEncoderUnavailable | None:
+    """Why the cl100k encoding cannot load; None once it has."""
     try:
         _encoder()
     except TokenEncoderUnavailable as e:
-        return str(e)
+        return e
     return None
 
 
@@ -126,7 +160,8 @@ def count_tokens(text: str) -> int:
 @lru_cache(maxsize=1)
 def _token_chars() -> list[int]:
     """For each cl100k token id, how many characters start in its bytes: each byte that is
-    not a UTF-8 continuation byte. A character split over two tokens counts in the first."""
+    not a UTF-8 continuation byte. A character split over two tokens counts in the first,
+    which holds its first byte."""
     enc = _encoder()
     chars = [0] * enc.n_vocab
     for token in range(enc.n_vocab):
@@ -137,12 +172,24 @@ def _token_chars() -> list[int]:
 
 def token_ends(text: str) -> list[int]:
     """Where each cl100k token of `text` ends, as a character offset: one encoding of the
-    whole text, from which a chunker places its cuts without encoding again. [] where the
+    text, from which a chunker places its cuts without encoding again. [] where the
     encoding reads two of `text`'s characters as one (a surrogate pair spelled as two code
     points), which leaves no offsets to place by."""
     chars = _token_chars()
     ends = list(itertools.accumulate(map(chars.__getitem__, _encoder().encode_ordinary(text))))
     return ends if ends and ends[-1] == len(text) else []
+
+
+class Cl100kCount:
+    """The count of an embedder that counts its inputs with cl100k, and where each token of
+    an input ends (`TokenEnds`), by which a chunker places its windows. The boot and
+    `loom doctor` read `embedder.CL100K_PROVIDERS`, which a test holds to these classes."""
+
+    def count_tokens(self, text: str) -> int:
+        return count_tokens(text)
+
+    def token_ends(self, text: str) -> list[int]:
+        return token_ends(text)
 
 
 def check_size(
@@ -161,6 +208,16 @@ def check_size(
             "Chunk the text or use a model with a larger context window."
         )
     return n
+
+
+async def check_sizes(
+    texts: Sequence[str], limit: int, model: str, *, count: Callable[[str], int] = count_tokens
+) -> list[int]:
+    """`check_size` of each of `texts`, on a worker thread: the exact counts of a batch
+    would hold the event loop."""
+    return await asyncio.to_thread(
+        lambda: [check_size(t, limit, model, count=count) for t in texts]
+    )
 
 
 # Who sends an input that is cut to the embedder's limit rather than refused past it.

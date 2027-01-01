@@ -4,6 +4,7 @@ every input size-checked before the first request, vectors back in input order."
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
@@ -49,9 +50,15 @@ class _Client:
 class _OneTokenPerCharacter:
     def __init__(self) -> None:
         self.encoded: list[str] = []
+        self.on_loop: list[bool] = []  # whether each encoding ran on an event loop
 
     def encode_ordinary(self, text: str) -> list[int]:
         self.encoded.append(text)
+        try:
+            asyncio.get_running_loop()
+            self.on_loop.append(True)
+        except RuntimeError:
+            self.on_loop.append(False)
         return [ord(c) for c in text]
 
 
@@ -129,6 +136,22 @@ async def test_the_request_budget_reuses_the_size_checks_count(
     await emb.embed_many(texts)
     assert [len(c) for c in client.calls] == [1461, 539]
     assert all(sum(len(t) for t in call) <= 300_000 for call in client.calls)
+    assert encoder.encoded == texts
+
+
+async def test_a_batch_is_counted_off_the_event_loop_and_a_cache_hit_not_at_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exact counts of a drain batch would hold the event loop, and a cache hit's tokens
+    are only a span's estimate."""
+    encoder = _OneTokenPerCharacter()
+    monkeypatch.setattr(_provider, "_encoder", lambda: encoder)
+    monkeypatch.setattr("server.observability.genai.cache_org", lambda: "acme")
+    emb = _embedder(monkeypatch, _Client())
+    texts = _texts(50)
+    await emb.embed_many(texts)
+    assert encoder.on_loop == [False] * 50
+    await emb.embed_many(texts)
     assert encoder.encoded == texts
 
 

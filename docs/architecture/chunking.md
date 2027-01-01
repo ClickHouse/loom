@@ -47,13 +47,15 @@ it with no gap:
   transcript, the speakers line) then a blank line, then its text. A context longer than
   half the budget is cut, with the truncation mark, to half, so every window has room for
   text; the cut context is the one stored and embedded.
-- **The end.** Under a cl100k embedder (OpenAI, compatible, Gemini, Bedrock) the text
-  is encoded once, and the end is placed at the last token of that encoding the window
-  has room for, its context, the blank line and its first word counted on their own.
+- **The end.** Under a cl100k embedder (OpenAI, compatible, Gemini, Bedrock) the text is
+  encoded from the window's start through two windows' longest reach, and the end is
+  placed at the last token of that encoding the window has room for, its context, the
+  blank line and its first word counted on their own. The windows after it are placed by
+  the same encoding until one reaches past it, so a long text is never held encoded whole.
   Under any other count the longest end that fits is found with a probe at the window's
-  expected length (from the characters per token of the window before), a gallop away
-  from it and a bisection, a count for each probe. The end then steps back, within 15% of
-  the window's length, to just past the last blank line there, else the last line end,
+  expected length (from the characters per token of the window before), a gallop away from
+  it and a bisection, a count for each probe. The end then steps back, within 15% of the
+  window's length, to just past the last blank line there, else the last line end,
   sentence end, space or CJK comma, in that order. The window is counted on its text as
   embedded: a count can drop or grow as text is cut (subword merges), so only a count of
   the window itself is kept, and a placed window past its budget by that count is cut
@@ -213,7 +215,8 @@ one about every minute and its end. A run that raises ends its row as `failed`, 
   embedder is sized with, cl100k ([input limits](llm-architecture.md#input-limits)); the
   10% margin and that embedder's own margin cover the difference. The window settings and
   the content classes' budgets are in those tokens exactly, so a 400-token window of
-  English prose holds 400 cl100k tokens, about 1,900 characters.
+  English prose holds at most 400 cl100k tokens, about 1,900 characters, a little less
+  where its end steps back to a boundary.
 - A word longer than the reach of a window's step, or text with no space or punctuation,
   can be split at a window's edge.
 

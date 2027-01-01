@@ -121,18 +121,20 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
 def _doctor_token_encoder_check(ch_ok: bool) -> tuple[str, str, str]:
     """The `token_encoder` line: FAIL where the served embedder counts its inputs with
     cl100k and that encoding does not load, as the server then refuses to start
-    (`boot.require_embedder`). The served embedder is the saved configuration's where one
-    serves and ClickHouse answered, else the environment's."""
+    (`boot.require_embedder`). The served embedder is the saved configuration's, with its
+    own provider, where one serves and ClickHouse answered, else the environment's."""
     from server.embedding._provider import encoder_refusal
-    from server.embedding.embedder import counts_with_cl100k
+    from server.embedding.embedder import CL100K_PROVIDERS, served_provider
     from server.settings import settings
 
     saved = _doctor_models_served().saved_embedder if ch_ok else None
-    model = saved.model if saved else str(settings.embedding_model)
-    if not counts_with_cl100k(model):
-        return ("token_encoder", PASS, f"not used: {model} counts with its own tokenizer")
+    model, provider = (
+        (saved.model, saved.provider) if saved else (settings.embedding_model, served_provider())
+    )
+    if provider not in CL100K_PROVIDERS:
+        return ("token_encoder", PASS, f"not used: {model} does not count with cl100k")
     if refusal := encoder_refusal():
-        return ("token_encoder", FAIL, refusal)
+        return ("token_encoder", FAIL, str(refusal))
     return ("token_encoder", PASS, f"cl100k loaded for {model}")
 
 
