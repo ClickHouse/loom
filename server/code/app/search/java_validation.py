@@ -1,0 +1,242 @@
+"""Rank the checks on a Java result and the concrete input rule selected by the caller."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from server.code.app.search.java_context import (
+    _compatible,
+    _Method,
+    _method,
+    _production,
+    _receiver,
+)
+from server.code.app.search.java_members import _LITERAL
+from server.code.app.search.java_overloads import _quote
+from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP
+from server.code.domain.anchor import unnumbered
+from server.code.domain.units import CodeUnit
+
+_CALL = re.compile(r"(?<![\w$.])([a-z]\w*)\.([a-z]\w*) *\(([^()]*)\)")
+_FAILURE = re.compile(r"\b(?:throws?|thrown|exceptions?|errors?|fails?|failures?)\b", re.I)
+_THROWS = re.compile(r"\bif *\(([^;{}]+)\) *\{? *throw new [A-Z]\w* *\(")
+_INDIRECT = re.compile(r"\b(?:try|catch|finally)\b|->")
+
+
+def _rejects(guard: _Method, returned: str) -> bool:
+    """The rejection must depend on the argument, directly or through a local value."""
+    signature = re.fullmatch(
+        rf"private void {guard.name} *\( *(?:final )?{returned} (\w+) *\) *", guard.declaration
+    )
+    thrown = _THROWS.search(guard.body)
+    if not signature or not thrown or _INDIRECT.search(guard.body):
+        return False
+    prefix = guard.body[: thrown.start()]
+    arg = signature[1]
+    if "{" in prefix or re.search(rf"\b{arg} *=(?!=)", prefix):
+        return False
+    values = {arg}
+    for statement in prefix.split(";"):
+        local = re.fullmatch(rf" *[\w<>?,. ]+ (\w+) *= *(?:this\.)?\w+\( *{arg} *\) *", statement)
+        if local and len(re.findall(rf"\b{local[1]} *=(?!=)", prefix)) == 1:
+            values.add(local[1])
+    return any(re.search(rf"(?<![\w.]){name}\b", thrown[1]) for name in values)
+
+
+def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _Method] | None:
+    """A check on a different object cannot establish what happens before this return."""
+    body = action.body
+    last = re.search(r"\breturn ([a-z]\w*) *; *}$", body)
+    if not last or len(re.findall(r"\breturn\b", body)) != 1 or "{" in body:
+        return None
+    result = last[1]
+    if (
+        not re.search(rf"\b{returned} {result} *= *new +{returned} *\(", body)
+        or len(re.findall(rf"\b{result} *=(?!=)", body)) != 1
+        or _INDIRECT.search(body)
+    ):
+        return None
+    guards = [
+        m
+        for m in peers
+        if re.search(rf"; *(?:this\.)?{m.name} *\( *{result} *\) *;", body)
+        and _rejects(m, returned)
+    ]
+    return (result, guards[0]) if len(guards) == 1 else None
+
+
+def _concrete(factory: _Method) -> str:
+    """Require the same new instance to be registered and returned."""
+    match = re.fullmatch(
+        r" *([A-Z]\w*(?:<[\w, ]+>)?) ([a-z]\w*) *= *new ([A-Z]\w*)(?:<[\w, ]*>)? *"
+        r"\([^;{}]*\) *; *(?:this\.)?[a-z]\w*\.[a-z]\w* *\( *\2 *\) *; *return \2 *; *}",
+        factory.body,
+    )
+    if not match or not re.fullmatch(
+        rf"public (?:final )?{re.escape(match[1])} {factory.name} *\( *\) *", factory.declaration
+    ):
+        return ""
+    return match[3]
+
+
+def _dispatch(
+    action: _Method,
+    result: str,
+    types: tuple[str, str, str],
+    name: str,
+    base: str,
+    methods: list[_Method],
+) -> bool:
+    """The public operation or the declared base must pass the caller and its result."""
+    if re.search(rf"\.{name} *\( *this *, *\w+ *, *{result} *\) *;", action.body):
+        return True
+    if not re.search(rf"\.\w+ *\( *this *, *\w+ *, *{result} *\) *;", action.body):
+        return False
+    parameters = " *, *".join(rf"{kind} (\w+)" for kind in types)
+    for method in methods:
+        if method.owner != base or _INDIRECT.search(method.body):
+            continue
+        values = re.fullmatch(
+            rf"(?:@Override )?(?:(?:public|protected) )?final void \w+ *\( *{parameters}"
+            r"(?: *, *\w+ \w+)* *\) *",
+            method.declaration,
+        )
+        if values:
+            args = " *, *".join(values.groups())
+            if re.search(rf"(?<![\w.])(?:this\.)?{name} *\( *{args} *\) *;", method.body):
+                return True
+    return False
+
+
+def _configured(
+    text: str, receiver: str, action: _Method, returned: str, result: str, methods: list[_Method]
+) -> tuple[int, ...]:
+    # A factory can return a base type. Follow its allocation only to
+    # a concrete override taking both the caller and the result type.
+    choices = []
+    for call in _CALL.finditer(text):
+        if call[1] != receiver or call[2] == action.name:
+            continue
+        next_call = re.match(r"\.([a-z]\w*) *\( *\)", text[call.end() :])
+        if not next_call or not re.fullmatch(r' *"" *', call[3]):
+            continue
+        starts = [
+            m
+            for m in methods
+            if m.owner == action.owner and m.name == call[2] and _compatible(m, call[3])
+        ]
+        if len(starts) != 1 or not (
+            builder := re.fullmatch(
+                rf"(?:@Override )?public (?:final )?([A-Z]\w*) {call[2]} *\([^()]*\) *",
+                starts[0].declaration,
+            )
+        ):
+            continue
+        for factory in methods:
+            if (
+                factory.owner == builder[1]
+                and factory.name == next_call[1]
+                and (owner := _concrete(factory))
+            ):
+                choices.append((factory, owner))
+    if len(choices) != 1:
+        return ()
+    factory, owner = choices[0]
+    base = (
+        factory.declaration.partition("public ")[2]
+        .removeprefix("final ")
+        .partition("<")[0]
+        .split()[0]
+    )
+    failures = [
+        m
+        for m in methods
+        if m.owner == owner
+        and (
+            signature := re.fullmatch(
+                rf"@Override (?:protected|public) (?:final )?void {m.name} *\( *"
+                rf"{action.owner} \w+ *, *(\w+) \w+ *, *{returned} \w+ *\) *",
+                m.declaration,
+            )
+        )
+        and not _INDIRECT.search(m.body)
+        and _THROWS.search(m.body)
+        and _dispatch(action, result, (action.owner, signature[1], returned), m.name, base, methods)
+    ]
+    if len(failures) != 1 or max(factory.index, failures[0].index) >= _POOL_KEEP:
+        return ()
+    return (factory.index, failures[0].index)
+
+
+def select_java_validation(
+    ranked: list[CodeUnit],
+    query: str,
+    duplicates: list[CodeUnit],
+    named: dict[str, tuple[str, str] | None],
+) -> tuple[int, ...]:
+    from server.code.app.search.function_question import asks_for_behavior_source, group_subject
+
+    page = ranked[:_FIRST_PAGE]
+    root = page[0]
+    if (
+        len(page) < _FIRST_PAGE
+        or len(query) > MAX_BODY_CHARS
+        or len(ranked) + len(duplicates) > 3 * _POOL
+        or not _production(root.path)
+        or root.kind != "other"
+        or any(u.kind == "function" for u in page)
+        or any(u.namespace for u in duplicates)
+        or not asks_for_behavior_source(query)
+    ):
+        return ()
+    text = _LITERAL.sub(_quote, query)
+    request = " ".join(s for s in re.split(r"(?<=[.?!]) +", text) if s.endswith("?"))
+    asked = _CALL.findall(request)
+    if not asked or not _FAILURE.search(request) or len({a[:2] for a in asked}) != 1:
+        return ()
+    receiver, name, _ = asked[0]
+    owner = root.path.rsplit("/", 1)[-1].removesuffix(".java")
+    target = named.get(name)
+    if (
+        not target
+        or target[0] != root.path
+        or not _receiver(receiver, owner)
+        or any(token in text for token in ("=", "//", "/*", "->", "::"))
+        or len(re.findall(rf"\b{name} *\(", text)) != len(asked)
+        or any(a[0] != receiver for a in _CALL.findall(text))
+        or any(not re.fullmatch(r' *""(?: *, *"")* *', args) for _, _, args in asked)
+    ):
+        return ()
+    directory = root.path.rpartition("/")[0]
+    pool = [*ranked, *duplicates]
+    counts = Counter(unnumbered(u.symbol) for u in pool)
+    methods = [
+        m
+        for i, u in enumerate(pool)
+        if u.path.rpartition("/")[0] == directory and (m := _method(i, u))
+    ]
+    peers = [m for m in methods if m.owner == owner]
+    entries = [m for m in peers if m.name == name and ranked[m.index].symbol == target[1]]
+    if len(entries) != 1:
+        return ()
+    action = entries[0]
+    signature = re.fullmatch(
+        rf"public (?:final )?([A-Z]\w*) {name} *\( *String *\.\.\. \w+ *\) *",
+        action.declaration,
+    )
+    if not signature or not (check := _check(action, signature[1], peers)):
+        return ()
+    result, guard = check
+    if max(action.index, guard.index) >= min(_POOL_KEEP, len(ranked)):
+        return ()
+    extra = _configured(text, receiver, action, signature[1], result, methods)
+    if extra and max(extra) >= len(ranked):
+        extra = ()
+    selected = (action.index, guard.index, *extra)
+    units = [ranked[i] for i in selected]
+    ids = tuple(u.unit_id for u in units)
+    if any(counts[u.symbol] != 1 for u in units) or not group_subject(query, page + units, ids):
+        return ()
+    return selected

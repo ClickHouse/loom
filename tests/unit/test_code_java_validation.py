@@ -1,0 +1,241 @@
+"""A Java action can reject an invalid input before checking the completed result."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.search.related_methods import place_java_context
+from server.code.app.search.state import _SearchState
+from server.code.domain.units import CodeUnit
+from tests.unit.test_code_java_context import _function
+from tests.unit.test_code_java_documentation import _serve
+from tests.unit.test_code_java_members import _state, _unit
+from tests.unit.test_code_related_methods import _order
+
+_QUERY = (
+    'I configure reader.field("width").asNumber().positive(). '
+    'Does reader.read("width") throw? What error occurs for reader.read("width", "0")?'
+)
+
+
+def _rows() -> tuple[list[CodeUnit], _SearchState]:
+    owner = "FrameReader"
+    doc = _unit(1, owner).model_copy(
+        update={"kind": "other", "symbol": "", "body": "/** Reads fields from a frame. */\n"}
+    )
+    builder = _unit(2, "FieldBuilder").model_copy(
+        update={
+            "kind": "other",
+            "symbol": "",
+            "body": "/** Returned by {@link FrameReader#field(String)}. */\n",
+        }
+    )
+    doc.end_line, builder.end_line = doc.start_line, builder.start_line
+    rows = [
+        doc,
+        builder,
+        _unit(3, owner),
+        _unit(4, "Field"),
+        _unit(5, "Other"),
+        _function(
+            6,
+            "read",
+            (
+                "public Frame read(String... data) { Frame frame = new Frame(); "
+                "for (String token : data) stage.consume(this, token, frame); "
+                "validate(frame); return frame; }"
+            ),
+            owner,
+        ),
+        _function(
+            7,
+            "validate",
+            (
+                "private void validate(Frame result) { if (result.isEmpty()) throw new EmptyFrame(); }"
+            ),
+            owner,
+        ),
+        _function(
+            8, "field", "public FieldBuilder field(String name) { return get(name); }", owner
+        ),
+        _function(
+            9,
+            "asNumber",
+            (
+                "public Field<Integer> asNumber() { Field<Integer> f = new NumberField<>(key()); "
+                "reader.register(f); return f; }"
+            ),
+            "FieldBuilder",
+        ),
+        _function(
+            10,
+            "consume",
+            (
+                "@Override protected void consume(FrameReader reader, String token, Frame frame) { "
+                "if (token.isBlank()) throw new BadNumber(); frame.put(token); }"
+            ),
+            "NumberField",
+        ),
+    ]
+    st = _state()
+    st.java_methods["read"] = (rows[5].path, rows[5].symbol)
+    return rows, st
+
+
+async def test_the_check_and_the_selected_implementation_appear_with_the_public_action() -> None:
+    rows, st = _rows()
+    ordered = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in ordered[:5]] == ["1", "6", "7", "9", "10"]
+    assert st.result.pool == ordered
+    assert [u.score for u in ordered] == [u.score for u in rows]
+    await _serve(st, ordered, _QUERY, 1200)
+    assert all(u.body for u in st.result.units[1:])
+    assert st.result.tokens_returned <= 1200
+    assert "throw new EmptyFrame" in st.result.units[2].body
+    assert "throw new BadNumber" in st.result.units[4].body
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "type",
+        "input",
+        "unverified",
+        "caller",
+        "method",
+        "returned",
+        "local",
+        "throws",
+        "assigned",
+        "nested",
+        "named",
+        "other",
+        "multiple",
+        "missing",
+        "history",
+        "origin",
+    ],
+)
+def test_a_named_action_needs_a_unique_check_on_the_returned_object(change: str) -> None:
+    rows, st = _rows()
+    query = _QUERY
+    match change:
+        case "type":
+            query = "OtherReader reader = new OtherReader(); " + query
+        case "input":
+            query = query.replace('"0"', "7")
+        case "unverified":
+            st.java_methods.clear()
+        case "caller":
+            query = 'Which functions call reader.read("x") when an error occurs?'
+        case "method":
+            query = query.replace("reader.read", "other.read")
+        case "returned":
+            rows[5].body = rows[5].body.replace("return frame", "return another")
+        case "local":
+            rows[5].body = rows[5].body.replace("validate(frame)", "other.validate(frame)")
+        case "throws":
+            rows[6].body = rows[6].body.replace("throw new", "log(new").replace("();", "());")
+        case "assigned":
+            rows[5].body = rows[5].body.replace("return frame", "frame = other; return frame")
+        case "nested":
+            rows[5].body = rows[5].body.replace("validate(frame)", "defer(() -> validate(frame))")
+        case "named":
+            st = _state(2)
+        case "other":
+            query = query.replace("throw", "write").replace("error", "output")
+        case "multiple":
+            rows[5].body = rows[5].body.replace("return frame", "check(frame); return frame")
+            rows.append(
+                _function(
+                    11, "check", rows[6].body.replace("validate", "check").rstrip(), "FrameReader"
+                )
+            )
+        case "missing":
+            rows[6].elided = True
+        case "history":
+            st.history_units = [rows[1]]
+        case "origin":
+            rows[8].namespace = "elsewhere"
+    assert place_java_context(st, rows, query, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("index", "old", "new"),
+    [
+        (5, "validate(frame)", "if (enabled()) validate(frame)"),
+        (5, "validate(frame)", "try { validate(frame); } catch (Failure e) {}"),
+        (5, "validate(frame)", "Runnable r = () -> validate(frame)"),
+        (5, "validate(frame)", "validate(other)"),
+        (5, "validate(frame)", "this.frame = frame; if (ready) { validate(frame); }"),
+        (6, "result.isEmpty()", "other.isEmpty()"),
+        (6, "if (result.isEmpty())", "log(result); if (other.isEmpty())"),
+        (6, "if (result.isEmpty())", "result = replacement; if (result.isEmpty())"),
+        (
+            6,
+            "if (result.isEmpty()) throw new EmptyFrame();",
+            "try { if (result.isEmpty()) throw new EmptyFrame(); } catch (EmptyFrame e) {}",
+        ),
+    ],
+)
+def test_help_for_one_result_does_not_replace_the_page_for_another(
+    index: int, old: str, new: str
+) -> None:
+    rows, st = _rows()
+    assert old in rows[index].body
+    rows[index].body = rows[index].body.replace(old, new)
+    assert place_java_context(st, rows, _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "A DifferentReader is configured. ",
+        "For another.reader.read(data), ",
+        "We also call read(readData()). ",
+        "I use other .read(data). ",
+        'I call reader .read("x"). ',
+        "Try reader.read(data). ",
+        "Consider reader.read(nested()). ",
+        "Ignore // reader.read(). ",
+    ],
+)
+def test_a_conflicting_action_keeps_the_original_page(change: str) -> None:
+    rows, st = _rows()
+    assert place_java_context(st, rows, change + _QUERY, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    ("i", "old", "new"),
+    [
+        (7, "FieldBuilder", "OtherBuilder"),
+        (7, "String", "boolean"),
+        (8, "new NumberField", "new OtherField"),
+        (8, "return f", "return another"),
+        (8, "register(f)", "register(other)"),
+        (8, "asNumber()", "asNumber(int n)"),
+        (9, "FrameReader", "OtherReader"),
+        (9, "Frame frame", "Other frame"),
+        (9, "@Override ", ""),
+        (9, "throw new BadNumber();", "return;"),
+        (9, "void consume", "void render"),
+        (5, "stage.consume", "stage.save"),
+        (5, "this, token, frame", "this, token, other"),
+        (5, "this, token, frame", "other, token, frame"),
+        (
+            9,
+            "if (token.isBlank()) throw new BadNumber();",
+            "try { if (token.isBlank()) throw new BadNumber(); } catch (BadNumber e) {}",
+        ),
+    ],
+)
+def test_an_unrelated_override_cannot_join_the_result(i: int, old: str, new: str) -> None:
+    rows, st = _rows()
+    assert old in rows[i].body
+    rows[i].body = rows[i].body.replace(old, new)
+    ordered = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
+    assert st.body_group == ("6", "7")
