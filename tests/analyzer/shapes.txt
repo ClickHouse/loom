@@ -1688,6 +1688,7 @@
 2f20e9400ac6	DELETE FROM loom.derived_facts WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} AND content_
 2f233b6c22d2	SELECT named.name AS name, named.held AS memory_held, link.namespace AS namespace, toString(link.evidence_id) AS evidence_id, link.char_start AS char_start, link.char_end AS char_end FROM ( SELECT nam
 2f2b3a580c59	SELECT cid, count() AS n, avgForEach(arrayMap(x -> x / if(norm > ?, norm, ?), v)) AS mean FROM (SELECT cid, CAST(embedding AS Array(Float32)) AS v, L2Norm(v) AS norm FROM loom.chunk_ivf WHERE org = {o
+2f2bbecacec8	SELECT org, namespace, if(active, repo, ?) AS repo, if(active, git_remote, ?) AS git_remote, if(active, git_branch, ?) AS git_branch, if(active, path_prefixes, []) AS path_prefixes, if(active, exclude
 2f2d055e1b6e	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 2f35cbff28e2	SELECT count() AS n FROM loom.decision_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {stamped_keys:Array(String)} AND arrayExists(q -> JSONExtractString(q, ?) IN
 2f4317c6c48b	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
@@ -7459,7 +7460,6 @@ d1bdae39d62a	SELECT namespace, n, avgdl, rankable, chunk_rows FROM ( SELECT name
 d1e0bf991fe6	SELECT count() AS n FROM loom.blob_uploads WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ((namespace, toString(sha256)) IN {f_b0:Array(Tuple(String, String))})
 d1ec327c0162	ALTER TABLE loom.memory_user_corrections DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sy
 d1f1189588a9	SELECT session_ns FROM ( SELECT DISTINCT namespace AS session_ns FROM loom.code_hook_events WHERE org = {org:String} AND session_id = {sid:String} AND ts >= {since:DateTime64(?)} AND ts < {until:DateT
-d1fa5c8a99e7	-- The repository, remote, branch, paths, token, git proxy identity, base -- namespace and name stem of a removed row read empty. SELECT org, namespace, if(active, repo, ?) AS repo, if(active, git_rem
 d1faad6ef897	SELECT count() AS n FROM loom.capture_inbox WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND accepted_at < {by:DateTime64(?)}
 d2112fa00a87	SELECT count() AS n FROM loom.item_link_ends WHERE org = {org:String} AND (relation = ? AND other_key IN {address_keys:Array(UInt64)}) AND namespace IN {reach:Array(String)}
 d2167357a698	SELECT kind, name, status, code_refs FROM loom.namespace_ontology FINAL WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(code_refs)
