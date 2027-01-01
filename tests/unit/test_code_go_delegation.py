@@ -70,7 +70,9 @@ async def test_a_tight_page_keeps_both_the_wrapper_and_its_implementation(
     chunks = [
         {
             **row,
-            "content": row["content"].replace("{ q.writer", "{ q.stats.RecordReset(); q.writer"),
+            "content": row["content"].replace(
+                "{ q.writer", "{ q.stats.RecordReset(q.writer); q.writer"
+            ),
         }
         for row in _Queue.chunks
     ]
@@ -98,7 +100,8 @@ async def test_a_tight_page_keeps_both_the_wrapper_and_its_implementation(
     limited = await find(cap)
     assert limited.units[0] == full.units[0]
     assert limited.units[-1] == full.units[-1]
-    assert limited.tokens_returned <= cap
+    assert limited.units == expected
+    assert limited.tokens_returned == cap
     assert limited.pool == full.pool
 
 
