@@ -2226,18 +2226,19 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for index, old in enumerate(retired):
+            for old in retired:
                 try:
                     await old.close()
                 except Exception:  # noqa: BLE001 — closing is best effort
                     pass
                 except BaseException:
                     # A retired close waits for its statement, so a cut can land here: it
-                    # leaves neither this driver, the later ones nor the current one open.
-                    for driver in [*retired[index:], self._client]:
-                        if driver is not None:
-                            driver._force_close()
-                    self._client = None
+                    # leaves no driver open. Forcing a driver that closed does nothing.
+                    for driver in retired:
+                        driver._force_close()
+                    if self._client is not None:
+                        self._client._force_close()
+                        self._client = None
                     raise
             if self._client is not None:
                 await self._client.close()
