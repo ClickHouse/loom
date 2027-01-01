@@ -287,14 +287,11 @@ async def _run_list(monkeypatch: pytest.MonkeyPatch) -> Any:
     from contextlib import AsyncExitStack
 
     from server.observability import degradations
-    from server.tasks.api.models_run import RunListInput
     from server.tasks.app import run
 
     with degradations.scoped():
         async with AsyncExitStack() as held:
-            published = await run._stored_keys_published(
-                RunListInput(org=_ORG, namespace=_NS), held
-            )
+            published = await run._stored_keys_published("run.list", _ORG, [_NS], held)
         return published, [note.split(" (")[0] for note in degradations.current()]
 
 

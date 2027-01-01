@@ -1015,6 +1015,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _JUDGED_VERSIONS,
     ),
     "server.core.schema.prechecks:_fill_copy": _WRITE,
+    # The label heads' copies of `loom.documents`: a refresh's of each address's newest row
+    # and the fill's of the rows the view never saw, each with its label columns.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_label_heads:_fill_copy",
+            "server.knowledge.store.document_label_heads:fill",
+            "server.knowledge.store.document_label_heads:rewrite",
+        ),
+        _WRITE,
+    ),
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),

@@ -239,7 +239,7 @@ async def _served_row(
     """The row the address is answered by and restored from, of the newest row under
     `ns`'s target and under the target's derived shadow, deleted or live, each read as an
     own write whatever label columns it carries, judged as `documents.label_split` judges
-    an address (`label_scope.judged_rows`): the live rows under either name, else the
+    an address (`source_claims.judged_head`): the live rows under either name, else the
     newest deleted one. Of those, the newest `scope`, the request's label scope of the
     target, admits, noted for the call's audit rows (`audit_label.note`); else None. So a
     deleted row is never written back beside a live document under the other name, and a
@@ -258,15 +258,7 @@ async def _served_row(
             for name in naming.key_names(ns)
         )
     )
-    heads: list[dict[str, Any]] = [
-        {"superseded_at": r.superseded_at, "version": r.version, "row": r}
-        for r in found
-        if r is not None
-        and (label_scope.admits(r, scope) or not label_scope.holds_kept(r.input_namespaces))
-    ]
-    judged = label_scope.judged_rows(heads, deleted_column="superseded_at")
-    admitted: list[DocumentRow] = [j["row"] for j in judged if label_scope.admits(j["row"], scope)]
-    served = max(admitted, key=lambda r: r.version, default=None)
+    served = source_claims.judged_head(found, scope)
     if served is not None:
         # The call's audit rows name the document only to its label's readers.
         audit_label.note(served)

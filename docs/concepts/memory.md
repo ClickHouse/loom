@@ -758,6 +758,9 @@ Each line:
 
 What this gives a coding agent, and where to start:
 [memory linked to code](../use-cases/memory-linked-to-code.md).
+Which clients add a file's memories on their own, which leave `memory.for_file` to the
+agent, and where a comment or a test still belongs:
+[Why not just inline comments or regression tests?](../getting-started/overview.md#why-not-just-inline-comments-or-regression-tests).
 
 A memory about code is linked to the definitions and files it names, and the links
 follow the code. The `memory_code_links` worker links each memory tagged `repo:<id>`

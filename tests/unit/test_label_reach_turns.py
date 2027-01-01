@@ -191,6 +191,7 @@ def _setup() -> list[str]:
         ddl("memory_chunk_sources"),
         ddl("memory_chunks"),
         ddl("memory_projection_failures"),
+        ddl("memory_change_requests"),
         _facts(_FACTS),
         _links(_LINKS),
         _turns(_TURNS),
@@ -202,7 +203,7 @@ def _setup() -> list[str]:
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """The tables, the step's ClickHouse reads and deletes on them, and its other legs
     (Postgres, documents, episodes, index purges) out of the way. The memory family alone
-    of the tables the step erases from."""
+    of the tables the step erases from, and the change requests' asks, which hold none."""
     client = KeptCH(tmp_path, *_setup())
 
     async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:

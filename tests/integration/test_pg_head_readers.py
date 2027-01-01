@@ -122,7 +122,8 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
 async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
     """The pinned heads of `k` a write's pin guard reads (`pg_memory.pinned_key_heads`):
     another agent's, labelled, in the shadow of `n`, under a set the guard's scope reads.
-    The head is stored on the first read, before `_slim` strips the heads."""
+    The head is stored on the first read, before `_slim` strips the heads, and sealed as
+    the boot seals it: a reader refuses a row stored plain."""
     entries = ("n2#0",)
     label_set_id = label_scope.label_identity(entries, 0)
     if not await conn.fetchval(
@@ -137,6 +138,7 @@ async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
             label_set_id=label_set_id,
             input_namespaces=list(entries),
         )
+        await seal_as_boot(conn)
     guarded = LabelScope(targets=("n",), shadows={shadow_of("n"): (label_set_id,)})
     return await pg_memory.pinned_key_heads("o", guarded, ["k"])
 
@@ -353,6 +355,7 @@ async def test_every_head_of_an_id_is_read_at_each_identity_a_deleted_one_too(
     await _head(conn, ("o", "n", "b", "u1", "s1", "k"), MEMORY_ID, seq=3)
     await _head(conn, ("o", "n", "c", "u1", "s1", "k"), MEMORY_ID, seq=4, tombstoned_at=UPDATED)
     await _head(conn, ("o", "n2", "d", "u1", "s1", "k"), MEMORY_ID, seq=5)
+    await seal_as_boot(conn)
     ids = [str(MEMORY_ID)]
     live = await pg_memory.heads_of_ids("o", "n", ids)
     every = await pg_memory.heads_of_ids("o", "n", ids, include_tombstoned=True)

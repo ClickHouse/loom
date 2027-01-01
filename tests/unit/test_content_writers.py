@@ -47,9 +47,11 @@ from server.core.errors import (
     BackendUnavailableError,
     ErasureRunningError,
     LoomServerError,
+    NamespaceRestoring,
     OverloadedError,
 )
 from server.core.vectors.prefix import CONTENT_DIMS
+from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_quotas, org_lists, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
@@ -2934,6 +2936,12 @@ def test_a_holders_answer_is_raised_as_its_error() -> None:
     moved = writer_client.error(503, {"reason": "namespace_moved", "retry_after_s": 1})
     assert isinstance(moved, writer_client.NamespaceMoved)
     assert moved.extra["reason"] == "namespace_moved" and moved.extra["retry_after_s"] == 1
+    # A namespace the holder found being restored keeps its class, so an erasure step the
+    # forward refused counts no saga attempt, as when the refusal is raised locally.
+    restoring = writer_client.error(503, NamespaceRestoring().to_detail())
+    assert isinstance(restoring, NamespaceRestoring) and restoring.extra["retry_after_s"] == 30
+    step = saga_steps.ErasureStepError("content_shards.erase_by_user", restoring)
+    assert saga._gives_back_attempt(step)
     # A body the holder could not read wrote nothing, and the same body fails again.
     unread = writer_client.error(400, {"code": "BAD_REQUEST", "message": "malformed: KeyError"})
     assert not isinstance(unread, BackendUnavailableError)
@@ -3867,7 +3875,7 @@ async def test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_
     [
         (None, writer_client.NamespaceMoved),
         (ErasureRunningError("this namespace is being deleted"), ErasureRunningError),
-        (content_directory.NamespaceRestoring(), content_directory.NamespaceRestoring),
+        (NamespaceRestoring(), NamespaceRestoring),
     ],
     ids=["moved", "dropping", "restoring"],
 )

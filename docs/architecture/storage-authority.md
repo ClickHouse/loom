@@ -461,8 +461,11 @@ history leaves out and a rollback does not serve. The journal is read by memory 
 `memory.history` judges a page over every memory the page lists, and a rollback, which reads
 one version a key, over that version's memory alone: a lost version of a key written over a
 deleted memory, with no earlier revision of its own memory above the floor, is served as one
-a drop took. Migration 067 starts each namespace's floor at its generation, so every
-revision committed before the journal counts as one the journal may lack, and copies the
+a drop took. A rollback reads each version under the name that stores it, a namespace's
+version under the namespace and a labelled one under its derived shadow, so the shadow's
+journal, floor, redactions and erasure evidence decide what a labelled version brings
+back. Migration 067 starts each namespace's floor at its generation, so every revision
+committed before the journal counts as one the journal may lack, and copies the
 redaction of every revision into `memory_redactions`. Migration 137, which runs at the
 [full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14) while no process
 serves, points each delivery that has no `committed_at`, one written before the journal, at

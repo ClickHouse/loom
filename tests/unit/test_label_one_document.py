@@ -2967,6 +2967,85 @@ async def test_a_live_document_is_served_before_a_newer_deleted_one(
     assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == tombstone
 
 
+def _names_read(monkeypatch: pytest.MonkeyPatch, *, possible: bool) -> list[str]:
+    """The names each document read is sent under, in order, in an org that may hold a
+    labelled row when `possible`."""
+    read: list[str] = []
+    inner = documents_repo.get_one
+
+    async def get_one(org: str, namespace: str, uri: str, **kw: Any) -> DocumentRow | None:
+        read.append(namespace)
+        return await inner(org, namespace, uri, **kw)
+
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    return read
+
+
+_GONE_AT = {"superseded_at": SET_AT}
+# Another person's own kept version, of a set past the one a reader of the shadow reads.
+_KEPT_BY_ANOTHER = {
+    "label_set_id": LABELLED + 1,
+    "input_namespaces": [label_scope.kept_entry("someone@acme.test")],
+}
+# The heads under the target and the shadow, and which of them is served to a reader who
+# does not read the shadow's set and to one who does.
+_MOVED_HEADS = {
+    "moved": ((1, _GONE_AT), (2, {}), None, SHADOW),
+    "moved, then deleted there": ((1, _GONE_AT), (2, _GONE_AT), None, SHADOW),
+    "moved back, then deleted": ((3, _GONE_AT), (2, _GONE_AT), NS, NS),
+    "deleted beside another person's kept version": ((2, _GONE_AT), (1, _KEPT_BY_ANOTHER), NS, NS),
+    "deleted": ((1, _GONE_AT), None, NS, NS),
+}
+
+
+@pytest.mark.parametrize("case", list(_MOVED_HEADS))
+async def test_a_tombstone_is_served_only_where_no_row_under_the_other_name_outranks_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when a read that keeps deleted documents (`knowledge.get` with
+    `include_superseded`, a read at a past time) serves the tombstone a labelled write left
+    under the target when it moved the document into the shadow, to a reader who does not
+    read the shadow row's set: the live row, or its later deletion, outranks that
+    tombstone (`label_scope.judged_rows`), so the address answers as one that holds
+    nothing. Also fails when the reads sent depend on what the address holds. A reader of
+    the set is served the shadow's row, and another person's kept version decides
+    nothing."""
+    target, shadow, unread, read = _MOVED_HEADS[case]
+    world.put(_doc(NS, target[0]).model_copy(update=target[1]))
+    if shadow is not None:
+        world.put(_doc(SHADOW, shadow[0]).model_copy(update=shadow[1]))
+    names = _names_read(monkeypatch, possible=True)
+    _scope(monkeypatch, served=False)
+    served = await source_claims.served_document(ORG, NS, URI, include_superseded=True)
+    assert served == (world.live[unread] if unread else None)
+    assert names == [NS, SHADOW]
+    _scope(monkeypatch, served=True)
+    assert (
+        await source_claims.served_document(ORG, NS, URI, include_superseded=True)
+        == (world.live[read])
+    )
+
+
+async def test_an_empty_address_is_read_as_a_moved_one_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read that keeps deleted documents sends other reads at an address that
+    holds nothing than at one whose document a labelled write moved out of the reader's
+    reach, or reads the shadow in an org that holds no labelled row, where no shadow row
+    can outrank a tombstone and a reader of no shadow set reads the target alone."""
+    _scope(monkeypatch, served=False)
+    names = _names_read(monkeypatch, possible=True)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) is None
+    assert names == [NS, SHADOW]
+    names = _names_read(monkeypatch, possible=False)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) is None
+    assert names == [NS]
+
+
 def _resolving(monkeypatch: pytest.MonkeyPatch, world: World) -> None:
     """A duplicate resolution's chunk retirement recorded in `world.acted`, and the head
     an act reads under the claim: the document under the name read, as `world` holds it."""

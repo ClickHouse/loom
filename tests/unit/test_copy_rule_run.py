@@ -915,8 +915,9 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
 
     done: list[Any] = []
 
-    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> list[Any]:
         done.append(("retired", shadow, rows, len(one.inserts)))
+        return []
 
     async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
         done.append(("landed", op, confirmed, len(one.inserts)))
@@ -986,8 +987,9 @@ async def test_a_copy_that_carries_its_copys_id_into_the_shadow_is_judged_by_its
         )
         return [[head]]
 
-    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> list[Any]:
         done.append(("retired", shadow, rows))
+        return []
 
     async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
         done.append(("landed", op, confirmed))

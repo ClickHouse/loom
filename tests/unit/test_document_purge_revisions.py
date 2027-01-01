@@ -113,7 +113,8 @@ async def test_the_named_revisions_go_and_the_head_and_the_others_stay(world: _W
     assert world.carried == [{URI: 3}]
     deletes = [s for s in ch.statements(kind="execute") if s.sql.startswith("DELETE FROM")]
     tables_hit = [s.sql.split(" WHERE ")[0].removeprefix("DELETE FROM ") for s in deletes]
-    assert tables_hit[-1] == "loom.documents"
+    # The documents' rows last, then their label heads written again from what is left.
+    assert tables_hit[-2:] == ["loom.documents", "loom.document_label_heads"]
     # Every table the residue counts, but the chunks and their vector copies
     # `delete_versions` takes, and the extractor audit samples.
     named = {t for t, _p, _w in document_purge._NAMED} - {"loom.chunks", "loom.chunk_ivf"}

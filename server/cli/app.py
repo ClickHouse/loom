@@ -49,6 +49,7 @@ from server.cli.ops import (
     _add_lexical_postings_parsers,
     _add_recalibrate_parser,
     _add_sensitivity_sweep_parser,
+    _cmd_document_label_heads_fill,
     _cmd_integrity_repair,
     _cmd_lexical_stats_rebuild,
     _cmd_rechunk,
@@ -213,8 +214,8 @@ def _add_doctor_report_parsers(sub: Any) -> None:
 
 
 def _add_integrity_and_stats_parsers(sub: Any) -> None:
-    """The `integrity-repair`, `rechunk`, `export-actions` and
-    `lexical-stats-rebuild` subcommands."""
+    """The `integrity-repair`, `rechunk`, `export-actions`, `lexical-stats-rebuild` and
+    `document-label-heads-fill` subcommands."""
     p_irp = sub.add_parser(
         "integrity-repair",
         help="Read the row-level integrity gauges (dim-0 rows holding "
@@ -306,6 +307,16 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "namespace and month at a time; resumes where a killed run stopped",
     )
     p_lex.set_defaults(func=_cmd_lexical_stats_rebuild)
+
+    p_heads = sub.add_parser(
+        "document-label-heads-fill",
+        help="Copy the rows of loom.documents into loom.document_label_heads, small "
+        "namespaces together and a large one a month at a time, then write the mark the "
+        "document_label_heads_copy migration reads, where that migration refused to copy "
+        "them at boot. A row already copied is left out, so a stopped run resumes where it "
+        "stopped.",
+    )
+    p_heads.set_defaults(func=_cmd_document_label_heads_fill)
 
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
