@@ -177,25 +177,12 @@ async def _run(result: CodeScipApplyResult) -> None:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
         try:
-            with own_write_reads():  # the parts of an upload the poll saw the record of
-                parts = await repo.scip_parts(org, ns, batch_id, int(batch["total_parts"]))
-            digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
-            current = await _as_recorded(repo, batch, digest)
-            delta = None
-            if current is not None:
-                try:
-                    delta = _decode(parts, producer, sha_text(batch.get("commit_sha")))
-                except PartsAtOdds:
-                    if not _landing(parts):
-                        raise
-            if current is None or delta is None:
-                # an upload sent the parts again after the poll or sends them now, or the
-                # record was not read: a later poll reads the two
+            read = await _read_batch(repo, batch)
+            if read is None:
                 held.add(watermark)
                 result.batches_held += 1
                 continue
-            batch = current
-            del parts  # freed before the apply
+            batch, delta, digest = read
             stats = await _apply_held(
                 repo,
                 batch,
@@ -224,6 +211,29 @@ async def _run(result: CodeScipApplyResult) -> None:
                 held.add(watermark)
             else:
                 await _record_failed(repo, batch, e)
+
+
+async def _read_batch(
+    repo: CodeRepo, batch: PendingScipBatch
+) -> tuple[PendingScipBatch, ScipDelta, str] | None:
+    """The batch as its record stands after its parts were read (`_as_recorded`), their
+    delta and their digest. None, the batch left pending, where an upload sent the parts
+    again after the poll or sends them now, or the record was not read: a later poll reads
+    the two together."""
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    with own_write_reads():  # the parts of an upload the poll saw the record of
+        parts = await repo.scip_parts(org, ns, batch_id, int(batch["total_parts"]))
+    digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
+    current = await _as_recorded(repo, batch, digest)
+    if current is None:
+        return None
+    try:
+        producer = str(batch.get("producer") or "")
+        return current, _decode(parts, producer, sha_text(batch.get("commit_sha"))), digest
+    except PartsAtOdds:
+        if not _landing(parts):
+            raise
+        return None
 
 
 def parts_digest(hashes: Iterable[str]) -> str:

@@ -45,9 +45,8 @@ class _CH:
 
     @asynccontextmanager
     async def fence(
-        self, namespaces: list[tuple[str, str]], *, ch: Any = None
+        self, namespaces: list[tuple[str, str]]
     ) -> AsyncIterator[Callable[[bool], None]]:
-        assert ch is self
         self.fences.append(namespaces)
         self.fenced = True
 
@@ -204,14 +203,14 @@ async def test_a_lease_lost_while_the_write_waited_is_the_leases_error_not_a_hol
     lease = HeldLease("code_refresh:o/n")
 
     @asynccontextmanager
-    async def refused(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
+    async def refused(namespaces: list[tuple[str, str]]) -> AsyncIterator[Any]:
         lease.lost = True
         raise FenceUnavailableError("write fence admission exceeded its deadline")
         yield  # pragma: no cover
 
     @asynccontextmanager
-    async def admitted(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
-        async with fence(namespaces, ch=ch) as mark:
+    async def admitted(namespaces: list[tuple[str, str]]) -> AsyncIterator[Any]:
+        async with fence(namespaces) as mark:
             lease.lost = True
             yield mark
 
@@ -389,7 +388,7 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
 
     taken: list[tuple[list[str], float]] = []
 
-    def fenced_many(names: list[str], *, ch: Any = None, wait_s: float = 0.0) -> Any:
+    def fenced_many(names: list[str], *, wait_s: float) -> Any:
         taken.append((names, wait_s))
         return None
 
@@ -412,7 +411,7 @@ async def test_a_file_row_insert_that_cannot_take_its_fence_is_held(
     client = _CH()
 
     @asynccontextmanager
-    async def busy(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
+    async def busy(namespaces: list[tuple[str, str]]) -> AsyncIterator[Any]:
         raise FenceUnavailableError("write fence admission exceeded its deadline")
         yield  # pragma: no cover
 
@@ -656,7 +655,7 @@ class _Moves:
         self.held = held
 
     @asynccontextmanager
-    async def fence(self, namespaces: list[tuple[str, str]], **kw: Any) -> AsyncIterator[Any]:
+    async def fence(self, namespaces: list[tuple[str, str]]) -> AsyncIterator[Any]:
         if self.held is not None:
             raise self.held
         self.calls.append(("fence", namespaces))

@@ -80,17 +80,18 @@ class FileRowsHeld(BackendUnavailableError):
 
 
 def file_rows_fence(
-    namespaces: list[tuple[str, str]], *, ch: Any = None
+    namespaces: list[tuple[str, str]],
 ) -> contextlib.AbstractAsyncContextManager[Callable[[bool], None]]:
     """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
     fast tier's insert of a live file row, a watermark's move taking it before it reads
     the rows to mark (`settle_file_rows`), and a Go upload's batch between its
     watermark's stamp and its write (`code_scip_apply`), one runs at a time, and an
-    insert the server has not answered keeps the others out until it can no longer land."""
+    insert the server has not answered keeps the others out until it can no longer land.
+    The lease store's own client takes it, as it is no write of the index."""
     from server.core import lease_writes
 
     names = [f"code_file_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
-    return lease_writes.fenced_many(names, ch=ch, wait_s=FILE_ROWS_FENCE_WAIT_S)
+    return lease_writes.fenced_many(names, wait_s=FILE_ROWS_FENCE_WAIT_S)
 
 
 def _is_fenced(row: dict[str, Any]) -> bool:
@@ -202,7 +203,7 @@ class CodeRepoBase:
         if (check := write_fence.get()) is not None:
             check()  # a pass that lost its entry lease takes no fence: it writes nothing
         try:
-            async with file_rows_fence(fenced, ch=self._ch) as uncertain:
+            async with file_rows_fence(fenced) as uncertain:
                 now = _now()
                 rows = [{**r, "created_at": now} if _is_fenced(r) else r for r in rows]
                 # no deadline of its own: the fence bounds the send

@@ -1585,7 +1585,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   whose apply or move failed first marks each file its delta names stale at its commit, and
   a later delta that applies a file ends its mark; under the ClickHouse authority a batch
   the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
-  read then, stays pending instead, and the next pass applies it again. Under the Postgres
+  read then, stays pending instead, and the next pass applies it again. So does a batch an
+  upload sends again under its ID while it applies, and one whose parts read as no delta of
+  its commit waits until two minutes after its newest part before it fails, as the rest of
+  such an upload may follow. Under the Postgres
   authority an apply that Postgres or ClickHouse did not answer runs again after 2
   minutes times its run's number, ahead of the namespace's later batches, and a third apply
   a store does not answer fails with the store's answer. A batch whose apply stopped three

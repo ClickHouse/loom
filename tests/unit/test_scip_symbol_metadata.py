@@ -8,6 +8,7 @@ import pytest
 
 from server.code.app.index import scip_delta as sd
 from server.code.store.index import CodeRepo, build_row
+from server.code.store.index.symbols import LastRow
 
 
 def _symbol(**changes: Any) -> sd.ScipSymbol:
@@ -50,6 +51,12 @@ def _live(symbol: sd.ScipSymbol, commit: str = "b" * 40) -> dict[str, Any]:
     )
 
 
+def _last(rows: list[dict[str, Any]]) -> LastRow:
+    """The newest of a file's `rows` as the store reads it, none of them retired."""
+    newest = max(rows, key=lambda r: r["version"])
+    return LastRow(newest["indexed_commit"], newest["version"], retired=False)
+
+
 async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSink:
     """The rows an apply at `b` writes for the file, as a build's apply writes them."""
     sink = sd._RoundSink()
@@ -62,6 +69,7 @@ async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSi
         sd.ScipApplyStats(),
         existing=[live],
         existing_edges=[],
+        last=_last([live]),
         spans=[],
         fn_symbol_spans=[],
         sink=sink,
@@ -133,6 +141,7 @@ async def _apply_rows(
     live: list[dict[str, Any]],
     edges: list[sd.ScipEdge] | None = None,
     live_edges: list[dict[str, Any]] | None = None,
+    last: LastRow | None = None,
 ) -> sd._RoundSink:
     """The rows an apply at `b` writes for `run.cpp` holding `symbols` and `edges`."""
     sink = sd._RoundSink()
@@ -145,6 +154,7 @@ async def _apply_rows(
         sd.ScipApplyStats(),
         existing=live,
         existing_edges=live_edges or [],
+        last=last or _last([*live, *(live_edges or [])]),
         spans=[],
         fn_symbol_spans=[],
         sink=sink,
@@ -162,6 +172,23 @@ async def test_an_unchanged_file_applied_again_at_its_commit_writes_no_row_again
     assert (row["qualified_name"], row["indexed_commit"]) == ("project::f0", "b" * 40)
     again = await _apply_rows(symbols, [row, *live[1:]])
     assert (again.symbols, again.edges) == ([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newest", ["another-build's", "a-retirement"])
+async def test_an_unchanged_file_whose_newest_row_is_not_its_build_s_writes_one_again(
+    newest: str,
+) -> None:
+    """A row of the file at `b` is no build of it the store reads as the last: `a` wrote
+    one after it, or the newest row at `b` retires a symbol, whose key the file it moved to
+    holds after a merge."""
+    symbols = [_symbol(qualified_name=f"project::f{i}") for i in range(2)]
+    live = [_live(s, commit="b" * 40) for s in symbols]
+    version = max(r["version"] for r in live) + 1
+    retired = newest == "a-retirement"
+    last = LastRow(("b" if retired else "a") * 40, version, retired=retired)
+    (row,) = (await _apply_rows(symbols, live, last=last)).symbols
+    assert (row["qualified_name"], row["indexed_commit"]) == ("project::f0", "b" * 40)
 
 
 @pytest.mark.asyncio
