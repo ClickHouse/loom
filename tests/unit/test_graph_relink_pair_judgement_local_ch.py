@@ -51,12 +51,12 @@ PAIRS = [*HUBS, ("o0-0", "x"), ("o0-1", "x"), ("o7-0", "x")]
 
 def _id(namespace: str, session: str, key: str = "number") -> str:
     """SQL for the id of the row of key `k<key>` and `session` (SQL)."""
-    return f"reinterpretAsUUID(MD5(concat('{namespace}', {session}, toString({key}))))"
+    return f"reinterpretAsUUID(MD5(concat('{namespace}', '/', {session}, '/', toString({key}))))"
 
 
 def _sha(session: str, key: str = "number") -> str:
     """SQL for the value hash of the row of key `k<key>` and `session` (SQL)."""
-    return f"hex(SHA256(concat({session}, toString({key}))))"
+    return f"hex(SHA256(concat({session}, '/', toString({key}))))"
 
 
 def _rows(table: str, namespace: str, session: str, numbers: str, at: str) -> str:
@@ -249,8 +249,8 @@ async def test_the_page_judgement_reads_the_own_links_of_its_rows_and_the_key_li
     )
     # The read still grows with the links of the page's pairs, which `rowed` reads whole.
     # In production `keyed` also reads the whole of those pairs' key links, which fill a
-    # granule or two that the page's keys cannot skip. The link tables take a granule of
-    # 64 rows here: at their 8192, tables this small fill a few granules, and every read
-    # of them would take them whole.
+    # granule or two that the page's keys cannot skip. All four tables take a granule of
+    # 64 rows here, the memory tables' 128 included: at the link tables' 8192, tables this
+    # small fill a few granules, and every read of them would take them whole.
     assert large < 1.5 * small, (small, large)
     assert large < int(links["n"]) / 2, (large, links)
