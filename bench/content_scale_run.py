@@ -349,6 +349,8 @@ def _timed_run(
             refused = await run(bucket, entries)
         finally:
             _CHAIN.reset(token)
+        if all(r is not None for r in refused):
+            return refused  # it wrote nothing: no write of the chain
         ms = (time.monotonic() - chain.started) * 1000
         kind = "upsert" if any(e.over is not None for e in entries) else "add"
         steps = tuple(
@@ -366,7 +368,7 @@ def timed_chain(tell: Callable[[Told], None]) -> Iterator[None]:
     """Each timed write's batch in this process (`timed_pair`) told as it returns, timed
     from once it holds its bucket's lock (`content_writer.run`) and by step (`STEP_CALLS`).
     The batches' writes are not timed, nor a write's wait for the lock, and a write that
-    raises is not told."""
+    raises, or whose every entry is refused, is not told."""
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(cw, "run", _timed_run(cw.run, tell)))
         for step, name in STEP_CALLS.items():
@@ -443,7 +445,7 @@ async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> Non
     try:
         landed = await load.write_batch(entry, [added], job.layout, group_index=hidden)
         if landed.refused:
-            return  # no head to write over: the upsert would land as a second add
+            return  # the upsert reads the add's head: none landed
         again = replace(again, index=added.index)
         await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
     finally:

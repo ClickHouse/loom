@@ -47,7 +47,7 @@ from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from server.core import pg
 from server.knowledge.app import content_writer as cw
-from server.knowledge.domain.content_batch import Read
+from server.knowledge.domain.content_batch import Read, Refusal
 from server.knowledge.domain.content_seal import doc_address
 from tests.unit.test_bench_content_scale_gates import (
     checkpoint_bytes,
@@ -1411,7 +1411,7 @@ async def test_a_timed_pair_whose_add_is_refused_sends_no_upsert(monkeypatch) ->
 
     await run.timed_pair(SimpleNamespace(), job, 0)
 
-    # No head to write over: an upsert would land as a second add and be timed as one.
+    # The upsert reads the add's head, and none landed.
     first = 100 + run.TIMED_PAST
     assert [([d.index for d in docs], upserts, timed) for docs, upserts, timed in writes] == [
         ([first], False, True),
@@ -1564,6 +1564,31 @@ async def test_the_writer_times_each_timed_write_and_its_steps_as_the_chain_gate
     line = gates.write_chain({"write_chain": section}, gates.Model())
     assert line.verdict == "pass", line.checks
     assert run.chain_section([]) is None
+
+
+async def test_a_timed_write_whose_every_entry_is_refused_is_not_told(steps, monkeypatch) -> None:
+    async def batch(b: Any, entries: list[Any]) -> list[Any]:
+        # Refused after the heads read and the keys, with nothing committed, as a quota
+        # refuses a lone add.
+        await run.cw._heads()
+        await run.cw._keys()
+        return [Refusal.QUOTA_DOCUMENTS if e.refused else None for e in entries]
+
+    monkeypatch.setattr(run.cw, "run", batch)
+    told: list[run.Told] = []
+
+    with run.timed_chain(told.append), _timed():
+        assert await run.cw.run(None, [SimpleNamespace(over=None, refused=True)]) == [
+            Refusal.QUOTA_DOCUMENTS
+        ]
+        # A batch with an entry written is told.
+        entries = [SimpleNamespace(over=None, refused=r) for r in (True, False)]
+        assert await run.cw.run(None, entries) == [Refusal.QUOTA_DOCUMENTS, None]
+
+    [timed] = told
+    assert timed.kind == "add"
+    assert timed.ms == pytest.approx(25.0)
+    assert [s.step for s in timed.steps] == ["heads read", "keys and holds"]
 
 
 async def test_the_chains_steps_are_ordered_as_they_ran(steps, monkeypatch) -> None:
