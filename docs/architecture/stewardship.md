@@ -98,18 +98,21 @@ Every op decides the request's store figures before its first read of
 `loom.stewardship_events` (`request_work.withhold_store_parts_under`,
 [labels](labels.md#reading-labelled-rows)). Each decides by the request's scope of the
 namespace: the list before it reads the namespace's items, and `stewardship.get`,
-`stewardship.assign` and `stewardship.review` before they read their target's rows. That
-condition reads a label column wherever that of a memory's or a document's head read does.
-A document's head read keeps the version an open publication request lets in, and a
-memory's leaves it out, so a caller whose only label term is such a request holds the
-figures back before its first read, whatever this replica's org check has seen. Only an
-item's or an assigned target's head is read, so `Server-Timing` and the request's ledger
-row would otherwise tell a namespace whose one item is hidden from one with no item, and
-an assigned hidden target from a key nobody assigned. A read at a target's key prefix also
-takes its granule whole, so they would also tell a hidden target's rows sorted beside it
-from none. A scope that reads a label column holds them back. Under the plain filter an org
-that may hold a labelled row holds them back, and one with no label set and no removal
-entry keeps them.
+`stewardship.assign` and `stewardship.review` before they read their target's rows. The
+`stewardship` section of [`curator.status`](curator.md#store-figures), the review kind of
+`namespace.worklist` and the steward columns of a stale or `mine` `knowledge.list` derive
+the items as the list does and decide as it does. The reminder pass has no caller, and its
+status row counts its statements whatever the reads hold back. The scope's condition reads
+a label column wherever that of a memory's or a document's head read does. A document's
+head read keeps the version an open publication request lets in, and a memory's leaves it
+out, so a caller whose only label term is such a request holds the figures back before its
+first read, whatever this replica's org check has seen. Only an item's or an assigned
+target's head is read, so `Server-Timing` and the request's ledger row would otherwise
+tell a namespace whose one item is hidden from one with no item, and an assigned hidden
+target from a key nobody assigned. A read at a target's key prefix also takes its granule
+whole, so they would also tell a hidden target's rows sorted beside it from none. A scope
+that reads a label column holds them back. Under the plain filter an org that may hold a
+labelled row holds them back, and one with no label set and no removal entry keeps them.
 
 For a memory that `live_revisions` served no row for, the key's newest row under the
 namespace and under its shadow, a deleted one included, is judged by the head's scope
