@@ -303,16 +303,28 @@ def _site(
     if not _can_propagate(nodes, error, caught):
         return None
     matches = []
-    for body in [fn.body, *(b.body for b in nodes if isinstance(b, ast.For | ast.If))]:
+    blocks = [fn.body]
+    for node in nodes:
+        if isinstance(node, ast.For | ast.If):
+            blocks.extend((node.body, node.orelse))
+    for body in blocks:
         for i, check in enumerate(body):
             if isinstance(check, _EXITS):
                 break
-            if not isinstance(check, ast.If) or not _raises(
-                raised := check.body[-1], error, competing=True
-            ):
+            if not isinstance(check, ast.If):
                 continue
-            if any(isinstance(s, _EXITS) for s in check.body[:-1]):
+            branches = [
+                branch[-1]
+                for branch in (check.body, check.orelse)
+                if branch
+                and _raises(branch[-1], error, competing=True)
+                and not any(isinstance(s, _EXITS) for s in branch[:-1])
+            ]
+            if not branches:
                 continue
+            if len(branches) != 1:
+                return None
+            raised = branches[0]
             fields = _reads(check.test, terms)
             # A different field can fail an explicitly requested check before the default.
             if not _raises(raised, error) or (

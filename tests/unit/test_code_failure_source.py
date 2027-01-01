@@ -155,6 +155,8 @@ def test_a_competing_raiser_or_class_keeps_the_order() -> None:
         "if is_short(address.code): raise PostalCodeError(address.code)",
         "if address.code.is_short(): raise PostalCodeError(address.code)",
         "if len(address.code) < 3: raise PostalCodeError('short postal code')",
+        "if len(address.code) >= 3: address.code = address.code.strip()\n"
+        "    else: raise PostalCodeError('short postal code')",
     ],
 )
 def test_a_second_check_in_the_same_function_can_match_the_question(branch: str) -> None:
@@ -163,6 +165,15 @@ def test_a_second_check_in_the_same_function_can_match_the_question(branch: str)
     rows[4] = _unit("validate", 30, source)
     assert _helpers(rows, _QUESTION, []) == ()
     rows[4].body = source.replace("short", "obsolete")
+    assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
+
+
+def test_a_check_can_reject_a_value_in_the_else_branch() -> None:
+    rows = _pool()
+    source = _RAISE.replace(
+        "if not valid(address.zone):", "if valid(address.zone): return\n    else:"
+    )
+    rows[4] = _unit("validate", 30, source)
     assert _helpers(rows, _QUESTION, []) == (4, 3, 2)
 
 
@@ -775,18 +786,44 @@ def _state() -> _SearchState:
 
 
 @pytest.mark.parametrize("entry", [1, 2, 3, 4])
-async def test_the_validator_fills_the_slots_around_a_named_entry_point(entry: int) -> None:
+async def test_the_validator_follows_the_named_entry_point(entry: int) -> None:
     public, error, convert, writer, rule = _pool()
     others = [_unit(f"other{i}", i, f"def other{i}(): pass\n") for i in range(45, 48)]
     rows = [error, *others, convert, writer, rule]
     rows.insert(entry, public)
-    expected = [error, rule, writer, convert]
-    expected.insert(entry, public)
+    expected = [error, public, rule, writer, convert]
     state = _state()
     order = await place_related(state, rows, _QUESTION, [])
     assert order == [*expected, *others]
     assert state.body_group == (rule.unit_id, writer.unit_id, convert.unit_id)
     assert state.supporting_ids == (public.unit_id,)
+
+
+async def test_larger_helper_cards_cannot_displace_an_affordable_public_name() -> None:
+    public, error, convert, writer, rule = _pool()
+    rule.description = "Validate the zone against a postal code or supply the default. " * 4
+    others = [_unit(f"other{i}", i, f"def other{i}(): pass\n") for i in range(45, 48)]
+    rows = [error, *others, public, convert, writer, rule]
+    for i, row in enumerate(rows):
+        row.score = 1 - i * 0.05
+    _, cap = budget_units(rows[:5], 0, bodies="none")
+    assert len(budget_units([error, rule, writer, convert, public], cap)[0]) < 5
+    state = _state()
+    order = await place_related(state, rows, _QUESTION, [])
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        state,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=cap,
+        track_path="",
+        embedder=None,
+        question=_QUESTION,
+    )
+    assert public.unit_id in {u.unit_id for u in state.result.units}
 
 
 async def test_a_complete_raise_split_across_two_results_keeps_its_helpers_on_page_one() -> None:
@@ -841,7 +878,7 @@ async def test_a_package_name_can_also_be_a_function_in_the_results() -> None:
     )
     state = _state()
     result = await place_related(state, rows, query, [])
-    assert result[:5] == [rows[i] for i in (0, 7, 6, 5, 4)]
+    assert result[:5] == [rows[i] for i in (0, 4, 7, 6, 5)]
     assert state.body_group == tuple(rows[i].unit_id for i in (7, 6, 5))
     assert state.supporting_ids == (rows[4].unit_id,)
     ids = state.body_group + state.supporting_ids

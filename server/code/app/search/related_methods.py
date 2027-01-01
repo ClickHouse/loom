@@ -59,14 +59,7 @@ def _eligible(st: _SearchState, ranked: list[CodeUnit], query: str) -> bool:
     )
 
 
-def _order(
-    ranked: list[CodeUnit],
-    selected: tuple[int, ...],
-    query: str,
-    fixed: int,
-    *,
-    entry: int | None = None,
-) -> list[int]:
+def _order(ranked: list[CodeUnit], selected: tuple[int, ...], query: str, fixed: int) -> list[int]:
     # A cycle between a decorator and its callback cannot occupy two slots.
     if len(set(selected)) != len(selected):
         return []
@@ -80,8 +73,6 @@ def _order(
         if bare_name(unnumbered(unit.symbol)) in mentioned
     }
     pinned = set(range(fixed))
-    if entry is not None:
-        pinned.add(entry)
     if ranked[0].kind == "function":
         pinned.update(named.difference(selected))
     moved = [i for i in selected if i not in pinned]
@@ -207,9 +198,9 @@ def _place(
     fixed = 1
     if st.definition_rows and str(st.definition_rows[0]["chunk_id"]) == ranked[1].unit_id:
         fixed = 2
-    # Keep the public name on the page even if its body is too large.
-    placement = selected if entry is None or entry in selected else (*selected, entry)
-    order = _order(ranked, placement, query, fixed, entry=entry)
+    # Reserve the public card before larger helpers can exhaust a small page.
+    placement = selected if entry is None or entry in selected else (entry, *selected)
+    order = _order(ranked, placement, query, fixed)
     if not order:
         return ranked
     # A short page can fit the direct pair even when the supporting bodies are too large.
