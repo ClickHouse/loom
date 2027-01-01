@@ -2292,8 +2292,8 @@ would not answer in time either. A count that failed is null, and so is `upstrea
 when its read failed or was cut short. `memory.backlinks` answers `dependents_total`:
 the counted links into its key whose source key holds a live memory the reader can see,
 one per resting key and relation. With `dependents_only` it reads that count alone:
-the key check, the links into the key and, when one is counted, the versions at the source
-keys.
+the key check, the links into the key and, when one is counted and the caller is served the
+key, the versions at the source keys.
 
 #### Names of a replaced decision in the worklist
 
