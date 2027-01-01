@@ -796,6 +796,8 @@ recorded, was deleted or is out of reach.
   reads. It counts each turn once, however many memories link it, under the namespace or
   its derived shadow; `memory.evidence` lists a memory's turn once across the two. It
   counts none of a deleted memory or of another row of the key the caller does not read.
+  A key held only by rows the caller does not read answers as a key no row holds:
+  `found` false, nothing listed or counted, and the same statements sent.
 
 `memory.delete` retires a consolidated summary whose sources are all gone and downgrades
 one with surviving sources to `conflicted`.

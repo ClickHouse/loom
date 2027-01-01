@@ -36035,6 +36035,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_cascade_causes.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1361. **`memory.backlinks` sends the reads of a key no row holds for a key its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `curation.handle_memory_backlinks`, `curation._FindsNothing`,
+      `upstream_worklist.dependents_total`, `resting_documents.resting_documents`). Both
+      builds answer such a key as one nothing names: `found` false, nothing listed or
+      counted. After the key check N sends every read of the answer, each finding no row,
+      so it sends the statements of a key no row holds: up to seven more, eight for a
+      decision key. N-1 stops after the key check. While both serve, the statements a
+      request sends, its time and its compute follow the build that served it, so a replica
+      of N-1 still tells a key held only by rows the caller cannot read from one no row
+      holds by those channels. A rollback needs no step.
+      `tests/unit/test_memory_outline_backlinks_op.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -52,7 +52,7 @@ from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
 from server.core.read_envelope import NextCall
-from server.core.repo_base import query_all_sliced
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
@@ -384,16 +384,18 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     (`verified_summary_page`, which reads its source rows), and a link only beside the items
     at both its ends (`link_ends.unserved_ends`, which reads their rows and the digests of
     the sessions they name). The key is checked first: one the label scope leaves out is
-    answered, before any other read, as one nothing names, `found` false and nothing listed
-    or counted. Each list of links then reads on past the links it leaves out, the two side
-    by side (`filled_pages.filled`). The evidence count counts the distinct turns named by
-    the live links of the live memories at the key the request is served, and none of
-    another row of the key (`evidence_support.key_support_count`). A decision key adds the resting
-    documents' reads (the reverse link table's prefix, a readability read per namespace,
-    the readable ones' heads, the listed ones' titles and, where a field class is hidden
-    from the request, the item values of the titled ones). Like memory.export_evidence it
-    reads the whole namespace: a request bound below it is refused, by the transports
-    first (`read_scope.honours_read_scope`)."""
+    answered as one nothing names, `found` false and nothing listed or counted, after the
+    reads of such a key: each read sends its statements through a client that finds nothing
+    (`_FindsNothing`), so none reads on from a row it found, and the statements sent are
+    those of a key no row holds. Each list of links reads on past the links it leaves out,
+    the two side by side (`filled_pages.filled`). The evidence count counts the distinct
+    turns named by the live links of the live memories at the key the request is served,
+    and none of another row of the key (`evidence_support.key_support_count`). A decision
+    key adds the resting documents' reads (the reverse link table's prefix, a readability
+    read per namespace, the readable ones' heads, the listed ones' titles and, where a field
+    class is hidden from the request, the item values of the titled ones). Like
+    memory.export_evidence it reads the whole namespace: a request bound below it is
+    refused, by the transports first (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
 
@@ -401,11 +403,11 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         raise AuthInsufficientError(
             "memory.backlinks reads the whole namespace; call it with a namespace-scoped token"
         )
-    # A key the caller is not served is answered as one nothing names, whatever links it
-    # has: its lists and counts would tell of it.
+    ch: _CHClient = _get_client()
+    # A key the caller is not served is answered as one nothing names, whatever it holds:
+    # its lists and counts would tell of it, and so would an answer that stopped here.
     if input.memory_key in await unserved_ends(input.org, input.namespace, [input.memory_key]):
-        return MemoryBacklinksOutput(memory_key=input.memory_key)
-    ch = _get_client()
+        ch = _FindsNothing(ch)
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
 
@@ -468,7 +470,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     if is_decision_key(input.memory_key):
         try:
             resting = await resting_documents(
-                input.org, input.namespace, [input.memory_key], cap=lim
+                input.org, input.namespace, [input.memory_key], cap=lim, ch=ch
             )
         except Exception as e:  # noqa: BLE001 — backlinks are best effort per part
             log.warning("memory.backlinks: resting documents not read: %s", e)
@@ -505,7 +507,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             for r in links_out
         ],
         dependents_total=await dependents_total(
-            input.org, input.namespace, input.memory_key, scope=request_scope()
+            input.org, input.namespace, input.memory_key, scope=request_scope(), ch=ch
         ),
         evidence_count=evidence_count,
         related=[
@@ -522,13 +524,39 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     )
 
 
+class _FindsNothing:
+    """`ch` as the reads of `memory.backlinks` take it for a key the request is not served:
+    each statement goes out as it would and finds no row, so each read goes on as for a key
+    no row holds, and none reads on from a row it found (the other ends of its links, a
+    digest's sources, the sharing memories' classes, a dependent's versions, a resting
+    document's heads). A write goes out as it is."""
+
+    def __init__(self, ch: _CHClient) -> None:
+        self._ch = ch
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        await self._ch.query_one(sql, params)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        await self._ch.query_all(sql, params, **kw)
+        return []
+
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> int:
+        return await self._ch.execute(sql, *args, **kw)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *args: Any, **kw: Any) -> None:
+        await self._ch.insert(table, rows, *args, **kw)
+
+
 def _link_at(row: dict[str, Any]) -> tuple[str, str, str]:
     """A backlinks link's place in its list, the cursor `operator_edges.key_links` reads
     past."""
     return str(row["created_at"]), str(row["memory_key"]), str(row["relation"])
 
 
-async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+async def _key_classes(ch: _CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
     """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
     version under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key with no
     version is absent. A keyed read per form field's worth of keys: the graph statement
