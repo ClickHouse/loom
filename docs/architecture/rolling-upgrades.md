@@ -37946,7 +37946,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_audit_label_reads.py` and `tests/unit/test_pg_memory_reads.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1419. **A search at a past time takes each key's head, its rows and their count from the
+1420. **A search at a past time takes each key's head, its rows and their count from the
       versions the caller's labels admit.** For every caller whose labels read label
       columns N takes the head of each key the legs rank, its rows and their count from
       the versions the caller's labels admit, under each name apart for a caller that
