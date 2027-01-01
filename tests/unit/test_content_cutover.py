@@ -7,7 +7,9 @@ checksum. Then an org's cutover (server/knowledge/app/content_cutover.py): every
 tried, each refusal logged as it is found and the refused namespaces counted and listed
 within a bound in one error, a copy started again logged by the quoted namespace, and a
 directory row a stopped copy made that names anything but the run's model alone set to the
-run's model alone, or the run ended when another writer changed the row."""
+run's model alone, or the run ended when another writer changed the row. The per-document
+tables' rows as the copy carries them, the runner's nothing under ClickHouse alone, and step
+9's refusals."""
 
 from __future__ import annotations
 
@@ -15,16 +17,18 @@ import hashlib
 import json
 import logging
 import math
+import re
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, pg, pg_cursors
+from server.core import content_directory, content_placement, pg, pg_cursors, shard_replaced_tables
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
 from server.core.listed_names import LISTED_BYTES, quoted_scope
@@ -39,6 +43,7 @@ from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import content_restores
 from server.settings import settings
 
+ROOT = Path(__file__).resolve().parents[2]
 AT = datetime(2026, 3, 4, 5, 6, 7)
 KEY = doc_address("doc://a")
 
@@ -554,3 +559,200 @@ async def test_a_row_another_writer_changed_ends_the_cutover(
         "'acme/it\\x27s\\nteam': its directory row changed since the cutover read it"
     )
     assert calls == {"set_models": [(row, [RUN_MODEL], [])], "insert_placement": []}
+
+
+# -- the per-document tables ----------------------------------------------------------------
+
+
+def _columns(path: str, prefix: str) -> dict[str, set[str]]:
+    """Each table's columns in a schema file."""
+    text = (ROOT / path).read_text()
+    found = re.finditer(
+        rf"CREATE TABLE (?:IF NOT EXISTS )?{prefix}(\w+)\n\((.*?)\n\)\n", text, re.S
+    )
+    return {m[1]: set(re.findall(r"^\s+`(\w+)`", m[2], re.M)) for m in found}
+
+
+def test_each_carried_table_keeps_the_cells_columns_sealed_or_left_out_as_named() -> None:
+    """Fails when a per-document table gains a text column its shard seals, or one it
+    leaves out, that the copy does not name: the copy would then send a column the shard
+    lacks, or the text plain."""
+    cell = _columns("schemas/schema.sql", r"loom\.")
+    shard = _columns("schemas/content_schema.sql", "")
+    ids = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
+    for table in content_cutover.CARRIED_TABLES:
+        sealed = set(cc.SEALED_COLUMNS.get(table, ()))
+        kept = cell[table] - cc.UNKEPT_COLUMNS.get(table, frozenset()) - sealed
+        expected = kept | {f"{c}_enc" for c in sealed} | ids
+        if table in ("document_facets", "document_facet_items"):
+            # A facet keeps its value's keyed HMAC beside the sealed value.
+            expected.add("value")
+        assert shard[table] == expected, table
+
+
+def test_the_carried_tables_are_the_per_document_tables_the_guard_names() -> None:
+    assert set(content_cutover.CARRIED_TABLES) == {
+        t for t in cb.PER_DOCUMENT if f"loom.{t}" in shard_replaced_tables.GUARDED
+    }
+    assert "item_links" not in content_cutover.CARRIED_TABLES
+    assert "document_parses" in content_cutover.CARRIED_TABLES
+
+
+def _hmacs(values: Sequence[str]) -> list[str]:
+    return [f"h({v})" for v in values]
+
+
+def test_a_carried_row_names_its_text_under_its_sealed_columns_and_drops_the_label() -> None:
+    row = {
+        "org": "acme",
+        "namespace": "docs",
+        "source_uri": "doc://a",
+        "section_path": ("A", "B"),
+        "parts": [{"at": datetime(2026, 1, 2, tzinfo=UTC)}],
+        "label_set_id": 7,
+        "reach_removed": 1,
+        "withheld": 0,
+        "cause": "x",
+    }
+    assert cc.carried_row("document_marks", row, _hmacs) == {
+        "source_uri": "doc://a",
+        "section_path_enc": ["A", "B"],
+        "parts_enc": [{"at": "2026-01-02T00:00:00+00:00"}],
+        "cause": "x",
+    }
+
+
+def test_a_text_facet_keeps_an_hmac_of_its_value_and_a_typed_one_its_value() -> None:
+    text = {"value": "Finance", "value_type": "keyword", "explain": ""}
+    number = {"value": "12", "value_type": "number", "explain": ""}
+    assert cc.carried_row("document_facets", text, _hmacs)["value"] == "h(Finance)"
+    assert cc.carried_row("document_facets", text, _hmacs)["value_enc"] == "Finance"
+    assert cc.carried_row("document_facet_items", number, _hmacs)["value"] == "12"
+
+
+def test_a_turn_keeps_an_hmac_of_each_speaker_key() -> None:
+    turn = {c: "" for c in cc.SEALED_COLUMNS["discussion_turns"]}
+    turn |= {"speaker_keys": ["ann", "bob"], "topic": "t"}
+    carried = cc.carried_row("discussion_turns", turn, _hmacs)
+    assert carried["speaker_keys"] == ["h(ann)", "h(bob)"]
+    assert carried["topic_enc"] == "t"
+    assert "topic" not in carried
+
+
+@pytest.mark.parametrize(
+    ("row", "version"),
+    [
+        ({"doc_version": 2, "revision": 9}, 2),
+        ({"doc_version": 5, "revision": 3}, 4),
+        ({"revision": 1}, 2),
+        ({"revision": 8}, 4),
+        ({}, 4),
+    ],
+    ids=("its version", "its revision", "newest at its revision", "no revision copied", "none"),
+)
+def test_a_carried_row_goes_under_the_copied_version_it_belongs_to(
+    row: dict[str, Any], version: int
+) -> None:
+    heads = [(1, 1), (2, 1), (3, 2), (4, 3)]
+    assert cc.carried_version(row, heads) == version
+
+
+def test_a_row_of_a_document_with_no_copied_head_is_left_out() -> None:
+    assert cc.carried_version({"revision": 1}, []) is None
+
+
+# -- the run and step 9 ---------------------------------------------------------------------
+
+
+async def test_a_clickhouse_only_run_sends_no_statement_and_takes_no_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the runner reads or takes anything under ClickHouse alone, which has no
+    content shards and keeps every row where it is."""
+
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a ClickHouse-only run touched a store")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(content_cutover.leases, "cluster_lease", refuse)
+    monkeypatch.setattr(content_cutover.store, "record", refuse)
+    monkeypatch.setattr(content_cutover.store, "orgs", refuse)
+    report = await content_cutover.run()
+    assert report == content_cutover.Report()
+
+
+def _cell(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    namespaces: Mapping[str, Sequence[str]],
+    verified: Mapping[str, Sequence[str]],
+    backed_up: Sequence[int],
+) -> list[str]:
+    """A cell of orgs with `namespaces`, those `verified` copied, on shards 1 and 2, whose
+    backups `backed_up` verified; what step 9 went on to do."""
+    did: list[str] = []
+
+    async def orgs() -> list[str]:
+        return sorted(namespaces)
+
+    async def org_namespaces(org: str) -> list[str]:
+        return list(namespaces[org])
+
+    async def synced(_consumer: str, _org: str) -> list[str]:
+        return []
+
+    async def org_verified(org: str) -> set[str]:
+        return set(verified.get(org, ()))
+
+    async def migrated() -> dict[int, list[Entry]]:
+        return {1: [], 2: []}
+
+    async def record(name: str, key: str = "") -> str:
+        assert name == content_cutover.store.BACKED_UP
+        return "done" if int(key) in backed_up else ""
+
+    async def dropped() -> bool:
+        return False
+
+    async def class_tables(_names: Sequence[str]) -> list[str]:
+        did.append("class_tables")
+        return []
+
+    monkeypatch.setattr(content_cutover.store, "orgs", orgs)
+    monkeypatch.setattr(content_cutover.store, "namespaces", org_namespaces)
+    monkeypatch.setattr(content_cutover.pg_cursors, "namespaces", synced)
+    monkeypatch.setattr(content_cutover.store, "verified", org_verified)
+    monkeypatch.setattr(content_cutover, "_migrated", migrated)
+    monkeypatch.setattr(content_cutover.store, "record", record)
+    monkeypatch.setattr(content_cutover.store, "heads_dropped", dropped)
+    monkeypatch.setattr(content_cutover.store, "class_tables", class_tables)
+    return did
+
+
+async def test_step_9_refuses_while_an_org_has_a_namespace_that_did_not_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 drops main's tables while an org still has a namespace whose only
+    copy is on main."""
+    did = _cell(
+        monkeypatch,
+        namespaces={"acme": ["a", "b"], "zeta": ["z"]},
+        verified={"acme": ["a"], "zeta": ["z"]},
+        backed_up=[1, 2],
+    )
+    with pytest.raises(content_cutover.CutoverRefused) as refused:
+        await content_cutover.finish()
+    assert str(refused.value) == "orgs whose copy did not verify, 1 in all: 'acme'"
+    assert did == []
+
+
+async def test_step_9_refuses_while_a_shard_lacks_a_verified_backup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when step 9 drops main's tables while a shard holds the only copy of what it
+    copied: the copied rows went through no batch, so no batch log holds them."""
+    did = _cell(monkeypatch, namespaces={"acme": ["a"]}, verified={"acme": ["a"]}, backed_up=[1])
+    with pytest.raises(content_cutover.CutoverRefused) as refused:
+        await content_cutover.finish()
+    assert str(refused.value) == "content shards with no verified backup: 2"
+    assert did == []

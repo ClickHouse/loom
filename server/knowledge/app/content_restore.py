@@ -40,7 +40,9 @@ would bring the moved buckets back from the backup in place of the copy a set-ba
    row the copy deletes.
 2. The rows come back. A whole shard: the shard's backup restored as a new database,
    registered as a new shard; on ClickHouse Cloud the operator restores the service's backup
-   into a new service and the run registers it. Of what the backup holds, the namespaces the
+   into a new service and the run registers it. A shard the content tier's cutover lost
+   before its backup verified comes back as a new database its copy fills from main's
+   tables instead (`Base`). Of what the backup holds, the namespaces the
    directory no longer places on the shard, an erased namespace's old id, a deleted org's,
    or one moved to another shard, and another cell's namespaces, which that cell's directory
    still places on the lost shard, are deleted before anything serves, and so are the rows
@@ -185,6 +187,18 @@ class Report:
 
 
 # -- the backup ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Base:
+    """A whole shard's base that is no backup: the content tier's cutover copy from main's
+    tables, which take no write after it (`content_cutover.rebuild`). `name` names it on the
+    run's row, the replay reads the batch logs from an hour before `started_at`, and `copy`
+    copies the namespaces restored onto the new shard, whose id it is given."""
+
+    name: str
+    started_at: datetime
+    copy: Callable[[int, Sequence[Entry]], Awaitable[None]]
 
 
 async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
@@ -1083,7 +1097,12 @@ async def register_warehouse(name: str, writer: str, search: str, cloud_service:
 
 
 async def restore_shard(
-    shard_id: int, warehouse: str = "", *, database: str = "", backup: str = ""
+    shard_id: int,
+    warehouse: str = "",
+    *,
+    database: str = "",
+    backup: str = "",
+    base: Base | None = None,
 ) -> Report:
     """Restore shard `shard_id` whole into database `database` of registered warehouse
     `warehouse`, from backup `backup`, and point its namespaces there. On a Cloud warehouse
@@ -1097,19 +1116,20 @@ async def restore_shard(
     held of such a namespace, which serves from the move's target. Each move onto the shard
     whose drop was claimed goes on from the shard the run restores into, and the report
     names its namespace, but one whose namespace an older build's erasure renumbered since
-    the claim ends `dropped` (`content_moves.retarget`)."""
+    the claim ends `dropped` (`content_moves.retarget`). With `base`, the new shard is a
+    database of `warehouse` that the base's copy fills, on any warehouse (`_copy_base`)."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
     if _end_only(lost, run, warehouse=warehouse, database=database, backup=backup):
         target = (await store.restores()).replaced.get(shard_id, 0)
         return Report("", shard_id, target, left_over=await _drop_lost(lost))
-    warehouse, database = await _target_of(run, lost, warehouse, database)
+    warehouse, database = await _target_of(run, lost, warehouse, database, copied=bool(base))
     if run is None or not run.target:
-        await _check_target(lost, warehouse, database)
+        await _check_target(lost, warehouse, database, copied=bool(base))
     if run is None:
         _check_states(await _on(shard_id))
-        name, started = await _backup_of(lost, backup)
+        name, started = (base.name, base.started_at) if base else await _backup_of(lost, backup)
         run = await store.start_run(shard_id, "", name, started)
     if not run.past("fenced"):
         # Before the namespaces are read: no namespace is placed on the shard after.
@@ -1131,7 +1151,9 @@ async def restore_shard(
             except Exception as e:  # noqa: BLE001 — a lost service takes no write either
                 log.warning("content restore: shard %d not fenced: %s", shard_id, e)
             run = await store.finish(run, "fenced")
-        if not run.past("restored"):
+        if not run.past("restored") and base is not None:
+            run = await _copy_base(run, lost, warehouse, database, base)
+        elif not run.past("restored"):
             run = await _restore_database(run, lost, warehouse, database, report)
         c = await content_directory.writer_client(run.target)
         entries = await _again(entries)
@@ -1287,14 +1309,15 @@ async def _serving_uuids(lost: Shard) -> set[str]:
 
 
 async def _target_of(
-    run: Run | None, lost: Shard, warehouse: str, database: str
+    run: Run | None, lost: Shard, warehouse: str, database: str, *, copied: bool = False
 ) -> tuple[str, str]:
     """The warehouse and database a whole shard's run restores into: those of the shard an
     earlier attempt registered, which a `warehouse` or `database` naming another refuses;
     else those given, by default the lost shard's warehouse and `<database>_r<shard>`. On
     Cloud the restored service holds every database under its old name, so the database is
     the lost shard's and another is refused: the run drops the lost warehouse's other
-    shards' databases there."""
+    shards' databases there. A `copied` run's database is a new one on any warehouse, as
+    off Cloud."""
     if run is not None and run.target:
         target = await content_directory.get_shard(run.target)
         if warehouse not in ("", target.warehouse) or database not in ("", target.database):
@@ -1304,7 +1327,7 @@ async def _target_of(
             )
         return target.warehouse, target.database
     old = await content_directory.get_warehouse(lost.warehouse)
-    if not old.cloud_service:
+    if not old.cloud_service or copied:
         return warehouse or lost.warehouse, database or f"{lost.database}_r{lost.shard}"
     if database not in ("", lost.database):
         raise ShardRefused(
@@ -1314,15 +1337,18 @@ async def _target_of(
     return warehouse or lost.warehouse, lost.database
 
 
-async def _check_target(lost: Shard, warehouse: str, database: str) -> None:
+async def _check_target(
+    lost: Shard, warehouse: str, database: str, *, copied: bool = False
+) -> None:
     """Refuse a whole shard's target before the run takes anything out of service. On
     ClickHouse Cloud, the operator's new service: a warehouse other than the lost one's,
     holding no registered shard, whose restore has brought `database`, the lost shard's
-    (`_target_of`). Elsewhere a registered warehouse that does not hold `database` yet."""
+    (`_target_of`). Elsewhere, or for a `copied` run, a registered warehouse that does not
+    hold `database` yet."""
     old = await content_directory.get_warehouse(lost.warehouse)
     admin = await content_directory.warehouse_client(warehouse)
     held = await store.databases(admin)
-    if not old.cloud_service:
+    if not old.cloud_service or copied:
         if database in held:
             raise ShardRefused(f"warehouse {warehouse} already holds database {database}")
         return
@@ -1407,6 +1433,25 @@ async def _restore_database(
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
     await _fence(c, restoring)
+    return await store.finish(run, "restored")
+
+
+async def _copy_base(run: Run, lost: Shard, warehouse: str, database: str, base: Base) -> Run:
+    """Step 2 of a whole shard from a base that is no backup: a new database of `warehouse`
+    registered and migrated, the restored namespaces fenced there as on the lost shard, their
+    orgs' org lists' sets dropped as after a restore, then the namespaces copied onto it by
+    `base.copy`. A copy an earlier attempt left is dropped and made again."""
+    if not run.target:
+        run = await _register(run, lost, warehouse, database)
+    admin = await content_directory.warehouse_client(warehouse)
+    await store.drop_database(admin, database)
+    await content_migrate.apply_shard(run.target)
+    c = await content_directory.writer_client(run.target)
+    restoring = [e for e in await _on(lost.shard) if e.state == "restoring"]
+    await _fence(c, restoring)
+    orgs = {e.org_id: e.org for e in restoring}
+    await org_lists.after_shard_restore(orgs, c, lost.shard, restoring)
+    await base.copy(run.target, restoring)
     return await store.finish(run, "restored")
 
 
@@ -1575,6 +1620,7 @@ async def _copy_back(
 
 
 __all__ = [
+    "Base",
     "Logged",
     "Report",
     "ShardRefused",
