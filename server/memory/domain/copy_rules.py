@@ -9,7 +9,8 @@ conditions that remain would select more than its owner saved.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -20,6 +21,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.decision_filters import names_people
+from server.memory.domain.labels import LabelSet, RowLabel, row_label
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A rule's id names it in the audit subject and on a command line.
@@ -33,9 +35,13 @@ MAX_RULES = 100
 # read more.
 # not a setting: a rule that selects more is narrowed by its owner
 MAX_CANDIDATES = 1000
-# Undecided proposals one rule holds in its destination, at most: a run writes up to
-# the room left and defers the rest, so the review queue a rule feeds stays one a
-# person can read, and a run stays inside its latency budget.
+# Undecided proposals one rule holds in its destination under one label, at most: those
+# every reader of the destination reads, and those of each other label apart, beside
+# those that replace a proposal every reader reads (`LabelBound`). A run writes up to the
+# room the first leave and defers the rest, so a run stays inside its latency budget, and
+# a reviewer faces at most this many of the rule's proposals for each label they read:
+# one who reads every label faces this many times one more than the labels the rule's
+# copies carry.
 # not a setting: the owner narrows a rule that proposes more than its reviewers decide
 MAX_PENDING = 25
 # Copies whose source stopped matching that one answer lists; all of them are counted.
@@ -389,3 +395,91 @@ def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
 def rules_claim(org: str, namespace: str) -> str:
     """Serialize publication consent checks with changes to the team's rules."""
     return "copy-rules:" + json.dumps([org, namespace])
+
+
+# The label a proposal is stored under, which decides who reads it: the name it is stored
+# in (the destination or its derived shadow), its label set, its entries and its removals.
+LabelKey = tuple[str, int, tuple[str, ...], tuple[str, ...]]
+# The name a source memory is stored under and the label columns it carries
+# (`labels.row_label`). Within one run they decide its copy's label, with the rule's
+# destination and its owner, which the run holds.
+SourceKey = tuple[str, RowLabel]
+
+
+def label_key(
+    namespace: str, label_set_id: int, entries: Iterable[str], removed: Iterable[str]
+) -> LabelKey:
+    """The label of a row stored under `namespace` with those label columns."""
+    return (str(namespace), int(label_set_id), tuple(map(str, entries)), tuple(map(str, removed)))
+
+
+def source_key(row: Any) -> SourceKey:
+    """The name the source memory `row` is stored under and its label columns."""
+    return (str(row.namespace), row_label(row))
+
+
+class LabelBound:
+    """A rule's undecided proposals under each label some reader of the destination does
+    not read, as one run writes them: at most `MAX_PENDING` a label, beside those that
+    replace an undecided proposal every reader reads (`shared`). Whether a proposal of one
+    label is written turns on the proposals of that label alone, which every reader of the
+    proposal reads too, and on the proposals every reader reads. A run holds the rule's
+    claim, so no other run writes while it does, and the counts its evaluation read, with
+    the proposals it writes, bound the rule's undecided proposals from above: a reviewer
+    who decides one meanwhile lowers the real count, never raises it.
+
+    The run's writes keep the label each copy they labelled carries (`keep_label`), by its
+    source's name and label columns (`source_key`), so the run knows the label of a later
+    candidate's copy before it writes (`copy_of`): one whose label holds its bound waits
+    with no write, and a failed write is known to be of a copy some reader does not read.
+    The run's audit row carries every such label (`entries`). A write computes a copy's
+    label before it first judges that label's bound, so whatever the bound decides, the
+    row carries the label, and only a reader of the label, who can count its proposals, is
+    served the row."""
+
+    def __init__(self, held: Mapping[LabelKey, int], shared: Iterable[str]) -> None:
+        self._held = Counter(held)
+        self._shared = frozenset(shared)
+        self._copies: dict[SourceKey, tuple[LabelKey | None, LabelSet]] = {}
+        # Every label kept but the one every reader reads, in the order first kept, still
+        # listed where a later write of the same source key kept another in its place.
+        self._computed: dict[LabelKey, None] = {}
+
+    def keep_label(self, source: Any, key: LabelKey | None, label: LabelSet) -> None:
+        """Keep `label`, the label a write computed for the copy of the source memory
+        `source`, and `key`, the label's bound, None for a copy every reader of the
+        destination reads."""
+        self._copies[source_key(source)] = (key, label)
+        if key is not None:
+            self._computed[key] = None
+
+    def copy_of(self, source: Any) -> tuple[LabelKey | None, LabelSet] | None:
+        """The bound and the label a write of this run computed for the copy of a source
+        memory of `source`'s name and label columns, or None when no write computed one."""
+        return self._copies.get(source_key(source))
+
+    def waits(self, key: LabelKey, replaces: str) -> bool:
+        """Whether a proposal of the label `key`, judged beside the copy `replaces`, waits:
+        the rule holds `MAX_PENDING` undecided proposals of the label, and `replaces` is no
+        undecided proposal every reader of the destination reads (`shared`), which the
+        write would replace or supersede. Such a replacement is written whatever the label
+        holds, so whether the run record counts a proposal as replaced turns on no label's
+        bound."""
+        return self._held[key] >= MAX_PENDING and replaces not in self._shared
+
+    def took(self, key: LabelKey) -> None:
+        """Count a proposal written under the label `key`."""
+        self._held[key] += 1
+
+    def entries(self) -> list[dict[str, Any]]:
+        """The label entry of each label a write of the run computed for a copy some reader
+        of the destination does not read (`keep_label`), once each."""
+        return [
+            {
+                "namespace": name,
+                "label_set_id": label_set_id,
+                "input_namespaces": list(entries),
+                "reach_removed": list(removed),
+            }
+            for name, label_set_id, entries, removed in self._computed
+        ]

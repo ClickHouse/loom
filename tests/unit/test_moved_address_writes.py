@@ -12,7 +12,8 @@ counts its statements: the documents live in a dict read through `documents.get_
 statement the fakes take noted with whether the request counted it, the label reads of the
 address under either name among them. The delete's own steps over a deleted document or
 none run as written; a live document's removal is the world's. The bulk delete's is
-`test_bulk_document_writes_labelled`'s shelf, which logs each statement's kind. The writes'
+`test_bulk_document_writes_labelled`'s shelf, inside an HTTP request, which logs the kind
+of each statement the request sends and the commits of its private work apart. The writes'
 harness is `test_hidden_head_write_work`'s: the documents and chunks in memory, each
 statement counted at the client seam."""
 
@@ -184,9 +185,11 @@ def test_a_bulk_delete_at_a_moved_address_sends_and_answers_as_at_an_empty_addre
     tombstone that write left again: it retires the chunks left below it, answers their
     count and names its version to the dataset sweep. Fails too when the answer, the chunk
     counts and retirements, the head checks, the label reads of the address, the hold
-    checks, the sweep, the commits or the effects differ from the same call's at an
-    address that never held a document, whether or not the caller reads another set of
-    the shadow. The tombstone, the chunks below it and the moved document stay."""
+    checks, the sweep, the commits or the effects the request sends differ from the same
+    call's at an address that never held a document, whether or not the caller reads
+    another set of the shadow. The tombstone and the chunks below it stay, and the moved
+    document goes after the call's pass as private work, as `knowledge.delete` removes
+    it."""
     from tests.unit import test_bulk_document_writes_labelled as bulk
 
     bulk._lacks_the_removal(monkeypatch, shadow_served=reads_shadow)
@@ -204,19 +207,19 @@ def test_a_bulk_delete_at_a_moved_address_sends_and_answers_as_at_an_empty_addre
 
     def call() -> dict[str, Any]:
         shelf.put(bulk._doc(bulk.NS, bulk.OTHER), chunks=3)
-        seen: dict[str, Any] = {"answer": bulk._bulk_delete(bulk.URI, bulk.OTHER).model_dump()}
+        seen: dict[str, Any] = {"answer": bulk._answered(bulk.URI, bulk.OTHER).model_dump()}
         for name, log in sent.items():
             seen[name] = list(log)
             log.clear()
         return seen
 
     empty = call()
-    tombstone, moved = _bulk_moved(shelf, bulk.UNREAD, leftovers)
+    tombstone, _ = _bulk_moved(shelf, bulk.UNREAD, leftovers)
     assert call() == empty
     assert [uris for _, uris in empty["labels_read"]] == [(bulk.URI,)] * 2
     at = (bulk.NS, bulk.URI), (bulk.SHADOW, bulk.URI)
-    assert [shelf.rows[k] for k in at] == [tombstone, moved]
-    assert shelf.chunks[at[0]] == leftovers
+    assert shelf.rows[at[0]] == tombstone and shelf.chunks[at[0]] == leftovers
+    assert not shelf.live(*at[1]) and shelf.apart == [bulk.SHADOW]
 
 
 def test_a_bulk_delete_at_a_moved_address_by_a_reader_of_the_set_deletes_the_document(

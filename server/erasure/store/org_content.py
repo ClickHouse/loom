@@ -8,7 +8,7 @@ from typing import Final
 
 from clickhouse_connect.driver.binding import quote_identifier
 
-from server.core import ch, ch_errors
+from server.core import ch
 from server.core.vectors.index import warm
 from server.settings import settings
 
@@ -51,7 +51,6 @@ async def drop_cache(c: ch.ContentShardClient, wait_s: float) -> None:
     await c.execute(
         f"{sql} ON CLUSTER {quote_identifier(cluster)}",
         settings={
-            **ch_errors.DDL_FAIL_WITHOUT_ROWS,
             "distributed_ddl_task_timeout": seconds,
             # The DDL wait checks its bound between polls up to a second apart, and counts
             # it only from when Keeper queued the task, so three seconds past it lets the

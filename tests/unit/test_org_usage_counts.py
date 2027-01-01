@@ -323,7 +323,7 @@ async def test_the_recount_waits_while_an_older_build_is_live_and_counts_drift_o
 async def test_while_an_older_build_runs_every_org_is_marked_not_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    margin = usage_counts.older_build_margin_s()
+    margin = instances.older_build_margin_s()
     stores = _Recount(monkeypatch, {"old": 0})
     stores.age_s = 5.0
     assert await org_usage_recount.run_pass() == 0
@@ -345,7 +345,7 @@ async def test_an_older_build_stopped_before_the_first_pass_still_uncounts_its_o
     stores = _Recount(monkeypatch, {"o": 0})
     stores.age_s = 90.0
     assert await org_usage_recount.run_pass() == 1
-    assert stores.uncounted == [90.0 - usage_counts.older_build_margin_s()]
+    assert stores.uncounted == [90.0 - instances.older_build_margin_s()]
     assert stores.counted == [("o", "memories", settings.org_usage_recount_timeout_s)]
 
 
@@ -357,7 +357,7 @@ async def test_nothing_is_counted_while_an_older_build_may_drain_after_its_stop_
     # before its shutdown drains, which may still commit for up to 40 s.
     monkeypatch.setattr(settings, "instance_heartbeat_seconds", 2.0)
     margin = 6.0 + instances.SHUTDOWN_DRAIN_BUDGET_S
-    assert usage_counts.older_build_margin_s() == margin
+    assert instances.older_build_margin_s() == margin
     stores = _Recount(monkeypatch, {"o": 0})
     stores.age_s = 8.0
     assert await org_usage_recount.run_pass() == 0
@@ -488,7 +488,7 @@ def test_the_recount_command_refuses_while_an_older_build_runs_or_may_drain(
     capsys: pytest.CaptureFixture[str],
     age_s: float,
 ) -> None:
-    assert age_s < usage_counts.older_build_margin_s()
+    assert age_s < instances.older_build_margin_s()
     assert _run_recount_command(monkeypatch, age_s) == (1, [])
     assert "keeps no usage counts" in capsys.readouterr().err
 
@@ -496,7 +496,7 @@ def test_the_recount_command_refuses_while_an_older_build_runs_or_may_drain(
 def test_the_recount_command_counts_once_the_older_build_is_past_its_drains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    age_s = usage_counts.older_build_margin_s() + 1
+    age_s = instances.older_build_margin_s() + 1
     # Each unit of the named org, with no time bound.
     counted = [("o", unit, 0) for unit in org_quota.COUNTED_UNITS]
     assert _run_recount_command(monkeypatch, age_s) == (0, counted)

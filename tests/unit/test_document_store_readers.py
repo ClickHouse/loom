@@ -127,6 +127,8 @@ READS: dict[str, frozenset[str]] = {
             "revision_by_ingestion",
             "revision_heads",
             "section_slice",
+            "served_deleted_at",
+            "served_live_at",
             "served_tags",
             "set_members",
             "share_heads",
@@ -228,6 +230,7 @@ NOT_READS: dict[str, frozenset[str]] = {
         {
             "addresses_term",  # a term over the key columns, no statement
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
+            "authority_unanswered",  # a failure kept in the request's memo, no statement
             "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
             "carry_sticky",
@@ -346,6 +349,7 @@ APPLIES = frozenset(
         "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
+        "knowledge.app.document_checks._served_targets",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads._served_as_get",
         "knowledge.app.document_reads.served_heads",
@@ -390,7 +394,7 @@ APPLIES = frozenset(
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",
         "knowledge.app.link_filters._readable",
-        "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets.not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
@@ -486,7 +490,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the text of the documents `_compared` chose, at the addresses it bound again
     "knowledge.app.citations._stored_rows": ("inner", "knowledge.app.citations._compared"),
     # a code draft's index page is written from the purpose lines of its modules' own
-    # documents, and its protection refusal reads its own document's head
+    # documents, the drafter decides what it writes by the heads its write goes over, and
+    # its protection refusal reads its own document's head
+    "knowledge.app.code_drafts.code_draft_states": "writer",
     "knowledge.app.code_drafts.purpose_lines": "writer",
     "knowledge.app.code_drafts.refuse_protected": "writer",
     # the heads of a covering page only drop the rows `page_rows` read
@@ -508,13 +514,15 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
     # a docs check plans a mirror's writes over the heads they would replace, in the
-    # repository's code namespace, and answers only the texts sent
+    # repository's code namespace, and answers only the texts sent; it also calls
+    # `served_live_at` for the texts' link targets in that code namespace, the trunk
     "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",
-    # a draft's decision reads its own document's head under the document's claim, and
-    # the drafts listed read the revision of each one's document
+    # a draft's decision reads its own document's head before and under the document's
+    # claim, and the drafts listed read the revision of each one's document
+    "knowledge.app.drafts._draft_read": "writer",
     "knowledge.app.drafts._claimed_reads": "writer",
     "knowledge.app.drafts._lives": "count",
     # a code draft's write reads the live head of its own document to decide what it writes
@@ -800,7 +808,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes.head_refusal": "writer",
+    "knowledge.app.writes.judge_addresses": "writer",
     "knowledge.app.writes.prepare_text": "writer",
+    "knowledge.app.writes.refuse_unserved_held": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
@@ -968,6 +978,10 @@ TABLE_MODULES: dict[str, str] = {
     # `_filters_where(q, mirrors)`), not the count set. The groups and the admission term
     # read the mirrors' copies, each judged by its access list.
     "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
+    # The document check's broken anchors and inspect's anchor totals read the documents at
+    # the anchors' addresses only to keep the anchors of a live document the label
+    # condition admits; the check's places then pass the inspection's withheld filter.
+    "server/knowledge/store/document_anchors.py": "label term",
     # A source's re-derivation pages its own copies' keys and counts them, and the alias
     # pass pages every item's key: no text, and a withheld copy is derived as any other.
     "server/knowledge/store/item_derive.py": "retirement and sync, count",

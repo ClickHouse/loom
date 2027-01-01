@@ -130,25 +130,16 @@ def _event_row_dict(row: MemoryRow) -> dict[str, Any]:
 async def _out_of_date(org: str, rows: Mapping[Pair, MemoryRow]) -> set[Pair]:
     """The resolved pairs of `rows` whose head is marked by a stale code link or a merged
     or closed PR or issue."""
-    # Both readers index by id alone. A snapshot restored into another namespace
-    # keeps its ids, so each copy needs a separate batch.
-    copies: dict[str, int] = defaultdict(int)
-    batches: dict[int, list[tuple[Pair, MemoryRow]]] = defaultdict(list)
-    for target, row in rows.items():
-        mid = str(row.memory_id)
-        batches[copies[mid]].append((target, row))
-        copies[mid] += 1
+    heads = list(rows.values())
+    states, flags = await asyncio.gather(
+        code_state.read_states("skill.evidence", org, heads),
+        event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in heads]),
+    )
     stale: set[Pair] = set()
-    for batch in batches.values():
-        heads = [row for _, row in batch]
-        states, flags = await asyncio.gather(
-            code_state.read_states("skill.evidence", org, heads),
-            event_ref_reads.guidance_event_flags(org, [_event_row_dict(r) for r in heads]),
-        )
-        for (target, row), flag in zip(batch, flags, strict=True):
-            state = states.get(str(row.memory_id))
-            if flag is not None or (state is not None and state.code_state in code_change.STALE):
-                stale.add(target)
+    for target, row, flag in zip(rows, heads, flags, strict=True):
+        state = code_state.state_of(states, row)
+        if flag is not None or (state is not None and state.code_state in code_change.STALE):
+            stale.add(target)
     return stale
 
 

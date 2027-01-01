@@ -98,6 +98,9 @@ _CALLERS = {
     "sends nothing",
     "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
     "and dates a beat it compares; sends nothing",
+    "server/memory/workers/redacted_operands.py": "Postgres's clock stamps the sweep's start "
+    "and dates a beat it compares; the heads its delete is judged by are read through "
+    "`reads.live_heads_of_key`, strong, as `memory.redact` reads them",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",
@@ -173,6 +176,9 @@ _CALLERS = {
     "sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
+    "server/memory/app/evidence_reads.py": "the open-axis key head and the source heads "
+    "`memory.evidence` serves; a `high` head's `memory.sensitive_read` audit row names its "
+    "id and label, never content, and may name a revision a failover loses",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",

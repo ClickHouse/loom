@@ -169,11 +169,36 @@ async def _reach(
     return dict(zip(names, answers, strict=True))
 
 
-async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
+async def not_withheld(
+    org: str, targets: Iterable[Address], *, scoped: bool = False
+) -> set[Address]:
+    """`targets` without the addresses a read of their namespace leaves out, a withheld
+    copy's or a withheld native source's document (`copy_freshness.served`, one call per
+    namespace). A native source's withhold is judged by the tags of the rows at the
+    address: without `scoped`, of the rows stored under the namespace's own name; with it,
+    of the versions the request's scope of the namespace serves (`documents.judged_scope`),
+    a document stored in the derived shadow included, as a read of the document judges
+    them, for a caller that judges what the scope serves there."""
     out: set[Address] = set()
     for ns, uris in by_namespace(targets).items():
-        out |= {(ns, uri) for uri in await copy_freshness.served(org, ns, uris)}
+        if scoped:
+            scope = await documents.judged_scope(org, ns)
+            kept = await copy_freshness.served(org, ns, uris, scope=scope)
+        else:
+            kept = await copy_freshness.served(org, ns, uris)
+        out |= {(ns, uri) for uri in kept}
     return out
+
+
+async def in_reach(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
+    """The targets in a namespace the current caller reads, a withheld copy's address
+    included: `readable` before it leaves the withheld copies out (`not_withheld`), for a
+    read that judges the rows at the addresses first and leaves the withheld ones out of
+    its answer, so what it sends follows the addresses and never a copy no caller reads.
+    Its checks note what `readable`'s do."""
+    wanted = set(targets)
+    reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
+    return {t for t in wanted if reach[t[0]]}
 
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
@@ -188,9 +213,7 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     admits, as the check of a namespace a caller names does, so an address that holds
     nothing and one that holds a withheld document leave the same notes. The addresses of
     rows a read found take `readable_rows`."""
-    wanted = set(targets)
-    reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
-    return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+    return await not_withheld(org, await in_reach(org, targets, verified=verified))
 
 
 async def replacing(org: str, docs: Iterable[Address], *, judged: bool) -> list[LinkRow]:
@@ -332,7 +355,7 @@ async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
     checks = dict(
         zip(names, await asyncio.gather(*(_held_check(org, ns) for ns in names)), strict=True)
     )
-    served = await _not_withheld(
+    served = await not_withheld(
         org, (t for t in wanted if checks[t[0]].verdict or t[0] in checks[t[0]].cuts)
     )
     held = _NOTES_HELD.get()
@@ -477,7 +500,7 @@ async def _read(
     reach[namespace] = writes[namespace] = True
     visible = {t for t in sources if reach[t[0]]} | {t for t in replaced if writes[t[0]]}
     served, found, edges = await asyncio.gather(
-        _not_withheld(org, visible),
+        not_withheld(org, visible),
         heads(org, visible),
         document_links.of_documents(org, declaring, kinds=BOTH_KINDS),
     )
@@ -681,7 +704,7 @@ async def frontmatter_targets(
     writes = await _reach(org, others, Role.WRITER) if others and call_transport() else {}
     checkable = {at for key, at in named if at[0] == key[0] or writes.get(at[0])}
     served, held = (
-        await asyncio.gather(_not_withheld(org, checkable), heads(org, checkable))
+        await asyncio.gather(not_withheld(org, checkable), heads(org, checkable))
         if checkable
         else (set(), {})
     )
@@ -733,7 +756,7 @@ async def _usable_targets(
     )
     checkable = {at for key, at in named if at[0] == key[0] or writes[at[0]]}
     served, held, edges = await asyncio.gather(
-        _not_withheld(org, checkable),
+        not_withheld(org, checkable),
         heads(org, checkable),
         document_links.of_documents(org, list(found), kinds=_REPLACES),
     )

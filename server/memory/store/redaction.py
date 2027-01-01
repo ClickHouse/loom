@@ -45,7 +45,10 @@ the text of a version, and what this module scrubs:
     beside any other text of the key stay. No fact goes while the key's live head still
     holds the redacted text; a redaction of the copy that is left deletes them. Nothing
     is rebuilt, since no column tells a stated operand from an extracted one
-    (`derived_fact_scrub`).
+    (`derived_fact_scrub`). Once every live process stores the hash, the
+    `redacted_operand_sweep` worker deletes the same facts at every key that holds a
+    redacted version, a page of keys at a time (`redacted_operand_keys`,
+    `operand_page_scrubs`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -129,8 +132,8 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import label_scope, pg
-from server.core.ch import mutate_org, sequential_reads
+from server.core import ch_params, label_scope, pg
+from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -140,6 +143,7 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
+    OperandKey,
     RecordStamp,
     Version,
     is_content_hash,
@@ -198,6 +202,9 @@ _PROPOSALS_OF_KEY = (
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
 # A fact is deleted whole, as the key's search rows are.
 _FACTS_PURGE = "DELETE FROM loom.derived_facts"
+# The keys one page of the redacted operand sweep reads (`redacted_operand_keys`).
+# not a setting: the heads a page reads one by one, and the operands its delete names
+OPERAND_PAGE = 200
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # The history of shared copies holds each version too: `loom.shared_versions_mv` copies
 # an insert, never a mutation.
@@ -233,6 +240,12 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
+# A profile version a builder folded, whichever memories it was built from, told by its
+# columns as `_BUILT_FROM` tells it. A redaction of one of those memories stamps it and
+# names no operand at its key.
+_FOLDED_PROFILE = (
+    "agent = '-' AND memory_type = 'profile' AND startsWith(source_trace, 'profile.fold:')"
+)
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it, or one an `anonymize` expiry
 # stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
@@ -984,6 +997,140 @@ async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | Non
     return counts["loom.derived_facts"]
 
 
+class RedactedOperands(NamedTuple):
+    """A key that holds operands a redaction of one of its versions names: where its
+    writer stored them, and the content hashes of the key's redacted versions, a
+    placeholder for a version stored with none."""
+
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    stamped: tuple[str, ...]
+
+    @property
+    def key(self) -> OperandKey:
+        return (self.agent, self.user_id, self.session_id, self.memory_key)
+
+
+async def next_operand_namespace(
+    after: tuple[str, str], *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first (org, namespace) after `after`, in the table's order, that holds an
+    operand; None past the last. `loom.derived_facts` sorts by them, so the read starts
+    at the granule the bound is in and reads no row before it. The primary key takes the
+    bound only spelled as `org > x OR (...)`, not as a tuple. A decision read: an answer
+    of None ends the walk."""
+    with sequential_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT org, namespace FROM loom.derived_facts "
+            "WHERE org > {org:String} OR (org = {org:String} AND namespace > {ns:String}) "
+            "ORDER BY org, namespace LIMIT 1",
+            params={"org": after[0], "ns": after[1]},
+        )
+    return (str(row["org"]), str(row["namespace"])) if row else None
+
+
+async def redacted_operand_keys(
+    org: str, namespace: str, after: OperandKey, *, ch: _CHClient | None = None
+) -> list[RedactedOperands]:
+    """The next `OPERAND_PAGE` keys of `namespace` after `after`, in key order, that hold
+    both a redacted version and an operand such a version names: one stored with no
+    content hash, or with the hash of a redacted version of the key. Each comes with the
+    hashes of its redacted versions. A version an `anonymize` expiry stamped is none of
+    them: the expiry's marker stamped it, not a redaction. Nor is a folded profile
+    version (`_FOLDED_PROFILE`): a redaction of a memory it was built from stamps it and
+    deletes no operand at its key. Both tables are read by (org, namespace), the prefix
+    of their sort keys, in the columns named, the versions from the agent `after` names
+    on; a version stored under the namespace's derived shadow is at another name, where
+    no operand is stored. A decision read: a page shorter than `OPERAND_PAGE` ends the
+    namespace."""
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"""
+            SELECT f.agent AS agent, f.user_id AS user_id, f.session_id AS session_id,
+                   f.memory_key AS memory_key, any(v.stamped) AS stamped
+            FROM loom.derived_facts AS f
+            INNER JOIN (
+                SELECT agent, user_id, session_id, memory_key,
+                       groupUniqArray(toStringCutToZero(content_sha256)) AS stamped
+                FROM loom.memory_versions
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent >= {{a:String}}
+                  AND redacted_at IS NOT NULL AND NOT {_EXPIRY_STAMPED}
+                  AND NOT ({_FOLDED_PROFILE})
+                GROUP BY agent, user_id, session_id, memory_key
+            ) AS v ON f.agent = v.agent AND f.user_id = v.user_id
+                  AND f.session_id = v.session_id AND f.memory_key = v.memory_key
+            WHERE f.org = {{org:String}} AND f.namespace = {{ns:String}}
+              AND (f.agent, f.user_id, f.session_id, f.memory_key)
+                  > ({{a:String}}, {{u:String}}, {{s:String}}, {{k:String}})
+              AND (f.content_sha256 = '' OR has(v.stamped, f.content_sha256))
+            GROUP BY f.agent, f.user_id, f.session_id, f.memory_key
+            ORDER BY f.agent, f.user_id, f.session_id, f.memory_key
+            LIMIT {{lim:UInt32}}
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "a": after[0],
+                "u": after[1],
+                "s": after[2],
+                "k": after[3],
+                "anonymized": ANONYMIZED_REASON,
+                "lim": OPERAND_PAGE,
+            },
+        )
+    return [
+        RedactedOperands(
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+            tuple(sorted(str(sha) for sha in r["stamped"])),
+        )
+        for r in rows
+    ]
+
+
+def operand_page_scrubs(
+    org: str, namespace: str, operands: Sequence[tuple[str, str, str, str, str]]
+) -> list[Scrub]:
+    """The purges of the `operands` of one namespace, each (agent, user_id, session_id,
+    memory_key, content hash) with the empty string for the operands stored with no hash
+    (`redaction_lineage.operands_gone`): one delete for each run of them that fits one
+    bound parameter (`ch_params.chunks`), which the operands of a page of keys do as a
+    rule."""
+    return [
+        Scrub(
+            "loom.derived_facts",
+            _FACTS_PURGE,
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (agent, user_id, session_id, memory_key, content_sha256) "
+            "IN {operands:Array(Tuple(String, String, String, String, String))}",
+            {"org": org, "ns": namespace, "operands": some},
+        )
+        for some in ch_params.chunks(sorted(set(operands)))
+    ]
+
+
+async def purge_operand_page(
+    org: str,
+    namespace: str,
+    operands: Sequence[tuple[str, str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the `operands` of one namespace (`operand_page_scrubs`); returns how many
+    the counts found. A count reads sequentially, as a decision read, and decides whether
+    its delete runs, as in `purge_derived_facts`, so a second call for the same operands
+    sends none."""
+    scrubs = operand_page_scrubs(org, namespace, operands)
+    with sequential_reads(), decision_reads():
+        counts = await run_scrubs(scrubs, apply=True, ch=ch)
+    return counts.get("loom.derived_facts", 0)
+
+
 class SharedCopy(NamedTuple):
     """A loom.shared version promoted from the redacted key: its key and version, the
     key's next shared version from any source (0 when it is the newest), and its stored
@@ -1126,7 +1273,9 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 __all__ = [
     "CHUNKS_PURGE",
+    "OPERAND_PAGE",
     "REDACTED_VALUE",
+    "RedactedOperands",
     "Scrub",
     "SharedCopy",
     "derived_fact_scrub",
@@ -1134,10 +1283,14 @@ __all__ = [
     "key_versions",
     "kind_record_scrubs",
     "kind_records",
+    "next_operand_namespace",
+    "operand_page_scrubs",
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
     "purge_derived_facts",
+    "purge_operand_page",
+    "redacted_operand_keys",
     "redact_versions",
     "redacted_since",
     "run_scrubs",

@@ -82,6 +82,12 @@ _KEPT_KEYS = (
     "leaves out a second version that condition admits"
 )
 _OPERATOR = "called only by the CLI, an operator's tool"
+_POSTINGS_GATE = (
+    "the postings' counts of every chunk of a namespace's own name: the operator's status "
+    "command reads them, and `knowledge.inspect` serves its postings block only to a "
+    "caller whose label scope keeps every row of the namespace and of its derived shadow "
+    "(`label_scope.keeps_every_row`), deciding before the read"
+)
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
     "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
@@ -210,6 +216,7 @@ _OWN_ROWS_REMOVALS = (
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
+    "server.knowledge.store.chunk_terms:_counts_sql": _POSTINGS_GATE,
     **dict.fromkeys(
         (
             "server.memory.store.sweeps:_escaped_documents",
@@ -420,7 +427,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
-            "server.knowledge.app.drafts:term",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
             "server.knowledge.app.lexical_leg:_holding_copies",
@@ -452,7 +458,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_recent_live_threads",
             "server.knowledge.store.conversations:_recent_unstamped_threads",
             "server.knowledge.store.document_drafts:_effective_open",
-            "server.knowledge.store.document_drafts:open_keys_term",
             "server.knowledge.store.document_facets:admission_sql",
             "server.knowledge.store.document_facets:counts",
             "server.knowledge.store.document_facets:mirror_groups",
@@ -519,6 +524,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
             "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_links_first_sql",
             "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:memories_sql",
@@ -582,7 +588,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
-            "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
@@ -741,6 +746,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
             "server.memory.store.records_copy:projection_of_keys",
+            "server.memory.store.redaction:redacted_operand_keys",
             "server.memory.store.redaction:redacted_since",
             "server.memory.store.restore_backlog:_documents",
             "server.memory.store.restore_backlog:_retire",
@@ -1284,6 +1290,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_drafts:_served",
             "server.memory.store.graph_support:support_sql",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
@@ -1429,6 +1436,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of what every memory version of an extractor's decision key at "
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
+    ),
+    "server.memory.store.decision_purge:versions_stating": (
+        "the decision cascade's read of the memory versions of an extractor's decision key "
+        "under the namespace's derived shadow that state a text a privacy removal takes, "
+        "whatever their labels: a worker's read with no caller, whose versions the cascade "
+        "redacts and whose content hashes it compares with the row there; it returns version "
+        "numbers and hashes, never text, and a version it left out would keep a removed text "
+        "in that history"
     ),
     **dict.fromkeys(
         (
@@ -1664,6 +1679,12 @@ PLAIN_SCOPE: dict[str, str] = {
         "only with no loader installed or bound (unit tests, the CLI), where "
         "`label_scope.scope` gives the same; a read whose scope was never loaded is refused "
         "otherwise"
+    ),
+    "server.knowledge.store.document_marks:_admitted_documents": (
+        "the names of the targets whose own rows the request's scope leaves none of out "
+        "(`LabelScope.leaves_out`): a mark row or event under such a name passes by it, as "
+        "the scope admits every document there, and the rest pass only where the scope's "
+        "condition admits their document, read under the other names alone"
     ),
 }
 # The modules that build a `LabelScope`: the helper and the request's loader.

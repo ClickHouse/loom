@@ -880,10 +880,13 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision purge's statements: the ids, records and shared keys read first, every
     delete, the graph rows only the purged keys link, the reads of unfinished mutations
-    and of what each mutation table still holds, each mutation, and the residue; and the
-    derived purge's: the identities at its keys, a writer's records of any schema and its
-    deletes with a row kept at a key, the tables only a derived row fills, the key tables
-    and suggestions of the keys it takes whole, and the shared identity's residue."""
+    and of what each mutation table still holds, each mutation, and the residue; the
+    versions under a key's other name that state a text a version plan purges or that of
+    a memory version it scrubs under the namespace's name; and the derived purge's: the
+    identities at its keys, a writer's records of any schema and its deletes with a row
+    kept at a key, the tables only a derived row fills, the key tables and suggestions of
+    the keys it takes whole, and the shared identity's residue."""
+    from server.core.naming import shadow_of
     from server.memory.store import decision_purge as D
 
     keys = ["decision:a"]
@@ -902,6 +905,15 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
     await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        ["ab" * 32],
+        scrubbed=[2],
+        scrubbed_in=NS,
+        keeping=["cd" * 32],
+        ch=ch,
+    )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
@@ -1274,6 +1286,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # The withheld counts list and inspect answer a reader of the namespace who does not
+    # hold a removal entry a copy may carry: the same key ranges, less those copies.
+    from server.core.label_scope import LabelScope
+
+    unheld = LabelScope(targets=(NS,), unheld={NS: ("ops#0:everyone",)})
+    await sources.count_assigned_copies(ORG, NS, item.source_id, labels=unheld, ch=ch)
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], labels=unheld, ch=ch
     )
     # A mirrored source's copies whose access list is past each source's own cutoff, in
     # the namespace's mirror: several sources in one statement.

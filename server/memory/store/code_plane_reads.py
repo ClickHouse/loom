@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core import label_scope
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.ch_params import chunks
+from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import DECISION_TAG, PR_SOURCE_TAG, SCHEMA_NAME
 from server.memory.domain.fact_scope import SCOPED_SQL
@@ -19,14 +20,14 @@ from server.memory.domain.memory_stage import UNDECIDED_SQL
 from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store.code_links import LinkedMemory, StoredAt
+from server.memory.store.code_links import StoredAt
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 
 async def served_excerpts(
     org: str,
     namespaces: Sequence[str],
-    memories: Sequence[LinkedMemory],
+    memories: Sequence[StoredAt],
     *,
     limit: int,
     changed: Sequence[StoredAt] = (),
@@ -40,25 +41,20 @@ async def served_excerpts(
     string value decoded) and when it was first written, for a code read's lessons. Best
     is a memory not in `changed` (its code still matches), then pinned, then the most
     confident: a file with many linked memories reads no more excerpts than the answer
-    serves. `changed` names each memory by its name and id (`code_links.stored_at`), so
-    another row of its id under the other name, a person's kept version, ranks no row
-    here. Each slice of `memories` keeps its own `limit`, so the caller ranks and cuts
-    again. The caller's own rows are read (`own`), and no version an open publication
-    request lets in (`label_scope.without_requested`): a lesson is read beside the code."""
+    serves. `memories` and `changed` name each memory by its stored row
+    (`code_links.stored_at`), so another row of its id, a person's kept version under the
+    other name or a copy restored under another agent, ranks no row here. Each slice of
+    `memories` keeps its own `limit`, so the caller ranks and cuts again, and binds the
+    rows of `changed` in it alone, a part of a slice under the field cap. The caller's own
+    rows are read (`own`), and no version an open publication request lets in
+    (`label_scope.without_requested`): a lesson is read beside the code."""
     if not memories or not namespaces:
         return []
-    params: dict[str, Any] = {
-        "org": org,
-        "memories": sorted(set(memories)),
-        "changed": sorted(set(changed)),
-        "limit": limit,
-    }
+    params: dict[str, Any] = {"org": org, "limit": limit}
     names = await label_scope.where(
         params, org=org, targets=namespaces, table="loom.memory", requested=False
     )
-    return await query_all_sliced(
-        ch or _default_client(),
-        f"""
+    sql = f"""
         SELECT toString(memory_id) AS mid, memory_id, memory_key, namespace,
                agent, user_id, session_id, memory_type, version, tags, files,
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
@@ -73,13 +69,17 @@ async def served_excerpts(
           AND NOT {UNDECIDED_SQL}
           AND NOT {NOT_CURRENT_SQL}
           AND NOT {SCOPED_SQL}
-        ORDER BY (namespace, memory_id) IN {{changed:Array(Tuple(String, UUID))}},
+        ORDER BY (namespace, agent, user_id, session_id, memory_key, memory_id)
+                 IN {{changed:Array(Tuple(String, String, String, String, String, UUID))}},
                  pinned DESC, confidence DESC
         LIMIT {{limit:UInt32}}
-        """,
-        params,
-        "memories",
-    )
+        """
+    client, demoted = ch or _default_client(), set(changed)
+    rows: list[dict[str, Any]] = []
+    for part in chunks(sorted(set(memories))):
+        mine = [m for m in part if m in demoted]
+        rows += await client.query_all(sql, params | {"memories": part, "changed": mine})
+    return rows
 
 
 async def user_file_paths(
@@ -126,11 +126,13 @@ async def _in_scope(
     """The FROM and WHERE of the trunk's live decision rows that the request may read, a
     public description may show (`pr_block_select.SHOWABLE_SQL`), neither refuted nor set
     aside (`record_kinds.NOT_CURRENT_SQL`), and that name a file of a draft's scope, and
-    their parameters. A row names a file in `files` (the scope's path, a path under it or
-    an absolute path ending in either) or by a code link of the trunk. A bare file name
-    names none of a module's files for sure, so it is not read. Every filter sits after
-    FINAL, so it judges each key's merged row, the request's namespace condition among
-    them; the links, which hold no label column, take the namespace names alone."""
+    their parameters. A row names a file in `files` (the scope's path, a path under it or an
+    absolute path ending in either) or by a code link of the trunk made from that row (its
+    name, writer and id, `code_links.stored_at`), so a copy restored under another agent is
+    in the scope by its own links alone. A bare file name names none of a module's files for
+    sure, so it is not read. Every filter sits after FINAL, so it judges each key's merged
+    row, the request's namespace condition among them; the links, which hold no label
+    column, take the namespace names alone."""
     params: dict[str, Any] = {
         "org": org,
         "ns": trunk,
@@ -154,8 +156,9 @@ WHERE org = {{org:String}} AND {names}
                             position(f, concat('/', {{prefix:String}})) > 0,
                             endsWith(f, concat('/', {{exact:String}})))),
                    files)
-       OR memory_id IN (
-           SELECT memory_id FROM loom.memory_code_links FINAL
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id) IN (
+           SELECT namespace, agent, user_id, session_id, memory_key, memory_id
+           FROM loom.memory_code_links FINAL
            WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
              AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
              AND {linked} AND tombstoned_at IS NULL))

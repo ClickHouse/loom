@@ -2225,8 +2225,8 @@ run would do, and a count of zero has no line:
 - How many memories would be proposed to the namespace's reviewers, or that there is
   nothing new to propose.
 - How many the namespace already holds an unchanged copy of.
-- How many wait because the rule holds 25 undecided proposals at most, counting any
-  that some readers do not see, and how many undecided ones the viewer sees.
+- How many wait because the rule holds at most 25 undecided proposals that every reader
+  of the namespace sees, and how many undecided ones the viewer sees.
 - How many are held back, with the count for each reason.
 
 Under the counts the dialog says that everyone who can read the namespace can read a
@@ -2245,7 +2245,7 @@ the server's reason.
 | Would be proposed                                               | A run would write it to the namespace as a proposal.                               |
 | Proposed                                                        | The run wrote it as a proposal.                                                    |
 | Already proposed and undecided                                  | Is a proposal of this rule nobody has decided yet.                                 |
-| Waits for room among undecided proposals                        | Is over the 25 undecided proposals a rule holds. A later run proposes it.          |
+| Waits for room among undecided proposals                        | Is over a bound of 25 undecided proposals. A later run proposes it.                |
 | The copy here and the source differ. The copy is kept as it is. | Has a copy here, and the source or the copy changed since.                         |
 | No longer selected. Its copy stays.                             | Has a copy here the rule proposed, and the rule no longer selects its source.      |
 | The key is used here by another memory                          | Has the key of another memory here, or of an earlier memory of this evaluation.    |
@@ -2327,19 +2327,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                                                                              | The last run                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals when the run started, some of them perhaps in rows a reader does not read. |
-| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                                       |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                                                 |
-| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                                      |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                                                |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                                                 |
-| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                                         |
-| Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.                | Failed while reading the owner's access, or a label scope or label state the run reads.                                                       |
-| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                                           |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                                             |
-| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                                                 |
+| Line                                                                                                                               | The last run                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more. | Proposed nothing, because the rule held 25 undecided proposals that every reader sees when the run started. |
+| Stopped: the owner no longer reads the source or writes here by a grant.                                                           | Was refused: the owner lost a grant on the source or on this namespace.                                     |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                   | Was refused: the owner can no longer sign in.                                                               |
+| Stopped: a scheduled run never reads a restricted namespace.                                                                       | Was refused: the source or this namespace is restricted.                                                    |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                     | Was refused: a run never covers a part of what a rule selects.                                              |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                      | Was refused: a condition on recorded reads cannot be checked.                                               |
+| Stopped: this server cannot read what the rule selects.                                                                            | Was refused: the stored conditions hold one this build does not know.                                       |
+| Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour. | Failed while reading the owner's access, or a label scope or label state the run reads.                     |
+| Failed. It is tried again within the hour.                                                                                         | Failed for another reason. The server log holds it.                                                         |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                     | Was refused or failed, and the viewer neither owns the rule nor reads its source.                           |
+| Stopped for a reason this dashboard does not know, with the code.                                                                  | Has an outcome or a reason a later build of the server names.                                               |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3222,8 +3222,10 @@ to **Namespaces**, where the mode is set in the namespace's Settings; where coun
 stopped, the stored days stay under "Counts are not being stored now."; where the
 first pass has not run yet, it says when the first count is stored. The table needs a
 token for the whole namespace: a token limited to one user or session is not asked
-for it, and the card says so under the audit. A failed read of the counts is said
-in the section and leaves the audit as it is; in front of a server that does not
+for it, and the card says so under the audit. Where your labels may hide a memory the
+pass counted, the server withholds the counts and the section says "Stored counts are not
+shown: your labels may hide a memory they count." with no table and no **Over time**
+select. A failed read of the counts is said in the section and leaves the audit as it is; in front of a server that does not
 serve the counts yet the card has no such section. A card restored from History shows
 the table it stored.
 

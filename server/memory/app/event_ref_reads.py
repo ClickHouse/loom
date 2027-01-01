@@ -182,27 +182,40 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     candidates = guidance_candidates(org, rows, ["unknown"] * len(rows))
     if not candidates:
         return {}
-    inputs_of = {(ns, mid): inputs for mid, ns, _, inputs in candidates.values()}
+    # By the memory's name and id and the inputs hash of the revision read, as
+    # `guidance_code_states` reads links: the rows a guidance read serves need not carry
+    # their writer, and the refs two stored rows of one id under one name made from the
+    # same inputs say the same of the same items.
+    inputs_of: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for mid, ns, _, inputs in candidates.values():
+        inputs_of[ns, mid].add(inputs)
     refs = [
         r
         for r in await store.cued_for_memories(org, sorted(inputs_of))
-        if r["cue"] in CUE_CLASSES and r["inputs_hash"] == inputs_of.get(link_store.stored_at(r))
+        if r["cue"] in CUE_CLASSES and r["inputs_hash"] in inputs_of.get(_named(r), ())
     ]
     if not refs:
         return {}
     readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
     refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
-    refs_of = link_store.by_stored(refs)
+    refs_of: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in refs:
+        refs_of[*_named(r), str(r["inputs_hash"])].append(r)
     flags: dict[int, EventFlag] = {}
     for i, (mid, ns, _, inputs) in candidates.items():
-        mine = refs_of.get((ns, mid), [])
+        mine = refs_of.get((ns, mid, inputs), [])
         marking = [r for r in mine if marks(r, _item_of(items, r), rows[i], inputs)]
         if marking:
             ref = max(marking, key=lambda r: _event_at(r, items))  # the newest event
             writer = others_writer(str(rows[i].get("actor") or ""))
             flags[i] = to_flag(ref, _item_of(items, ref), writer=writer)
     return flags
+
+
+def _named(ref: Mapping[str, Any]) -> tuple[str, str]:
+    """The namespace and memory id of `ref`."""
+    return str(ref["namespace"]), str(ref["memory_id"])
 
 
 class Marked(NamedTuple):
@@ -261,7 +274,7 @@ async def marked_memories(
     for start in range(0, len(candidates), _MARKED_PAGE):
         page = candidates[start : start + _MARKED_PAGE]
         heads = await link_store.heads_by_identity(
-            org, [link_store.linked_memory(rs[0]) for rs in page], scope=scope
+            org, [link_store.stored_at(rs[0]) for rs in page], scope=scope
         )
         head_at = {link_store.stored_at(h): h for h in heads}
         with derived_once():  # each head is asked for its trunk
@@ -308,7 +321,7 @@ async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
             cns = code_namespace_for(org, str(head["namespace"]), tags)
         if not cns:
             return []  # only tag rows can exist, and they are not served
-        refs = await store.refs_for_memories(org, [(str(head["namespace"]), str(head["mid"]))])
+        refs = await store.refs_for_memories(org, [link_store.stored_at(head)])
         now = memory_inputs(head, cns)
         refs = [
             r
