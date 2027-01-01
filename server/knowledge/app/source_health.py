@@ -66,7 +66,13 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.app import source_covering, source_passes, sources, sync_health
+from server.knowledge.app import (
+    served_counts,
+    source_covering,
+    source_passes,
+    sources,
+    sync_health,
+)
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -87,6 +93,8 @@ SCAN_PAGES = 2  # not a setting: bounds a filtered call's reads
 COVERAGE_READS = 8  # not a setting: namespaces' pass records a page reads at once
 # A page's rows and the (namespace, name) the next page starts after, when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
+# One namespace's coverage, by source name, and whether its counts go to the caller.
+_Covered = tuple[dict[str, source_passes.Coverage], bool]
 # What a synced page reads at once: its sync states, its budgets (the error when unread),
 # then whether the caller administers each of its namespaces.
 _PageReads = tuple[
@@ -280,25 +288,27 @@ async def _judged(
 
 async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
     """The rows of `kept` with their listings: the sync-block check of each, then one
-    `source_passes.coverage` read per namespace of them (`_coverage`)."""
+    `source_passes.coverage` read per namespace of them (`_coverage`). A shared namespace
+    source's row in a namespace whose rows the caller's label scope may not all keep shows
+    no error, failed items or lagging container, as `knowledge.source.list` withholds them
+    there: its turn wrote them over every document, a hidden one's included."""
     srcs = [k.src for k in kept]
     synced = await sources.sync_blocks_shown(srcs)
-    covered = await _coverage(org, srcs, {k.src.source_id: k.detail for k in kept}, synced)
+    covered, counted = await _coverage(org, srcs, {k.src.source_id: k.detail for k in kept}, synced)
     out: list[OrgSourceRow] = []
     for k in kept:
         # The full-listing times only where knowledge.source.list shows the caller the sync block.
         times = k.sync if k.src.source_id in synced else {}
         listings = covered[k.src.source_id]
-        out.append(
-            k.row.model_copy(
-                update={
-                    "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
-                    "last_full_at": times.get("last_full_at", ""),
-                    "progress": listings.progress,
-                    "last_good_pass": listings.last_good_pass,
-                }
-            )
-        )
+        update: dict[str, Any] = {
+            "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
+            "last_full_at": times.get("last_full_at", ""),
+            "progress": listings.progress,
+            "last_good_pass": listings.last_good_pass,
+        }
+        if domain.served(k.src) and not counted[k.src.namespace]:
+            update |= {"detail": "", "failed_counts": None, "lagging_container": ""}
+        out.append(k.row.model_copy(update=update))
     return out
 
 
@@ -307,33 +317,42 @@ async def _coverage(
     rows: list[domain.KnowledgeSource],
     details: dict[str, dict[str, Any]],
     synced: set[str],
-) -> dict[str, source_passes.Coverage]:
+) -> tuple[dict[str, source_passes.Coverage], dict[str, bool]]:
     """Each row's `progress` and last good passes by id, from the sync-state `details` by
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
-    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
+    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once. And,
+    by namespace, whether the counts a shared namespace source's turns made over every
+    document go to the caller there (`served_counts.rows_whole`), read only for a
+    namespace with such a source and taken by its coverage too."""
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
+
+    async def one(namespace: str, srcs: list[domain.KnowledgeSource]) -> _Covered:
+        counted = not any(domain.served(s) for s in srcs) or await served_counts.rows_whole(
+            org, namespace, op=_OP
+        )
+        covered = await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            {s.name: details[s.source_id] for s in srcs},
+            op=_OP,
+            sync_block_shown={s.name for s in srcs if s.source_id in synced},
+            counted=counted,
+        )
+        return covered, counted
+
     answers = await bounded_gather(
-        COVERAGE_READS,
-        (
-            source_passes.coverage(
-                org,
-                namespace,
-                srcs,
-                {s.name: details[s.source_id] for s in srcs},
-                op=_OP,
-                sync_block_shown={s.name for s in srcs if s.source_id in synced},
-            )
-            for namespace, srcs in spaces.items()
-        ),
+        COVERAGE_READS, (one(namespace, srcs) for namespace, srcs in spaces.items())
     )
-    return {
-        s.source_id: answer[s.name]
+    by_id = {
+        s.source_id: answer[0][s.name]
         for srcs, answer in zip(spaces.values(), answers, strict=True)
         for s in srcs
     }
+    return by_id, {n: answer[1] for n, answer in zip(spaces, answers, strict=True)}
 
 
 async def _budgets(

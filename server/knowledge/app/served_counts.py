@@ -3,8 +3,10 @@ audit row records, and which counts of a label-counted op's audit row a reader i
 (docs/architecture/labels.md#counts-over-every-document): a source removal's, the previews
 of a retention change and of an exclusion rule, and the governance counts a source read
 answers. Each counts every document it reaches, those its caller is not served included,
-since that is what it deletes. So the counts go to a caller whose label scope keeps every
-row of the namespace (`counts_whole`) and to no other caller in part, decided by the label
+since that is what it deletes; so do a native source's turns and the mining worker, which
+record their counts once for every reader. So the counts go to a caller whose label scope
+keeps every row of the namespace (`counts_whole`, `rows_whole`) and to no other caller in
+part, decided by the label
 state alone before any count is read. A pending change is listed to every reader, so only
 in an org where no reader is hidden a row may what a change finds decide whether it waits
 its hour (`held_back`, `plan_decides`). The audit row records the counts whole, whoever
@@ -73,6 +75,24 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     scope could not be read; it hashes nothing, since only the ops that write such a row
     ask for it."""
     _whole.set(None)
+    whole, scope = await _whole_under(org, namespace, op=op)
+    _labels.set(_decided(org, namespace, scope))
+    return whole
+
+
+async def rows_whole(org: str, namespace: str, *, op: str) -> bool:
+    """`counts_whole` for a read that writes no audit row and may ask once for each
+    namespace it reads (`source_passes.coverage` for `knowledge.catalog` and
+    `knowledge.source.list_org`): the same decision and the same hold of the store
+    figures, with no label state kept for an audit row."""
+    return (await _whole_under(org, namespace, op=op))[0]
+
+
+async def _whole_under(org: str, namespace: str, *, op: str) -> tuple[bool, LabelScope | None]:
+    """Whether the caller's label scope keeps every row of `namespace` and of its shadow,
+    and the scope (None when it could not be read): the decision `counts_whole` and
+    `rows_whole` take, which holds the request's store figures back where it answers
+    False."""
     scope: LabelScope | None = None
     try:
         with request_work.uncollected():
@@ -81,10 +101,9 @@ async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
         degradations.partial(op, "label_scope_unread", e)
         whole = False
-    _labels.set(_decided(org, namespace, scope))
     if not whole:
         request_work.withhold_store_parts()
-    return whole
+    return whole, scope
 
 
 def _decided(

@@ -1498,6 +1498,57 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     return {**shown, "checks_held": held}
 
 
+# What a shared namespace source's sync block keeps for a caller whose label scope may hide
+# one of its documents (`_withhold_native_turns`): when it was asked for and synced, its
+# status and why, what holds, pauses or disables it, its token's revocation clock, when it
+# began rolling, a recording walk's days and users, and its health. Every other field is a
+# count, an address, a text or a time a turn or the mining worker derived from the
+# documents it read, a hidden one's included.
+_NATIVE_UNCOUNTED = frozenset(
+    {
+        "requested_at",
+        "last_synced_at",
+        "status",
+        "reason",
+        "last_full_at",
+        "first_full_at",
+        "paused_until",
+        "revoked_since",
+        "revoked_purge_at",
+        "rolling_since",
+        "dependency_hold",
+        "disabled",
+        "probe",
+        "health",
+        "last_success_age_s",
+        "lag_bound_s",
+        *recording_scope.SHOWN_KEYS,
+    }
+)
+
+
+def _withhold_native_turns(
+    found: Sequence[KnowledgeSource], blocks: Sequence[KnowledgeSourceSync], counted: bool
+) -> None:
+    """Set every field of the sync block of each shared namespace source of `found` but
+    those `_NATIVE_UNCOUNTED` names back to a block's default, for a read that does not
+    count over every document of the namespace (`counted` False,
+    `served_counts.counts_whole`). A labelled write over the address of such a source's
+    document leaves a removal entry the sync's later writes keep, and a turn recorded its
+    counts, held files, block issues and error once, over every document, so none can be
+    told again for one caller. Runs before the fills a block takes after its turn's fields
+    (revocation, held values, governance), which decide for themselves."""
+    if counted:
+        return
+    for src, sync in zip(found, blocks, strict=True):
+        if not domain.served(src):
+            continue
+        blank = KnowledgeSourceSync()
+        for key in KnowledgeSourceSync.model_fields:
+            if key not in _NATIVE_UNCOUNTED:
+                setattr(sync, key, getattr(blank, key))
+
+
 def _access_rule(
     src: KnowledgeSource,
     *,
@@ -2522,6 +2573,7 @@ async def handle_knowledge_source_list(
         )
     _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
+    _withhold_native_turns(found, [e.sync for e in entries], counted)
     await _fill_revocations(
         input.org,
         input.namespace,
@@ -2557,8 +2609,11 @@ async def handle_knowledge_source_list(
         viewer,
         op="knowledge.source.list",
         sync_block_shown=synced,
+        counted=counted,
     )
-    counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
+    counts = await _fill_mining(
+        input.org, found, entries, synced, op="knowledge.source.list", counted=counted
+    )
     await _fill_mining_views(
         input.org,
         found,
@@ -2578,7 +2633,11 @@ async def handle_knowledge_source_list(
         entries,
         sync_details,
         # The sources whose sync counts the caller is shown.
-        {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)},
+        {
+            s.name
+            for s, d in zip(found, shown_details, strict=True)
+            if d and domain.served(s) and counted
+        },
         admin=lambda: viewer.admin(found[0]),
     )
     return await _list_answer(input, found, entries, applied, viewer, now)
@@ -2898,13 +2957,22 @@ async def _fill_coverage(
     *,
     op: str,
     sync_block_shown: Container[str],
+    counted: bool,
     include_samples: bool = False,
 ) -> None:
     """Fill progress, last good passes and unread items. Only sources in
     `sync_block_shown` show their last good pass. Only inspect asks for sampled items. The
-    viewer must administer the namespace to see unread counts."""
+    viewer must administer the namespace to see unread counts. A shared namespace source
+    shows its pass counts only where the read counts over every document (`counted`,
+    `source_passes.counts_shown_to`)."""
     covered = await source_passes.coverage(
-        org, namespace, found, details, op=op, sync_block_shown=sync_block_shown
+        org,
+        namespace,
+        found,
+        details,
+        op=op,
+        sync_block_shown=sync_block_shown,
+        counted=counted,
     )
     unread = await source_unread.answers(
         found, details, admin=viewer.admin, op=op, rows=include_samples
@@ -3376,6 +3444,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect", src.org, src.namespace, [(src.name, output.access_rule)]
         )
         await _fill_inspected_sync(src, output, detail)
+        _withhold_native_turns([src], [output.sync], counted)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3390,7 +3459,7 @@ async def handle_knowledge_source_inspect(
         await _fill_mailboxes([src], [output], states, viewer, mail, cards.contracts)
         if synced:
             counts = await _fill_mining(
-                src.org, [src], [output], synced, op="knowledge.source.inspect"
+                src.org, [src], [output], synced, op="knowledge.source.inspect", counted=counted
             )
             await _fill_mining_views(
                 src.org,
@@ -3426,12 +3495,16 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
-        await _fill_inspected_profile(src, output, counts=details and domain.served(src))
+        await _fill_inspected_profile(
+            src, output, counts=details and domain.served(src) and counted
+        )
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
-        await _fill_overlaps(src, output, detail, details=details)
+        await _fill_inspected_coverage(
+            src, output, detail, viewer, details=details, counted=counted
+        )
+        await _fill_overlaps(src, output, detail, details=details, counted=counted)
         await _fill_observed(src, output, viewer)
         return output
 
@@ -3480,6 +3553,7 @@ async def _fill_overlaps(
     detail: Mapping[str, Any],
     *,
     details: bool,
+    counted: bool,
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
     its details: the items a connected source of a kind that covers left to a central copy
@@ -3488,16 +3562,19 @@ async def _fill_overlaps(
     its upstream also holds (`overlap.shown`), from the sync state its turns write them
     to: the namespace row's `detail`, or a mirrored or observed source's own row under its
     namespace's mirror. A count describes copies of both registrations, so a shared source
-    whose copies are read per item, an observed one included, answers none. A connected
-    source's owner, who reads every copy of it, reads its row under the mirror
-    (`_owner_mirror_side`). A state that does not read leaves them out and is noted."""
+    whose copies are read per item, an observed one included, answers none, and so does a
+    shared namespace source where the read does not count over every document (`counted`,
+    `source_passes.counts_shown_to`). A connected source's owner, who reads every copy of
+    it, reads its row under the mirror (`_owner_mirror_side`). A state that does not read
+    leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason
     if src.kind not in source_covering.TENANT_KINDS:
         return
     connected = src.credential_mode == "connected"
-    if not (connected or (source_covering.central(src) and counts_shown(src))):
+    central = source_covering.central(src)
+    if not (connected or (central and source_passes.counts_shown_to(src, counted=counted))):
         return
     try:
         if src.access in domain.MIRROR_ACCESS:
@@ -3695,6 +3772,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
+    counted: bool,
 ) -> None:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
@@ -3702,7 +3780,8 @@ async def _fill_inspected_coverage(
     recorded and the listing it wrote, with the rows it sampled. A state the handler did
     not read is read here once, only for a caller shown the source's counts or one whose
     unread record that row holds (an administrator of the namespace, of a source not every
-    item of which is private)."""
+    item of which is private). A shared namespace source's counts go only where the read
+    counts over every document (`counted`)."""
     reread = not _inspect_reads_state(src, details) and (
         counts_shown(src) or (not source_unread.all_private(src) and await viewer.admin(src))
     )
@@ -3719,6 +3798,7 @@ async def _fill_inspected_coverage(
             viewer,
             op="knowledge.source.inspect",
             sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
+            counted=counted,
             include_samples=True,
         )
 
@@ -7328,15 +7408,21 @@ async def _fill_mining(
     shown: Collection[str],
     *,
     op: str,
+    counted: bool,
 ) -> Mapping[str, mining_store.Counts] | None:
     """The mining counts of each entry that mines and whose sync block the caller is shown
     (`shown`, by name): as the mining worker's last pass over the org kept them, one point
     read for the page, once every live process runs DECISION_MINING_MIGRATION, which its
     sync block takes and its `mining` view reads (`_fill_mining_views`). None with no such
     entry, and before then: an older process mines in its sync pass, and the counts its
-    sync state holds stand, as they do when the read fails ({})."""
+    sync state holds stand, as they do when the read fails ({}). The pass counts every
+    document it mines, so a read that does not count over every document of the namespace
+    (`counted` False) reads none and answers None: the entries keep no count, and the view
+    reads no spend or discovery state."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
+    if not counted:
+        return None
     mined = [
         (s, e)
         for s, e in zip(found, entries, strict=True)

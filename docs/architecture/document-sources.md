@@ -334,7 +334,11 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. A source's last good passes go only to a caller shown its `sync` block,
+from its card. A shared namespace source's document can carry a removal entry, and a pass
+counts it for every reader, so its counts go only to a caller whose label scope keeps
+every row of the namespace (`source_passes.counts_shown_to`); any other caller gets no
+figure ([counts over every document](labels.md#counts-over-every-document)). A source's
+last good passes go only to a caller shown its `sync` block,
 read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 

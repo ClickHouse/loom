@@ -456,7 +456,11 @@ _COUNTS_WITHHELD = (
     "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
     "error '', and each pending change's documents and by_type, each rule's removed, "
     "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null; absent otherwise."
+    "sync.store_deleted_held are null; absent otherwise. Nor are what a source's turns and "
+    "the mining worker counted: of a source with a shared connection, the sync block keeps "
+    "only its times, status, holds and health, progress has no figure, each last good pass "
+    "counts 0, and the extractors' and re-derivation's counts read 0 or empty; no source's "
+    "mining counts, spend or discovery are read, and its mining view answers 0 and false."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -2035,7 +2039,11 @@ class KnowledgeSourceRevalidation(BaseModel):
 
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
-    pass over the source did."""
+    pass over the source did. Of a source with a shared connection, a caller whose labels
+    may hide a document of the namespace is shown only when it was asked for and synced,
+    its status and why, what holds, pauses or disables it, its token's revocation clock,
+    when it began rolling, a recording walk's days and users, and its health: the turn and
+    the mining worker counted every document (`counts_withheld`)."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of

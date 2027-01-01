@@ -13,8 +13,12 @@ namespace source and one assigned to a worker subject with namespace access:
 `source_passes.counts_shown`) shows every caller of its progress only the documents they
 may read, which `knowledge.catalog` counts and `knowledge.source.list` and
 `knowledge.source.inspect` leave null; the passes recorded in its mirror go to no caller.
-A source's last good passes go only to a caller shown its sync block, which says when it
-synced and why, and of them only their codes and times where its counts are not shown."""
+A shared namespace source shows them only to a caller whose label scope keeps every row
+of the namespace (`counts_shown_to`): a labelled write over the address of one of its
+documents leaves a removal entry the sync's later writes keep, and a pass counts every
+document once, for every reader. A source's last good passes go only to a caller shown its
+sync block, which says when it synced and why, and of them only their codes and times
+where its counts are not shown."""
 
 from __future__ import annotations
 
@@ -34,8 +38,9 @@ from server.knowledge.api.models_source_progress import (
     KnowledgeSourcePass,
     KnowledgeSourceProgress,
 )
+from server.knowledge.app import served_counts
 from server.knowledge.domain import source_passes as passes
-from server.knowledge.domain.sources import KnowledgeSource, is_assigned, json_object
+from server.knowledge.domain.sources import KnowledgeSource, is_assigned, json_object, served
 from server.knowledge.store import source_passes as store
 from server.knowledge.store import sources as source_store
 from server.observability import degradations, metrics
@@ -63,6 +68,15 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
     except Exception as e:  # noqa: BLE001 — a pass's record must not fail the turn it records
         log.warning("source pass records: insert failed: %s", type(e).__name__)
         metrics.record_source_pass_records("failed", len(records))
+
+
+def counts_shown_to(src: KnowledgeSource, *, counted: bool) -> bool:
+    """Whether the caller is shown what `src`'s passes counted: a source whose counts every
+    reader of its namespace may see (`passes.counts_shown`), and of a shared namespace
+    source only where the caller's scope keeps every row of the namespace (`counted`). Such
+    a source's document can carry a removal entry, and a pass counts it whatever a reader
+    may see."""
+    return passes.counts_shown(src) and (counted or not served(src))
 
 
 @dataclass(slots=True)
@@ -143,20 +157,30 @@ async def coverage(
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
+    counted: bool | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
     name), the records of the namespace alone: a mirror's figures, of copies only some
     readers of the namespace may read, are shown to no caller. Only the sources
     `sync_block_shown` names, whose sync block the caller is shown, answer their last good
-    passes (of the last `GOOD_WINDOW`). `admitted` gives the documents the caller may read
-    of each source whose counts it is not shown, by name: the catalogue's cards count
-    them; a source it does not name shows none. The records are read only once every live
-    replica writes them (`record`); records that cannot be read leave the rate and the
-    last good passes out, which is noted (`passes_unread`)."""
+    passes (of the last `GOOD_WINDOW`). A shared namespace source's counts go only where
+    the caller's scope keeps every row of the namespace (`counts_shown_to`): `counted`, a
+    source read's one decision (`served_counts.counts_whole`), or decided here
+    (`served_counts.rows_whole`) when it is None, reading no scope for a page with no such
+    source. `admitted` gives the documents the caller may read of each source whose counts
+    it is not shown, by name: the catalogue's cards count them; a source it does not name
+    shows none, and neither does a shared namespace source, whose card counts every
+    document. The records are read only once every live replica writes them (`record`);
+    records that cannot be read leave the rate and the last good passes out, which is
+    noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
-    shown = {s.name: passes.counts_shown(s) for s in srcs}
+    if counted is None:
+        counted = not any(served(s) for s in srcs) or await served_counts.rows_whole(
+            org, namespace, op=op
+        )
+    shown = {s.name: counts_shown_to(s, counted=counted) for s in srcs}
     admitted = admitted or {}
     good: dict[str, list[KnowledgeSourcePass]] = {}
     rates: dict[tuple[str, str], int] = {}
@@ -193,7 +217,9 @@ async def coverage(
             kind=passes.kind_progress(src, state),
             rate=rate,
             shown=shown[src.name],
-            admitted_documents=admitted.get(src.name),
+            # A shared namespace source's card counts every document: a caller shown no
+            # count of it is answered none.
+            admitted_documents=None if served(src) else admitted.get(src.name),
             now=stamp,
         )
         out[src.name] = Coverage(

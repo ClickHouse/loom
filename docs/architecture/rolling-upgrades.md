@@ -38037,6 +38037,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_granule_scans.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1424. **What a shared source's turns and the mining worker counted goes only to a caller
+      whose labels keep every row of the namespace** (no migration, no setting, no stored
+      form, no wire field). To a caller whose label scope may leave out a row of the
+      namespace or of its shadow, or cannot be read, N answers in `knowledge.source.list`
+      and `knowledge.source.inspect` a shared namespace source's `sync` block with its
+      counts, error, held files, block issues and containers at their defaults, its
+      `progress`, `last_good_pass`, extractor, re-derivation and overlap counts left out,
+      and reads no source's mining counts, spend or discovery, whose view answers 0 and
+      false (`sources._withhold_native_turns`, `served_counts.counts_whole`).
+      `knowledge.catalog` and `knowledge.source.list_org` decide the same once for each
+      namespace with such a source (`served_counts.rows_whole`) and hold back the
+      request's statement count, rows and bytes read there; N-1 answers every reader those
+      figures and reports its store figures. While both builds serve, the same caller can
+      be answered a source's counts by N-1 and none by N; the dashboard and the CLI show
+      whichever build answered. A rollback needs no step.
+      `tests/unit/test_native_turn_counts_labels.py` and
+      `tests/unit/test_source_duplicates.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
