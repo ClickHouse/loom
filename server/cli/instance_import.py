@@ -2068,10 +2068,10 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
     call is judged in the label scope of no principal (`namespace_labels.unattended_loader`),
     beside only the rows every reader of the target reads, so no row whose removal lapsed
     folds an entry in or declines it as a close pinned peer. A pinned row that holds an
-    entry's key under another name still declines another text whatever it carries, as
-    it declines any write, and a key a row of the entry's identity holds is still the
-    target's (`_held_keys`): its memory is left out and counted
-    `memories_the_target_holds`."""
+    entry's key under another agent, user or session declines another text, and one that
+    carries a lapsed entry declines its own text too, as it declines any writer who cannot
+    read it. A key a row of the entry's identity holds is still the target's
+    (`_held_keys`): its memory is left out and counted `memories_the_target_holds`."""
     from server.auth import namespace_labels
     from server.core import label_scope
     from server.core.pg_lease import PublicationPending

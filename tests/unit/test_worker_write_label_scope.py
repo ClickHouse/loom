@@ -170,6 +170,10 @@ async def test_a_contrast_reflection_beside_a_row_some_reader_is_not_served_leav
 
 # --- an instance transfer's import ----------------------------------------------------------
 
+# The counts of a memory the import declines, and another text than the memory's.
+_DECLINED = {"memories": 0, "memories_not_admitted": 1}
+_OTHER_TEXT = "User's task branch is main."
+
 
 def _brought(value: str) -> Any:
     """The source's memory, worded as `value`, that a transfer brings into a namespace the
@@ -265,7 +269,7 @@ async def test_an_imported_memory_beside_a_row_some_reader_is_not_served_lands_a
     hidden = await _imported(monkeypatch, LAPSED)
     missing = await _imported(monkeypatch, None)
     assert hidden == missing == {"memories": 1}
-    assert await _imported(monkeypatch, STANDING) == {"memories": 0, "memories_not_admitted": 1}
+    assert await _imported(monkeypatch, STANDING) == _DECLINED
 
 
 def _holder_row(value: str, removed: str) -> str:
@@ -314,32 +318,31 @@ async def _key_held(
 
 @pytest.mark.pinned_holders  # the real read of the rows that hold its key
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_an_imported_memory_beside_a_pinned_key_holder_some_reader_is_not_served_lands_as_without_it(
+async def test_an_imported_memory_beside_a_pinned_key_holder_some_reader_is_not_served_is_declined_whatever_its_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two worlds for an instance transfer, the target holding a pinned row of the memory's
-    key and text under another agent of its user that carries an entry lapsed for some of
-    its readers, and holding none: the import writes the memory in both, as a write of
-    the holder's own text passes beside it. Fails when the batch's key-holder guard marks
-    that row hidden in the bound scope, as a request whose scope leaves it out does, and
-    refuses the entry beside it."""
-    hidden = await _key_held(monkeypatch, LAPSED)
-    missing = await _key_held(monkeypatch, None)
-    assert hidden == missing == {"memories": 1}
+    """An instance transfer beside a pinned row of the memory's key under another agent of
+    its user that carries an entry lapsed for some of the target's readers: the import
+    declines the memory whether it states the row's text or another, as the guard declines
+    any writer who cannot read the row, so no count tells the row's text. Without the row
+    the memory is written. Fails when the batch's key-holder guard reads the row as one
+    its writer may be told of, where the row's own text would be written."""
+    assert await _key_held(monkeypatch, LAPSED) == _DECLINED
+    assert await _key_held(monkeypatch, LAPSED, _OTHER_TEXT) == _DECLINED
+    assert await _key_held(monkeypatch, None) == {"memories": 1}
 
 
 @pytest.mark.pinned_holders  # the real read of the rows that hold its key
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_pinned_key_holder_of_another_text_declines_an_imported_memory_whatever_it_carries(
+async def test_a_pinned_key_holder_every_reader_reads_declines_only_another_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the bound scope keeps the batch's key-holder read from finding a pinned
-    row of the memory's key under another agent: one of another text declines the memory,
-    whether every reader reads it or its entry lapsed, as it declines any write."""
-    other = "User's task branch is main."
-    for removed in (STANDING, LAPSED):
-        declined = await _key_held(monkeypatch, removed, other)
-        assert declined == {"memories": 0, "memories_not_admitted": 1}
+    """Fails when the bound scope hides from the batch's key-holder guard a pinned row of
+    the memory's key under another agent that every reader reads, or keeps the read from
+    finding it: the memory of its own text is written beside it, and one of another text
+    is declined."""
+    assert await _key_held(monkeypatch, STANDING) == {"memories": 1}
+    assert await _key_held(monkeypatch, STANDING, _OTHER_TEXT) == _DECLINED
 
 
 async def _declined(monkeypatch: pytest.MonkeyPatch, removed: str | None) -> dict[str, Any]:
@@ -399,4 +402,4 @@ async def test_an_imported_memory_beside_a_pinned_row_some_reader_is_not_served_
     assert missing["answer"][0] == "clear" and missing["counts"] == {"memories": 1}
     standing = await _declined(monkeypatch, STANDING)
     assert standing["answer"][:2] == ("refused", "HTTPException")
-    assert standing["counts"] == {"memories": 0, "memories_not_admitted": 1}
+    assert standing["counts"] == _DECLINED
