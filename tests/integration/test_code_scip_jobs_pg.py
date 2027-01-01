@@ -789,14 +789,68 @@ async def test_parts_of_another_commit_than_the_job_names_fail_the_batch_applyin
 ) -> None:
     """A part sent again while the batch's run holds it is recorded, and the job's fields
     stay the run's: parts that are a delta of another commit than the job names apply
-    nothing and fail the batch, naming both."""
+    nothing, and the run that reaches the cap fails the batch, naming both."""
     batch = _batch()
     await _upload(batch, 0, total=1, payload=DELTA, commit="b" * 40)
-    assert (await _apply_pass()).batches_failed == 1
-    assert ch.states == []
+    for run in range(1, scip_apply._ATTEMPTS + 1):
+        assert (await _apply_pass()).batches_failed == (run == scip_apply._ATTEMPTS)
+        assert ch.states == []
+        await _lease_passed(batch)
     status = await _status(batch)
     assert status.status == "failed" and "aaaaaaaaaaaa" in status.error, status.error
     assert "bbbbbbbbbbbb" in status.error
+
+
+async def test_a_batch_sent_again_in_parts_applies_once_the_last_of_them_is_recorded(
+    ch: _ClickHouse,
+) -> None:
+    """A run between two parts of an upload that sends the batch again reads the first with
+    the last of the upload before it, no delta: it runs again later, with both."""
+    batch, parts = _batch(), _parts(2)
+    for seq, payload in enumerate(parts):
+        await _upload(batch, seq, payload=payload)
+    again = [DELTA[:5], DELTA[5:]]  # the same delta, cut elsewhere
+    await _upload(batch, 0, payload=again[0])
+    first = await _apply_pass()
+    assert (first.batches_failed, first.batches_applied, len(first.errors)) == (0, 0, 1)
+    await _upload(batch, 1, payload=again[1])
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (await _status(batch)).status == "applied"
+
+
+@pytest.mark.parametrize("when", ["applied", "moved"])
+async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_run(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """An upload replaces the batch's part once its run applied the delta, before the move,
+    or once the move landed, before the job ends: the job is not done for the part the
+    upload replaced, and its next run reads the new one."""
+    batch, sent = _batch(), DELTA[:-1] + " }"
+    await _upload(batch, 0, total=1, payload=DELTA)
+    complete = pg_scip_jobs.complete
+
+    async def replace(*_: Any) -> None:
+        await _upload(batch, 0, total=1, payload=sent)
+
+    async def completes(job: jobs.Job, digests: dict[int, str]) -> bool:
+        await replace()
+        return await complete(job, digests)
+
+    with monkeypatch.context() as patch:
+        if when == "applied":
+            patch.setattr(ch, "between", replace)
+        else:
+            patch.setattr(pg_scip_jobs, "complete", completes)
+        result = await _apply_pass()
+    assert (result.batches_held, result.batches_applied, result.batches_failed) == (1, 0, 0)
+    assert [s for s in ch.states if s[1] == "scip_commit"] == (
+        [] if when == "applied" else [(NS, "scip_commit", SHA)]
+    )
+    assert (await _hashes(batch))[0][0] == _sha(sent)
+    await _lease_passed(batch)
+    assert (await _apply_pass()).batches_applied == 1
+    assert (await _status(batch)).status == "applied"
 
 
 async def test_a_batch_whose_job_names_no_commit_fails_applying_nothing(ch: _ClickHouse) -> None:

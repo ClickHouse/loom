@@ -88,7 +88,7 @@ _STOPPED = (
     "did not answer, a whole pass too short for it or its process stopped)"
 )
 _HANDED_BACK = "handed back at the pass end"
-_HELD = "waits for its tier's rows or its fence"
+_HELD = "waits for its tier's rows, its fence or the rest of an upload that replaces it"
 _clock = time.monotonic  # a seam for the tests
 
 
@@ -436,7 +436,7 @@ async def _apply_job(
             return True
         async with jobs.renewed(job, _LEASE_S) as held:
             try:
-                stats = await _apply_claimed(repo, held, pass_ends)
+                applied = await _apply_claimed(repo, held, pass_ends)
             except _PassEnds:
                 held.stop()
                 # The pass's first claim had the whole pass: its run is counted.
@@ -450,8 +450,10 @@ async def _apply_job(
                 result.errors.append(f"{batch_id}: {text}")
                 pass_context.note_failure(e, job.namespace)
                 # one its tier's key still names began its apply, and its rows stand
-                # unmarked (`_named`): it runs again, as a store that did not answer does
-                again = isinstance(e, _RUNS_AGAIN) or await _named(repo, _batch_of(held.job))
+                # unmarked (`_named`): it runs again, as a store that did not answer does,
+                # and as one whose parts are at odds does, which an upload may be replacing
+                again = isinstance(e, (*_RUNS_AGAIN, PartsAtOdds))
+                again = again or await _named(repo, _batch_of(held.job))
                 if again and _runs(held.job) < _ATTEMPTS:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
@@ -461,11 +463,11 @@ async def _apply_job(
                 await jobs.fail(held.job, text[:500])
                 return True
             held.stop()
-            if stats is None:
+            if applied is None or not await pg_scip_jobs.complete(held.job, applied[1]):
                 await pg_scip_jobs.hold(held.job, _HELD, _LEASE_S)
                 result.batches_held += 1
                 return True
-            await jobs.complete(held.job)
+            stats = applied[0]
     except jobs.JobLost:
         logger.info("code_scip_apply: batch %s lost its claim (fenced, or not renewed)", batch_id)
         return True
@@ -491,11 +493,12 @@ async def _back_off(job: jobs.Job) -> None:
 
 async def _apply_claimed(
     repo: CodeRepo, held: jobs.Held, pass_ends: float
-) -> ScipApplyStats | None:
+) -> tuple[ScipApplyStats, dict[int, str]] | None:
     """Read the parts the job recorded, decode them off the event loop, and apply the
     delta and move its watermark as a ClickHouse pick's batch does (`_apply_held`), each
-    write phase under a renewed lease (`leased`). None when the batch waits for its tier's
-    rows or its fence."""
+    write phase under a renewed lease (`leased`): what it applied, and the hash of each
+    part it read, by seq. None when the batch waits for its tier's rows or its fence, or an
+    upload replaced a part while it applied."""
     from server.code.store.index import pg_scip_jobs
 
     job = held.job
@@ -513,7 +516,7 @@ async def _apply_claimed(
             )
         parts.append(named[seq])
     delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
-    digest = parts_digest(sha_text(p["payload_hash"]) for p in parts)
+    digests = {seq: part.payload_hash for seq, part in sorted(recorded.items())}
     del parts, named
 
     async def stored() -> str:
@@ -532,16 +535,17 @@ async def _apply_claimed(
 
     at = watermark_time(delta.indexed_at)
     tier = tier_for(producer)
-    return await _apply_held(
+    stats = await _apply_held(
         repo,
         _batch_of(job),
         delta,
         tier=tier,
         at=at,
         leased=leased,
-        digest=digest,
+        digest=parts_digest(digests.values()),
         stored=stored,
     )
+    return None if stats is None else (stats, digests)
 
 
 def _listed_base(delta: ScipDelta, tier: str) -> str:

@@ -306,6 +306,20 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
 
 
+async def complete(job: jobs.Job, digests: dict[int, str]) -> bool:
+    """End the job done where its batch still holds the parts its run applied, whose hashes
+    `digests` gives by seq; False, the job left running, where an upload has replaced one
+    since. Read under the row lock a part is recorded under (`record_part`). JobLost when
+    the run no longer holds the job."""
+    async with pg.transaction() as conn:
+        await conn.fetchrow(_LOCK, job.org, job.id, KIND, job.namespace)
+        rows = await conn.fetch(_PARTS, job.org, job.id, int(job.payload["total_parts"]))
+        if {int(r["seq"]): str(r["payload_hash"]) for r in rows} != digests:
+            return False
+        await jobs.complete(job, conn=conn)
+    return True
+
+
 async def parts_kept(org: str, namespace: str, batch_id: str, payload: dict[str, Any]) -> int:
     """How many of the parts a job placed in the bucket recorded, of its batch's
     `total_parts`, the bucket still holds (`scip_objects.kept`), as `scip_parts_received`
