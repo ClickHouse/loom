@@ -455,25 +455,9 @@ def test_a_write_that_names_no_tags_drops_a_held_tag_as_one_that_names_others() 
 # -- the batch log's payload and the forwarding codec ---------------------------------------
 
 
-def test_the_payload_and_the_wire_keep_every_value() -> None:
-    rows = {
-        "segments": [{"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "chunk": 0}],
-        "heads": [{"source_id": DIRECT, "hidden_visible_at": datetime(2026, 1, 2, 3)}],
-        "document_mark_events": [{"day": date(2026, 1, 2), "mark_id": DIRECT}],
-        "vector_codes": [{"code": [1]}],
-    }
-    back = cb.rows_of(cb.payload(rows))
-    assert back == {k: v for k, v in rows.items() if k != "vector_codes"}
-    entry = _write(
-        over=Read(1, 2),
-        built_from=((KEY, 1),),
-        head={"title": "t", "tags": ["a"]},
-        sync=({"entry": "e"},),
-        rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
-    )
-    assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
-    # A forwarded write keeps every field of its segments but the context, which it carries
-    # apart: the segment below sets each to a value other than its default.
+def _forwarded_write() -> Entry:
+    """A write whose segment sets every field but the context, which a forwarded write
+    carries apart, to a value other than its default."""
     span = HiddenSpan(
         passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
     )
@@ -494,19 +478,42 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         section_idx=3,
         noise=True,
     )
+    entry = _write(
+        over=Read(1, 2),
+        built_from=((KEY, 1),),
+        head={"title": "t", "tags": ["a"]},
+        sync=({"entry": "e"},),
+        rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
+    )
+    return replace(entry, segments=(segment,))
+
+
+def test_the_payload_and_the_wire_keep_every_value() -> None:
+    rows = {
+        "segments": [{"doc_key": KEY, "content_version": 5, "enc": b"\x00\xff", "chunk": 0}],
+        "heads": [{"source_id": DIRECT, "hidden_visible_at": datetime(2026, 1, 2, 3)}],
+        "document_mark_events": [{"day": date(2026, 1, 2), "mark_id": DIRECT}],
+        "vector_codes": [{"code": [1]}],
+    }
+    back = cb.rows_of(cb.payload(rows))
+    assert back == {k: v for k, v in rows.items() if k != "vector_codes"}
+    entry = _forwarded_write()
+    [segment] = entry.segments
     assert all(
         getattr(segment, f.name) != f.default
         for f in dataclasses.fields(Segment)
         if f.name != "context"
     )
-    full = replace(entry, segments=(segment,))
-    assert cb.entry_from_wire(cb.entry_to_wire(full)) == full
-    # A newer build's segment and span fields are read past.
-    wire = cb.entry_to_wire(full)
+    assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
+
+
+def test_a_forwarded_segment_and_span_read_past_a_newer_builds_fields() -> None:
+    entry = _forwarded_write()
+    wire = cb.entry_to_wire(entry)
     sent = wire["d"]["segments"][0]["d"]
     sent["later"] = 1
     sent["spans"][0]["d"]["later"] = 1
-    assert cb.entry_from_wire(wire) == full
+    assert cb.entry_from_wire(wire) == entry
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:
