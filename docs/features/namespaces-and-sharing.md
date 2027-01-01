@@ -3454,6 +3454,13 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
 
+Under the Postgres authority, in an org that may hold labelled rows, the reads of the
+population (`documents.population`) and of the failed sources (`extractor.jobs`) judge
+a moved document's tombstone by the committed heads: each is named in `skipped` as
+`ShadowOwedTooMany` when more than 1,000 heads of the namespace's derived shadow wait on
+their publication to ClickHouse, and with the Postgres error's class when Postgres does
+not answer ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
+
 Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,
 so no instruction is drafted for it; `skipped` says so when the namespace has documents.
