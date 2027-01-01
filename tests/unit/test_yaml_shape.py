@@ -93,10 +93,10 @@ def test_a_libyaml_parse_never_runs_the_pure_loader(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.slow
-def test_a_2_mib_document_loads_within_seconds_of_cpu_under_libyaml() -> None:
+def test_a_2_mib_document_loads_under_libyaml_in_half_the_pure_loaders_cpu() -> None:
     """The ontology file bound (2 MiB, 6,400 rich terms) parses in about 0.6 s with libyaml
-    in both passes, where the pure loader takes about 6 s. The bound is on the process's CPU
-    time, which other work on the host does not add to."""
+    in both passes, where the pure loader takes about 6 s. Measured against the pure loader
+    over a tenth of the terms, so a slow machine slows both sides."""
     term = (
         "  - kind: entity_type\n    name: customer_{i}\n    aliases: [client_{i}, buyer_{i}]\n"
         "    description: |-\n      A paying account, never a trial. Excludes test accounts.\n"
@@ -104,10 +104,18 @@ def test_a_2_mib_document_loads_within_seconds_of_cpu_under_libyaml() -> None:
         "    usage_notes: Amounts in cents; filter on is_test = false.\n"
         "    code_refs: [acme/billing:models/customer.py#Customer]\n"
     )
-    text = "format: loom-ontology/1\nscope: {org: acme, namespace: billing}\nterms:\n"
-    text += "".join(term.format(i=i) for i in range(6_400))
-    assert len(text.encode()) > 2 * 1024 * 1024 * 0.9
-    started = time.process_time()
-    _root, data = load_mapping(text, max_depth=6, loader=yaml.CSafeLoader, what="the document")
-    assert len(data["terms"]) == 6_400
-    assert time.process_time() - started < 3.0
+
+    def document(terms: int) -> str:
+        head = "format: loom-ontology/1\nscope: {org: acme, namespace: billing}\nterms:\n"
+        return head + "".join(term.format(i=i) for i in range(terms))
+
+    def cpu_s(text: str, loader: type, terms: int) -> float:
+        started = time.process_time()
+        _root, data = load_mapping(text, max_depth=6, loader=loader, what="the document")
+        assert len(data["terms"]) == terms
+        return time.process_time() - started
+
+    whole = document(6_400)
+    assert len(whole.encode()) > 2 * 1024 * 1024 * 0.9
+    pure = 10 * cpu_s(document(640), yaml.SafeLoader, 640)
+    assert cpu_s(whole, yaml.CSafeLoader, 6_400) < pure / 2
